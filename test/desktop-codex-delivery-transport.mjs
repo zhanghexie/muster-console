@@ -47,11 +47,14 @@ readline.createInterface({input:process.stdin}).on('line', line => {
       state.atSubmission.push([state.profile, state.approval]);
       fs.writeFileSync(permissionFile, JSON.stringify(state));
     }
-    rpc({method:'item/completed',params:{threadId:'thread',turnId:'native-turn',item:{type:'mcpToolCall',id:'early',server:'muster',tool:'host_desktop_act',status:'completed',arguments:{},result:{content:[],structuredContent:null,_meta:null},error:null}}});
-    rpc({id:q.id,result:{turn:{id:'native-turn'}}});
     const mode = fs.readFileSync(${JSON.stringify(modeFile)}, 'utf8');
-    if (mode === 'error') rpc({method:'error',params:{threadId:'thread',willRetry:false,error:{message:'fixture failure'}}});
-    else rpc({method:'turn/completed',params:{threadId:'thread',turn:{id:'native-turn',status:mode}}});
+    const early = {method:'item/completed',params:{threadId:'thread',turnId:'native-turn',item:{type:'mcpToolCall',id:'early',server:'muster',tool:'host_desktop_act',status:'completed',arguments:{},result:{content:[],structuredContent:null,_meta:null},error:null}}};
+    const start = {id:q.id,result:{turn:{id:'native-turn'}}};
+    const terminal = mode === 'error'
+      ? {method:'error',params:{threadId:'thread',willRetry:false,error:{message:'fixture failure'}}}
+      : {method:'turn/completed',params:{threadId:'thread',turn:{id:'native-turn',status:mode}}};
+    // Write the reply and terminal notification in one batch.
+    process.stdout.write([early, start, terminal].map(value => JSON.stringify({type:'app-rpc', value})).join('\\n') + '\\n');
     return;
   }
   let result = {};

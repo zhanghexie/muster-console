@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   buildProtectedEvaluateScript,
   formatSemanticTargetError,
+  normalizeSemanticKey,
   parseCoordinatePair,
   performSemanticDrag,
   performSemanticElementAction,
@@ -123,12 +124,18 @@ describe('background semantic DOM actions', () => {
   });
 
   it('scrolls only the root DOM scroller instantly without a wheel event', () => {
-    const scroller = document.documentElement, scrollBy = vi.fn(), wheel = vi.fn();
+    const scroller = document.documentElement, wheel = vi.fn();
+    scroller.scrollTop = 150;
+    const scrollBy = vi.fn(({ top }: { top: number }) => { scroller.scrollTop = Math.max(0, scroller.scrollTop + top); });
     const originalScroller = Object.getOwnPropertyDescriptor(document, 'scrollingElement');
     const originalScrollBy = Object.getOwnPropertyDescriptor(scroller, 'scrollBy');
     Object.defineProperty(document, 'scrollingElement', { configurable: true, value: scroller });
     Object.defineProperty(scroller, 'scrollBy', { configurable: true, value: scrollBy }); document.addEventListener('wheel', wheel);
-    try { performSemanticScroll(-600); expect(scrollBy).toHaveBeenCalledWith({ top: -600, left: 0, behavior: 'instant' }); expect(wheel).not.toHaveBeenCalled(); }
+    try {
+      expect(performSemanticScroll(-600)).toEqual({ requestedDelta: -600, appliedDelta: -150, scrollTop: 0, clamped: true });
+      expect(performSemanticScroll(-600)).toMatchObject({ appliedDelta: 0, clamped: true });
+      expect(scrollBy).toHaveBeenCalledWith({ top: -600, left: 0, behavior: 'instant' }); expect(wheel).not.toHaveBeenCalled();
+    }
     finally {
       document.removeEventListener('wheel', wheel);
       if (originalScroller) Object.defineProperty(document, 'scrollingElement', originalScroller);
@@ -136,6 +143,21 @@ describe('background semantic DOM actions', () => {
       if (originalScrollBy) Object.defineProperty(scroller, 'scrollBy', originalScrollBy);
       else delete (scroller as unknown as { scrollBy?: unknown }).scrollBy;
     }
+  });
+
+  it('reports exact and clamped deltas for a targeted scroll container', () => {
+    const scroller = mount<HTMLDivElement>('div');
+    scroller.style.overflowY = 'auto';
+    Object.defineProperties(scroller, { scrollHeight: { value: 200 }, clientHeight: { value: 100 } });
+    Object.defineProperty(scroller, 'scrollBy', { value: ({ top = 0 }: ScrollToOptions) => {
+      scroller.scrollTop = Math.min(100, scroller.scrollTop + top);
+    } });
+    expect(performSemanticElementAction(scroller, { action: 'scroll', delta: 50 })).toEqual({
+      ok: true, scroll: { requestedDelta: 50, appliedDelta: 50, scrollTop: 50, clamped: false }
+    });
+    expect(performSemanticElementAction(scroller, { action: 'scroll', delta: 300 })).toEqual({
+      ok: true, scroll: { requestedDelta: 300, appliedDelta: 50, scrollTop: 100, clamped: true }
+    });
   });
 
   it('dispatches hover and pressKey synthetically without changing foreground focus', () => {
@@ -146,11 +168,21 @@ describe('background semantic DOM actions', () => {
       btn.addEventListener(type, (e) => events.push(`${e.type}:${e.isTrusted}`));
     }
     expect(performSemanticElementAction(btn, { action: 'hover' })).toEqual({ ok: true });
-    expect(performSemanticElementAction(btn, { action: 'pressKey', key: 'Enter' })).toEqual({ ok: true });
+    expect(performSemanticElementAction(btn, { action: 'pressKey', key: normalizeSemanticKey('Enter') })).toEqual({ ok: true });
     expect(events).toContain('mouseover:false');
     expect(events).toContain('keydown:false');
     expect(events).toContain('click:false');
     expect(document.activeElement).toBe(human);
+  });
+
+  it('validates keys and modifiers before serializing a semantic key', () => {
+    for (const key of ['NotAKey', 'Magic+Enter', 'Control+', 'Shift++a', 'Ctrl+Control+a']) {
+      expect(() => normalizeSemanticKey(key)).toThrow(/key/);
+    }
+    expect(normalizeSemanticKey('Control+Shift+ArrowDown')).toMatchObject({ key: 'ArrowDown', ctrlKey: true, shiftKey: true });
+    expect(normalizeSemanticKey('Alt++')).toMatchObject({ key: '+', altKey: true });
+    expect(normalizeSemanticKey('Space')).toMatchObject({ key: ' ', code: 'Space' });
+    expect(normalizeSemanticKey('𣧂')).toMatchObject({ key: '𣧂', printable: true });
   });
 
   it('parses decimal coordinates and always releases pointerdown in performSemanticDrag finally block', () => {
@@ -195,6 +227,17 @@ describe('background semantic DOM actions', () => {
     );
   });
 
+  it('bounds selector resolution and returns actionable messages without Playwright logs', async () => {
+    const evaluate = vi.fn().mockRejectedValue(Object.assign(new Error('locator.evaluate: Timeout 1500ms exceeded.\nCall log:\n  \u001b[2mwaiting for locator("#missing")\u001b[22m'), { name: 'TimeoutError' }));
+    await expect(semanticElementAction({ evaluate } as unknown as Locator, { action: 'click' }, 8000, '#missing'))
+      .rejects.toMatchObject({ message: '等待目标选择器 "#missing" 超时。请用 browser.snapshot 核对当前元素，或先用 browser.waitFor 等待它出现' });
+    expect(evaluate).toHaveBeenCalledWith(performSemanticElementAction, { action: 'click' }, { timeout: 1500 });
+    expect(formatSemanticTargetError('::bad', new Error('Unexpected token while parsing css selector')).message).toMatch(/语法无效/);
+    expect(formatSemanticTargetError('button', new Error('locator.evaluate: strict mode violation')).message).toMatch(/匹配多个/);
+    const detached = new Error('Target crashed');
+    expect(formatSemanticTargetError('#button', detached)).toBe(detached);
+  });
+
   it('executes performSemanticPageKey when serialized via Function.prototype.toString without outer scope references', () => {
     const input = mount<HTMLInputElement>('input');
     input.focus();
@@ -202,9 +245,9 @@ describe('background semantic DOM actions', () => {
     for (const type of ['keydown', 'keypress', 'keyup']) {
       input.addEventListener(type, (e) => events.push(`${e.type}:${(e as KeyboardEvent).key}:${e.isTrusted}`));
     }
-    // Simulate Playwright page.evaluate(performSemanticPageKey, 'Enter') where outer module helpers do not exist
+    // Simulate page.evaluate, whose serialized callback cannot see module helpers.
     const isolatedPageKey = new Function(`"use strict"; return (${performSemanticPageKey.toString()});`)() as typeof performSemanticPageKey;
-    expect(isolatedPageKey('Enter')).toEqual({ ok: true });
+    expect(isolatedPageKey(normalizeSemanticKey('Enter'))).toEqual({ ok: true });
     expect(events).toEqual(['keydown:Enter:false', 'keypress:Enter:false', 'keyup:Enter:false']);
   });
 

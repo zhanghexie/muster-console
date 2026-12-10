@@ -25,7 +25,7 @@ export interface SchedulerSendOptions {
   requireIdle?: boolean;
   schedulerWake?: true;
   beforeStart?: () => boolean;
-  onAccepted?: () => void;
+  onAccepted?: (queued?: boolean) => void;
   messageId?: string;
   desktopInstructionNoted?: boolean;
   onSkipped?: (error?: unknown) => void;
@@ -33,7 +33,7 @@ export interface SchedulerSendOptions {
   workbenchRemote?: SchedulerWorkbenchRemoteTurn;
 }
 
-/** Trusted in-process IM submission. No transport identities enter the scheduler. */
+/** Trusted in-process remote submission. No transport identities enter the scheduler. */
 export interface SchedulerWorkbenchRemoteTurn {
   assistantId: string;
   signal: AbortSignal;
@@ -93,6 +93,9 @@ export function observeSchedulerDesktopSteer(o: OrchestratorHost, bucket: WsAgen
 export interface PendingAsk {
   questionId: string;
   since: number;
+  deadlineAt: number;
+  localOnly?: boolean;
+  dispose(): void;
   resolve: (o: OrchestratorAskOutcome) => void;
 }
 
@@ -108,6 +111,7 @@ export interface OrchestratorHost {
   readonly models: Record<string, AgentModelSelection>;
   /** 每 ws 的调度思考档（agent-thinking.json 持久化；未写入=跟随默认） */
   readonly thinkings: Record<string, string>;
+  readonly harnesses: Record<string, import('../../../shared/harnessPicker').SchedulerHarnessSelection>;
   /** 每 ws 的回合级自动重试定时器（瞬态失败后延时重发；stop() 可取消待触发的） */
   readonly autoRetryTimers: Map<string, ReturnType<typeof setTimeout>>;
   /** 每 ws 连续瞬态失败的已自动重试次数（任一回合成功即清零） */

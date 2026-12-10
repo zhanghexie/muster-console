@@ -4505,6 +4505,19 @@ textarea:is(.s-input) {
   min-width: 0;
 }
 
+.webaccess-hero-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+}
+
+.webaccess-hero-header .btn {
+  margin-inline-start: auto;
+  max-width: 100%;
+  white-space: normal;
+}
+
 .webaccess-hero-title {
   color: var(--fg-primary);
   font-size: var(--font-control);
@@ -4561,6 +4574,133 @@ textarea:is(.s-input) {
   line-height: 1.7;
 }
 
+.mobile-remote-feedback:empty {
+  position: absolute;
+}
+
+.mobile-remote-feedback {
+  color: var(--fg-secondary);
+  font-size: var(--font-caption);
+}
+
+.mobile-remote-invite {
+  flex-wrap: wrap;
+}
+
+.mobile-remote-invite .webaccess-hero-body {
+  min-width: min(15rem, 100%);
+}
+
+.mobile-remote-qr-trigger {
+  display: grid;
+  justify-items: center;
+  flex: none;
+  gap: 6px;
+  inline-size: 250px;
+  max-inline-size: 100%;
+  padding: 4px 4px 6px;
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-control);
+  background: var(--surface-raised);
+  color: var(--fg-secondary);
+  font-size: var(--font-caption);
+  cursor: zoom-in;
+}
+
+.mobile-remote-qr-trigger:hover {
+  background: var(--interaction-hover);
+  color: var(--fg-primary);
+}
+
+.mobile-remote-qr-trigger-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Preserve the black and white modules and the PNG's four-module quiet zone. */
+.mobile-remote-qr-image {
+  display: block;
+  inline-size: 100%;
+  block-size: auto;
+  aspect-ratio: 1;
+  background: #fff;
+  image-rendering: pixelated;
+  forced-color-adjust: none;
+}
+
+.mobile-remote-qr-preview {
+  inline-size: min(480px, calc(100vw - 24px), calc(100dvh - 60px));
+  min-inline-size: min(240px, calc(100vw - 24px));
+  max-block-size: calc(100dvh - 24px);
+  margin: auto;
+  color: var(--fg-primary);
+  overscroll-behavior: contain;
+}
+
+.mobile-remote-qr-preview h1 {
+  margin: 0;
+  font-size: var(--font-title);
+  font-weight: 500;
+}
+
+.mobile-remote-qr-preview::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: var(--scrim);
+  transition: opacity var(--dur-panel) var(--ease-standard);
+}
+
+.mobile-remote-qr-preview:is([data-mp-stage='enter'], [data-mp-stage='out'])::backdrop { opacity: 0; }
+.mobile-remote-qr-preview[data-mp-stage='out']::backdrop { transition: opacity var(--dur-exit) var(--ease-exit); }
+:root[data-ui-motion='reduced'] .mobile-remote-qr-preview::backdrop { transition: none; }
+@media (prefers-reduced-motion: reduce) {
+  .mobile-remote-qr-preview::backdrop { transition: none; }
+}
+
+.mobile-remote-link {
+  width: 100%;
+  font-family: var(--font-mono);
+}
+
+.mobile-remote-copy {
+  align-self: flex-start;
+  min-inline-size: 24px;
+  min-block-size: 24px;
+}
+
+.mobile-remote-devices {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.mobile-remote-devices .s-row-t {
+  overflow-wrap: anywhere;
+}
+
+.mobile-rendezvous {
+  border-block-start: 1px solid var(--border-subtle);
+  padding-block-start: 12px;
+}
+
+.mobile-rendezvous-origin {
+  overflow-wrap: anywhere;
+  font-family: var(--font-mono);
+}
+
+.mobile-rendezvous :is(.s-input:user-invalid, .s-input[aria-invalid='true']) {
+  border-color: var(--status-danger-border);
+}
+
+.mobile-rendezvous .mobile-rendezvous-error {
+  color: var(--status-danger-fg);
+}
+
+.mobile-rendezvous-actions {
+  flex-wrap: wrap;
+}
+
 /* 状态点：跟随 s-tag 文字色 */
 .s-tag-dot {
   width: 5px;
@@ -4608,7 +4748,9 @@ textarea:is(.s-input) {
   bottom: 20px;
   z-index: var(--z-sticky);
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 10px;
   width: max-content;
   max-width: calc(100% - 48px);
@@ -4636,7 +4778,14 @@ textarea:is(.s-input) {
   width: var(--savebar-retained-width, max-content);
   min-height: var(--savebar-retained-height, 0px);
 }
-.settings-savebar-message-slot { display: grid; min-width: 0; }
+.settings-savebar-message-slot {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  flex: 1 0 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+.settings-savebar > .btn { flex: none; }
 .settings-savebar-copy-layer {
   grid-area: 1 / 1;
   display: inline-flex;
@@ -4658,7 +4807,7 @@ textarea:is(.s-input) {
 .settings-savebar-copy-layer[aria-hidden='true'] { pointer-events: none; }
 
 .settings-savebar-msg {
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .settings-savebar-msg.is-ok {

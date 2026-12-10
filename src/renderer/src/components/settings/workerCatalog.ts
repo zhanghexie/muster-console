@@ -44,9 +44,9 @@ export function workerProducts(runtimes: AgentRuntimeEntry[], cfg: AppConfig,
       enabled: !!terminal?.enabled || (!!runtime?.enabled && (!entry.acpPresetId || acpAgentEnabled(cfg, entry.acpPresetId))) };
   });
   for (const runtime of runtimes) {
+    if (consumed.has(runtime.id)) continue;
     if (runtime.manifest) {
       const manifest = runtime.manifest;
-      consumed.add(runtime.id);
       const chat = manifest.chat?.transport === 'acp' ? runtimes.find(item => item.id === 'acp') : undefined;
       products.push({ key: `manifest:${runtime.id}`, name: runtime.label, runtime: chat, terminal: manifest.terminal ? runtime : undefined,
         acpPresetId: manifest.chat ? manifest.id : undefined, group: 'local',
@@ -58,7 +58,6 @@ export function workerProducts(runtimes: AgentRuntimeEntry[], cfg: AppConfig,
       continue;
     }
     if (!runtime.builtin) continue;
-    if (consumed.has(runtime.id)) continue;
     products.push({ key: `runtime:${runtime.id}`, name: runtime.label, group: 'local', mine: true,
       ...(runtimeSurface(runtime) === 'chat' ? { runtime } : { terminal: runtime }),
       check: snapshot?.runtimePreflights?.[runtime.id], enabled: runtime.enabled });

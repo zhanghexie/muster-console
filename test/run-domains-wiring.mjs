@@ -94,7 +94,7 @@ try {
   }
   // extensions.run 信封：聚合只见信封；命令动作已退役，不再有同名内化原 def
   const envelope = TOOL_DEFS.find(def => def.name === 'extensions.run');
-  assert.deepEqual([...envelope.parameters.properties.action.enum].sort(), ['bindProject', 'create', 'inspect', 'list', 'removeFile', 'submit', 'write']);
+  assert.deepEqual([...envelope.parameters.properties.action.enum].sort(), ['bindProject', 'create', 'discardDraft', 'inspect', 'list', 'removeFile', 'submit', 'uninstall', 'write']);
   assert.equal(internalizedRunToolDefOf('extensions.run'), undefined, 'no self-collision after the command action retirement');
   assert.equal(internalizedRunToolDefOf('browser.run'), undefined, 'no phantom internalized defs for non-colliding entries');
 

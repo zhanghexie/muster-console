@@ -1,5 +1,7 @@
 import { userDataStorage, type StorageRootResolver } from './runtimeKernel/storageRootResolver';
 import { app } from 'electron';
+import type { SchedulerHarnessSelection } from '../shared/harnessPicker';
+import { optionObject, parseWorkerTargetConfig } from '../shared/workerTargetConfig';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { ChatMessage, PromptTask, SessionMeta, TaskRun } from '../shared/types';
@@ -14,7 +16,8 @@ import { sweepPiSessionBucket } from './persistenceSweeps';
 import { loadSchedulerSessionSnapshot, type SchedulerSessionSnapshot } from './runtimeKernel/schedulerSession';
 
 type AgentModelChoices = Record<string, { providerId: string; modelId: string }>;
-type AgentModelConfiguration = { version: 2; models: AgentModelChoices; thinking: Record<string, string> };
+type AgentModelConfiguration = { version: 2; models: AgentModelChoices; thinking: Record<string, string>;
+  harnesses?: Record<string, SchedulerHarnessSelection> };
 
 /** 简单 JSON 文件持久化：会话注册表 / 服务定义 / 右栏聊天历史。 */
 export class Store {
@@ -161,7 +164,8 @@ export class Store {
     const stored = this.read<unknown>('agent-models.json', {});
     const envelope = stored as Partial<AgentModelConfiguration> | null;
     const canonical = envelope?.version === 2 && envelope.models && envelope.thinking
-      ? { version: 2, models: envelope.models, thinking: envelope.thinking } satisfies AgentModelConfiguration
+      ? { version: 2, models: envelope.models, thinking: envelope.thinking,
+        ...(envelope.harnesses ? { harnesses: envelope.harnesses } : {}) } satisfies AgentModelConfiguration
       : undefined;
     if (canonical) {
       this.removeLegacyAgentThinkingSidecar();
@@ -197,6 +201,23 @@ export class Store {
 
   saveAgentModels(data: AgentModelChoices): void {
     this.writeAgentModelConfiguration({ ...this.readAgentModelConfiguration(), models: structuredClone(data) });
+  }
+
+  loadSchedulerHarnesses(): Record<string, SchedulerHarnessSelection> {
+    const saved = this.readAgentModelConfiguration().harnesses;
+    if (!optionObject(saved)) return {};
+    const rows = Object.entries(saved).flatMap(([workspaceId, value]) => {
+      try {
+        const { model, modelParameters, cliLaunchOptions, ...harness } = parseWorkerTargetConfig({
+          ...value.harness, model: value.model ?? undefined, modelParameters: value.parameters
+        });
+        if (harness.surface === 'gui' && harness.runtimeId !== 'pi' && !cliLaunchOptions) {
+          return [[workspaceId, { harness, model: model ?? null, parameters: modelParameters ?? {} }]] as const;
+        }
+      } catch (error) { console.warn('[store] Invalid scheduler Harness selection', workspaceId, error); }
+      return [];
+    });
+    return Object.fromEntries(rows);
   }
 
   loadAgentThinking(): Record<string, string> {

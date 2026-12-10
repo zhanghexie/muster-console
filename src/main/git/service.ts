@@ -1,10 +1,13 @@
 import fs from 'node:fs/promises';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import path from 'node:path';
+import { createHmac, randomBytes } from 'node:crypto';
 import type { GitOperationScope } from '../../shared/gitOperations';
 import type { IntegrationRepositoryRefs } from './approvedIntegration';
 import { type SimpleGit, type StatusResult, type PushResult } from 'simple-git';
 import type { ConfigManager } from '../config';
+import { assertWorktreeDiskSpace, WorktreeDiskSpaceError } from './worktreeDiskSpace';
+import type { WorktreeReclaimCandidate } from '../../shared/worktreeStoragePolicy';
 import type {
   GitActionResult,
   GitAddRepoResult,
@@ -21,6 +24,8 @@ import type {
   GitGraphCommit,
   GitLogPage,
   GitRepoStatus,
+  GitPublishBranch,
+  GitPublishBranchRequest,
   GitRepoSummary,
   GitRepoListResult,
   GitRepoLocationListResult,
@@ -92,6 +97,15 @@ export function setMergeBlockedListener(fn: MergeBlockedListener | null): void {
 }
 
 const execFileAsync = promisify(execFile);
+const publishKey = randomBytes(32);
+
+function gitDestination(remote: string): string {
+  try {
+    const url = new URL(remote);
+    url.username = ''; url.password = ''; url.search = ''; url.hash = '';
+    return url.href;
+  } catch { return remote.replace(/^[^@/\\\s]+@(?=[^\s]+:)/, ''); }
+}
 
 function gitErrMessage(err: unknown): string {
   if (err && typeof err === 'object') {
@@ -175,6 +189,12 @@ interface GitOperationContext {
   checkedRepos: Set<string>;
 }
 
+export class GitRepositoryScopeError extends Error {
+  constructor(readonly reason: 'not-repository' | 'unregistered', message: string) {
+    super(message);
+  }
+}
+
 export class GitService {
   private preparedWorktreeGroups = new WeakMap<PreparedWorktreeGroup, string>();
   private operationScope = new AsyncLocalStorage<GitOperationContext>();
@@ -205,6 +225,16 @@ export class GitService {
   private summaryCursor = 0;
 
   constructor(private readonly config: ConfigManager) {}
+
+  private worktreeReclaimCandidates?: (device: number) => Promise<WorktreeReclaimCandidate[]>;
+
+  setWorktreeReclaimCandidateReader(read: (device: number) => Promise<WorktreeReclaimCandidate[]>): void {
+    this.worktreeReclaimCandidates = read;
+  }
+
+  private checkWorktreeDiskSpace(destination: string): Promise<void> {
+    return assertWorktreeDiskSpace(destination, this.config.get().worktreeMinFreeGiB, this.worktreeReclaimCandidates);
+  }
 
   private rootsKey(workspace: WorkspaceInfo): string {
     return JSON.stringify([workspace.rootsRevision ?? 0, sourceRootsFor(workspace),
@@ -367,7 +397,7 @@ export class GitService {
     const resolved = path.resolve(repoPath);
     const ctx = this.unknownRepoContext(resolved);
     if (!(await this.hasGitRoot(resolved))) {
-      throw new Error(
+      throw new GitRepositoryScopeError('not-repository',
         t('不是 git 仓库: {{resolved}}（当前活动工作区 {{active}}、目标 {{target}}）', {
           resolved,
           active: ctx.active,
@@ -384,7 +414,7 @@ export class GitService {
       this.assertOperationScope()?.checkedRepos.add(linked.mainRepo);
       return resolved;
     }
-    throw new Error(
+    throw new GitRepositoryScopeError('unregistered',
       t(
         '未知仓库（未登记或索引未刷新）: {{resolved}}（当前活动工作区 {{active}}、目标 {{target}}）。可调用 git.refreshRepos() 刷新。',
         { resolved, active: ctx.active, target: ctx.target }
@@ -1251,8 +1281,82 @@ export class GitService {
     return this.remoteOp(repoPath, (g) => g.pull());
   }
 
-  async push(repoPath: string): Promise<GitActionResult> {
-    return this.remoteOp(repoPath, (g) => g.push(), 'push');
+  async push(repoPath: string, publish?: GitPublishBranchRequest): Promise<GitActionResult> {
+    if (publish !== undefined) return this.publishCurrentBranch(repoPath, publish);
+    const result = await this.remoteOp(repoPath, (g) => g.push(), 'push');
+    if (result.ok || !/(?:^fatal: .* has no upstream branch\.?$|^\s+git push --set-upstream )/mi.test(result.message ?? '')) return result;
+    try {
+      const root = await this.assertAllowed(repoPath);
+      const target = await this.branchToPublish(root, this.client(root));
+      if (!target) return result;
+      const remotes = (await this.client(root).raw(['remote'])).split(/\r?\n/).filter(Boolean);
+      const choices: GitPublishBranch['remotes'] = [];
+      for (const name of remotes) {
+        const remote = await this.publishRemote(this.client(root), name);
+        if (remote) choices.push({ name, destination: gitDestination(remote.pushUrl), stamp: this.publishStamp(target, remote) });
+      }
+      if (choices.length) return { ok: false, message: t('当前分支尚未发布，请选择远端。'), publishBranch: { branch: target.branch, remotes: choices } };
+    } catch { /* Keep the original Git result if the branch or its scope changed. */ }
+    return result;
+  }
+
+  private async branchToPublish(root: string, git: SimpleGit) {
+    const status = await git.status();
+    if (status.detached || !status.current || status.tracking) return undefined;
+    const head = (await git.revparse(['HEAD'])).trim();
+    if (!/^[a-f\d]{40}(?:[a-f\d]{24})?$/i.test(head)) return undefined;
+    const real = await fs.realpath(root), file = await fs.stat(real, { bigint: true });
+    this.assertOperationScope();
+    return { root: real, identity: `${file.dev}:${file.ino}`, branch: status.current, head };
+  }
+
+  private async publishRemote(git: SimpleGit, name: string) {
+    if (!name || name.startsWith('-') || /[\s\u0000]/u.test(name)) return undefined;
+    const pushUrls = (await git.raw(['remote', 'get-url', '--push', '--all', name])).trim().split(/\r?\n/);
+    if (pushUrls.length !== 1 || !pushUrls[0] || /[\u0000-\u001f]/u.test(pushUrls[0])) return undefined;
+    const fetchUrl = (await git.raw(['remote', 'get-url', name])).trim();
+    return { name, pushUrl: pushUrls[0], fetchUrl };
+  }
+
+  private publishStamp(target: NonNullable<Awaited<ReturnType<GitService['branchToPublish']>>>, remote: NonNullable<Awaited<ReturnType<GitService['publishRemote']>>>): string {
+    const scope = this.assertOperationScope();
+    return createHmac('sha256', publishKey).update(JSON.stringify([scope?.workspace.id, scope?.rootsKey, target, remote])).digest('base64url');
+  }
+
+  private async publishCurrentBranch(repoPath: string, input: GitPublishBranchRequest): Promise<GitActionResult> {
+    const changed = () => ({ ok: false, message: t('分支、提交或远端已变化，请重新发起推送。') });
+    if (!input || typeof input.branch !== 'string' || typeof input.remote !== 'string' || typeof input.stamp !== 'string') return changed();
+    let pushed: GitActionResult['remote'];
+    let destinations: string[] = [];
+    const root = await this.assertAllowed(repoPath);
+    const git = this.client(root);
+    try {
+      const target = await this.branchToPublish(root, git);
+      const remote = await this.publishRemote(git, input.remote);
+      if (!target || !remote || target.branch !== input.branch || this.publishStamp(target, remote) !== input.stamp) return changed();
+      // Freeze both the commit and the resolved URL passed to Git.
+      const ref = `refs/heads/${target.branch}`;
+      destinations = [remote.pushUrl, remote.fetchUrl].filter(Boolean);
+      await git.raw(['push', '--porcelain', '--no-follow-tags', '--recurse-submodules=no', '--', remote.pushUrl, `${target.head}:${ref}`]);
+      pushed = { completedAt: Date.now(), destination: gitDestination(remote.pushUrl), targets: [`${target.branch} → ${remote.name}/${target.branch}`] };
+      const assertTrackingTarget = async () => {
+        const current = await this.branchToPublish(root, git);
+        const liveRemote = await this.publishRemote(git, remote.name);
+        if (!current || !liveRemote || this.publishStamp(current, liveRemote) !== input.stamp) throw new Error(changed().message);
+      };
+      await assertTrackingTarget();
+      await git.raw(['fetch', '--no-tags', '--no-recurse-submodules', '--', remote.name, ref]);
+      await assertTrackingTarget();
+      await git.raw(['branch', `--set-upstream-to=${remote.name}/${target.branch}`, '--', target.branch]);
+      return { ok: true, remote: pushed };
+    } catch (error) {
+      const detail = destinations.reduce((message, url) => message.split(url).join(gitDestination(url)), gitErrMessage(error));
+      return pushed ? { ok: false, warning: true, remote: pushed,
+        message: t('分支已发布，但未能设置上游。{{reason}}', { reason: detail }) }
+        : { ok: false, message: detail };
+    } finally {
+      this.invalidateSummary(root);
+    }
   }
 
   /** 推送指定分支并建立上游：开 PR 用（隔离 worktree 分支通常无 upstream，裸 push 会失败） */
@@ -1581,6 +1685,7 @@ export class GitService {
     let reservation: Awaited<ReturnType<typeof fs.stat>> | undefined;
     try {
       if (this.operationScope.getStore()) await this.assertAllowed(root);
+      if (taskId || preparedPath) await this.checkWorktreeDiskSpace(dir);
       await beforeWrite?.();
       // Never adopt even an empty pre-existing destination after a short-key
       // collision. Git's branch creation remains exclusive for concurrent adds.
@@ -1607,7 +1712,9 @@ export class GitService {
           retained = (cleanupError as NodeJS.ErrnoException).code !== 'ENOENT';
         }
       }
-      return { ok: false, message: gitErrMessage(err) + (retained ? `；创建失败后目录已保留，请检查：${dir}` : '') };
+      const diagnostic = err instanceof WorktreeDiskSpaceError ? err.message : gitErrMessage(err);
+      return { ok: false, message: diagnostic + (retained ? `；创建失败后目录已保留，请检查：${dir}` : ''),
+        ...(err instanceof WorktreeDiskSpaceError ? { diskSpace: err.diskSpace } : {}) };
     }
 
     let provisionMsg = '';
@@ -1866,19 +1973,21 @@ export class GitService {
       mainRepo: root,
       sessionId,
       repoRelPaths: selected.targets,
-      containerRoot: res.path
+      containerRoot: res.path,
+      checkDiskSpace: destination => this.checkWorktreeDiskSpace(destination)
     });
     if (!nested.ok) {
       // 整组回滚：嵌套已建部分在 addNestedWorktrees 内自清；这里回收容器根与主分支
-      if (nested.rollbackIncomplete) return { ok: false, message: nested.message + '；' + res.path };
+      const diskSpace = nested.diskSpace ? { diskSpace: nested.diskSpace } : {};
+      if (nested.rollbackIncomplete) return { ok: false, message: nested.message + '；' + res.path, ...diskSpace };
       const removed = await this.worktreeRemove(res.path, { force: true });
-      if (!removed.ok) return { ok: false, message: [nested.message, removed.message, res.path].join('；') };
+      if (!removed.ok) return { ok: false, message: [nested.message, removed.message, res.path].join('；'), ...diskSpace };
       const branch = res.branch ?? sessionWorktreeBranch(sessionId);
       const del = await this.deleteMergedBranch(root, branch, res.baseBranch);
       if (!del.ok) {
         console.warn('[git] 建组回滚删主分支失败（残留可手动清理）', branch, del.message);
       }
-      return { ok: false, message: nested.message };
+      return { ok: false, message: nested.message, ...diskSpace };
     }
     const message = provisionCommands?.length ? await this.runWorktreeProvision(res.path, provisionCommands) : '';
     return { ...res, repos: nested.repos, ...skipped, ...(message ? { message } : {}) };
@@ -1916,12 +2025,14 @@ export class GitService {
     res.baseBranch = plan.main.baseBranch;
     const nested = await addNestedWorktrees({ mainRepo: plan.main.mainRepo, sessionId: plan.sessionId,
       repoRelPaths: plan.nested.map(repo => repo.relativePath), containerRoot: res.path,
-      prepared: plan.nested, beforeCreate: async () => { await beforeCreate?.(); await assertPreparedWorktreeGroupCurrent(plan); } });
+      prepared: plan.nested, beforeCreate: async () => { await beforeCreate?.(); await assertPreparedWorktreeGroupCurrent(plan); },
+      checkDiskSpace: destination => this.checkWorktreeDiskSpace(destination) });
     if (!nested.ok) {
-      if (nested.rollbackIncomplete) return { ok: false, message: `${nested.message}；${res.path}`,
+      const diskSpace = nested.diskSpace ? { diskSpace: nested.diskSpace } : {};
+      if (nested.rollbackIncomplete) return { ok: false, message: `${nested.message}；${res.path}`, ...diskSpace,
         creationResiduals: [...(nested.creationResiduals ?? []), { path: res.path, mainRepo: plan.main.mainRepo, branch: plan.branch, treeRemoved: false, message: 'dependent child was retained' }] };
       const creationResiduals = await rollbackPreparedTrees([{ repo: plan.main, path: res.path, branch: plan.branch }]);
-      return { ok: false, message: nested.message, ...(creationResiduals.length ? { creationResiduals } : {}) };
+      return { ok: false, message: nested.message, ...diskSpace, ...(creationResiduals.length ? { creationResiduals } : {}) };
     }
     return { ...res, repos: nested.repos };
   }

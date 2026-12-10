@@ -28,7 +28,7 @@ AI Office 单列为独立任务连接器。邮箱支持普通收发，远程输�
 | `src/main/messaging/sessionArtifacts.ts` | 只回传本回合实际改写且最终回答明确链接的结果文件 |
 | `src/main/messaging/credentialStore.ts` | safeStorage 密文引用、原子写入与损坏/版本保护 |
 | `src/main/ipc/messaging.ts` / `src/preload/index.ts` | 桌面管理桥与实际请求取消 |
-| `src/renderer/src/components/settings/ChannelsSettingsPanel.tsx` / `ChannelAccountsPanel.tsx` / `ChannelRemoteInput.tsx` | 全局 Channel、账号连接、来源授权、远程配对和阶段诊断 |
+| `src/renderer/src/components/settings/ChannelsSettingsPanel.tsx` / `ChannelAccountsPanel.tsx` / `ChannelRemoteInput.tsx` | 全局 Channel、账号连接，以及远程输入的来源选择、操作人验证与授权管理。聊天命令见下方数据流，收发阶段由主进程记录 |
 | `src/main/messaging/dsh-im/adapters/client/channel-account-settings.js` | 各平台的账号连接、修改、测试与移除界面 |
 | `scripts/build-messaging.mjs` / `electron.vite.config.ts` | 独立 ESM bundle、动态渠道 chunks、SDK 兼容与许可产物 |
 

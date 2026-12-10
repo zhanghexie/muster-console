@@ -22,6 +22,7 @@ const targets = require(path.join(repo, 'src/main/sessions/targets.ts'));
 const { WORKER_DELEGATION_CONTRACT } = require(path.join(repo, 'src/shared/workerBrief.ts'));
 const { formatGuiHostContext } = require(path.join(repo, 'src/shared/guiHostContext.ts'));
 const { SessionsService } = require(path.join(repo, 'src/main/sessions.ts'));
+const { SessionPersister } = require(path.join(repo, 'src/main/sessions/persister.ts'));
 const factory = require(path.join(repo, 'src/main/sessions/createTerminal.ts'));
 const queue = require(path.join(repo, 'src/main/tasks/delegateQueue.ts'));
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'session-source-targets-'));
@@ -98,13 +99,22 @@ try {
   const reloaded = SessionsService.prototype.normalizeLoadedSession.call(loader, JSON.parse(JSON.stringify(restored)));
   assert.deepEqual(reloaded.interruptSnapshot, snapshot, 'restart restores the status from a legacy snapshot');
   const resumeRows = [reloaded];
-  const resume = { sessions: resumeRows, isChatRuntime: () => false, persist() {}, broadcast() {},
+  // 桩 this 继承真实原型：resumeInterrupted 是重入守护壳，转发到原型上的
+  // resumeInterruptedOnce；实例字段（重入闩、续作落盘器）按真实构造器的初始值补
+  const resume = Object.assign(Object.create(SessionsService.prototype), {
+    sessions: resumeRows, isChatRuntime: () => false, persist() {}, broadcast() {},
+    recoveringInterruptions: new Set(),
+    persister: new SessionPersister({ saveSessionsStrict: async (snapshot, commit) => { snapshot(); commit?.(); }, saveSessions() {} }, () => resumeRows),
+    // 真实续作在交接后选显并启动新会话；本用例只验 worktree 组交接，宿主接线给空实现
+    applySelectDisplay() {}, async launchTerminal() {},
     get: id => resumeRows.find(row => row.id === id),
     async createTerminal(input) {
       assert.equal(input.cwd, taskSubdir); assert.equal(input.sourceSessionId, reloaded.id);
-      const row = { id: 'continued', type: 'terminal', cwd: input.cwd, workspaceId: input.workspaceId };
+      // 真实续作先建未发布的 hidden 空壳，交接通过后才发布（validateHandoff 依赖这一点）
+      assert.equal(input.hidden, true, '续作先建 hidden 空壳再交接');
+      const row = { id: 'continued', type: 'terminal', cwd: input.cwd, workspaceId: input.workspaceId, hidden: input.hidden };
       resumeRows.push(row); return row;
-    } };
+    } });
   const continued = await SessionsService.prototype.resumeInterrupted.call(resume, reloaded.id);
   assert.deepEqual(continued.session.worktreeGroups, groups);
   assert.equal(continued.session.cwd, taskSubdir, 'resuming a group preserves its actual subdirectory cwd');

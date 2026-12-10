@@ -13,9 +13,13 @@ import { resolveLaunch as openCodeLaunch } from '../src/main/runtime/builtins/sc
 import { prepareCodexTui, readActiveCodexTurn } from '../src/main/runtime/builtins/scripts/_codex-native.mjs';
 import { prepareClaudeChannel, claudeChannelSupport } from '../src/main/runtime/builtins/scripts/_claude-native.mjs';
 import { cliOutput, pause } from '../src/main/runtime/builtins/scripts/_native.mjs';
+import { installFakeNativeClis } from './helpers/fake-native-cli.mjs';
 
 const root = process.cwd();
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'builtin-native-'));
+// prepareCodexTui 最终经 cliLaunch → findCliOnPath 拼装 TUI 命令，要求 PATH 上能发现 codex；
+// 用例注入探针与 owner，不会真的启动它，但开发机/CI 未安装 codex 时解析就会失败。
+const clis = installFakeNativeClis(tmp, ['codex']);
 const input = (intent = 'normal', messageId = 'mail-1') => ({ intent, messageId, text: '宿主收信提醒',
   sessionId: 'engine', hostSessionId: 'host', cwd: tmp, signal: new AbortController().signal, isCurrent: () => true });
 const until = async (condition, label) => {
@@ -263,4 +267,4 @@ try {
   assert.equal(fs.existsSync(configPath), false);
 
   console.log('ok: builtin native HTTP/WS/MCP, identity/auth/unknown ACK/cleanup/compatibility');
-} finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+} finally { clis.restore(); fs.rmSync(tmp, { recursive: true, force: true }); }

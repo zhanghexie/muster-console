@@ -18,6 +18,8 @@ import { smokeUiWidgetReport } from '../../uiWidgetSmoke';
 import { inspectUiWidgets, type UiInspectQuery } from '../../uiWidgetInspect';
 import { scanHtmlViolations, type UiRenderParams } from '../../../shared/uiRender';
 import { uiSessionPageUrl } from '../../../shared/uiSessionPage';
+import { uiWidgetPresentationPending } from '../../../shared/uiWidgetProtocol';
+import { uiHtmlDiagnostics } from '../../uiHtmlDiagnostics';
 
 function callerSessionId(args: { sessionId?: string }): string {
   const worker = currentAgentSessionId();
@@ -61,6 +63,7 @@ export const uiWidgetsHost = {
       throw new Error(detail ? `${result.error}——${detail}` : result.error);
     }
     const smoke = await smokeUiWidgetReport(result.filePath);
+    result.warnings.unshift(...uiHtmlDiagnostics(String(input.html)));
     result.warnings.push(...smoke.warnings);
     // markdown 字段一律正斜杠：CommonMark 会把 `\.` 当转义吞掉反斜杠（实测 P0），
     // 正斜杠路径 Windows 通用且链接识别侧本就归一分隔符；尖括号形态兼容空格/括号
@@ -69,9 +72,11 @@ export const uiWidgetsHost = {
     snapshot ??= await store.read(result.filePath);
     ctx.getWindow()?.webContents.send('uiWidget:updated', { path: snapshot.path, artifactVersion: snapshot.artifactVersion });
     const session = ctx.sessions.get(sessionId);
-    let presentation: { opened: boolean; url: string; tabId?: string; error?: string } | undefined;
+    const presentation: { surface: 'conversation' | 'browser-card' | 'browser-session'; opened: boolean; url?: string; tabId?: string; error?: string }
+      = { surface: input.mode === 'browser' ? 'browser-card' : 'conversation', opened: false };
     if (session && !ctx.sessions.isChatRuntime(session.runtime)) {
-      presentation = { opened: false, url: uiSessionPageUrl(sessionId) };
+      presentation.surface = 'browser-session';
+      presentation.url = uiSessionPageUrl(sessionId);
       try {
         if (!ctx.browser || !ctx.getWindow()) throw new Error('右侧浏览器未就绪');
         presentation.tabId = ctx.browser.openUiSession(sessionId, session.workspaceId);
@@ -93,10 +98,15 @@ export const uiWidgetsHost = {
     return {
       link: result.filePath,
       markdown: `[${safeTitle}](<${mdPath}>)`,
-      usage: presentation?.opened
+      usage: presentation.opened
         ? '交互 UI 已在右侧浏览器的本会话「交互 UI」页打开。请提示用户去右侧浏览器查看和操作；后续 UI 共用此页。打开不代表已渲染，必要时用 ui.inspect 核对。'
-        : '把 markdown 字段原样放进回答正文（勿改写；link 为裸路径备用）；若 presentation.opened=false，明确告知用户自动打开失败。',
-      ...(presentation ? { presentation } : {}),
+        : presentation.surface === 'browser-session'
+          ? '右侧浏览器自动打开失败。请告知用户，并把 markdown 字段原样放进回答正文作为备用入口。'
+          : presentation.surface === 'browser-card'
+            ? '把 markdown 字段原样放进回答正文。用户可点击会话中的部件卡，在右侧浏览器查看和操作。'
+            : '把 markdown 字段原样放进回答正文，部件会在会话中展示。',
+      presentation,
+      pending: uiWidgetPresentationPending(snapshot.receipt),
       ...(diagnostics.length ? { diagnostics, diagnosticsOmitted: Math.max(0, smoke.diagnostics.length - diagnostics.length) } : {}),
       version: snapshot.artifactVersion,
       receipt: snapshot.receipt,

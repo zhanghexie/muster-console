@@ -74,15 +74,16 @@ export function composerCommandGroup(item: SlashItem): typeof COMPOSER_COMMAND_G
 
 export function composerCommandIntent(item: SlashItem): string {
   if (item.sessionAction === 'delete') return t('确认');
-  if (item.sessionAction === 'rename' || ['quickInput', 'model', 'recordRequests'].includes(item.action ?? '')) return t('打开');
+  if (['rename', 'diff', 'diff-turn', 'split'].includes(item.sessionAction ?? '') || ['quickInput', 'model', 'recordRequests'].includes(item.action ?? '')) return t('打开');
   if (item.sessionAction || item.action) return t('执行');
   return composerCommandGroup(item) === 'skill' ? t('插入') : t('补全');
 }
 
 /** Exact host ownership is shared by typed routing and engine-candidate exclusion. */
-export function matchComposerSessionCommand<T extends { label: string; description: string }>(items: readonly T[], text: string): T | undefined {
+export function matchComposerSessionCommand<T extends { label: string; description: string; acceptsArgument?: boolean }>(items: readonly T[], text: string): T | undefined {
   const command = text.trim().toLowerCase();
-  return items.find(item => command === item.label.toLowerCase() || command === '/' + item.description.toLowerCase());
+  return items.find(item => command === item.label.toLowerCase() || command === '/' + item.description.toLowerCase()
+    || !!item.acceptsArgument && command.split(/[ \t]/, 1)[0] === item.label.toLowerCase());
 }
 
 /** ACP commands are submitted as ordinary prompt text, never a separate execute RPC.
@@ -232,7 +233,7 @@ export function buildSlashItems(
   workflows: ReadonlyArray<{ name: string; description?: string }> = [],
   harnessAvailable = false,
   requestRecordingAvailable = false,
-  sessionCommands: readonly { label: string; description: string }[] = []
+  sessionCommands: readonly { label: string; description: string; acceptsArgument?: boolean }[] = []
 ): SlashItem[] {
   const local: SlashItem[] = [
     ...(gui

@@ -2,6 +2,40 @@ import type { AppContext } from '../../context';
 import { t } from '../../../shared/i18n';
 import type { TaskSchedule } from '../../../shared/types';
 import type { NativeConfigIntent } from '../../../shared/nativeSessionConfig';
+import { currentAgentSessionId, currentAgentWorkspaceId, isSchedulerInvocation } from '../../agent/agentScope';
+import { expertCaller, requireExpertCaller } from '../../expertFriends';
+
+function automationScope(ctx: AppContext, args: { workspaceId?: string; rootId?: string } = {}) {
+  if (currentAgentSessionId()) {
+    const expert = requireExpertCaller(ctx);
+    const rootId = expert.sourceRoot?.rootId;
+    if (!rootId || (args.workspaceId !== undefined && args.workspaceId !== expert.workspaceId) ||
+      (args.rootId !== undefined && args.rootId !== rootId)) throw new Error('The automation is outside the expert friend’s source scope.');
+    return { workspaceId: expert.workspaceId, rootId, expertSessionId: expert.id };
+  }
+  const workspaceId = currentAgentWorkspaceId() ?? ctx.resolveBubbleWorkspaceId();
+  if (isSchedulerInvocation() && args.workspaceId !== undefined && args.workspaceId !== workspaceId) {
+    throw new Error('The automation is outside the scheduler workspace.');
+  }
+  return { workspaceId: args.workspaceId ?? workspaceId, rootId: args.rootId, expertSessionId: undefined };
+}
+
+function assertAutomationTarget(ctx: AppContext, id: string) {
+  const scope = automationScope(ctx);
+  const task = ctx.tasks.get(id);
+  if ((scope.expertSessionId || isSchedulerInvocation()) && (task.workspaceId !== scope.workspaceId ||
+    (scope.expertSessionId !== undefined && task.expertSessionId !== scope.expertSessionId))) {
+    throw new Error('The automation is outside the caller’s ownership.');
+  }
+  return task;
+}
+
+function assertExpertLaunchOptions(ctx: AppContext, args: { configurePermissions?: boolean; guiMode?: string; nativeConfig?: unknown; cliLaunchOptions?: unknown }) {
+  if (expertCaller(ctx) && (args.configurePermissions !== undefined || args.guiMode !== undefined ||
+    args.nativeConfig !== undefined || args.cliLaunchOptions !== undefined)) {
+    throw new Error('Expert timers use the configured Worker permission policy.');
+  }
+}
 
 function assertRuntimeEnabled(ctx: AppContext, runtime: string): void {
   if (!ctx.runtimes.get(runtime)?.enabled) {
@@ -42,7 +76,10 @@ function normalizeScheduleArg(schedule: ScheduleArg | undefined): TaskSchedule |
 }
 
 export const servicesHost = {
-  'automations.list': (ctx: AppContext) => ({ automations: ctx.tasks.list(ctx.resolveBubbleWorkspaceId()) }),
+  'automations.list': (ctx: AppContext) => {
+    const { workspaceId, expertSessionId } = automationScope(ctx);
+    return { automations: ctx.tasks.list(workspaceId).filter(task => !expertSessionId || task.expertSessionId === expertSessionId) };
+  },
 
   'automations.create': async (
     ctx: AppContext,
@@ -66,6 +103,8 @@ export const servicesHost = {
       thinking?: 'off' | 'low' | 'medium' | 'high' | 'max';
     }
   ) => {
+    const scope = automationScope(ctx, args);
+    assertExpertLaunchOptions(ctx, args);
     if (!args.runtime) throw new Error(t('必须传 runtime（先 runtimes.list）'));
     assertRuntimeEnabled(ctx, args.runtime);
     // 管理器统一校验互斥并按真实时钟换算 once，保留原相对延迟用于展示。
@@ -75,8 +114,8 @@ export const servicesHost = {
       runtime: args.runtime,
       enabled: true,
       mode: 'terminal',
-      workspaceId: args.workspaceId ?? ctx.resolveBubbleWorkspaceId(),
-      rootId: args.rootId,
+      workspaceId: scope.workspaceId,
+      rootId: scope.rootId,
       rootsRevision: args.rootsRevision,
       schedule: normalizeScheduleArg(args.schedule),
       delayMinutes: args.delayMinutes,
@@ -89,7 +128,7 @@ export const servicesHost = {
       cliLaunchOptions: args.cliLaunchOptions,
       piModeId: args.piModeId,
       thinking: args.thinking
-    });
+    }, scope.expertSessionId);
     return { created: true, task };
   },
 
@@ -116,6 +155,9 @@ export const servicesHost = {
       thinking?: 'off' | 'low' | 'medium' | 'high' | 'max';
     }
   ) => {
+    automationScope(ctx, args);
+    assertAutomationTarget(ctx, args.automationId);
+    assertExpertLaunchOptions(ctx, args);
     if (args.runtime !== undefined) assertRuntimeEnabled(ctx, args.runtime);
     const { schedule, automationId, model } = args;
     const task = ctx.tasks.update(automationId, {
@@ -145,6 +187,7 @@ export const servicesHost = {
   },
 
   'automations.setEnabled': async (ctx: AppContext, args: { automationId: string; enabled: boolean }) => {
+    assertAutomationTarget(ctx, args.automationId);
     if (typeof args.enabled !== 'boolean') throw new Error('enabled must be a boolean');
     if (args.enabled) ctx.tasks.enable(args.automationId);
     else ctx.tasks.disable(args.automationId);
@@ -152,12 +195,15 @@ export const servicesHost = {
   },
 
   'automations.delete': async (ctx: AppContext, args: { automationId: string }) => {
+    assertAutomationTarget(ctx, args.automationId);
     ctx.tasks.delete(args.automationId);
     return { deleted: true, automationId: args.automationId };
   },
 
   'automations.runNow': async (ctx: AppContext, args: { automationId: string }) => {
-    await ctx.tasks.runNow(args.automationId);
-    return { triggered: true, automationId: args.automationId };
+    assertAutomationTarget(ctx, args.automationId);
+    const { run } = await ctx.tasks.runNowWithReceipt(args.automationId);
+    return { triggered: true, automationId: args.automationId,
+      ...(run ? { runId: run.id, workerSessionId: run.sessionId } : {}) };
   }
 };

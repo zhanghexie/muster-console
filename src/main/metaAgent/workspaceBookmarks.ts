@@ -60,21 +60,28 @@ export class WorkspaceBookmarksStore {
     await writeJsonAtomic(file, snapshot, () => { checkOwner(); return true; });
   }
 
+  private async readLegacy(root: string, checkOwner: () => void): Promise<BookmarkFile> {
+    await resolveRealPathInsideRoot(root, path.join(META_AGENT_DIR, 'workspace.json'));
+    checkOwner();
+    const fields = legacyWorkspaceBookmarks(readWorkspaceFile(root, { readonly: true }));
+    const { bookmarks = [], bookmarkDefaultsVersion = 0 } = fields;
+    if (!isBookmarkTree(bookmarks) || !isVersion(bookmarkDefaultsVersion)) throw new Error('Invalid legacy workspace bookmarks');
+    return { version: 1, bookmarks, bookmarkDefaultsVersion, ...(hasLegacy(fields) ? { migratedLegacy: digest(fields) } : {}) };
+  }
+
+  /** Search another open workspace without initializing or migrating its bookmark files. */
+  peek(root: string, checkOwner: () => void): Promise<WorkspaceBookmarks> {
+    return this.run(root, checkOwner, async file => {
+      const snapshot = await readFile(file) ?? await this.readLegacy(root, checkOwner);
+      checkOwner();
+      return publicSnapshot(snapshot);
+    });
+  }
+
   read(root: string, checkOwner: () => void): Promise<WorkspaceBookmarksRead> {
     return this.run(root, checkOwner, async file => {
       const existing = await readFile(file);
-      let snapshot: BookmarkFile;
-      if (existing) {
-        snapshot = initializeDefaults(existing);
-      } else {
-        await resolveRealPathInsideRoot(root, path.join(META_AGENT_DIR, 'workspace.json'));
-        checkOwner();
-        const fields = legacyWorkspaceBookmarks(readWorkspaceFile(root, { readonly: true }));
-        const { bookmarks = [], bookmarkDefaultsVersion = 0 } = fields;
-        if (!isBookmarkTree(bookmarks) || !isVersion(bookmarkDefaultsVersion)) throw new Error('Invalid legacy workspace bookmarks');
-        snapshot = initializeDefaults({ version: 1, bookmarks, bookmarkDefaultsVersion,
-          ...(hasLegacy(fields) ? { migratedLegacy: digest(fields) } : {}) });
-      }
+      const snapshot = initializeDefaults(existing ?? await this.readLegacy(root, checkOwner));
       if (snapshot !== existing) {
         await this.publish(file, snapshot, checkOwner);
         const confirmed = await readFile(file);

@@ -28,5 +28,23 @@ assert.equal(filled.workspaceId, 'ws-1');
 assert.equal(filled.sessionName, 'Worker 甲');
 assert.deepEqual(missingUiNotifyFields(filled), []);
 
+const { NotifyStore } = await import(pathToFileURL(compile('main/notify/store.ts')));
+const { uiHost } = await import(pathToFileURL(compile('main/capabilities/hosts/misc.ts')));
+const notify = new NotifyStore({ notify() {} });
+const session = { id: 'abc', name: 'Worker 甲', workspaceId: 'ws-1' };
+const ctx = { notify, sessions: { get: id => id === session.id ? session : undefined } };
+for (const text of ['', '  ', undefined]) {
+  assert.throws(() => uiHost['ui.notify'](ctx, { sessionId: 'abc', text }), /非空 text/);
+}
+assert.deepEqual(notify.getAll(), {});
+const first = uiHost['ui.notify'](ctx, { sessionId: 'abc', label: 'Draft ready', update: true });
+assert.equal(first.updated, false);
+assert.match(first.text, /Worker 甲.*Draft ready/);
+const replacement = uiHost['ui.notify'](ctx, { sessionId: 'abc', label: 'Done', update: true });
+assert.equal(replacement.id, first.id);
+assert.equal(replacement.updated, true);
+assert.match(replacement.text, /Worker 甲.*Done/);
+assert.equal(notify.getAll()['ws-1'].length, 1);
+
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log('[ok] ui-notify-args');

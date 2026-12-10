@@ -2,13 +2,13 @@ import { validateObserveMode } from '../../shared/sessionToolArgs';
 import { queryRuntimeState } from '../capabilities/hosts/awareness';
 import { readSessionHistory } from './history';
 import type { AppContext } from '../context';
-import { currentAgentSessionId } from '../agent/agentScope';
+import { currentAgentSessionId, currentAgentWorkspaceId, isSchedulerInvocation } from '../agent/agentScope';
 import { findSessions, matchFlexibleSessionId, sessionUsedAt } from '../../shared/sessionQuery';
 import { activeTurnMetrics, normalizePipelineSlowTurnMs } from '../../shared/pipelineStatus';
 import { clipObservationText, OBSERVE_TERMINAL_CHARS, sessionObservation } from '../../shared/sessionObservation';
 import type { SessionMeta } from '../../shared/types';
 import { t } from '../../shared/i18n';
-import { workerRouteReceipt } from '../tasks/workerRouting';
+import { subagentLaunchReceipt, workerRouteReceipt } from '../tasks/workerRouting';
 import { getWorkflowRuntime } from '../workflow/runtimeRef';
 import { currentWorkerDelivery } from '../../shared/workerDelivery';
 
@@ -43,16 +43,24 @@ export function observeSessions(ctx: AppContext, args: ObserveSessionsArgs = {})
   const sessionId = args.sessionId?.trim() || args.externalSessionId?.trim();
   const scheduler = sessionId === 'scheduler' || sessionId?.startsWith('orchestrator:');
   const schedulerWorkspaceId = sessionId?.startsWith('orchestrator:') ? sessionId.slice('orchestrator:'.length) : undefined;
+  const actor = currentAgentSessionId();
+  const expertWorkspaceId = !actor && isSchedulerInvocation() ? currentAgentWorkspaceId() : undefined;
+  const roster = () => [
+    ...ctx.sessions.list(),
+    ...(expertWorkspaceId ? ctx.sessions.listExpertFriends?.(expertWorkspaceId) ?? [] : [])
+  ];
   let target = sessionId && !scheduler ? ctx.sessions.get(sessionId) : undefined;
   if (sessionId && !scheduler && !target) {
-    const found = matchFlexibleSessionId(ctx.sessions.list(), sessionId);
+    const found = matchFlexibleSessionId(roster(), sessionId);
     if (found.kind === 'many') throw new Error(`会话定位不唯一：${sessionId}`);
     if (found.kind === 'one') target = ctx.sessions.get(found.id);
   }
+  if (target?.expertFriend && target.workspaceId !== expertWorkspaceId && actor !== target.id) {
+    throw new Error('The expert friend is outside the caller’s session directory.');
+  }
   if (sessionId && !target && !scheduler) throw new Error(`会话不存在: ${sessionId}`);
-  const actor = currentAgentSessionId();
   const workspaceId = args.workspaceId?.trim() || target?.workspaceId || schedulerWorkspaceId ||
-    (actor ? ctx.sessions.get(actor)?.workspaceId : undefined) || ctx.resolveBubbleWorkspaceId();
+    (actor ? ctx.sessions.get(actor)?.workspaceId : expertWorkspaceId) || ctx.resolveBubbleWorkspaceId();
   if (target && target.workspaceId !== workspaceId) throw new Error('目标会话不属于指定工作区');
   if (schedulerWorkspaceId !== undefined && schedulerWorkspaceId !== workspaceId) throw new Error('调度会话不属于指定工作区');
   const schedulerSnapshot = (includeReply: boolean, wsId = workspaceId) => {
@@ -73,7 +81,7 @@ export function observeSessions(ctx: AppContext, args: ObserveSessionsArgs = {})
   if (scheduler) return schedulerSnapshot(true);
   const snapshot = (s: NonNullable<typeof target>, includeRoutingDiagnostics = false) => {
     const chat = ctx.sessions.isChatRuntime(s.runtime ?? '');
-    const busy = s.archived || s.runtimePresence === 'dormant' || s.lifecycle === 'exited' ? false : chat
+    const busy = s.eventWriteFault || s.archived || s.runtimePresence === 'dormant' || s.lifecycle === 'exited' ? false : chat
       ? ctx.agentSessions?.isBusy(s.id) ?? null
       : s.lifecycle === 'working' ? true : s.lifecycle === 'idle' ? false : null;
     const turnStartedAt = chat
@@ -90,25 +98,37 @@ export function observeSessions(ctx: AppContext, args: ObserveSessionsArgs = {})
       ...(meta?.workflowRoleId ? { roleId: meta.workflowRoleId } : {}),
       ...(meta?.workflowAttemptId ? { attemptId: meta.workflowAttemptId } : {})
     } : undefined;
-    return { ...sessionObservation(s, ctx.awareness?.getShare(s.id), busy), activeTurnMs: turn.activeTurnMs,
+    const workerRouting = s.workerRouting ? workerRouteReceipt(s.workerRouting, includeRoutingDiagnostics) : undefined;
+    const routing = workerRouting && s.eventWriteFault
+      ? { ...workerRouting, state: 'blocked', reason: 'session-event-write', retryInitialDelivery: undefined }
+      : workerRouting ?? subagentLaunchReceipt(s, chat);
+    const expert = s.expertFriend;
+    return { ...sessionObservation(s, ctx.awareness?.getShare(s.id), busy),
+      ...(expert ? { expertFriend: { state: expert.state }, archived: expert.state === 'archived' } : {}),
+      activeTurnMs: turn.activeTurnMs,
       ...(workflow ? { workflow } : {}),
-      ...(s.workerRouting ? { routing: workerRouteReceipt(s.workerRouting, includeRoutingDiagnostics) } : {}),
+      ...(routing ? { routing } : {}),
       ...(explicitState ? { slowTurn: turn.slowTurn } : {}) };
   };
   if (target) {
     const observed = snapshot(target, true);
     const delivery = currentWorkerDelivery(target);
+    const continuedTo = target.meta?.eventWriteRecoveredTo;
+    const recoveryBrief = ctx.sessions.getRecoveryBrief?.(target.id) ??
+      (continuedTo ? ctx.sessions.getRecoveryBrief?.(continuedTo) : undefined);
     const owner = observed.workflow;
     const retainedOrigin = owner && (!owner.graphId || !owner.nodeId)
       ? getWorkflowRuntime()?.workflowSessionOrigin(workspaceId, owner.runId, target.id) : undefined;
     const base = { ...observed, ...(retainedOrigin ? { workflow: { ...owner!, ...retainedOrigin } } : {}),
       ...(delivery ? { delivery } : {}),
+      ...(recoveryBrief ? { recoveryBrief } : {}),
       ...(target.workerRouting ? { routeAttempts: target.workerRouting.attempts.slice(-8).map(attempt => ({
-      attempt: attempt.attempt, tierId: attempt.tierId, harnessId: attempt.config.harnessId, state: attempt.state, reason: attempt.reason
+      attempt: attempt.attempt, tierId: attempt.tierId, harnessId: attempt.config.harnessId, state: attempt.state, reason: attempt.reason,
+      ...(attempt.providerError ? { providerError: attempt.providerError } : {})
     })), routeAttemptCount: target.workerRouting.attempts.length } : {}) };
     if (ctx.sessions.isChatRuntime(target.runtime ?? '')) {
       const detail = ctx.agentSessions?.observe(target.id);
-      return { ...base, ...(detail ? { busy: detail.busy,
+      return { ...base, ...(detail ? { busy: target.eventWriteFault ? false : detail.busy,
         updatedAt: Math.max(base.updatedAt, detail.updatedAt) } : {}),
         transcript: detail ? 'structured' : 'unavailable', lastReply: detail?.lastReply ?? null,
         retry: detail?.retry ?? null };
@@ -125,9 +145,12 @@ export function observeSessions(ctx: AppContext, args: ObserveSessionsArgs = {})
   const offset = typeof args.offset === 'number' && Number.isFinite(args.offset) ? Math.max(0, Math.floor(args.offset)) : 0;
   const allWorkspaces = workspaceId === '*' || workspaceId === 'all';
   const workflowRunId = args.workflowRunId?.trim();
-  let rows = ctx.sessions.list().filter(s => !s.hidden && (allWorkspaces || s.workspaceId === workspaceId) && s.type === 'terminal' &&
-    (args.includeShell || s.launchKind !== 'shell') && (args.archivedOnly ? s.archived : args.includeArchived === true || !s.archived) &&
-    (workflowRunId === undefined || sessionWorkflowRunId(s) === workflowRunId));
+  let rows = roster().filter(s => {
+    const archived = s.expertFriend ? s.expertFriend.state === 'archived' : s.archived;
+    return !s.hidden && (allWorkspaces || s.workspaceId === workspaceId) && s.type === 'terminal' &&
+      (args.includeShell || s.launchKind !== 'shell') && (args.archivedOnly ? archived : args.includeArchived === true || !archived) &&
+      (workflowRunId === undefined || sessionWorkflowRunId(s) === workflowRunId);
+  });
   if (args.nameContains?.trim() || args.shortId?.trim() || args.worktreePath?.trim()) {
     rows = findSessions(rows, { name: args.nameContains, shortId: args.shortId, worktreePath: args.worktreePath }).matches;
   }

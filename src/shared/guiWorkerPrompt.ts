@@ -19,6 +19,7 @@ export interface GuiWorkerPromptOpts {
   tools: readonly { id: string }[];
   hostToolNamePrefix?: string;
   isSubagent?: boolean;
+  isExpertFriend?: boolean;
   isolated?: boolean;
   rules?: AgentRule[];
   memorySection?: string;
@@ -40,9 +41,10 @@ export function buildGuiWorkerPromptSections(opts: GuiWorkerPromptOpts): { openi
     opts.worktreePath ? 'Assigned worktree ' + opts.worktreePath + '.' : ''
   ].filter(Boolean).join(' ');
 
-  const identity = [
+  const sessionIdLine = opts.sessionId ? `Your session ID in Muster is ${opts.sessionId}.` : '';
+  const identity = opts.isExpertFriend ? sessionIdLine : [
     opts.isSubagent ? 'You are a subagent running in your own Muster session.' : 'You are the Worker for this chat.',
-    opts.sessionId ? `Your session ID in Muster is ${opts.sessionId}.` : '',
+    sessionIdLine,
     opts.isSubagent
       ? 'Carry out the task delegated by your parent session and report the result back to it.'
       : 'Handle requests from the user and tasks delegated to this session.'

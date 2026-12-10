@@ -14,6 +14,7 @@ import { APP_SKILL_PATH } from '../capabilities/catalog/agentApps';
 import {
   MEMORY_SKILL_PATH,
   FEEDBACK_SKILL_PATH,
+  EVENTS_SKILL_PATH,
   DESKTOP_SKILL_PATH,
   TURN_CHANGES_SKILL_PATH,
   CORE_CONTEXT_SKILL_PATH,
@@ -37,6 +38,7 @@ export function hostSkillDomainDirs(): readonly string[] {
     { skillPath: APP_SKILL_PATH },
     { skillPath: MEMORY_SKILL_PATH },
     { skillPath: FEEDBACK_SKILL_PATH },
+    { skillPath: EVENTS_SKILL_PATH },
     { skillPath: DESKTOP_SKILL_PATH },
     { skillPath: TURN_CHANGES_SKILL_PATH },
     { skillPath: CORE_CONTEXT_SKILL_PATH },

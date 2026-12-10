@@ -239,16 +239,26 @@ assert.deepEqual(parseDimensionGateConfig(null).disabled, []);
 assert.deepEqual(parseDimensionGateConfig({}).disabled, []);
 assert.deepEqual(parseDimensionGateConfig('{bad json').disabled, []);
 
-/* ---------------- 7. 调度教学注入（对齐 integrate-approval 提示词测试先例） ---------------- */
+/* ---------------- 7. 合入检查失败时由交付负责人处理 ---------------- */
 {
   const { buildDefaultDispatcherAppendBody } = await import(
     pathToFileURL(compile('main/agent/systemPrompt.ts')).href
   );
   const body = buildDefaultDispatcherAppendBody();
-  assert.match(body, /red dimension-gate light/, '调度正文须含交验前置门教学段');
-  assert.match(body, /sessions\.review decision=rejected/);
-  assert.match(body, /force acceptance/);
-  assert.match(body, /Verify results against the latest brief, artifacts, tests and repository rules/, '教学段须引导验收前核对最新需求、交付物、测试和规约');
+  assert.match(body, /Send conflicts or failed merge checks back to the responsible Worker or expert/);
+  // 行为型断言（不锁具体措辞）：默认 body 里教 host.sessions.review 的那句必须同时覆盖
+  // 「打回/退回」与「验收/通过」两条语义；全段不得教跳过/强制/绕过维度门。
+  const reviewSentences = body.split(/(?<=[.!?])\s+/).filter(sentence => sentence.includes('host.sessions.review'));
+  assert.ok(reviewSentences.length >= 1, '默认 body 必须教 host.sessions.review 的用法');
+  const sendsBack = /\b(?:send|hand|return|reject)\w*\b[^.]*\bback\b|\breturn\b|\breject\b/i;
+  const accepts = /\b(?:accept\w*|passed|approv\w*)\b/i;
+  assert.ok(reviewSentences.some(sentence => sendsBack.test(sentence) && accepts.test(sentence)),
+    '至少一句 host.sessions.review 的说明同时覆盖「打回/退回」与「验收/通过」');
+  assert.doesNotMatch(body, /\b(?:skip|bypass|force|override)\b[^.]{0,40}\bgates?\b/i,
+    '默认 body 不得教跳过/强制/绕过维度门');
+  // 39200908 允许调度用 host.sessions.review 打回或给无需合入的工作记验收；禁区仍是
+  // 「让 prompt 教模型强制验收/绕过红灯」（旧教学段的 force acceptance / decision= 捷径）。
+  assert.doesNotMatch(body, /force acceptance|sessions\.review decision=/);
 }
 
 /* ---------------- 8. 宿主接线（源码守卫；还原即红：删掉接线断言即失败） ---------------- */

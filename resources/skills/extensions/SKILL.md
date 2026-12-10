@@ -1,5 +1,5 @@
 ---
-x-muster-version: 0.2.11
+x-muster-version: 0.2.13
 name: extensions
 description: Runtime guide for inspecting, authoring, publishing, and invoking current workbench extensions.
 ---
@@ -17,14 +17,18 @@ For panel product design, follow the “Product and UI reasoning” section in `
 | action | params | purpose |
 |---|---|---|
 | `inspect` | `{}` | Inspect the current workspace, project, source root, management root, and project binding |
-| `list` | `{}` | List extensions, scopes, activation state and fingerprints |
+| `list` | `{id?, scope?, offset?, limit?}` | List compact global and project summaries, activation state and fingerprints. `limit` defaults to 20 and accepts 1–50. Follow `nextOffset` with the same filters. |
 | `bindProject` | `{mappingKey, expectedRootId?}` | Bind a local mapping key to the selected source root |
 | `create` | `{id, scope, mappingKey?, expectedFingerprint?}` | Create a draft owned by the current caller; `scope` is `global` or `project` |
 | `write` | `{draftId, path, text}` or `{draftId, path, base64}` | Write one file into a draft |
 | `removeFile` | `{draftId, path}` | Remove one draft file |
-| `submit` | `{draftId}` | Validate and publish a complete draft locally |
+| `discardDraft` | `{draftId}` | Remove this caller's draft files. |
+| `submit` | `{draftId}` | Validate and publish a complete draft locally. A global package or update requires confirmation of its fingerprint in the desktop app. |
+| `uninstall` | `{id, expectedFingerprint}` | Request desktop confirmation to move an inactive local global package to the system trash. Use `list` to obtain the fingerprint. |
 
 Call `inspect` before creating or binding a project extension. When updating an existing extension, obtain its current fingerprint from `list` and use the host's expected fingerprint field. Global extensions are visible across workspaces but their data remains workspace-scoped; project extensions are visible only for the bound project.
+
+If the global extension is still active, turn it off in every workspace in Extension Management before calling `uninstall`. Use Extension Center for an installed release. Use `discardDraft` for abandoned edits or to clean up draft files after publishing.
 
 ## Before implementing an extension
 
@@ -36,7 +40,9 @@ Call `inspect` before creating or binding a project extension. When updating an 
 
 The normal publishing sequence is `create` → repeated `write` → `submit` → check for `status: published` and the installed fingerprint. Toolbar commands are launched from the toolbar. Use the sidebar DomainRuntime for domain commands. If publication returns `stale`, reopen from the latest listed fingerprint and reapply the edit. Write the complete manifest, panel, domain entry, and runtime files before submitting. Include Agent resources when declared.
 
-The host validates the manifest, declared entrypoints and source syntax, then publishes the captured package using its fingerprint and installation baseline. Correct validation errors in the draft before submitting again. Keep workspace activation and declared permissions in place, and use the draft actions for edits.
+Write the manifest as `extension.json` at the package root. See “Package manifest” in `~/.muster/skills/muster-extensions/SKILL.md` for a minimal sidebar example and toolbar fields. The host checks the manifest, declared entrypoints and JavaScript syntax. It publishes against the existing installation baseline and asks for direct desktop confirmation for global drafts, including updates. `cancelled` keeps the draft available for edits. If completion is `stale`, refresh the installation fingerprint and inspect the draft before submitting again.
+
+Read `scope`, `fingerprint` and `confirmation` in the `submit` receipt. A published global package has `confirmation: "user-confirmed"` with the corresponding desktop `approvalId`, including in automatic Worker permission mode. Project publications use `not-required`. A declined or unavailable confirmation returns `cancelled` and `not-obtained`. A stale global draft may have `not-requested` if it changed before the prompt, or `user-confirmed` if it changed after approval.
 
 Before `submit`, check the complete file list and each declared entrypoint. Include required runtime assets. Leave out local `.env` files, real credentials, personal data, and debug dumps. Host validation checks the package contract and JavaScript syntax. Verify the installed extension's main flow and one relevant refusal path using test data, such as canceling a file selection or rejecting a path outside the bound project. Confirm that the refused action sends no request and changes no data.
 

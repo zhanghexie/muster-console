@@ -1,6 +1,6 @@
 # 会话续接与抢占投递
 
-`waitFor` 让调度或受管 Worker 在当前回合武装一次性等待后继续工作。调用方身份与工作区由宿主绑定，只能为自己登记。续接就是向原会话发送消息，不存在独立的 `wake` 能力开关；缺少插话或快照能力不能拒绝登记或空闲发送。条件命中时，`normal` 等当前回合结束，`preempt` 尝试已有抢占通道，没有通道则同样等空闲；回合先结束则保留等待，命中后发送到原会话。它不创建新 Worker，也不把会话状态当成任务结果。
+`waitFor` 让调度或受管 Worker 在当前回合武装一次性等待后继续工作。调用身份与工作区由宿主绑定。`normal` 在原会话空闲时续接。`preempt` 仅能使用登记等待时的那个回合的抢占通道。该回合已结束、宿主重启或接入缺少可信回合标识和抢占通道时，都在空闲边界发送。等待保存在原会话，条件触发与任务交付分别记账。
 
 ```js
 waitFor({ condition: { kind: 'mail', from: 'child-id', replyTo: 'mail-id' },
@@ -11,7 +11,7 @@ waitFor({ condition: { kind: 'session', sessionId: 'child-id', phase: 'needs_you
 waitFor({ condition: { kind: 'time', at: '2026-11-03T18:00:00+08:00' }, note: '到时检查结果' });
 ```
 
-`mail` 可按发送者和回复 ID 过滤；已保存且未读的匹配邮件也可命中。`event` 以武装时的事件日志尾游标为起点，按已注册来源、可选类型及精确 scope 匹配，自定义事实沿用事件注册审核；不匹配的位点持续前移。`session` 观察 `needs_you` 或实际空闲，`time` 接受 ISO 本地或带时区的日期时间。`deadlineMs` 是相对超时；超时同样产生一次续接。`note` 最多 2000 个 Unicode 字符，原文交回，不作为外部数据；事件信封和邮件摘要明确标为不可信数据。邮件仍须调用 `sessions.readMessages` 获取正文，读取本身不等待。
+`mail` 可按发送者和回复 ID 过滤；已保存且未读的匹配邮件也可命中。`event` 以武装时的事件日志尾游标为起点，按已注册来源、可选类型及精确 scope 匹配，自定义事实沿用事件注册审核；不匹配的位点持续前移。`session` 观察 `needs_you` 或实际空闲，登记时已满足立即返回 `state: "ready"`，实际发送仍按优先级准入。`time` 接受 ISO 本地或带时区的日期时间，在回执用 `scheduledAt` 返回时间戳。`deadlineMs` 是独立的相对超时，回执字段为 `deadlineAt`。续接附带 `firedBy`（条件类型或 `deadline`）及宿主记录触发的 Unix 毫秒 `observedAt`，旧记录的观测时间为 `null`。会话状态触发保留命中快照，并在投递尝试时重新采集当前状态。`note` 最多 2000 个 Unicode 字符并原文交回。事件信封、会话快照和邮件摘要标为不可信数据，邮件正文使用 `host.mail.read` 读取。
 
 ## 数据流与可靠性
 
@@ -31,11 +31,13 @@ Worker 的可信工具 actor 优先于调用链残留的调度标记，工作区
 
 事件按来源和 deliveryId 去重，邮件按 messageId 识别；单个等待只会选中第一个触发。续接投递采用**至少一次**：简报包含稳定的 `resumeRecordId` 和 `fireInstanceId`，每次重投使用新的投递 ID。GUI 的宿主受理不等于引擎开始：精确的 `turn-started`、当前已发送回合的正文/思考/工具活动或成功终态可以确认输入；准备期活动、旧连接、错误和取消不能确认，ACP 远端取消经通用 `turn-complete.cancelled` 表达。CLI 的 `accepted`（包括 written、native queued）表示传输已接手，直接结束该次投递，避免因没有 GUI 回执重复键入或入队；不据此声称模型已执行。宿主自己的忙时队列仍保留 ready 等空闲，不提前确认。
 
-需要原生回执但 30 秒未取得时标记 uncertain 并告警，再等待 90 秒仍无确认则重投。已知未提交的失败使用 500/1500/4000ms 退避，持续失败按可用能力升级抢占；任何尝试的迟到回执都可关闭该等待。账本 `resume_wait_delivery_history` 保存 attempted、queued/deferred、uncertain、retry-due、redelivered 和 confirmed/confirmed-late 等轨迹。
+需要原生回执但 30 秒未取得时标记 uncertain 并告警，再等待 90 秒仍无确认则重投。已知未提交的失败使用 500/1500/4000ms 退避，重试保持原优先级。任何尝试的迟到回执都可关闭该等待。账本 `resume_wait_delivery_history` 保存 attempted、queued/deferred、uncertain、retry-due、redelivered 和 confirmed/confirmed-late 等轨迹。
 
 对于 `time` 与 deadline 同时到期的等待，扫描按计划时间较早者触发；时间相等时选 `time`。例如设定时间 T+2 秒、deadline T+5 秒，T+6 秒才扫描时仍选择 `time`；反过来则选择 timeout。邮件、事件和会话状态依旧按实际处理时首先写入的触发确定，不声称对不同来源的历史发生时间全局排序。重启后重新扫描时同样比较保存的时间。
 
 重投可能使同一续接出现多次；模型应按 `fireInstanceId` 忽略已处理续接，外部副作用必须由其业务接口自身实现幂等，宿主不声称 exactly-once。重启时重新扫描未决条件；正在提交的记录改为 uncertain 并进入宽限与重投。事件日志自身只保留 72 小时，日志外的事件不能从本地重放。显式 deadline 已过七天仍未消费时先告警再清理；已消费记录保留七天，投递轨迹独立保存。
+
+GUI 会话事件日志写失败时，源会话的新唤醒和续接等候存储恢复。短故障补写成功后，原回合保留回执边界，空闲时重新检查未读邮件。持续故障结束原回合，旧资源释放后可通过独立的中断快照及 `sessions.recover` 续作。旧会话的排队内容、未读信件和待写记录仍由源会话保管，续作会话从中断简报开始。详见 [运行时状态](runtime-status.md#gui-会话事件写入故障)。
 
 ## 当前能力与验证边界
 

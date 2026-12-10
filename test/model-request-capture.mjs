@@ -36,7 +36,7 @@ try {
     for (const api of apis) {
       runtime.registerProvider(api, { api, baseUrl: baseUrl + '/v1', apiKey: 'fixture-key',
         models: [{ id: 'fixture', name: 'fixture', input: ['text'], contextWindow: 64000, maxTokens: 512,
-          reasoning: false, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] });
+          reasoning: api === 'openai-completions', cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] });
       const previous = bodies.length;
       const checkpoint = 'The conversation history before this point was compacted into the following summary:\n\n<summary>\n[Core L1 · evidence: core_context status/search/read]\nfixture\n</summary>';
       const excerpt = '[Core excerpt · source abcdef12 · 8192 chars · core_context read]\nretained line';
@@ -64,7 +64,12 @@ try {
         messages: [{ role: 'user', content: 'explicit output limit', timestamp: Date.now() }]
       }, { maxRetries: 0, timeoutMs: 5000, maxTokens: 257 });
       assert.ok(bodies.length > count);
-      assert.equal(cap(JSON.parse(bodies.at(-1))), 257, api + ' explicit');
+      const limitedPayload = JSON.parse(bodies.at(-1));
+      assert.equal(cap(limitedPayload), 257, api + ' explicit');
+      if (api === 'openai-completions') {
+        assert.equal(limitedPayload.max_completion_tokens, 257);
+        assert.equal('max_tokens' in limitedPayload, false, 'Core SDK bounded reasoning requests already use the current field');
+      }
       console.log(api + ': wire body and automatic/explicit output limits matched');
     }
     await fetch(baseUrl + '/v1/chat/completions', { method: 'POST', body: 'unrelated tool fetch' });

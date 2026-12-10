@@ -40,6 +40,7 @@ try {
   const { commitPickerModelConfiguration } = load('main/agentSession/host/settings.ts');
   const { readHarnessPickerCatalog, setPickerModelConfiguration, listHarnessPickerChoices } = load('main/agentSession/harnessPickerCatalog.ts');
   const dispatch = load('main/agent/orchestrator/contextStatus.ts');
+  const { pickSchedulerModelTarget } = load('main/agent/agentModelSelection.ts');
   const { primePiCatalogSnapshot } = load('main/agent/piConfigSync.ts');
   const storage = userDataStorage(profile);
   const legacyModel = { providerId: 'legacy-provider', modelId: 'legacy-model' };
@@ -61,15 +62,16 @@ try {
     roots: [{ id: 'root', path: source }], defaultRootId: 'root', rootsRevision: 2 }], modelParameterProfiles: [],
     llm: { activeProviderId: 'fixture-provider', activeModelId: 'dispatch-one', providers: [{ id: 'fixture-provider', name: 'Fixture',
       baseUrl: 'https://example.invalid/v1', apiKey: 'fixture', thinking: { levels: { high: 'high' } }, models: [
-        { id: 'dispatch-one', name: 'Dispatch one' }, { id: 'dispatch-two', name: 'Dispatch two', reasoning: true }
+        { id: 'dispatch-one', name: 'Dispatch one', multimodal: false }, { id: 'dispatch-two', name: 'Dispatch two', reasoning: true, multimodal: true }
       ] }] } };
   const row = { id: 'gui-worker', name: 'Worker', runtime: 'claude', type: 'terminal', createdAt: 1, cwd: worktree,
     worktreePath: worktree, worktreeSource: { mainRepo: source }, modelOverride: model('default-test'), modelParameters: { reasoning: 'low' } };
   const runtimes = [{ id: 'claude', label: 'Claude', surface: 'chat', enabled: true }, { id: 'codex-gui', label: 'Codex', surface: 'chat', enabled: true },
+    { id: 'claude-code', label: 'Claude Code CLI', surface: 'pty', enabled: true },
     { id: 'pi', label: 'Core', surface: 'chat', enabled: false }];
   const driver = { runtimeId: 'claude', modelOverridePolicy: 'reconnect', connectionVersion: 'fixture-version' };
   const ctx = { config: { get: () => cfg }, store, getWindow: () => null, sessions: { get: id => id === row.id ? row : undefined,
-    isChatRuntime: runtime => runtimes.some(item => item.id === runtime) }, runtimes: { rootDir: path.join(profile, 'runtimes'),
+    isChatRuntime: runtime => runtimes.some(item => item.id === runtime && item.surface === 'chat') }, runtimes: { rootDir: path.join(profile, 'runtimes'),
     list: () => runtimes, get: id => runtimes.find(item => item.id === id) } };
   const host = { ctx, entries: new Map(), drivers: new Map([[driver.runtimeId, driver]]) };
   const registryAst = ts.createSourceFile('sessions.ts', fs.readFileSync(path.join(root, 'src/main/sessions.ts'), 'utf8'), ts.ScriptTarget.Latest, true);
@@ -105,6 +107,22 @@ try {
   const read = (query) => readHarnessPickerCatalog(ctx, { requestId: `fixture-${++requests}`, ...query }, new AbortController().signal);
   const readSession = async (args = {}) => (await read({ sessionId: row.id, ...args })).catalog;
   const readLaunch = async (args = {}) => (await read({ source: scope, harness, ...args })).catalog;
+  const normalRead = claude.listClaudeModels;
+  let scopeReads = 0;
+  claude.listClaudeModels = async input => {
+    const result = await normalRead(input);
+    if (++scopeReads === 1) cache.set(key(source), [...seed, native('published-during-read', ['low'])]);
+    return result;
+  };
+  try {
+    const refreshedCatalog = await readSession({ model: model('default-test') });
+    assert.equal(scopeReads, 2, 'a superseded catalog is read once more for the same target');
+    assert(refreshedCatalog.models.some(item => item.modelId === 'published-during-read'));
+    assert(refreshedCatalog.models.some(item => item.modelId === 'default-test'));
+  } finally {
+    claude.listClaudeModels = normalRead;
+    cache.set(key(source), seed);
+  }
   const launch = await readLaunch();
   const current = await readSession({ model: model('default-test') });
   const reference = await readLaunch({ model: model('default-test') });
@@ -115,6 +133,15 @@ try {
   assert.deepEqual(current.models.map(item => item.modelId), ['default-test', 'backup-test'], 'identical identities dedupe');
   assert.notEqual(current.models[0].detail, current.models[1].detail, 'aliases with identical display labels stay distinguishable');
   assert.equal(current.parameters[0].override, 'low');
+  const terminalHarness = { harnessId: 'claude', runtimeId: 'claude-code', surface: 'cli' };
+  const handover = await readSession({ harness: terminalHarness, model: model('backup-test') });
+  assert.deepEqual(handover.currentHarness, harness);
+  assert.deepEqual(handover.harness, terminalHarness);
+  assert.equal(handover.sessionStamp, current.sessionStamp);
+  assert.equal(handover.commitStamp, undefined);
+  assert.equal(handover.selectedModel, null);
+  assert.deepEqual(handover.selectedParameters, {});
+  assert.equal(handover.models.find(option => option.modelId === 'backup-test')?.nativeLaunchModel, 'backup-test');
   assert.equal((await readLaunch({ source: { ...scope, cwd: nested } })).state, 'missing', 'nested source never reads the parent directory cache');
   const availability = await listHarnessPickerChoices(ctx);
   assert.ok(availability.choices.some(choice => choice.runtimeId === 'claude' && choice.available));
@@ -176,6 +203,11 @@ try {
   assert.equal(restartedStore.loadAgentThinking().fixture, 'high');
   assert.deepEqual(restartedStore.loadAgentModels().other, legacyModel);
   assert.equal(restartedStore.loadAgentThinking().other, 'low');
+  const cold = { ...orchestration, buckets: new Map(), models: restartedStore.loadAgentModels() };
+  cold.schedulerModelFor = wsId => pickSchedulerModelTarget(cold.buckets.get(wsId), cold.models[wsId]);
+  const images = [{ id: 'fixture-photo', mimeType: 'image/png', data: 'AAAA' }];
+  assert.equal(dispatch.checkSendImages(cold, 'fixture', images).ok, true, 'cold workspace retains its vision model before its first send');
+  assert.equal(dispatch.checkSendImages(cold, 'unconfigured', images).ok, false, 'another workspace still uses the text-only default');
   console.log('Unified Harness picker: persisted source, exact generations, strict session commit, and atomic scheduler settings passed');
 } finally {
   Module._load = originalLoad;

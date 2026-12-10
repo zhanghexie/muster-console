@@ -89,10 +89,28 @@ const STATUS: HostToolMeta[] = [
   def('ui.suggestReplies', 'status', 'status', ALL_PRESETS, ACTOR)
 ];
 
+/**
+ * 专家连接专属的内部动作目标（automations.run 展开后的直调名，以及 experts.workers）。
+ * 身份不从参数来：automationScope()/requireExpertCaller() 读 agentScope 的调用链（ALS），
+ * 且这些 schema 是 additionalProperties:false —— 若声明 bind（self 写 sessionId、actor 写
+ * __actorSessionId）反而会被参数校验拒绝。因此它们不声明 bind，也不属于 HOST_STATUS_TOOL_IDS
+ * 的状态四件套守卫面；presets 全空，普通 Worker/GUI/ACP 永远看不到。
+ */
+const EXPERT_SCOPE: HostToolMeta[] = [
+  def('automations.list', 'observe', 'read', NO_PRESETS),
+  def('automations.create', 'status', 'status', NO_PRESETS),
+  def('automations.update', 'status', 'status', NO_PRESETS),
+  def('automations.setEnabled', 'status', 'status', NO_PRESETS),
+  def('automations.delete', 'status', 'status', NO_PRESETS),
+  def('automations.runNow', 'status', 'status', NO_PRESETS),
+  def('experts.workers', 'status', 'status', NO_PRESETS)
+];
+
 const FEEDBACK: HostToolMeta[] = [
   def('feedback.propose', 'feedback', 'status', ALL_PRESETS, ACTOR),
   def('feedback.history', 'feedback', 'read', ALL_PRESETS, ACTOR),
-  def('feedback.assess', 'feedback', 'status', ALL_PRESETS, ACTOR)
+  def('feedback.assess', 'feedback', 'status', ALL_PRESETS, ACTOR),
+  def('feedback.withdraw', 'feedback', 'status', ALL_PRESETS, ACTOR)
 ];
 
 const OBSERVE: HostToolMeta[] = [
@@ -140,6 +158,7 @@ const OBSERVE: HostToolMeta[] = [
     argsHint: 'id, description, why',
     ...ACTOR
   }),
+  def('events.retire', 'observe', 'edit', ALL_PRESETS, ACTOR),
   def('events.emit', 'observe', 'status', ALL_PRESETS, {
     argsHint: 'id, summary?, data?, paths?',
     ...ACTOR
@@ -220,7 +239,7 @@ const BROWSER: HostToolMeta[] = [
 // internal so project identity is never supplied by model arguments.
 const EXTENSIONS: HostToolMeta[] = [
   ...['extensions.inspect', 'extensions.list', 'extensions.tools'].map(id => def(id, 'extensions', 'read', NO_PRESETS, ACTOR)),
-  ...['extensions.bindProject', 'extensions.create', 'extensions.write', 'extensions.removeFile', 'extensions.submit'].map(id => def(id, 'extensions', 'edit', NO_PRESETS, ACTOR)),
+  ...['extensions.bindProject', 'extensions.create', 'extensions.write', 'extensions.removeFile', 'extensions.discardDraft', 'extensions.submit', 'extensions.uninstall'].map(id => def(id, 'extensions', 'edit', NO_PRESETS, ACTOR)),
   def('extensions.invokeTool', 'extensions', 'shell', NO_PRESETS, ACTOR),
   def('extensions.run', 'extensions', 'shell', ALL_PRESETS, ACTOR)
 ];
@@ -287,7 +306,7 @@ const BGTASKS: HostToolMeta[] = [
 // Typed memory tools: the host binds workspace authority to the authenticated session.
 const MEMORY: HostToolMeta[] = [
   def('memory.journal','memory','edit',ALL_PRESETS,{argsHint:'topic, topicId?, status, problem, points, entryId?, revision?',bind:'actor'}),
-  def('memory.journalGet','memory','read',ALL_PRESETS,{argsHint:'date, offset?, maxChars?',bind:'actor'}),
+  def('memory.journalGet','memory','read',ALL_PRESETS,{argsHint:'date or entryId, revision?, offset?, maxChars?',bind:'actor'}),
   def('memory.search', 'memory', 'read', ALL_PRESETS, {
     argsHint: 'query, mode?, limit?, offset?', bind:'actor'
   }),
@@ -295,6 +314,7 @@ const MEMORY: HostToolMeta[] = [
   def('memory.get','memory','read',ALL_PRESETS,{argsHint:'id, namespace?, revision?, section?, offset?, maxChars?',bind:'actor'}),
   def('memory.confirm','memory','edit',GUI_AND_ACP,{argsHint:'id, revision',bind:'actor'}),
   def('memory.note','memory','edit',ALL_PRESETS,{argsHint:'text, searchKeys, environmentKeys?',bind:'actor'}),
+  def('memory.candidate','memory','edit',ALL_PRESETS,{argsHint:'candidateId, action?',bind:'actor'}),
   def('memory.correct','memory','edit',ALL_PRESETS,{argsHint:'memoryId, revision, problem, evidence, suggestion?',bind:'actor'}),
   def('memory.correctionStatus','memory','read',ALL_PRESETS,{argsHint:'requestId',bind:'actor'}),
   def('memory.remember','memory','edit',GUI_AND_ACP,{argsHint:'text, searchKeys',bind:'actor'})
@@ -358,6 +378,7 @@ const MCP: readonly HostToolMeta[] = [
 
 export const HOST_TOOL_METAS: readonly HostToolMeta[] = [
   ...FEEDBACK,
+  ...EXPERT_SCOPE,
   ...STATUS,
   ...COMMUNICATION,
   ...OBSERVE,
@@ -410,6 +431,7 @@ export function hostToolMcpName(id: string): string {
 }
 
 export const HOST_STATUS_TOOL_IDS = STATUS.map((m) => m.id);
+export const HOST_EXPERT_SCOPE_TOOL_IDS = EXPERT_SCOPE.map((m) => m.id);
 export const HOST_COMMUNICATION_TOOL_IDS = COMMUNICATION.map((m) => m.id);
 export const HOST_OBSERVE_TOOL_IDS = OBSERVE.map((m) => m.id);
 export const HOST_SHARE_TOOL_IDS = SHARE.map((m) => m.id);

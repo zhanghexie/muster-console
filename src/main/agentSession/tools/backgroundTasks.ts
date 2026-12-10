@@ -128,8 +128,8 @@ export function buildBgTaskTools(ctx: AppContext): GuiHostTool[] {
             const liveOutput = t.kind === 'shell' && t.status === 'running' ? readBgShellOutputTail(ctx, t.id) : '';
             return [
               `- [${t.id}] ${t.kind}「${t.label}」 ${state}${usage}`,
-              liveOutput && `  实时输出（尾部）：${liveOutput}`,
-              t.summary && `  摘要：${t.summary}`,
+              liveOutput && `  实时输出尾部（JSON 字符串）：${JSON.stringify(liveOutput)}`,
+              t.summary && (t.kind === 'shell' ? `  摘要（JSON 字符串）：${JSON.stringify(t.summary)}` : `  摘要：${t.summary}`),
               t.outputPath && `  ${buildOutputPointer(t.outputPath)}`
             ].filter(Boolean).join('\n');
           })

@@ -7,6 +7,7 @@ import {closeMemoryCurator,refreshMemoryCurators,restoreMemoryCurators} from '..
 import type { Orchestrator } from '../agent/orchestrator';
 import type {
   AppConfig,
+  LlmConfig,
   SandboxInfo,
   UpdateRuntimeArgs,
   RegisterRuntimeManifestArgs,
@@ -15,7 +16,7 @@ import type {
 } from '../../shared/types';
 import { testLlmConnection } from '../agent/openaiClient';
 import { resolveLlmConfig } from '../config';
-import { primePiCatalogSnapshot, getPiCatalogForUi } from '../agent/piConfigSync';
+import { primePiCatalogSnapshot, getPiCatalogForUi, piPublicCatalogSource } from '../agent/piConfigSync';
 import { ProviderModelCatalogStore } from '../agent/providerModelCatalog';
 import type { ProviderModelCatalogRequest, ProviderModelCatalogResult } from '../../shared/providerModelCatalog';
 import { getCatalogInfo } from '../capabilities/catalog';
@@ -26,6 +27,7 @@ import { getCapabilitiesView } from '../agent/capabilitiesView';
 import { confirmRuntimeRegistration, runtimesHost } from '../capabilities/hosts/runtimes';
 import { preflightAllRuntimes, preflightRuntime } from '../runtime/preflight';
 import { invalidateRuntimeAvailability, readRuntimeAvailability } from '../runtime/availability';
+import { registerRuntimeNpmIpc } from './runtimeNpmTools';
 import {
   ensureMetaAgentScaffold,
   patchWorkspaceFile,
@@ -62,8 +64,8 @@ export function registerWorkspaceIpc(
 ): void {
   const closingWorkspaces = new Set<string>();
   const bookmarks = new WorkspaceBookmarksStore();
-  const bookmarkOwner = (workspaceId: string) => {
-    if (!workspaceId || ctx.config.get().activeWorkspaceId !== workspaceId) throw new Error(t('收藏夹尚未就绪'));
+  const bookmarkOwner = (workspaceId: string, requireActive = true) => {
+    if (typeof workspaceId !== 'string' || !workspaceId || requireActive && ctx.config.get().activeWorkspaceId !== workspaceId) throw new Error(t('收藏夹尚未就绪'));
     const root = resolveWorkspaceControlRoot(ctx, workspaceId);
     const checkOwner = () => {
       if (closingWorkspaces.has(workspaceId) || resolveWorkspaceControlRoot(ctx, workspaceId) !== root) throw new Error(t('收藏夹尚未就绪'));
@@ -74,6 +76,12 @@ export function registerWorkspaceIpc(
     try {
       const { root, checkOwner } = bookmarkOwner(workspaceId);
       return { ok: true, ...await bookmarks.read(root, checkOwner) };
+    } catch (error) { return { ok: false, error: errorMessage(error) }; }
+  });
+  handle('workspaceBookmarks:peek', async (_e, workspaceId: string): Promise<WorkspaceBookmarksResult> => {
+    try {
+      const { root, checkOwner } = bookmarkOwner(workspaceId, false);
+      return { ok: true, snapshot: await bookmarks.peek(root, checkOwner) };
     } catch (error) { return { ok: false, error: errorMessage(error) }; }
   });
   handle('workspaceBookmarks:change', async (_e, workspaceId: string, change: BookmarkChange): Promise<WorkspaceBookmarksResult> => {
@@ -103,7 +111,7 @@ export function registerWorkspaceIpc(
   handle('config:waitingTips', () => readWaitingTips(app.getPath('userData'), app.isPackaged
     ? path.join(process.resourcesPath, 'waiting-tips.json')
     : path.resolve(__dirname, '../../resources/waiting-tips.json')));
-  handle('config:update', async (_e, patch: Partial<AppConfig>) => {
+  handle('config:update', async (_e, patch: Partial<AppConfig>, expectedLlm?: LlmConfig | null) => {
     const current = ctx.config.get();
     // Release channel changes go through the updater so pending installers keep their channel.
     const { workerRoutingDefault, workerRoutingByWorkspace, workerRoutingWorkspaceRevisions, updateChannel: _updateChannel, ...ordinaryPatch } = patch;
@@ -130,6 +138,10 @@ export function registerWorkspaceIpc(
     // Persisting them must not dispose a session that is still executing a turn.
     const sessionConfig = (value: AppConfig) => JSON.stringify({ ...value, llm: undefined, openai: undefined });
     const previousSessionConfig = sessionConfig(current);
+    if (patch.llm !== undefined && expectedLlm !== undefined &&
+        JSON.stringify(expectedLlm) !== JSON.stringify(ctx.config.get().llm ?? null)) {
+      throw new Error(t('模型配置已更新。请重新读取后再编辑。'));
+    }
     const next = ctx.config.update(patch);
     if(patch.memoryConsolidation!==undefined)await refreshMemoryCurators(ctx);
     if (['llm', 'openai', 'cursor', 'claude', 'defaultRuntime', 'disabledAcpAgents'].some(key => Object.prototype.hasOwnProperty.call(patch, key))) {
@@ -175,13 +187,24 @@ export function registerWorkspaceIpc(
     try {
       if (!provider || typeof provider.id !== 'string' || typeof provider.baseUrl !== 'string' || typeof provider.apiKey !== 'string'
         || (provider.api !== undefined && typeof provider.api !== 'string')) throw new Error(t('模型目录请求无效'));
-      return { ok: true, snapshot: refresh === true ? await providerCatalogs.refresh(provider) : providerCatalogs.read(provider) };
+      if (refresh === true) {
+        await primePiCatalogSnapshot();
+        const source = piPublicCatalogSource(provider);
+        if (source) void ctx.coreReasoningCatalog?.refreshPiProvider(source.providerId, source.generatedAt, AbortSignal.timeout(7500));
+      }
+      const snapshot = refresh === true ? await providerCatalogs.refresh(provider) : providerCatalogs.read(provider);
+      if (refresh === true && snapshot) {
+        try { ctx.coreReasoningCatalog?.rememberProviderEfforts(provider, snapshot.models); }
+        catch { console.warn('[provider reasoning] cannot save capabilities'); }
+      }
+      return { ok: true, snapshot };
     } catch (error) { return { ok: false, error: errorMessage(error) }; }
   });
   handle('catalog:get', () => catalogWithSettingsPaths(getCatalogInfo(), SKILL_ROOT, resolveHostSkillRootDir()));
   handle('capabilities:get', () => getCapabilitiesView(ctx));
 
   // ---------- Agent Runtime 注册表（与 Catalog runtimes.* 同一 RuntimeHost）----------
+  registerRuntimeNpmIpc(ctx);
   handle('runtimes:list', () => ctx.runtimes.list());
   handle('runtimes:register', async (_e, raw: RegisterRuntimeManifestArgs) => {
     try {

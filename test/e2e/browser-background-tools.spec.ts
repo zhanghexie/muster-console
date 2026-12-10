@@ -38,11 +38,16 @@ const html = `<!doctype html><title>Background browser tools</title>
     }
   </script>`;
 
+type BrowserToolReply<T> =
+  | { ok: true; result: T }
+  | { ok: false; error: string; code?: string; result?: T };
+
 interface BrowserFixture {
   frontId: string;
   tabId: string;
   url: string;
   dialogResults: unknown[];
+  call<T = Record<string, unknown>>(action: string, params?: Record<string, unknown>, resultView?: 'model'): Promise<BrowserToolReply<T>>;
   run<T = Record<string, unknown>>(action: string, params?: Record<string, unknown>, expectedSuccess?: boolean): Promise<T>;
   read<T>(expression: string): Promise<T>;
 }
@@ -58,7 +63,10 @@ const test = base.extend<{ browserTools: BrowserFixture }>({
         res.writeHead(204).end();
         return;
       }
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(html);
+      const extra = req.url === '/snapshot'
+        ? `<main aria-label="Snapshot fixture">${'<p>Snapshot fixture text for paging.</p>'.repeat(65)}<p>BOTTOM-MARKER</p></main>`
+        : '';
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(html + extra);
     });
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
@@ -71,15 +79,22 @@ const test = base.extend<{ browserTools: BrowserFixture }>({
       const discovery = path.join(userData, 'shell-api.json');
       await expect.poll(() => fs.existsSync(discovery)).toBe(true);
       const { toolUrl } = JSON.parse(fs.readFileSync(discovery, 'utf8')) as { toolUrl: string };
-      async function run<T>(action: string, params: Record<string, unknown> = {}, expectedSuccess = true): Promise<T> {
+      async function call<T>(action: string, params: Record<string, unknown> = {}, resultView?: 'model'): Promise<BrowserToolReply<T>> {
         const response = await fetch(toolUrl, {
           method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(15_000),
-          body: JSON.stringify({ name: 'host.browser.run', arguments: { action, params: { ...(tabId ? { tabId } : {}), ...params } } })
+          body: JSON.stringify({ name: 'host.browser.run', arguments: { action, params: { ...(tabId ? { tabId } : {}), ...params } }, resultView })
         });
-        expect(response.ok).toBe(true);
-        const reply = await response.json() as { ok: boolean; result: T; error: T };
+        const reply = await response.json() as BrowserToolReply<T>;
+        if (!response.ok) {
+          expect(response.status).toBe(400);
+          expect(reply.ok).toBe(false);
+        }
+        return reply;
+      }
+      async function run<T>(action: string, params: Record<string, unknown> = {}, expectedSuccess = true): Promise<T> {
+        const reply = await call<T>(action, params);
         expect(reply.ok, `${action}: ${JSON.stringify(reply)}`).toBe(expectedSuccess);
-        return reply.ok ? reply.result : reply.error;
+        return reply.ok ? reply.result : reply.error as T;
       }
       const front = await win.evaluate(url => window.api.browser.open({ url }), `${url}/front`);
       frontId = front.id;
@@ -99,7 +114,7 @@ const test = base.extend<{ browserTools: BrowserFixture }>({
           return guest.executeJavaScript(expression);
         }, { guestId, expression }) as T;
       }
-      await use({ frontId, tabId, url, dialogResults, run, read });
+      await use({ frontId, tabId, url, dialogResults, call, run, read });
     } finally {
       await win.evaluate(async ids => {
         for (const id of ids) if (id) await window.api.browser.close({ id });
@@ -109,9 +124,59 @@ const test = base.extend<{ browserTools: BrowserFixture }>({
     }
   }
 });
-test.use({ isolatedSandbox: true });
+test.use({ isolatedSandbox: true, isolateUserHome: true });
 
 type SerializedDialog = { id: string; type: string; message: string; defaultValue: string };
+
+test('waitFor returns a clean timeout receipt through the public tool', async ({ browserTools }) => {
+  const { call } = browserTools;
+  for (const [condition, value] of [['selector', '#not-on-page'], ['hiddenSelector', '#confirm'], ['text', 'Not on page'], ['url', '**/never']] as const) {
+    const reply = await call('waitFor', { [condition]: value, timeoutMs: 500 }, 'model');
+    expect(reply).toMatchObject({
+      ok: false, code: 'timeout', result: { ok: false, timedOut: true, condition, timeoutMs: 500 }
+    });
+    if (!reply.ok) {
+      expect(reply.error).toContain('500');
+      expect(reply.error).not.toMatch(/\x1b|Call log:|page\.waitFor|locator\.waitFor/);
+    }
+  }
+  expect(await call('waitFor', { selector: '#confirm', timeoutMs: 500 }, 'model'))
+    .toMatchObject({ ok: true, result: { ok: true, met: 'selector' } });
+  const invalid = await call('waitFor', { selector: '???', timeoutMs: 500 }, 'model');
+  expect(invalid.ok).toBe(false);
+  if (!invalid.ok) expect(invalid.code).not.toBe('timeout');
+});
+
+test('snapshot reports truncation and pages through the bottom marker', async ({ browserTools }) => {
+  const { run, call, url } = browserTools;
+  await run('navigate', { input: `${url}/snapshot` });
+  const snapshot = (offset: number) => run<{
+    snapshot: string; totalChars: number; offset: number; truncated: boolean; nextOffset: number | null; note?: string;
+  }>('snapshot', { selector: 'main', offset, maxChars: 500 });
+  let page = await snapshot(0);
+  expect(page).toMatchObject({ offset: 0, maxChars: 500, limitedBy: 'maxChars', truncated: true });
+  expect(page.note).toContain('maxChars=500');
+  expect(page.note).not.toContain('12KB');
+  expect(page.snapshot).not.toContain('BOTTOM-MARKER');
+  const total = page.totalChars;
+  let text = page.snapshot;
+  for (let count = 0; page.nextOffset !== null && count < 20; count++) {
+    const offset = page.nextOffset;
+    expect(offset).toBe(text.length);
+    page = await snapshot(offset);
+    expect(page.totalChars).toBe(total);
+    text += page.snapshot;
+  }
+  expect(page.nextOffset).toBeNull();
+  expect(page.truncated).toBe(false);
+  expect(text).toContain('BOTTOM-MARKER');
+  expect(text.length).toBe(total);
+  expect(await snapshot(total)).toMatchObject({ snapshot: '', offset: total, truncated: false, nextOffset: null });
+  expect(await call('snapshot', { selector: 'main', offset: total + 1 }, 'model'))
+    .toMatchObject({ ok: false, code: 'offset_out_of_range', result: { offset: total + 1, totalChars: total } });
+  expect(await call('snapshot', { selector: 'main', maxChars: 120 }, 'model'))
+    .toMatchObject({ ok: false, error: expect.stringMatching(/maxChars.*500/) });
+});
 
 test('manual confirm blocks the page and delivers the selected response', async ({ appCtx: { win }, browserTools }) => {
   const { run, read, dialogResults } = browserTools;
@@ -224,14 +289,20 @@ test('full-page screenshot contains separate bands through the bottom and keeps 
 
 test('scroll targets an independent container and viewport coordinates work on a canvas', async ({ appCtx: { win }, browserTools }) => {
   const { run, read, frontId } = browserTools;
-  await run('scroll', { direction: 'up', amount: 4000 });
-  await run('scroll', { target: '#overflow', amount: 250 });
+  expect(await run('scroll', { direction: 'up', amount: 4000 })).toMatchObject({
+    requestedDelta: -4000, appliedDelta: 0, scrollTop: 0, clamped: true
+  });
+  expect(await run('scroll', { target: '#overflow', amount: 250 })).toMatchObject({
+    requestedDelta: 250, appliedDelta: 250, scrollTop: 250, clamped: false
+  });
   expect(await read('[scrollY, document.querySelector("#overflow").scrollTop]')).toEqual([0, 250]);
   const { snapshot } = await run<{ snapshot: string }>('snapshot', { selector: '#overflow' });
   const ref = snapshot.match(/\[ref=([^\]]+)\]/)?.[1];
   expect(ref).toBeTruthy();
   await run('scroll', { target: ref, direction: 'up', amount: 100 });
   expect(await read('[scrollY, document.querySelector("#overflow").scrollTop]')).toEqual([0, 150]);
+  expect(await run('pressKey', { key: 'NotAKey' }, false)).toContain('key');
+  expect(await run('click', { target: '#missing' }, false)).toMatch(/#missing.*browser\.snapshot/);
   const point = await read<string>(`(() => { const r = document.querySelector('#canvas').getBoundingClientRect(); return (r.x + 31.5) + ',' + (r.y + 25); })()`);
   await run('movePointer', { target: point });
   expect(await read(`document.querySelector('#canvas').matches(':hover')`)).toBe(true);

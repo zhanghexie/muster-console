@@ -1,5 +1,5 @@
 ---
-x-muster-version: 0.1.32
+x-muster-version: 0.1.33
 name: themes
 description: Parameter reference for host.themes.run — listing, creating, patching, activating and removing workbench color themes. Read this before passing params to any host.themes.run action.
 ---
@@ -38,7 +38,7 @@ host.themes.run({ action, params })
 ## Notes
 
 - **Scheduler-side domain.**
-- `remove` is dangerous (user confirmation required); it cascades references so nothing dangles.
+- `remove` asks the user to confirm deletion of the current custom theme. If its contents change while confirmation is open, call `get` again before retrying. When a global default is removed it falls back to dark, and affected workspace overrides follow the global theme again.
 - Built-in themes are immutable — use `host.themes.run` with action `create` to make a copy first, then `update` the copy.
 - When a workspace has its own theme, changing the global default does not change that workspace's UI.
 - `appearance` (dark/light) also affects native control look, not just CSS tokens.

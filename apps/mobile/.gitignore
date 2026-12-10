@@ -1,0 +1,8 @@
+/.expo/
+/.build/
+/android/
+/modules/*/android/.gradle/
+/modules/*/android/build/
+/ios/
+/node_modules/
+/coverage/

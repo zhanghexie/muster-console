@@ -404,6 +404,7 @@ export class ZCodeRuntimeDriver implements GuiRuntimeDriver {
             const result = await input.requestApproval({ toolCallId: string(params.toolCallId) || requestId,
               toolName: policyName, input: args, nativeChoices: choices, nativeSource: 'ZCode',
               reason: string(params.reason) || initial.ruleReason }, AbortSignal.any(signals));
+            if (result.timedOut) throw new Error(result.reason);
             choiceId = result.nativeChoiceId;
           } finally { pending.uiActive = false; }
         }

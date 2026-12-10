@@ -66,12 +66,12 @@ try {
   assert.equal(create.additionalProperties,false,'unknown create parameters must fail instead of being ignored');
   // 精确键集：将来新增任何不在禁用列表里的内联配置字段（例如 sandboxMode）也会被这条拦住。
   assert.deepEqual(Object.keys(create.properties).sort(),
-    ['asSubagent','cwd','force','inherit','isolation','isolationGroups','name','rootId','rootsRevision','select','target','task','workspaceId'],
+    ['asSubagent','cwd','force','inherit','isolation','isolationGroups','name','notifyOnCompletion','rootId','rootsRevision','select','target','task','workspaceId'],
     'sessions.create exposes exactly the task/location/routing surface');
   for(const name of ['trackTask','locks','agentTaskId','parentSessionId','repoSet','characterId','shellProfileId'])assert.ok(!(name in create.properties));
   for (const args of [{repoSet:[]}, {task:'work',repoSet:['plugin']}, {asSubagent:true,repoSet:[]}]) await assert.rejects(handlers['sessions.create']({}, args), /removed the top-level repoSet.*isolationGroups/, 'retired argument rejected before any resources are created');
   assert.ok(!create.required?.includes('task'));
-  assert.match(TOOL_DEFS.find(t=>t.name==='sessions.readMessages').description,/batch unread bodies/);
+  assert.match(TOOL_DEFS.find(t=>t.name==='sessions.readMessages').description,/Read mail in batches.*nextCursor.*hasMore=true/);
   assert.doesNotMatch(TOOL_DEFS.find(t=>t.name==='sessions.observe').description,/chat.tail/);
   assert.equal(TOOL_DEFS.find(t=>t.name==='sessions.message').parameters.properties.interrupt.type,'boolean');
   const policyMatch = TOOL_DEFS.find(t=>t.name==='scheduler.policy.set').parameters.properties.rules.items.properties.match.description;

@@ -1,18 +1,19 @@
 /**
  * 调度 Agent 面板气泡开合钮（组件级）：
- * - 常驻「对话」，不靠 hover 才出现；
- * - 面板对话中文案切「收起」，点击收起（显式开合）；
- * - CSS 契约：静息态不得 width:0 / opacity:0。
+ * - 工作区名常显，实时状态位于右侧胶囊，悬停时切回「对话」；
+ * - 面板打开后胶囊始终是「收起」，点击收起；
+ * - CSS 契约：胶囊常驻并复用共享胶囊底色。
  * window.api 走 helpers/api-mock（AGENTS.md 测试规约）。
  */
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { StoreProvider } from '../../src/renderer/src/store';
 import { AgentFloat } from '../../src/renderer/src/panels/AgentFloat';
 import { currentApiMock } from './helpers/api-mock';
-import type { WorkspaceInfo } from '../../src/shared/types';
+import type { AgentStatus, WorkspaceInfo } from '../../src/shared/types';
 
 class ResizeObserverStub {
   observe(): void {}
@@ -68,6 +69,10 @@ function chatButtons(): HTMLElement[] {
   return Array.from(realStack().querySelectorAll<HTMLElement>('.agent-notify-chat'));
 }
 
+function emitAlphaBubble(status: AgentStatus, text: string): void {
+  act(() => currentApiMock().emit('ui:bubble', { workspaceId: 'ws-a', status, text }));
+}
+
 describe('AgentFloat 气泡开合钮', () => {
   it('左栏工作区整颗胶囊包含头像与名称，头像仍可开合对话', async () => {
     seedWorkspaces();
@@ -96,6 +101,124 @@ describe('AgentFloat 气泡开合钮', () => {
     expect(btn.textContent).toBe('对话');
     expect(btn.className).not.toContain('is-open');
     expect(document.querySelector('.agent-float-panel')).toBeNull();
+  });
+
+  it('① 实时状态不会替换工作区名称', async () => {
+    seedWorkspaces();
+    render(<DockedFloat />);
+    await screen.findByTitle(/Alpha/);
+
+    const name = realStack().querySelector('.agent-notify-text');
+    emitAlphaBubble('thinking', '处理中…');
+    expect(name?.textContent).toBe('Alpha');
+    emitAlphaBubble('confirm', '等你回答');
+    expect(name?.textContent).toBe('Alpha');
+    emitAlphaBubble('error', '请求失败');
+    expect(name?.textContent).toBe('Alpha');
+  });
+
+  it('② 按钮显示当前工作区的实时文案和图标，空闲时显示「对话」', async () => {
+    seedWorkspaces();
+    render(<DockedFloat />);
+    await screen.findByTitle(/Alpha/);
+
+    const [alpha, beta] = chatButtons();
+    expect(alpha.textContent).toBe('对话');
+    emitAlphaBubble('thinking', '处理中…');
+    expect(alpha.textContent).toBe('处理中…');
+    expect(within(realStack()).getByRole('button', { name: '对话 · 处理中…' })).toBe(alpha);
+    expect(alpha.querySelector('svg.st-working')).toBeTruthy();
+    expect(beta.textContent).toBe('对话');
+    emitAlphaBubble('confirm', '等你回答');
+    expect(alpha.textContent).toBe('等你回答');
+    expect(alpha.querySelector('svg.st-needsyou')).toBeTruthy();
+    emitAlphaBubble('error', '请求失败');
+    expect(alpha.textContent).toBe('操作失败');
+    expect(alpha.querySelector('svg.st-error')).toBeTruthy();
+    emitAlphaBubble('idle', '待命');
+    expect(alpha.textContent).toBe('对话');
+    expect(alpha.querySelector('svg')).toBeNull();
+  });
+
+  it('③ 鼠标悬停按钮切到「对话」，移出恢复最新状态', async () => {
+    seedWorkspaces();
+    const user = userEvent.setup();
+    render(<DockedFloat />);
+    await screen.findByTitle(/Alpha/);
+
+    const [chat] = chatButtons();
+    emitAlphaBubble('thinking', '处理中…');
+    expect(chat.textContent).toBe('处理中…');
+    await user.hover(chat);
+    expect(chat.textContent).toBe('对话');
+    expect(chat.querySelector('svg')).toBeNull();
+    emitAlphaBubble('confirm', '等你回答');
+    expect(chat.textContent).toBe('对话');
+    await user.unhover(chat);
+    expect(chat.textContent).toBe('等你回答');
+  });
+
+  it('触控指针和键盘焦点保留实时状态，只有鼠标悬停切换', async () => {
+    seedWorkspaces();
+    render(<DockedFloat />);
+    await screen.findByTitle(/Alpha/);
+    const [chat] = chatButtons();
+    chat.getBoundingClientRect = () => ({ width: 88 }) as DOMRect;
+    emitAlphaBubble('thinking', '处理中…');
+    fireEvent.pointerEnter(chat, { pointerType: 'touch' });
+    fireEvent.focus(chat);
+    expect(chat.textContent).toBe('处理中…');
+    fireEvent.pointerLeave(chat, { pointerType: 'touch' });
+    fireEvent.pointerEnter(chat, { pointerType: 'mouse' });
+    expect(chat.textContent).toBe('对话');
+    expect(chat.classList.contains('is-status-hovered')).toBe(true);
+    expect(chat.style.getPropertyValue('--agent-notify-hover-hit-width')).toBe('88px');
+    fireEvent.pointerLeave(chat, { pointerType: 'mouse' });
+    expect(chat.textContent).toBe('处理中…');
+    expect(chat.classList.contains('is-status-hovered')).toBe(false);
+    expect(chat.style.getPropertyValue('--agent-notify-hover-hit-width')).toBe('');
+  });
+
+  it('④ 展开后名称仍在，悬停和点击保留「收起」语义', async () => {
+    seedWorkspaces();
+    const user = userEvent.setup();
+    render(<DockedFloat />);
+    await screen.findByTitle(/Alpha/);
+
+    const [chat] = chatButtons();
+    emitAlphaBubble('thinking', '处理中…');
+    await user.click(chat);
+    await waitFor(() => expect(document.querySelector('.agent-float-panel')?.className).toContain('is-open'));
+    expect(realStack().querySelector('.agent-notify-text')?.textContent).toBe('Alpha');
+    expect(chat.textContent).toBe('收起');
+    expect(chat.getAttribute('aria-expanded')).toBe('true');
+    await user.unhover(chat);
+    expect(chat.textContent).toBe('收起');
+    await user.hover(chat);
+    expect(chat.textContent).toBe('收起');
+    await user.click(chat);
+    await waitFor(() => expect(document.querySelector('.agent-float-panel')).toBeNull());
+    expect(chat.getAttribute('aria-expanded')).toBe('false');
+    expect(chat.textContent).toBe('对话');
+    await user.unhover(chat);
+    expect(chat.textContent).toBe('处理中…');
+  });
+
+  it('⑤ 两种开合状态默认使用有底色的共享状态胶囊', async () => {
+    seedWorkspaces();
+    render(<DockedFloat />);
+    await screen.findByTitle(/Alpha/);
+
+    const [chat] = chatButtons();
+    const badge = chat.querySelector('.status-badge.session-capsule');
+    expect(badge?.textContent).toBe('对话');
+    const leftCss = readFileSync(resolve(__dirname, '../../src/renderer/src/styles/left.css'), 'utf8');
+    expect(leftCss).toMatch(/\.session-capsule\s*\{[^}]*background:\s*var\(--status-neutral-bg\)/);
+    expect(leftCss).toMatch(/\.session-capsule\s*\{[^}]*border-radius:\s*var\(--radius-pill\)/);
+
+    fireEvent.click(chat);
+    await waitFor(() => expect(badge?.textContent).toBe('收起'));
+    expect(chat.querySelector('.status-badge.session-capsule')).toBe(badge);
   });
 
   it('回合收口后在工作区项目上显示未读标记，悬浮预览不清除，点击后清除', async () => {
@@ -155,7 +278,7 @@ describe('AgentFloat 气泡开合钮', () => {
     fireEvent.click(alphaFace);
     await waitFor(() => expect(alpha.classList.contains('is-chatting')).toBe(true));
     expect(beta.classList.contains('is-chatting')).toBe(false);
-    expect(alpha.querySelector('.agent-notify-text')?.textContent).toBe('正在对话');
+    expect(alpha.querySelector('.agent-notify-text')?.textContent).toBe('Alpha');
     expect(alpha.querySelector('.agent-float-avatar')).toBe(alphaFace);
     expect(alpha.querySelector('.agent-notify-bubble')?.contains(alphaFace)).toBe(true);
     expect(alphaFace.title).toContain('Alpha');
@@ -232,7 +355,7 @@ describe('AgentFloat 气泡开合钮', () => {
     ).replace(/\/\*[\s\S]*?\*\//g, '');
     const base = css.match(/\.agent-notify-chat\s*\{([^{}]*)\}/)?.[1] ?? '';
     expect(base).toBeTruthy();
-    expect(base).not.toMatch(/width\s*:\s*0/);
+    expect(base).not.toMatch(/(?:^|;)\s*(?:width|inline-size)\s*:\s*0/);
     expect(base).not.toMatch(/opacity\s*:\s*0/);
     expect(css).not.toMatch(/\.agent-notify-bubble:hover\s+\.agent-notify-chat\s*\{/);
   });
@@ -246,12 +369,14 @@ describe('AgentFloat 气泡开合钮', () => {
     expect(css).not.toContain('--agent-float-page-left');
   });
 
-  it('调度磨砂层覆盖工作面，但只抬高底部工作区列表', () => {
+  it('调度磨砂层铺到顶栏，点击区从顶栏下方开始，底部工作区列表保留原层级', () => {
     const css = readFileSync(
       resolve(__dirname, '../../src/renderer/src/styles/float.css'),
       'utf8'
     ).replace(/\/\*[\s\S]*?\*\//g, '');
-    expect(css).toMatch(/\.agent-float-backdrop\s*\{[^}]*inset:\s*0[^}]*bottom:\s*calc\(-1\s*\*\s*var\(--frame-gap/);
+    expect(css).toMatch(/\.agent-float-backdrop\s*\{[^}]*inset:\s*0[^}]*pointer-events:\s*none/);
+    expect(css).toMatch(/\.h-strip\s+\.agent-float-backdrop\s*\{[^}]*inset-block:\s*calc\(-1\s*\*\s*var\(--chrome-bar-h\)\)/);
+    expect(css).toMatch(/\.agent-float-backdrop\[data-agent-backdrop-interactive='true'\]::after\s*\{[^}]*inset:\s*var\(--chrome-bar-h\)[^}]*pointer-events:\s*auto/);
     const leftCss = readFileSync(
       resolve(__dirname, '../../src/renderer/src/styles/left.css'),
       'utf8'

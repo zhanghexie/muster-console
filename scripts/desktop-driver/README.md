@@ -36,7 +36,7 @@ Windows x64 可运行 `node scripts/desktop-driver/verify-builder.mjs`，用本�
 
 ## 固定来源与验证范围
 
-`catalog.mjs` 固定 Cua Driver 0.59.4、源码提交 `01207bbf0ddcc0f2bb9642322c4e8b4b02319d1b`、完整发行压缩包的长度和官方 SHA-256，以及在压缩包通过校验后独立计算的逐文件长度和 SHA-256。不会从下载响应、环境变量或用户参数动态取得信任哈希。HTTPS 仅接受 GitHub 和指定 GitHub 发行资产域名的重定向，限制下载大小和时间。[Cua Driver 0.59.4 发行版](https://github.com/trycua/cua/releases/tag/cua-driver-rs-v0.59.4)
+`catalog.mjs` 固定 Cua Driver 0.59.4、源码提交 `01207bbf0ddcc0f2bb9642322c4e8b4b02319d1b`、完整发行压缩包的长度和官方 SHA-256，以及在压缩包通过校验后独立计算的逐文件长度和 SHA-256。不会从下载响应、环境变量或用户参数动态取得信任哈希。HTTPS 仅接受 GitHub 和指定 GitHub 发行资产域名的重定向，限制下载大小和时间。临时网络故障最多重试两次，每次重新下载到本次临时目录内的独立文件。来源、长度或摘要异常直接报错。[Cua Driver 0.59.4 发行版](https://github.com/trycua/cua/releases/tag/cua-driver-rs-v0.59.4)
 
 2026-11-23 下载并核对了 0.59.4 的五个普通发行包，覆盖 Windows x64/arm64、Linux x64/arm64 和 macOS universal。六份目标缓存均通过准备入口及逐文件校验。macOS arm64 隔离 Electron 夹具验证了应用发现、截图、窗口聚焦、点击、键盘输入、语义读取和停止。Windows、Linux 和 macOS x64 的新版驱动尚未真机运行，签名安装包仍待验收。
 

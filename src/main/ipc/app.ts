@@ -1,4 +1,6 @@
-import { app, dialog } from 'electron';
+import { app, dialog, type IpcMainInvokeEvent } from 'electron';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { sendSystemShortcut } from '../systemShortcuts';
 import { importWallpaper, pruneWallpapers, WALLPAPER_EXTS } from '../frameBackdropFiles';
 import { referencedWallpapers } from '../../shared/frameBackdrop';
@@ -8,6 +10,9 @@ import type { AppContext } from '../context';
 import { readCapturePreview } from '../capabilities/hosts/terminal';
 import { t } from '../../shared/i18n';
 import type { WebAccessStatusInfo } from '../../shared/webAccess';
+import type { MobilePairingInvite, MobileRemoteResult, MobileRemoteStatus } from '../../shared/mobileRemoteAccess';
+import { MOBILE_CREDENTIAL_ID } from '../../../packages/mobile-protocol/wire';
+import { renderMobilePairingQr } from '../mobileRemote/pairingQr';
 import { appendRendererError } from '../logs/rendererError';
 import { applyWindowChrome, type WindowAppearance } from '../windowMaterial';
 
@@ -35,6 +40,28 @@ async function webAccessStatus(ctx: AppContext): Promise<WebAccessStatusInfo> {
   return { ...info, qrDataUrl };
 }
 
+function mobileRemoteStatus(ctx: AppContext): MobileRemoteStatus {
+  return ctx.webAccess?.getMobileStatus() ?? {
+    running: false,
+    canPair: false,
+    disabledReason: t('手机配对服务未启动，请检查桌面远程访问设置。'),
+    devices: []
+  };
+}
+
+function assertMobilePairingFrame(ctx: AppContext, event: IpcMainInvokeEvent): void {
+  const expectedMainFrame = ctx.getWindow()?.webContents.mainFrame;
+  const frame = event?.senderFrame;
+  if (!frame || frame !== expectedMainFrame || event.sender !== ctx.getWindow()?.webContents) {
+    throw new Error(t('请在桌面工作台中管理手机配对。'));
+  }
+  const expected = new URL(process.env.ELECTRON_RENDERER_URL || pathToFileURL(path.resolve(__dirname, '../renderer/index.html')).href);
+  const actual = new URL(frame.url);
+  expected.hash = ''; expected.search = '';
+  actual.hash = ''; actual.search = '';
+  if (actual.href !== expected.href) throw new Error(t('请在桌面工作台中管理手机配对。'));
+}
+
 export function registerAppIpc(ctx: AppContext): void {
   handle('app:runSystemShortcut', (event, id: string) => {
     if (!event?.sender || event.sender !== ctx.getWindow()?.webContents) {
@@ -46,6 +73,58 @@ export function registerAppIpc(ctx: AppContext): void {
   });
   // handler 惰性执行：注册时 webAccess 可能尚未 bind（启动链尾部才建），调用时已就绪
   handle('webAccess:status', () => webAccessStatus(ctx));
+  handle('mobileRemote:status', event => {
+    assertMobilePairingFrame(ctx, event);
+    return mobileRemoteStatus(ctx);
+  });
+  handle('mobileRemote:saveRendezvous', (event, change: unknown): MobileRemoteResult<{ status: MobileRemoteStatus }> => {
+    assertMobilePairingFrame(ctx, event);
+    if (!ctx.webAccess) return { ok: false, error: mobileRemoteStatus(ctx).disabledReason };
+    try {
+      return { ok: true, status: ctx.webAccess.saveMobileRendezvous(change) };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : t('无法保存手机公网信令配置。') };
+    }
+  });
+  handle('mobileRemote:createInvite', async (event, endpoint?: unknown): Promise<MobileRemoteResult<{ invite: MobilePairingInvite; status: MobileRemoteStatus }>> => {
+    assertMobilePairingFrame(ctx, event);
+    if (!ctx.webAccess) return { ok: false, error: mobileRemoteStatus(ctx).disabledReason };
+    try {
+      if (endpoint !== undefined && (typeof endpoint !== 'string' || !endpoint)) {
+        return { ok: false, error: t('所选配对地址已不可用，请重新选择。') };
+      }
+      const invite = await ctx.webAccess.createMobileInvite(endpoint);
+      let qrDataUrl = '';
+      try { qrDataUrl = await renderMobilePairingQr(invite.link); }
+      catch { console.warn('[mobile-remote] unable to render pairing QR'); }
+      const status = mobileRemoteStatus(ctx);
+      if (status.pendingInviteId !== invite.id) return { ok: false, error: t('配对码已失效，请重新生成。') };
+      return { ok: true, invite: { ...invite, qrDataUrl }, status };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : t('无法生成手机配对链接。') };
+    }
+  });
+  handle('mobileRemote:cancelInvite', (event, id: unknown): MobileRemoteResult<{ status: MobileRemoteStatus }> => {
+    assertMobilePairingFrame(ctx, event);
+    if (!ctx.webAccess) return { ok: false, error: mobileRemoteStatus(ctx).disabledReason };
+    if (typeof id !== 'string' || !MOBILE_CREDENTIAL_ID.test(id)) return { ok: false, error: t('无效的手机标识。') };
+    ctx.webAccess.cancelMobileInvite(id);
+    return { ok: true, status: mobileRemoteStatus(ctx) };
+  });
+  handle('mobileRemote:revoke', (event, id: unknown): MobileRemoteResult<{ status: MobileRemoteStatus }> => {
+    assertMobilePairingFrame(ctx, event);
+    if (!ctx.webAccess) return { ok: false, error: mobileRemoteStatus(ctx).disabledReason };
+    if (typeof id !== 'string' || !MOBILE_CREDENTIAL_ID.test(id)) {
+      return { ok: false, error: t('无效的手机标识。') };
+    }
+    try {
+      ctx.webAccess.revokeMobileDevice(id);
+      return { ok: true, status: mobileRemoteStatus(ctx) };
+    } catch (error) {
+      console.error('[mobile-remote] unable to revoke pairing:', error instanceof Error ? error.name : 'unknown');
+      return { ok: false, error: t('无法撤销手机授权，请检查桌面诊断日志。') };
+    }
+  });
   handle('webAccess:rotate', async () => {
     if (!ctx.webAccess) return { ok: false as const, error: t('网页访问未启动') };
     const res = ctx.webAccess.rotateToken();

@@ -1,7 +1,7 @@
 import type { AppContext } from '../../context';
 import { currentAgentWorkspaceId, isSchedulerInvocation } from '../../agent/agentScope';
 import { canonicalMailboxId } from '../../messages/deliver';
-import { watchedSession } from '../../messages/watch';
+import { watchedSession, type WatchedSession } from '../../messages/watch';
 import { normalizeWaitCondition } from '../../resumeWait/service';
 import { refreshResumeWait } from '../../resumeWait/runtime';
 import { assertApprovedSubscribeKinds } from './awareness';
@@ -26,9 +26,11 @@ export const resumeWaitHost = {
       assertApprovedSubscribeKinds(ctx, { ...args, workspaceId, kinds: condition.types });
     if (condition.kind === 'mail' && condition.from)
       condition = { ...condition, from: canonicalMailboxId(condition.from, workspaceId) };
+    let state: WatchedSession | undefined;
     if (condition.kind === 'session') {
       const sessionId = canonicalMailboxId(condition.sessionId, workspaceId);
-      if (watchedSession(ctx, sessionId).missing) throw new Error('waitFor session target does not exist');
+      state = watchedSession(ctx, sessionId);
+      if (state.missing) throw new Error('waitFor session target does not exist');
       condition = { ...condition, sessionId };
     }
     const workflowOwner = actor.role === 'worker' && hasWorkflowOutputProtocol(ctx.sessions.get(owner)?.meta)
@@ -44,8 +46,15 @@ export const resumeWaitHost = {
         throw error;
       }
     }
+    if (state) ctx.resumeWait.observeSession(state);
+    const current = state ? ctx.resumeWait.store.get(wait.id) ?? wait : wait;
     refreshResumeWait(ctx);
     return { ok: true, id: wait.id, condition: wait.condition, priority: wait.priority, deadlineAt: wait.deadlineAt,
-      message: 'Wait armed; continue working. The continuation is delivered when the condition fires.' };
+      state: current.state,
+      ...(wait.condition.kind === 'time' ? { scheduledAt: Date.parse(wait.condition.at) } : {}),
+      ...(current.state === 'ready' ? { firedBy: 'session', observedAt: current.observedAt } : {}),
+      message: current.state === 'ready'
+        ? 'The session condition already matched. The continuation is ready for delivery.'
+        : 'Wait armed; continue working. The continuation is delivered when the condition fires.' };
   }
 };

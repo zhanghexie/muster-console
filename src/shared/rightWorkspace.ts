@@ -548,7 +548,7 @@ export function validateRightWorkspaceSaved(value: unknown, workspaceId: string)
     if (c.kind === 'utility') return RIGHT_UTILITY_IDS.includes(c.sel) && typeof c.title === 'string';
     if (c.kind === 'git') return typeof c.repoPath === 'string';
     if (c.kind === 'diff') return typeof c.repoPath === 'string' && typeof c.filePath === 'string' && typeof c.staged === 'boolean';
-    if (c.kind === 'review') return !!c.owner && (c.owner.kind === 'gui' || c.owner.kind === 'dispatch') && typeof c.owner.id === 'string' && (c.messageId === undefined || typeof c.messageId === 'string') && (c.filePath === undefined || typeof c.filePath === 'string') && (c.repoPath === undefined || typeof c.repoPath === 'string') && (c.owner.kind !== 'dispatch' || c.owner.id === workspaceId);
+    if (c.kind === 'review') return c.owner?.kind === 'gui' && typeof c.owner.id === 'string' && (c.messageId === undefined || typeof c.messageId === 'string') && (c.filePath === undefined || typeof c.filePath === 'string') && (c.repoPath === undefined || typeof c.repoPath === 'string');
     if (c.kind !== 'file' && c.kind !== 'image' || typeof c.path !== 'string') return false;
     return c.external === true || !!c.fileRef && c.fileRef.workspaceId === workspaceId && typeof c.fileRef.rootId === 'string' && typeof c.fileRef.relativePath === 'string' && c.fileRef.relativePath === c.path;
   }).slice(0, 200).map((tab): RightTab => {

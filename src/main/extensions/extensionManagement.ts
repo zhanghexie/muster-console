@@ -101,7 +101,9 @@ export class ExtensionManagementService {
     close: (extensionId: string) => Promise<void>;
     trash: (directory: string) => Promise<void>;
     checkInactive?: () => boolean;
+    signal?: AbortSignal;
   }): Promise<void> {
+    operations.signal?.throwIfAborted();
     if (workspaceId !== undefined) this.workspace(workspaceId);
     if (SAMPLE_IDS.some(id => id === extensionId)) throw new Error('内置扩展随应用提供，无法卸载');
     if (this.removing.has(extensionId)) throw new Error('扩展正在卸载，请稍后再试');
@@ -114,6 +116,7 @@ export class ExtensionManagementService {
       const pkg = await operations.layout.discover({ scope: 'global', extensionId });
       if (pkg.fingerprint !== fingerprint) throw new Error('扩展内容已变化，请刷新列表后重新卸载');
       if (isActive()) throw new Error('请先关闭所有工作区中的该扩展后再卸载');
+      operations.signal?.throwIfAborted();
       try { await operations.trash(pkg.descriptor.directory); }
       catch (error) { throw new Error('无法将扩展移到系统回收站，请检查回收站和目录权限后重试', { cause: error }); }
       await this.catalog.syncGlobal();

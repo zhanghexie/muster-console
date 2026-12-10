@@ -37,7 +37,9 @@ try {
   manager.appendMessage(assistant([publication], 'toolUse'));
   manager.appendMessage(result(publication, JSON.stringify({ messageId: 'scheduler-public-done' })));
   const file = manager.getSessionFile();
-  const json = fs.readFileSync(file, 'utf8');
+  const [header, ...entries] = fs.readFileSync(file, 'utf8').trimEnd().split('\n');
+  assert.equal(JSON.parse(header).type, 'session');
+  const json = entries.join('\n');
   assert.doesNotMatch(json, /private|publication-tool-id|scheduler_publish|"type":"toolCall"|"role":"toolResult"/);
   const reopened = SessionManager.open(file);
   assert.deepEqual(reopened.buildSessionContext().messages.filter(m => m.role === 'assistant').flatMap(m => m.content.map(p => p.text)),

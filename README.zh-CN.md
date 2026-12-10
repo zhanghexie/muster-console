@@ -8,6 +8,12 @@
   <a href="README.md">English</a> · 简体中文
 </p>
 
+<p align="center">
+  <strong><a href="https://github.com/zhanghexie/muster-console/releases">⬇ 下载集序桌面版</a></strong><br>
+  Windows · macOS · Linux<br>
+  <a href="#muster-手机-app">Muster 手机 App（Android / iOS）</a>
+</p>
+
 **集序是面向 Windows、macOS 和 Linux 的多 Agent 桌面开发工作台。** 你可以在同一个项目里同时使用 Codex 和 Claude Code，让调度 Agent 把任务分给它们，再从全局看板进入需要你答复或审阅的会话。
 
 https://github.com/user-attachments/assets/2af0a294-d4b0-46a4-91ca-97a42506f1a0
@@ -15,6 +21,18 @@ https://github.com/user-attachments/assets/2af0a294-d4b0-46a4-91ca-97a42506f1a0
 *片中从三个工作区的调度对话开始，跟随 Codex 和 Claude Code 接任务、分屏协作、互相寄信。画面录自 Muster 工作台，使用演示项目和预设的 Agent 回复。*
 
 [音频署名](docs/media/readme/audio-credits.md) · [视频封面](docs/media/readme/zh/muster-overview-v5.jpg)
+
+## Muster 手机 App
+
+用 Android 或 iOS 原生 App 配对一台或多台运行集序的电脑。「最近对话」汇总各台电脑的会话，「工作区」按电脑列出调度 Agent，「全局看板」可以按设备、工作区和状态筛选任务。
+
+打开会话可以阅读 Markdown 表格和 Mermaid 图表、放大图片、答复提问或处理审批。支持的会话可直接从输入框切换模型、添加照片和文件。
+
+![Muster Android App 展示跨设备的最近对话、全局看板以及含 Markdown 表格和 Agent 提问的会话。](docs/media/readme/mobile/overview.webp)
+
+*截图取自 Android App，使用演示工作区和会话。*
+
+手机 App 可从源码构建，配对需要桌面版提供「设置 → 远程访问 → Muster 手机 App」入口。在这里生成配对码，再用手机「工作区 → 添加设备」扫码。同一局域网可直接配对，异网直连可配置公网信令。 [手机 App 构建说明](apps/mobile/README.md) · [配对与公网信令](docs/features/muster-mobile-app.md)
 
 ## 多种 Agent 引擎（Harness）接入
 
@@ -78,7 +96,7 @@ Agent 可以通过会话邮箱互相传递接口变更、测试结果或文件�
 ## 定时任务与远程访问
 
 - **安排重复工作。** 工作台运行时，可以让 Agent 每周五整理本周的 Git 提交。每次执行都有独立的运行记录，可以点开对应会话继续追问。
-- **从手机回复。** 手机和电脑在同一网络时，扫描「远程访问」页的二维码，就能在手机浏览器里打开「需要你」的会话，回复问题或处理审批。
+- **通过浏览器连接。** 两端在同一网络时，从「设置 → 远程访问 → 用网址打开」获取网页地址或二维码。 [网页访问文档](docs/features/web-access.md)
 
 ## 小细节
 

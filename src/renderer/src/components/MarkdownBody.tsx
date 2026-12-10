@@ -33,6 +33,7 @@ import { parseChatFileTarget } from '../chatSurface/onFileLink';
 
 interface Props {
   text: string;
+  emptyContent?: React.ReactNode;
   /** Untrusted mail: presentation only, no navigation, media, widgets or diagram execution. */
   displayOnly?: boolean;
   className?: string;
@@ -350,11 +351,11 @@ const MarkdownContent = memo(function MarkdownContent({ text, onFileLink, localI
   );
 });
 
-function MarkdownBodyInner({ className, ...content }: Props): React.JSX.Element {
+function MarkdownBodyInner({ className, emptyContent, ...content }: Props): React.JSX.Element {
   const suppressedPaths = React.useContext(UiArtifactSuppressionContext);
   return (
     <div className={className ? `md-body ${className}` : 'md-body'}>
-      <MarkdownContent {...content} suppressedPaths={suppressedPaths} />
+      {!content.text && emptyContent ? emptyContent : <MarkdownContent {...content} suppressedPaths={suppressedPaths} />}
     </div>
   );
 }

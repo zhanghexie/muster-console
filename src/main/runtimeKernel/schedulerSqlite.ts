@@ -7,6 +7,15 @@ import { resolveChatHistoryBounds } from '../../shared/chatHistory';
 import { isLegacyMailboxReply, isSchedulerBackgroundMessage, projectSchedulerForegroundMessage, schedulerConversationMessage, type SchedulerHistoryScope } from '../../shared/schedulerForeground';
 import type { ArchivedToolCallSummary, ChatDisplayPart, ChatMessage, ToolCallRecord } from '../../shared/types';
 
+export interface SchedulerHarnessCheckpoint {
+  key: string;
+  token?: string;
+  assistantId?: string;
+  handoverId?: string;
+  /** Hash of the scheduler guidance confirmed in this native conversation. */
+  promptDigest?: string;
+}
+
 export type SchedulerSqliteSnapshot = {
   display: ChatMessage[];
   api: unknown[];
@@ -346,11 +355,35 @@ export class SchedulerSqliteStore {
     });
   }
 
-  writeMetadata(api: readonly unknown[], piSessionFile?: string): number {
+  readHarnessCheckpoint(): SchedulerHarnessCheckpoint | undefined {
+    const row = this.db.prepare("SELECT value FROM scheduler_meta WHERE key='harness_checkpoint'").get() as { value?: string } | undefined;
+    if (!row?.value) return undefined;
+    const value = JSON.parse(row.value) as SchedulerHarnessCheckpoint;
+    const optionalFields = ['token', 'assistantId', 'handoverId', 'promptDigest'] as const;
+    if (typeof value?.key !== 'string' || optionalFields.some(key => Object.hasOwn(value, key) && typeof value[key] !== 'string')) {
+      throw new Error('Invalid scheduler Harness checkpoint');
+    }
+    return value;
+  }
+
+  writeHarnessCheckpoint(checkpoint: SchedulerHarnessCheckpoint | undefined): number {
+    return this.transaction(() => {
+      this.setHarnessCheckpoint(checkpoint);
+      return this.bumpRevision(true);
+    });
+  }
+
+  private setHarnessCheckpoint(checkpoint: SchedulerHarnessCheckpoint | undefined): void {
+    if (checkpoint) this.db.prepare("INSERT INTO scheduler_meta(key,value) VALUES('harness_checkpoint',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(json(checkpoint));
+    else this.db.prepare("DELETE FROM scheduler_meta WHERE key='harness_checkpoint'").run();
+  }
+
+  writeMetadata(api: readonly unknown[], piSessionFile?: string, discardHarnessCheckpoint = false): number {
     return this.transaction(() => {
       this.db.prepare("INSERT INTO scheduler_meta(key,value) VALUES('api_json',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(json(api));
       if (piSessionFile === undefined) this.db.prepare("DELETE FROM scheduler_meta WHERE key='pi_session_file'").run();
       else this.db.prepare("INSERT INTO scheduler_meta(key,value) VALUES('pi_session_file',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(piSessionFile);
+      if (discardHarnessCheckpoint) this.setHarnessCheckpoint(undefined);
       return this.bumpRevision(true);
     });
   }
@@ -415,6 +448,12 @@ export class SchedulerSqliteStore {
 
   get lastOrdinal(): number {
     return Number(this.db.prepare('SELECT COALESCE(MAX(ordinal),-1) AS last FROM scheduler_message').get()!.last);
+  }
+
+  get queuedConversationCount(): number {
+    const row = this.db.prepare(`SELECT COUNT(*) AS count FROM scheduler_message
+      WHERE role='user' AND json_type(meta_json, '$.queued') IS 'true' AND ${FOREGROUND}`).get();
+    return Number(row?.count ?? 0);
   }
 
   foregroundSearchPage(after: number, through: number, limit: number) {

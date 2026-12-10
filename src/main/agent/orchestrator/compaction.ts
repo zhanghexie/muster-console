@@ -62,6 +62,9 @@ async function compactSessionOwned(
 ): Promise<PiCompactResult> {
   const source = opts?.source === 'auto' ? 'auto' : 'manual';
   const b = o.ensureBucket(wsId);
+  if (o.harnesses?.[wsId] || b.schedulerSession?.getHarnessCheckpoint()) {
+    return { ok: false, error: t('当前调度 Harness 暂不支持手动压缩') };
+  }
   if (b.busy) {
     return { ok: false, error: t('Agent 正忙，请等当前回合结束后再压缩') };
   }

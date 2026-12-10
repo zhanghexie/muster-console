@@ -1,4 +1,5 @@
 import { test, expect } from './fixtures/electron';
+import type { Page } from '@playwright/test';
 import { hasExtensionTestCenter } from './fixtures/centerExtension';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -8,12 +9,19 @@ test.use({ isolatedSandbox: true });
 test.skip(!hasExtensionTestCenter || Boolean(process.env.MUSTER_EXTENSION_CENTER_URL?.trim())
   || process.env.MUSTER_EXTENSION_CENTER_LOCAL === '1', 'Requires the public Cloudflare extension center');
 
+async function openExtensionManager(win: Page) {
+  const tabs = win.getByRole('tablist', { name: '扩展管理' });
+  if (!await tabs.isVisible()) {
+    const tools = win.getByRole('button', { name: '展开实用工具' });
+    if (await tools.isVisible()) await tools.click();
+    await win.getByRole('listitem').filter({ hasText: '扩展管理' }).click();
+  }
+  return tabs;
+}
+
 test('shows the source of the live Cloudflare catalog in the list and release details', async ({ appCtx }, testInfo) => {
   const { win } = appCtx;
-  const tools = win.getByRole('button', { name: '展开实用工具' });
-  if (await tools.isVisible()) await tools.click();
-  await win.getByRole('listitem').filter({ hasText: '扩展管理' }).click();
-  const tabs = win.getByRole('tablist', { name: '扩展管理' });
+  const tabs = await openExtensionManager(win);
   await expect(tabs.getByRole('tab')).toHaveText([/^全局扩展/, /^项目扩展/, '扩展中心']);
   const tabsTop = () => tabs.evaluate(element => (element as HTMLElement).offsetTop);
   const initialTop = await tabsTop();
@@ -73,13 +81,8 @@ test('shows the source of the live Cloudflare catalog in the list and release de
 
 test('opens a verified download without trusting a development directory', async ({ appCtx }, testInfo) => {
   const { win, app } = appCtx;
-  const centerTab = win.getByRole('tab', { name: '扩展中心', exact: true });
-  if (!await centerTab.isVisible()) {
-    const tools = win.getByRole('button', { name: '展开实用工具' });
-    if (await tools.isVisible()) await tools.click();
-    await win.getByRole('listitem').filter({ hasText: '扩展管理' }).click();
-  }
-  await centerTab.click();
+  const tabs = await openExtensionManager(win);
+  await tabs.getByRole('tab', { name: '扩展中心', exact: true }).click();
   const center = win.getByRole('tabpanel', { name: '扩展中心', exact: true });
   const card = center.getByRole('article').filter({ hasText: 'muster/gomoku' });
   await card.getByRole('button', { name: '安装', exact: true }).click();

@@ -12,6 +12,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { testScopesForPath } from '../../scripts/ci-test-scope.mjs';
 
 /** 纯类型 import 运行期不存在，不算依赖（与两个 transpile helper 一致） */
 const TYPE_ONLY = /(?:import|export)\s+type\s+(?:\{[^}]*\}|[\w$]+)\s+from\s+'[^']+';?\r?\n/g;
@@ -22,6 +23,7 @@ const COMPILE_CALL = /\b(?:compile|compileShared)\(\s*'([^']+\.tsx?)'\s*\)/g;
 const LOAD_CALL = /\b(?:load|loadTs)\(\s*'((?:src\/)?(?:main|shared|renderer)\/[^']+\.tsx?)'\s*\)/g;
 /** 任何 'src/....ts' 字面量（loadTs / emitTree / path.join(root, 'src/...') 都覆盖） */
 const SRC_LITERAL = /'(src\/[^']+\.tsx?)'/g;
+const MOBILE_PROTOCOL_LITERAL = /'\.\.\/(packages\/mobile-protocol\/[^']+\.tsx?)'/g;
 /** 分段拼接：path.join(root, 'src', 'main', 'git', 'x.ts') */
 const SRC_SEGMENTS = /'src'((?:\s*,\s*'[^']+')+\.?)/g;
 const SEGMENT = /'([^']+)'/g;
@@ -108,6 +110,7 @@ export function buildImpactGraph(root, testFiles) {
     for (const m of source.matchAll(COMPILE_CALL)) entries.add(path.join(root, 'src', m[1].replace(/^src\//, '')));
     for (const m of source.matchAll(LOAD_CALL)) entries.add(path.join(root, 'src', m[1].replace(/^src\//, '')));
     for (const m of source.matchAll(SRC_LITERAL)) entries.add(path.join(root, m[1]));
+    for (const m of source.matchAll(MOBILE_PROTOCOL_LITERAL)) entries.add(path.join(root, m[1]));
     for (const m of source.matchAll(SRC_SEGMENTS)) {
       const segs = [...m[1].matchAll(SEGMENT)].map((s) => s[1]);
       if (segs.length > 0 && /\.tsx?$/.test(segs.at(-1))) {
@@ -158,7 +161,7 @@ const isUnitInfra = (f) => f === 'test/unit/setup.ts' || f.startsWith('test/unit
  * @returns { mode: 'none' } | { mode: 'full' } | { mode: 'related', files: string[] }
  */
 export function selectUnitSpecs(root, changedFiles, reason) {
-  if (reason === 'no-changes' || reason === 'docs-only') return { mode: 'none' };
+  if (reason === 'no-changes' || reason === 'docs-only' || reason === 'no-desktop-changes') return { mode: 'none' };
   if (reason.startsWith('all')) return { mode: 'full' };
   const changed = changedFiles.map((f) => f.split(path.sep).join('/'));
   if (changed.some(isUnitInfra)) return { mode: 'full' };
@@ -192,7 +195,7 @@ function listSpecs(dir) {
 }
 
 /**
- * 按改动文件挑选要跑的测试。
+ * 按改动文件挑选要跑的桌面测试。
  * @param graph 可选的预建依赖图（buildImpactGraph 的结果）。建图要读遍整个 src 依赖树，
  *   不算便宜；生产路径只调一次无所谓，反复调用时传进来复用。
  * @returns { selected: string[], reason: string } —— reason 为 'all' 时表示无法安全裁剪
@@ -201,14 +204,11 @@ export function selectAffected(root, testFiles, changedFiles, graph) {
   const changed = changedFiles.map((f) => f.split(path.sep).join('/')).filter(Boolean);
   if (changed.length === 0) return { selected: [], reason: 'no-changes' };
 
-  const ignorable = (f) =>
-    f.startsWith('docs/') ||
-    f.startsWith('.muster/') ||
-    f.endsWith('.md') ||
-    f.startsWith('.tmp/');
-
-  const relevant = changed.filter((f) => !ignorable(f));
-  if (relevant.length === 0) return { selected: [], reason: 'docs-only' };
+  const scopes = changed.map(testScopesForPath);
+  const relevant = changed.filter((_, index) => scopes[index].includes('desktop'));
+  if (relevant.length === 0) {
+    return { selected: [], reason: scopes.some(scope => scope.length) ? 'no-desktop-changes' : 'docs-only' };
+  }
 
   // 删除/改名类改动：依赖闭包是在删除生效后的工作树上重建的，被删文件从图里消失
   // （入口被 fs.existsSync 滤掉、它人的 import 也解析不到），依赖它的测试会全部漏跑
@@ -217,15 +217,15 @@ export function selectAffected(root, testFiles, changedFiles, graph) {
   if (deleted) return { selected: testFiles, reason: `all（${deleted} 已删除，闭包无法安全推断）` };
 
   // 测试基础设施 / 构建配置 / 脚本变了，影响面无法静态推断 → 全跑
+  const trackedSource = (f) => f.startsWith('src/') || /^packages\/mobile-protocol\/.*\.tsx?$/.test(f);
   const wildcard = relevant.find(
     (f) =>
       f.startsWith('test/helpers/') ||
-      f.startsWith('scripts/') ||
-      (!f.startsWith('src/') && !f.startsWith('test/'))
+      (!trackedSource(f) && !f.startsWith('test/'))
   );
   if (wildcard) return { selected: testFiles, reason: `all（${wildcard} 影响面无法静态推断）` };
 
-  const changedSrc = new Set(relevant.filter((f) => f.startsWith('src/')));
+  const changedSrc = new Set(relevant.filter(trackedSource));
   const changedTests = new Set(
     relevant.filter((f) => f.startsWith('test/')).map((f) => f.slice('test/'.length))
   );

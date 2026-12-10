@@ -187,7 +187,8 @@ test('Git 安全交互：真实分区丢弃、慢推送回执、远端更新与�
     await assertDividerWeight('拖动调整未暂存与已暂存高度', '拖动调整变更列表与 Diff 宽度', 'dark-work-divider');
     const switchScreen = async () => {
       await win.locator('.chrome-right-toggle').focus();
-      await win.keyboard.press('Control+Shift+\\');
+      await win.keyboard.press('Escape');
+      await win.keyboard.press(await win.locator('.main-view').evaluate(el => el.classList.contains('h-git')) ? 'ArrowLeft' : 'ArrowRight');
     };
     await test.step('虚拟屏切回时保留 Diff，直到后台读取返回', async () => {
       await detail.locator('.git-changes-section').first().getByText('same.txt', { exact: true }).click();

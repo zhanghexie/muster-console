@@ -6,12 +6,14 @@ import { useArchiveFlow } from '../sessionArchiveFlow';
 import { useSessionDeleteFlow } from '../sessionDeleteFlow';
 import { notifyComposerError } from './composerNotice';
 import { matchComposerSessionCommand } from './composerHelpers';
+import { ComposerWorkActions, type ComposerWorkAction } from './ComposerWorkActions';
 
-export type ComposerSessionAction = 'archive' | 'rename' | 'pin' | 'unpin' | 'delete';
+export type ComposerSessionAction = 'archive' | 'rename' | 'pin' | 'unpin' | 'delete' | ComposerWorkAction;
 export interface ComposerSessionActionItem {
   id: ComposerSessionAction;
   label: string;
   description: string;
+  acceptsArgument?: boolean;
 }
 interface Context {
   workspaceId: string | null;
@@ -19,8 +21,9 @@ interface Context {
   /** The complete public session projection, including descendants and archives. */
   sessions: readonly SessionMeta[];
   enabled: boolean;
+  workCommands?: 'gui' | 'cli';
 }
-interface Controller { execute: (action: ComposerSessionAction) => boolean }
+interface Controller { execute: (action: ComposerSessionAction, argument?: string) => boolean }
 
 function eligible(session: SessionMeta, workspaceId: string | null): boolean {
   return !!workspaceId && session.workspaceId === workspaceId && session.type === 'terminal'
@@ -41,20 +44,29 @@ export function useComposerSessionActions(context: Context): {
     { id: 'archive', label: '/archive', description: t('归档') },
     { id: 'rename', label: '/rename', description: t('重命名') },
     { id: current.pinned ? 'unpin' : 'pin', label: current.pinned ? '/unpin' : '/pin', description: current.pinned ? t('取消置顶') : t('置顶') },
-    { id: 'delete', label: '/delete', description: t('删除会话') }
+    { id: 'delete', label: '/delete', description: t('删除会话') },
+    ...(context.workCommands ? [
+      { id: 'diff' as const, label: '/diff', description: t('查看当前工作树改动') },
+      { id: 'split' as const, label: '/split', description: t('添加中央分屏') }
+    ] : []),
+    ...(context.workCommands === 'gui' ? [
+      { id: 'diff-turn' as const, label: '/diff turn', description: t('查看最近一轮文件改动') },
+      { id: 'fork' as const, label: '/fork', acceptsArgument: true, description: t('分叉会话或通过交接继续') }
+    ] : [])
   ] : [];
-  const execute = useCallback((action: ComposerSessionAction) => host.current?.execute(action) ?? false, []);
+  const execute = useCallback((action: ComposerSessionAction, argument?: string) => host.current?.execute(action, argument) ?? false, []);
   // A different view gets a different host: stale confirmation/previews cannot survive switching.
   const key = JSON.stringify([context.workspaceId, context.sessionId]);
   const executeText = (text: string): boolean => {
     const item = matchComposerSessionCommand(items, text);
-    return item ? execute(item.id) : false;
+    const argument = item?.acceptsArgument && text.trim().toLowerCase().startsWith(item.label) ? text.trim().slice(item.label.length).trim() : undefined;
+    return item ? execute(item.id, argument) : false;
   };
   return { items, execute, executeText, node: context.enabled
     ? <SessionActionHost key={key} ref={host} {...context} /> : null };
 }
 
-const SessionActionHost = forwardRef<Controller, Context>(function SessionActionHost({ workspaceId, sessionId, sessions }, ref) {
+const SessionActionHost = forwardRef<Controller, Context>(function SessionActionHost({ workspaceId, sessionId, sessions, workCommands }, ref) {
   const { t } = useTranslation();
   const archiveRequested = useRef<string | null>(null);
   const archive = useArchiveFlow(sessions, () => { archiveRequested.current = null; });
@@ -70,6 +82,7 @@ const SessionActionHost = forwardRef<Controller, Context>(function SessionAction
   const pinRequested = useRef<{ id: string; value: boolean } | null>(null);
   const inputId = useId();
   const formId = useId();
+  const work = useRef<{ execute: (action: ComposerWorkAction, argument?: string) => boolean }>(null);
   const current = sessions.find(s => s.id === sessionId && eligible(s, workspaceId) && !s.archived);
   if (pinRequested.current && (!current || current.id !== pinRequested.current.id ||
     !!current.pinned === pinRequested.current.value)) pinRequested.current = null;
@@ -100,7 +113,7 @@ const SessionActionHost = forwardRef<Controller, Context>(function SessionAction
     catch (error) { report(error); }
     finally { mutation.current = false; setMutating(false); }
   };
-  useImperativeHandle(ref, () => ({ execute(action) {
+  useImperativeHandle(ref, () => ({ execute(action, argument) {
     if (mutation.current || openRef.current || deleteRequested.current || archiveRequested.current) return true;
     const target = currentRef.current;
     if (!target) return false;
@@ -123,11 +136,12 @@ const SessionActionHost = forwardRef<Controller, Context>(function SessionAction
         try { await window.api.sessions.setPinned(target.id, pinned); }
         catch (error) { pinRequested.current = null; throw error; }
       });
-    } else return false;
+    } else return work.current?.execute(action, argument) ?? false;
     return true;
   } }));
 
   return <>
+    {workCommands && current && workspaceId && <ComposerWorkActions ref={work} session={current} workspaceId={workspaceId} gui={workCommands === 'gui'} />}
     {archive.archiveFlowNode}
     {deletion.deleteFlowNode}
     <AppConfirmDialog open={!!rename} title={t('重命名')} confirmLabel={t('保存')} formId={formId}

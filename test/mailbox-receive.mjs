@@ -88,6 +88,33 @@ test('a single letter with an unread body tail has a next page after its read re
   assert.equal(last.hasMore, false);
 });
 
+test('sent body continuation leaves both inbox receipts and the inbox cursor intact', async () => {
+  const w = world();
+  await w.send('inbox first', { from: 'b', to: 'a' });
+  await w.send('inbox next', { from: 'b', to: 'a' });
+  await w.send('sent body with a continuation');
+  const inboxPage = await w.read({ box: 'inbox', limit: 1 }, undefined, 'a');
+  assert.equal(inboxPage.messages[0].text, 'inbox first');
+  assert.equal(inboxPage.unread, 1);
+
+  const sentPage = await w.read({ box: 'sent', includeBody: true, length: 9 }, undefined, 'a');
+  assert.equal(sentPage.box, 'sent');
+  assert.deepEqual(sentPage.messages.map(({ from, to, text, read }) => ({ from, to, text, read })),
+    [{ from: 'a', to: 'b', text: 'sent body', read: false }]);
+  assert.equal(sentPage.hasMore, true);
+  await assert.rejects(() => w.read({ box: 'inbox', cursor: sentPage.nextCursor }, undefined, 'a'), /游标无效/);
+  const sentTail = await w.read({ box: 'sent', includeBody: true, cursor: sentPage.nextCursor }, undefined, 'a');
+  assert.equal(sentTail.messages[0].text, ' with a continuation');
+  assert.equal(sentTail.messages[0].read, false);
+  assert.equal(sentTail.hasMore, false);
+  assert.equal((await w.read({ box: 'inbox', includeBody: false }, undefined, 'a')).unread, 1);
+
+  const inboxTail = await w.read({ box: 'inbox', cursor: inboxPage.nextCursor }, undefined, 'a');
+  assert.deepEqual(inboxTail.messages.map(({ text }) => text), ['inbox next']);
+  assert.equal(inboxTail.unread, 0);
+  assert.equal((await w.read({ box: 'inbox', includeBody: false }, undefined, 'b')).unread, 1);
+});
+
 test('unread counts reflect newly opened bodies; cursor continuation can include earlier read mail',async()=>{
   const w=world();
   for(let i=0;i<36;i++) await w.send(`letter ${i}`);

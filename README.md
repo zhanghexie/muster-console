@@ -8,6 +8,12 @@
   English · <a href="README.zh-CN.md">简体中文</a>
 </p>
 
+<p align="center">
+  <strong><a href="https://github.com/zhanghexie/muster-console/releases">⬇ Download Muster Console</a></strong><br>
+  Windows · macOS · Linux<br>
+  <a href="#muster-mobile-app">Muster mobile app for Android and iOS</a>
+</p>
+
 **Muster Console is a multi-agent desktop workbench for Windows, macOS, and Linux.** Use Codex and Claude Code side by side on the same project. Ask the Dispatcher Agent to split a task between them, then open the global board to see which sessions need your reply or review.
 
 https://github.com/user-attachments/assets/154d3066-d57d-4552-9b4d-2044b2c100e9
@@ -15,6 +21,18 @@ https://github.com/user-attachments/assets/154d3066-d57d-4552-9b4d-2044b2c100e9
 *Meet the dispatchers for three workspaces, then follow Codex and Claude Code as they take assignments, work in split view, and exchange mail. Recorded in the Muster workbench with a demo project and scripted agent replies.*
 
 [Audio credits](docs/media/readme/audio-credits.md) · [Cover image](docs/media/readme/en/muster-overview-v5.jpg)
+
+## Muster mobile app
+
+Pair the native Android or iOS app with one or more computers running Muster Console. **Recent conversations** brings their activity into one list, **Workspaces** groups Dispatcher Agents by computer, and the **Global board** filters sessions by device, workspace, and status.
+
+Open a session to read Markdown tables and Mermaid diagrams, view images, answer questions, or review approval requests. In supported chats you can switch models and attach photos or files from the message box.
+
+![Muster for Android showing recent conversations across two computers, the global board, and a conversation with a Markdown table and an agent question.](docs/media/readme/mobile/overview.webp)
+
+*Screenshots from the Android app using demo workspaces and conversations.*
+
+Open **Settings → Remote access → Muster mobile app** on the desktop, generate a pairing code, and scan it from **Workspaces → Add device** on your phone. Desktop installations automatically use Muster's signaling service to help the devices connect across networks. [Mobile app build instructions](apps/mobile/README.md) · [Pairing and public signaling](docs/features/muster-mobile-app.md)
 
 ## Coding agent harnesses
 
@@ -78,7 +96,7 @@ Expand the workbench input box in a CLI session to compose a multiline prompt. W
 ## Scheduled tasks and remote access
 
 - **Schedule recurring work.** While the workbench is running, you can have an agent summarize the week’s Git commits every Friday. Each run has its own history entry. Open the linked session to ask a follow-up question.
-- **Reply from your phone.** With your phone and computer on the same network, scan the QR code on the **Remote access** settings page. Open a **Needs you** session in your phone’s browser to answer a question or respond to an approval request.
+- **Connect from a browser.** With both devices on the same network, open **Settings → Remote access → Open by URL** to find the browser link and its QR code. [Browser access](docs/features/web-access.md)
 
 ## The little things
 

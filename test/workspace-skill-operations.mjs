@@ -6,16 +6,11 @@ import path from 'node:path';
 import { createRequire, builtinModules } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { builtinHarnessFixtures } from './helpers/harness-fixtures.mjs';
+import { writeElectronStub } from './helpers/electron-stub.mjs';
 const require = createRequire(import.meta.url);
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const temp = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'skill-operations-'));
-const electron = path.join(temp, 'node_modules/electron'); fs.mkdirSync(electron, { recursive: true });
-fs.writeFileSync(path.join(electron, 'package.json'), JSON.stringify({ type: 'module', main: 'index.mjs' }));
-fs.writeFileSync(path.join(electron, 'index.mjs'), `
-export const ipcMain = {handle() {}, on() {}}; export const app = {getPath: () => ${JSON.stringify(temp)}};
-export const dialog = {}; export const shell = {}; export const nativeImage = {}; export const clipboard = {};
-export class BrowserWindow {} export class WebContentsView {} export class Notification {}
-`);
+const electron = path.join(temp, 'node_modules/electron');
 const bundle = path.join(temp, 'operations.mjs');
 await require('esbuild').build({ stdin: { contents: `
 export {registerFsIpc} from './src/main/ipc/fs';
@@ -33,6 +28,20 @@ plugins: [{ name: 'boundaries', setup(build) {
     return { path: import.meta.resolve(args.path), external: true };
   });
 } }] });
+// electron 桩的导出名单由产物静态扫描得到（源码新增 electron 导入时自动跟上），
+// 这里只登记本测试需要的语义；返回的 unknown 必须为空，否则新导出会静默退化成宽松代理。
+const electronStub = writeElectronStub(electron, {
+  source: fs.readFileSync(bundle, 'utf8'),
+  behaviours: {
+    app: `{ getPath: () => ${JSON.stringify(temp)}, once() {} }`,
+    ipcMain: `{ handle() {}, on() {} }`,
+    shell: `{}`,
+    webContents: `{ getAllWebContents: () => [], fromId: () => undefined }`,
+    // 预期不被调用：给空对象而不是宽松代理，避免真被调用时静默通过。
+    clipboard: `{}`
+  }
+});
+assert.deepEqual(electronStub.unknown, [], 'electron 具名导入必须全部登记语义（当前路径不需要的给空对象）');
 const { registerFsIpc, invokeIpcChannel, buildBriefWithNamedSkills, workspaceRootUsesFor, captureWorkspaceExecutionContext: capture } = await import(pathToFileURL(bundle).href);
 try {
   const a = path.join(temp, 'a'); const b = path.join(temp, 'b'); fs.mkdirSync(a); fs.mkdirSync(b);

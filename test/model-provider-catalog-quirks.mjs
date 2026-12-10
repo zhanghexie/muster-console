@@ -41,16 +41,16 @@ const origin = `http://127.0.0.1:${server.address().port}`;
 
 try {
   // 审计复现路径：网关 baseUrl 不带 /vN → 探针必须补 /v1（与运行时 pi 一致），不再误报 404
-  await testLlmConnection({ baseUrl: origin, apiKey: 'sk-x', api: 'openai-completions' });
+  await testLlmConnection({ baseUrl: origin, apiKey: 'sk-x', api: 'openai-completions', model: 'model-fixture' });
   assert.equal(probeUrls.at(-1), '/v1/chat/completions', 'F-01: 不带 /vN 的 completions 网关探针须补 /v1');
 
-  await testLlmConnection({ baseUrl: ` ${origin}/gw//// `, apiKey: 'sk-x', api: 'openai-completions' });
+  await testLlmConnection({ baseUrl: ` ${origin}/gw//// `, apiKey: 'sk-x', api: 'openai-completions', model: 'model-fixture' });
   assert.equal(probeUrls.at(-1), '/gw/v1/chat/completions', 'F-01: 尾斜杠清理后再补 /v1');
 
-  await testLlmConnection({ baseUrl: `${origin}/api/paas/v4`, apiKey: 'sk-x', api: 'openai-completions' });
+  await testLlmConnection({ baseUrl: `${origin}/api/paas/v4`, apiKey: 'sk-x', api: 'openai-completions', model: 'model-fixture' });
   assert.equal(probeUrls.at(-1), '/api/paas/v4/chat/completions', 'F-01: 已带 /vN 的端点不重复补 /v1');
 
-  await testLlmConnection({ baseUrl: origin, apiKey: 'sk-x', api: 'openai-responses' });
+  await testLlmConnection({ baseUrl: origin, apiKey: 'sk-x', api: 'openai-responses', model: 'model-fixture' });
   assert.equal(probeUrls.at(-1), '/v1/responses', 'F-01: responses 协议同样补 /v1');
 
   // anthropic 原行为保留（SDK 对齐路径，勿套 OpenAI 归一化造成 /v1/v1）

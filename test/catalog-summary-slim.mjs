@@ -112,9 +112,16 @@ const { buildCatalogAppendix, buildMetaAgentAppendPrompt } = systemPrompt;
   const DEFAULT_DOMAIN_BUDGET = 5000;
   /** 超预算登记：理由 + 现值（现值即上限）。新增条目必须说明为什么不能下沉到技能文档。 */
   const OVERBUDGET_DOMAINS = new Map([
-    ['host.sessions', 14407, '保留隔离与验收约束，移除合入审批说明和参数'],
-    ['host.events', 5191, '订阅/发布/审核同域，事件载荷与投递语义无法在不丢失正确性的前提下下沉']
+    ['host.sessions', 14069, '会话创建使用精确目标或继承，保留工作流筛选、交付回执与合入的隔离和目标校验；描述已收冗余，参数细节由 sessions/SKILL.md 承载'],
+    ['host.events', 5385, '订阅/发布/审核/撤回同域，撤回与 purgeRetained 人工确认无法在不丢失正确性的前提下下沉']
   ]);
+
+  /** 单域预算判定（守卫本体的唯一实现）：超限返回理由文本，未超限返回 null。 */
+  const budgetViolation = (group, chars) => {
+    const limit = OVERBUDGET_DOMAINS.get(group) ?? DEFAULT_DOMAIN_BUDGET;
+    return chars <= limit ? null
+      : `${group}: ${chars} chars exceeds its ${limit} budget. Sink parameters into the domain skill, or register the new baseline with a reason in OVERBUDGET_DOMAINS.`;
+  };
 
   const entries = schedulerProjectedCatalog();
   const groups = new Map();
@@ -136,18 +143,21 @@ const { buildCatalogAppendix, buildMetaAgentAppendPrompt } = systemPrompt;
   console.log(`      目标 48000，当前 ${total}，差额 ${total - 48000}`);
 
   for (const [group, chars] of [...groups].sort((a, b) => b[1] - a[1])) {
-    const registered = OVERBUDGET_DOMAINS.get(group);
-    const limit = registered ?? DEFAULT_DOMAIN_BUDGET;
-    assert.ok(chars <= limit,
-      `${group}: ${chars} chars exceeds its ${limit} budget. Sink parameters into the domain skill, or register the new baseline with a reason in OVERBUDGET_DOMAINS.`);
+    const violation = budgetViolation(group, chars);
+    assert.equal(violation, null, violation ?? undefined);
   }
+  // 守卫自检：文案收紧后仍必须能拦住回退——登记域现值即上限（+1 字符即死），
+  // 未登记域按默认档拦。防的是把上面这条断言改成恒真式的假绿。
+  assert.match(budgetViolation('host.sessions', groups.get('host.sessions') + 1) ?? '', /exceeds its 14069 budget/);
+  assert.match(budgetViolation('host.ui', DEFAULT_DOMAIN_BUDGET + 1) ?? '', /exceeds its 5000 budget/);
   // 登记值必须等于现值：涨或跌都要显式改数字，杜绝「旧上限内免费回涨」与登记腐烂。
   for (const [group, limit] of OVERBUDGET_DOMAINS) {
     const chars = groups.get(group) ?? 0;
     assert.equal(chars, limit, `${group}: baseline ${limit} is stale (current ${chars}); update OVERBUDGET_DOMAINS with a reason`);
   }
   // 总量 ratchet：分域预算管单域，这一条管「每个域各涨一点」。改善总量后请下调该常量。
-  const TOTAL_RATCHET = 55900;
+  // 值即现值（不留免费增长额度）：任一域的描述/参数再涨都会撞上。
+  const TOTAL_RATCHET = 55248;
   assert.ok(total <= TOTAL_RATCHET, `scheduler total ${total} exceeds ratchet ${TOTAL_RATCHET}; lower the constant when the catalog shrinks`);
 }
 

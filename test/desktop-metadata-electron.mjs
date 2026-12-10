@@ -33,6 +33,7 @@ try {
       const runtime = createDesktopMetadataRuntime(${JSON.stringify(userData)}, ${JSON.stringify(path.join(root, 'out/main'))}, screen, powerMonitor);
       ctx.desktopMetadata = () => runtime;
       ctx.desktopScreen = () => ({}); ctx.desktopControl = () => ({});
+      ctx.desktopTurns = () => { throw new Error('Read-only metadata started a visible desktop activity'); };
       const result = await runAsAgentWorkspace('fixture', () => runAsSchedulerTool(() => listDesktop(ctx)));
       if (process.platform === 'win32' && (!result.capabilities.capture.available || !result.capabilities.foregroundInput.available || !result.capabilities.activate.available || result.capabilities.semanticRead.available || result.capabilities.backgroundInput.available)) throw new Error('Wrong Windows capability matrix');
       if (!Array.isArray(result.displays.surfaces) || !result.displays.surfaces.length) throw new Error('No display metadata');
@@ -48,7 +49,9 @@ try {
   `);
   const electron = createRequire(import.meta.url)('electron');
   const env = { ...process.env }; delete env.ELECTRON_RUN_AS_NODE;
-  const output = execFileSync(electron, [script], { encoding: 'utf8', timeout: 30_000, env });
+  // The hosted Linux runner has no configured Chromium sandbox helper. This fixture loads only local code.
+  const args = process.platform === 'linux' && env.GITHUB_ACTIONS === 'true' ? ['--no-sandbox', script] : [script];
+  const output = execFileSync(electron, args, { encoding: 'utf8', timeout: 30_000, env });
   assert.match(output, /live display and isolated audited inventory passed/);
   console.log(output.trim());
 } finally { fs.rmSync(temp, { recursive: true, force: true }); }

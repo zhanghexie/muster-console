@@ -1,5 +1,6 @@
 import { composerObjectReferences } from '../../../shared/composerObjectReferences';
 import { isOpen, materializeForExecution } from './lifecycle';
+import { ensureConnection } from './connection';
 import { desktopTurnGrants } from '../../desktop/turnGrant';
 /**
  * AgentSessionHost 消息入口：send（含忙时 steer/排队）、失败回合重试、中止、
@@ -33,15 +34,17 @@ import { MAX_QUEUE } from './internal';
 import { applyInjectQueueChange, getDriver, log, persistEntry, push, syncEntry } from './base';
 import { pushContext } from './usage';
 import { stampCompactionTokens } from './events';
+import { eventWriteBlockMessage, interruptForEventWriteFault } from './eventWriteFault';
 import { resolveApprovalInternal, resolveUserQuestionInternal } from './approvals';
 import { rejectImagesForSessionModel } from './usage';
 import { isMessagingUserMessageId, MESSAGING_SESSION_OWNER } from '../../messaging/sessionAuthority';
 import { acceptMessagingInput } from './messagingInput';
 import { cancelTurnRetry, splitSteeredTurn, startTurn, stopBeforeDispatch } from './turn';
 import { retirePendingConnection } from './retirement';
-import { cancelWorkerHandoff } from './workerRoute';
+import { cancelWorkerHandoff, workerDeliveryPausedMessage } from './workerRoute';
 import { hasWorkerModelMentions } from '../../../shared/workerModelMention';
 import { prepareWorkerModelMentions } from '../../tasks/workerRouting';
+import { expertConversationUnavailable } from '../sessionAvailability';
 
 function forkContextError(entry: SessionEntry): string | undefined {
   return entry.forkPendingError ?? (entry.forkDeliveryState === 'unknown'
@@ -125,6 +128,10 @@ async function sendInner(
    * 空闲开新回合/忙时 steer/steer 失败入队，三种路径都不产生 GuiChatMessage。
    */
   const messagingSession = host.ctx.sessions.get(sessionId);
+  const storageBlock = eventWriteBlockMessage(host, sessionId);
+  if (storageBlock) return { ok: false, error: opts?.requireIdle ? 'busy' : storageBlock };
+  const unavailable = expertConversationUnavailable(messagingSession);
+  if (unavailable) return { ok: false, error: unavailable };
   if (opts?.workflowAssistantMessageId && (!opts.requireIdle || !opts.workerTask || !opts.fromInject ||
       !opts.messageId || messagingSession?.meta?.workflowAssistantMessageId !== opts.workflowAssistantMessageId)) {
     return { ok: false, error: 'Workflow continuation has no current host assignment.' };
@@ -146,7 +153,9 @@ async function sendInner(
   if (entry.closed) throw new Error(t('会话已关闭'));
   if (entry.workerSwitch) return { ok: false, error: 'The Worker is switching Harness. Send again when the replacement is ready.' };
   const route = host.ctx.sessions.get(sessionId)?.workerRouting;
-  if (route && ['blocked', 'cancelled'].includes(route.phase) && (opts?.host || opts?.fromInject || opts?.source)) return { ok: false, error: 'Worker delivery is paused. Review the previous attempt before sending a new instruction.' };
+  if (route && ['blocked', 'cancelled'].includes(route.phase) && (opts?.host || opts?.fromInject || opts?.source)) {
+    return { ok: false, error: workerDeliveryPausedMessage(entry, route) };
+  }
   if (entry.forking) return { ok: false, error: '会话正在分叉，请稍后再发' };
   entry.pendingSends = (entry.pendingSends ?? 0) + 1;
   let externalDeliveryStarted = false;
@@ -245,6 +254,12 @@ async function sendInner(
       alreadyInjected: skillTurnBook().injectedOf(entry.sessionId)
     });
     const steerText = skillPrep.text;
+    const storageBlock = eventWriteBlockMessage(host, sessionId);
+    if (storageBlock) return { ok: false, error: storageBlock };
+    if (messagingSession?.expertFriend) {
+      const unavailable = expertConversationUnavailable(host.ctx.sessions.get(sessionId));
+      if (unavailable) return { ok: false, error: unavailable };
+    }
     const forkErrorAfterPreparation = forkContextError(entry);
     if (forkErrorAfterPreparation) return { ok: false, error: forkErrorAfterPreparation };
     // TOCTOU 复查：上面的 await 期间回合可能已收口（finishTurn 置 busy=false）或开始
@@ -374,6 +389,7 @@ async function sendInner(
   // finishTurn），await 它不传错误、只剩拖住回执一个效果（队列派发同款 void）。
   void startTurn(host, entry, { text: trimmed, images: imgs, userText: userMsg && !userMsg.host && !userMsg.source ? trimmed : undefined,
     desktopUserInstruction: !opts?.fromInject && !!userMsg && !userMsg.host && !userMsg.source, userMessageId: userMsg?.id ?? (opts?.host ? opts.messageId : undefined),
+    hostInput: opts?.host === true,
     ...(opts?.workflowAssistantMessageId ? { workflowAssistantMessageId: opts.workflowAssistantMessageId } : {}),
     ...(opts?.host && opts.desktopContinuation ? { desktopContinuation: opts.desktopContinuation } : {}) }).catch(() => {});
   return { ok: true };
@@ -391,10 +407,15 @@ async function sendInner(
  * 定位走 locateRetryableTurn，跳过垫在失败回合后的排队消息；新 assistant
  * 插回原位。
  */
-export function retry(host: HostCore, sessionId: string): { ok: boolean; error?: string } {
+export function retry(host: HostCore, sessionId: string, messageId?: string): { ok: boolean; error?: string } {
+  const storageBlock = eventWriteBlockMessage(host, sessionId);
+  if (storageBlock) return { ok: false, error: storageBlock };
+  const unavailable = expertConversationUnavailable(host.ctx.sessions.get(sessionId));
+  if (unavailable) return { ok: false, error: unavailable };
   const entry = materializeForExecution(host,sessionId);
   if (!entry) throw new Error(t('GUI 会话未打开: {{id}}', { id: sessionId }));
   if (entry.closed) throw new Error(t('会话已关闭'));
+  if (entry.workerSwitch) return { ok: false, error: t('会话正在执行其他操作，请稍后再试') };
   if (entry.forking) return { ok: false, error: '会话正在分叉，请稍后再试' };
   if (entry.forkPendingError) return { ok: false, error: entry.forkPendingError };
   if (entry.forkDeliveryState === 'unknown') return { ok: false, error: '分叉上下文的上次投递状态未知，请检查引擎历史后新建会话' };
@@ -402,7 +423,7 @@ export function retry(host: HostCore, sessionId: string): { ok: boolean; error?:
   if (entry.busy) return { ok: false, error: t('该工作区 Agent 正忙，请等当前回合结束') };
 
   const failedIdx = locateRetryableTurn(entry.messages);
-  if (failedIdx < 0) {
+  if (failedIdx < 0 || (messageId && entry.messages[failedIdx]?.id !== messageId)) {
     return { ok: false, error: t('没有可重试的失败回合') };
   }
 
@@ -457,6 +478,7 @@ export function recallAborted(
   const entry = materializeForExecution(host,sessionId);
   if (!entry) throw new Error(t('GUI 会话未打开: {{id}}', { id: sessionId }));
   if (entry.closed) throw new Error(t('会话已关闭'));
+  if (entry.workerSwitch) return { ok: false, error: t('会话正在执行其他操作，请稍后再试') };
   if (entry.forking) return { ok: false, error: '会话正在分叉，请稍后再试' };
   if (entry.clearing) return { ok: false, error: t('会话正在清空，请稍后再发') };
   if (entry.busy) return { ok: false, error: t('该工作区 Agent 正忙，请等当前回合结束') };
@@ -521,6 +543,10 @@ export function recallAborted(
 export async function abort(host: HostCore, sessionId: string, opts?: { holdQueue?: boolean }): Promise<void> {
   const entry = host.entries.get(sessionId);
   if (!entry || entry.closed) return;
+  if (eventWriteBlockMessage(host, sessionId)) {
+    await interruptForEventWriteFault(host, entry);
+    return;
+  }
   cancelWorkerHandoff(host, entry);
   if (!entry.busy) return;
   if (entry.abortPreparing) {
@@ -545,7 +571,7 @@ export async function abort(host: HostCore, sessionId: string, opts?: { holdQueu
     resolveApprovalInternal(host, entry, entry.activeApproval.approvalId, {
       approved: false,
       reason: t('用户停止了当前回合')
-    });
+    }, true);
   }
   if (entry.activeUserQuestion) {
     resolveUserQuestionInternal(host, entry, entry.activeUserQuestion.questionId, { kind: 'aborted' });
@@ -605,11 +631,25 @@ export async function refresh(host: HostCore, sessionId: string): Promise<void> 
 export async function compactSession(
   host: HostCore,
   sessionId: string,
-  instructions?: string
+  instructions?: string,
+  resume = false
 ): Promise<GuiCompactResult> {
-  const entry = host.entries.get(sessionId);
+  const storageBlock = eventWriteBlockMessage(host, sessionId);
+  if (storageBlock) return { ok: false, error: storageBlock };
+  let entry = host.entries.get(sessionId);
+  const session = resume ? host.ctx.sessions.get(sessionId) : undefined;
+  if (session && !getChatCapabilities(session.runtime ?? '').manualCompact) {
+    return { ok: false, error: t('当前引擎不支持手动压缩') };
+  }
+  const resumeToken = session?.runtimeResumeToken;
+  if (resume && !entry?.connection && !resumeToken) {
+    const hasHistory = (entry?.messages.length ?? host.store.loadRangeSnapshot(sessionId, undefined, 1).total) > 0;
+    return { ok: false, error: t(hasHistory ? '没有可恢复的引擎上下文，请在继续对话后再压缩。' : '暂无可压缩的内容。') };
+  }
+  if (!entry && resume && resumeToken) entry = materializeForExecution(host, sessionId);
   if(!entry&&isOpen(host,sessionId))return {ok:false,error:t('会话还没建立引擎连接，先发一条消息再压缩')};
   if (!entry || entry.closed) return { ok: false, error: t('会话未打开或已关闭') };
+  if (entry.workerSwitch) return { ok: false, error: t('会话正在执行其他操作，请稍后再试') };
   if (entry.forking) return { ok: false, error: '会话正在分叉，请稍后再压缩' };
   if (entry.clearing) return { ok: false, error: '会话正在清空，请稍后再压缩' };
   if (entry.forkPendingError || entry.forkDeliveryState) {
@@ -618,14 +658,11 @@ export async function compactSession(
   if (entry.forkResumeGuard) {
     return { ok: false, error: '当前分叉会话暂不支持压缩：引擎未提供可关联的压缩完成事件' };
   }
-  if (entry.busy) return { ok: false, error: t('Agent 正忙，请等当前回合结束后再压缩') };
-  if (!entry.connection) {
-    return { ok: false, error: t('会话还没建立引擎连接，先发一条消息再压缩') };
+  if (entry.busy || entry.pendingSends || (!entry.connection && entry.connecting)) {
+    return { ok: false, error: t('Agent 正忙，请等当前回合结束后再压缩') };
   }
-  const connection = entry.connection;
-  const compact = connection.compact;
-  if (typeof compact !== 'function') {
-    return { ok: false, error: t('当前引擎不支持手动压缩') };
+  if (!entry.connection && !resumeToken) {
+    return { ok: false, error: t('会话还没建立引擎连接，先发一条消息再压缩') };
   }
   const compactOperation = Symbol('compact');
   try {
@@ -635,6 +672,13 @@ export async function compactSession(
     entry.busy = true;
     entry.compactOperation = compactOperation;
     try {
+      const connection = entry.connection ?? await ensureConnection(host, entry, resumeToken);
+      if (entry.compactOperation !== compactOperation || entry.closed || entry.clearing || entry.abortPreparing ||
+          entry.connection !== connection || (resumeToken && host.ctx.sessions.get(sessionId)?.runtimeResumeToken !== resumeToken)) {
+        return { ok: false, error: t('恢复期间会话已变化，请重新发起压缩。') };
+      }
+      const compact = connection.compact;
+      if (typeof compact !== 'function') return { ok: false, error: t('当前引擎不支持手动压缩') };
       const r = await compact.call(connection, instructions?.trim() || undefined);
       if (entry.compactOperation !== compactOperation) return { ok: false, error: '压缩操作已结束或被替换，结果无法确认' };
       // 压缩后用量立即刷新（tokens 多半变 null=未知，等下回合恢复），别等下一轮

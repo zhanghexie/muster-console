@@ -1,5 +1,6 @@
-import type { ExtensionAPI, ExtensionContext, ProjectedSessionEntry, SessionBoundaryDraft, SessionEntry } from '@earendil-works/pi-coding-agent';
+import type { ExtensionAPI, ExtensionContext, ProjectedSessionEntry, SessionBoundaryDraft, SessionEntry, ToolDefinition } from '@earendil-works/pi-coding-agent';
 import { normalizeAutoCompactConfig, type AutoCompactConfig } from '../../shared/autoCompact';
+import { t } from '../../shared/i18n';
 import { CORE_CONTEXT_SKILL_PATH } from '../metaAgent/hostSkillPaths';
 
 export const CORE_CONTEXT_TOOL = 'core_context';
@@ -9,6 +10,20 @@ const UNDO = 'muster.range.undo.v1';
 const PAGE = 6000;
 const MIN_RESULT = 6000;
 const MAX_SUMMARY = 12000;
+const SOURCE_ID_ACTIONS = ['read', 'sources', 'expand'] as const;
+const CORE_CONTEXT_FIELDS = {
+  type: 'object', required: ['action'], additionalProperties: false, properties: {
+    action: { type: 'string', enum: ['status', 'search', 'read', 'sources', 'fold', 'expand'] },
+    id: { type: 'string' }, start: { type: 'string' }, keep: { type: 'string' }, summary: { type: 'string', maxLength: MAX_SUMMARY },
+    query: { type: 'string', maxLength: 512 }, offset: { type: 'integer', minimum: 0 }
+  }
+} as const;
+// Keep the SDK's static argument type available for every action. The extra
+// condition is checked against the full declaration at runtime.
+const CORE_CONTEXT_PARAMETERS = { ...CORE_CONTEXT_FIELDS,
+  if: { properties: { action: { enum: SOURCE_ID_ACTIONS } }, required: ['action'] }, then: { required: ['id'] }
+} as const;
+type CoreContextArgs = Parameters<ToolDefinition<typeof CORE_CONTEXT_FIELDS>['execute']>[1];
 const READ_RESULTS = new Set(['read', 'ls', 'grep', 'find', 'bash', 'powershell',
   'host_sessions_observe', 'sessions_observe', 'host_memory_list', 'memory_list']);
 const DIAGNOSTIC = /\b(error|fatal|fail(?:ed|ure)?|exception|panic|warning|exit[ _-]?code|assertion|traceback)\b|错误|失败|异常/i;
@@ -316,23 +331,38 @@ function foldDraft(manager: Manager, rows: ProjectedSessionEntry[], keep: string
   return { type: 'compaction', firstKeptEntryId: keep, summary: text, details };
 }
 
+function requireSourceId(action: typeof SOURCE_ID_ACTIONS[number], id: unknown): string {
+  if (typeof id === 'string' && id.trim()) return id;
+  if (action === 'read') throw new Error(t('core_context read 需要历史条目 id。请使用 search 或 sources 返回的 ID。'));
+  throw new Error(t('core_context {{action}} 需要检查点 id。请先用 core_context status 查看 checkpoints。', { action }));
+}
+
+function findCoreCheckpoint(branch: readonly SessionEntry[], id: string) {
+  const entry = branch.find(item => item.id === id);
+  if (!entry) throw new Error(t('当前分支找不到此 ID。请用 core_context status 查看 checkpoints。'));
+  const block = checkpoint(entry);
+  if (!block) throw new Error(t('此 ID 指向普通历史条目。请从 core_context status 的 checkpoints 取用检查点 ID。'));
+  return { entry, block };
+}
+
 /** Undo just the active Core generation in one append. A native full compaction
  * may have overtaken it; older blocks remain readable but cannot replace that newer view. */
 function expandDraft(manager: Manager, id: string): SessionBoundaryDraft {
   const branch = manager.getBranch();
-  const range = branch.find(entry => entry.id === id);
-  const data = range && rangeData(range);
+  const { entry, block } = findCoreCheckpoint(branch, id);
+  const data = rangeData(entry);
   if (data) {
     const head = manager.buildSessionProjection().entries.find(row => row.sourceEntry.id === data.sources[0]);
     if (!head?.messages.some(m => m.role === 'compactionSummary' && m.summary === data.summary) ||
-      branch.some(e => e.type === 'custom' && e.customType === UNDO && (e.data as { id?: string })?.id === id)) throw new Error('Range checkpoint is no longer active.');
+      branch.some(e => e.type === 'custom' && e.customType === UNDO && (e.data as { id?: string })?.id === id)) {
+      throw new Error(t('此 Core 检查点已不在活动上下文中。请用 sources 或 read 查阅原始内容。'));
+    }
     return { type: 'custom', customType: UNDO, data: { id } };
   }
   const active = branch.slice().reverse().find(entry => entry.type === 'compaction');
-  const block = active && checkpoint(active);
-  if (!block || active?.id !== id) throw new Error('Only the active Core checkpoint can be expanded. Use sources/read for older blocks.');
+  if (active?.id !== id) throw new Error(t('此 Core 检查点已不在活动上下文中。请用 sources 或 read 查阅原始内容。'));
   const prior = block.previous && branch.find(entry => entry.id === block.previous);
-  if (block.previous && (!prior || prior.type !== 'compaction')) throw new Error('Prior checkpoint unavailable.');
+  if (block.previous && (!prior || prior.type !== 'compaction')) throw new Error(t('上一级 Core 检查点无法恢复。请用 sources 或 read 查阅仍保留的原始内容。'));
   if (prior && prior.type === 'compaction') {
     // Pi encodes "keep none" by pointing a checkpoint at itself. Reusing that
     // ID for a later checkpoint starts the retained suffix at the old marker.
@@ -404,48 +434,43 @@ function page(value: string, offset: number, maxResultChars?: number) {
 
 export function createCoreContextExtension(config: () => AutoCompactConfig | undefined, maxResultChars?: number) {
   return (api: ExtensionAPI) => {
-    api.registerTool({
+    api.registerTool<typeof CORE_CONTEXT_FIELDS>({
       name: CORE_CONTEXT_TOOL, label: 'Core context',
       description: `Manage this branch's context. Use status and fold to summarize completed work, search and read to recover original evidence, sources and expand to inspect or restore checkpoints. See ${CORE_CONTEXT_SKILL_PATH} for arguments and examples.`,
-      parameters: { type: 'object', required: ['action'], additionalProperties: false, properties: {
-        action: { type: 'string', enum: ['status', 'search', 'read', 'sources', 'fold', 'expand'] },
-        id: { type: 'string' }, start: { type: 'string' }, keep: { type: 'string' }, summary: { type: 'string', maxLength: MAX_SUMMARY },
-        query: { type: 'string', maxLength: 512 }, offset: { type: 'integer', minimum: 0 } } } as const,
+      parameters: CORE_CONTEXT_PARAMETERS,
       executionMode: 'sequential',
+      prepareArguments(args) {
+        if (args && typeof args === 'object') {
+          const { action, id } = args as { action?: unknown; id?: unknown };
+          if (action === 'read' || action === 'sources' || action === 'expand') requireSourceId(action, id);
+        }
+        return args as CoreContextArgs;
+      },
       async execute(_call, args, signal, _update, ctx) {
         signal?.throwIfAborted();
         const sm = ctx.sessionManager;
         const branch = sm.getBranch();
-        if (args.action === 'fold' || args.action === 'expand') {
-          const invocation = branch.slice().reverse().find(entry => entry.type === 'message' && entry.message.role === 'assistant');
-          if (invocation?.type === 'message' && invocation.message.role === 'assistant' &&
-              invocation.message.content.filter(part => part.type === 'toolCall' && part.name === CORE_CONTEXT_TOOL &&
-                (part.arguments.action === 'fold' || part.arguments.action === 'expand')).length > 1) {
-            throw new Error('Submit one history change per tool group.');
-          }
-        }
         const offset = args.offset ?? 0;
         const budget = maxResultChars ?? Infinity;
         const fits = (value: unknown) => JSON.stringify(value).length <= budget;
         let result: unknown;
         switch (args.action) {
-          case 'read':
+          case 'read': {
+            const id = requireSourceId('read', args.id);
+            const source = branch.find(entry => entry.id === id);
+            if (!source) throw new Error(t('当前分支找不到此历史条目。请重新用 search 或 sources 查询。'));
+            const value = sourceText(source);
+            if (value === undefined) throw new Error('Entry has no public conversation text.');
+            result = page(value, offset, maxResultChars);
+            break;
+          }
           case 'sources': {
-            const source = branch.find(entry => entry.id === args.id);
-            if (!source) throw new Error('Unknown source on this branch.');
-            if (args.action === 'read') {
-              const value = sourceText(source);
-              if (value === undefined) throw new Error('Entry has no public conversation text.');
-              result = page(value, offset, maxResultChars);
-            } else {
-              const block = checkpoint(source);
-              if (!block) throw new Error('Not a Core checkpoint.');
-              const sources = block.sources.slice(offset, offset + 64);
-              const response = { level: block.level, previous: block.previous, sources, next: null as number | null };
-              while (sources.length > 1 && !fits({ ...response, next: offset + sources.length })) sources.pop();
-              if (offset + sources.length < block.sources.length) response.next = offset + sources.length;
-              result = response;
-            }
+            const { block } = findCoreCheckpoint(branch, requireSourceId('sources', args.id));
+            const sources = block.sources.slice(offset, offset + 64);
+            const response = { level: block.level, previous: block.previous, sources, next: null as number | null };
+            while (sources.length > 1 && !fits({ ...response, next: offset + sources.length })) sources.pop();
+            if (offset + sources.length < block.sources.length) response.next = offset + sources.length;
+            result = response;
             break;
           }
           case 'search': {
@@ -531,11 +556,20 @@ export function createCoreContextExtension(config: () => AutoCompactConfig | und
             break;
           }
           case 'expand': {
-            expandDraft(sm, args.id ?? '');
+            expandDraft(sm, requireSourceId('expand', args.id));
             result = { proposed: true, expand: args.id };
             break;
           }
           default: throw new Error('Unknown context action.');
+        }
+        // Validate this proposal first so an invalid sibling cannot hide its own diagnostic.
+        if (args.action === 'fold' || args.action === 'expand') {
+          const invocation = branch.slice().reverse().find(entry => entry.type === 'message' && entry.message.role === 'assistant');
+          if (invocation?.type === 'message' && invocation.message.role === 'assistant' &&
+              invocation.message.content.filter(part => part.type === 'toolCall' && part.name === CORE_CONTEXT_TOOL &&
+                (part.arguments.action === 'fold' || part.arguments.action === 'expand')).length > 1) {
+            throw new Error(t('同一轮工具调用只能提交一个历史变更。请将 fold 或 expand 单独重试。'));
+          }
         }
         return { content: [{ type: 'text', text: JSON.stringify(result) }], details: {} };
       }

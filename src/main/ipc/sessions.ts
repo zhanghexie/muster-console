@@ -1,5 +1,5 @@
 import { desktopTurnGrants } from '../desktop/turnGrant';
-import { sendSessionMail } from '../messages/assignment';
+import { sendSessionMail, storeSessionRecoveryBrief } from '../messages/assignment';
 import { prepareComposerObjectReferences } from '../tasks/composerObjectReferences';
 import { isolationRecommendation } from '../sessions/isolationPolicy';
 import { app, ipcMain, Notification } from 'electron';
@@ -27,6 +27,23 @@ import { beginHandoverSubmission, finishHandoverSubmission } from '../handover/d
 import { canvasHandoverTask } from '../../shared/canvasHandover';
 import { localizeSessionUserOperation } from '../sessions/userErrors';
 import { localizeMailboxUserText } from '../../shared/mailboxUserErrors';
+import { openForUserAction } from '../agentSession/host/lifecycle';
+import { isChatRuntimeId } from '../../shared/agentRuntimeCapabilities';
+import { errorMessage } from '../../shared/errors';
+import { WorktreeDiskSpaceError } from '../git/worktreeDiskSpace';
+import type { WorktreeDiskSpaceFailure } from '../../shared/worktreeStoragePolicy';
+
+function runSessionCreation<T>(channel: string, reportDiskSpace: boolean | undefined, operation: () => Promise<T>): Promise<T | WorktreeDiskSpaceFailure> {
+  return localizeSessionUserOperation(async (): Promise<T | WorktreeDiskSpaceFailure> => {
+    try {
+      return await operation();
+    } catch (error) {
+      if (reportDiskSpace !== true || !(error instanceof WorktreeDiskSpaceError)) throw error;
+      console.error(`[ipc] ${channel} failed:`, error);
+      return { ok: false, reason: 'worktree-disk-space', ...error.diskSpace };
+    }
+  });
+}
 
 export function registerSessionIpc(ctx: AppContext): void {
   const extensionLaunchMeta = (source: import('../../shared/boardTodo').ExtensionTaskSource, workspaceId?: string, rootId?: string, runtime?: string) => {
@@ -35,8 +52,12 @@ export function registerSessionIpc(ctx: AppContext): void {
   };
   handle('sessions:setConfigurePermissions', async (_event, sessionId: string, enabled: boolean) => {
     if (typeof sessionId !== 'string' || typeof enabled !== 'boolean') return { ok: false, error: 'Invalid permission configuration.' };
-    if (ctx.agentSessions) return ctx.agentSessions.setConfigurePermissions(sessionId, enabled);
-    return { ok: false, error: t('GUI 会话宿主未就绪') };
+    const host = ctx.agentSessions;
+    if (!host) return { ok: false, error: t('GUI 会话宿主未就绪') };
+    try {
+      if (isChatRuntimeId(ctx.sessions.get(sessionId)?.runtime ?? '')) openForUserAction(host, sessionId);
+    } catch (error) { return { ok: false, error: errorMessage(error) }; }
+    return host.setConfigurePermissions(sessionId, enabled);
   });
   handle('sessions:list', () => ({
     sessions: ctx.sessions.list(),
@@ -69,6 +90,7 @@ export function registerSessionIpc(ctx: AppContext): void {
         thinking?: 'off' | 'low' | 'medium' | 'high' | 'max';
         /** 预检逃生门：true=跳过 runtime 可用性预检强创 */
         force?: boolean;
+        reportWorktreeDiskSpace?: boolean;
       }
     ) => {
       const {
@@ -90,7 +112,7 @@ export function registerSessionIpc(ctx: AppContext): void {
         thinking,
         force
       } = opts ?? {};
-      return localizeSessionUserOperation(async () => ctx.sessions.createTerminal({
+      return runSessionCreation('sessions:create', opts?.reportWorktreeDiskSpace, async () => ctx.sessions.createTerminal({
         ...(opts?.extensionSource ? { meta: await extensionLaunchMeta(opts.extensionSource, workspaceId, rootId, runtime) } : {}),
         activate: opts?.activate,
         name,
@@ -156,8 +178,9 @@ export function registerSessionIpc(ctx: AppContext): void {
         handoverSupplement?: string;
         attachments?: ChatImageAttachment[];
         submissionId?: string;
+        reportWorktreeDiskSpace?: boolean;
       }
-    ) => localizeSessionUserOperation(async () => {
+    ) => runSessionCreation('tasks:delegate', input?.reportWorktreeDiskSpace, async () => {
       const { task, runtime, workspaceId, rootId, rootsRevision, cwd, isolationGroups, isolate, name,
         guiMode, configurePermissions, nativeConfig, piModeId, model, thinking, modelParameters, cliLaunchOptions } = input ?? { task: '' };
       const attachments = input?.attachments?.length
@@ -250,19 +273,8 @@ export function registerSessionIpc(ctx: AppContext): void {
   });
   handle('sessions:resumeInterrupted', async (_e, sessionId: string) => {
     const r = await ctx.sessions.resumeInterrupted(String(sessionId ?? '').trim());
-    try {
-      const delivery = (await sendSessionMail(ctx, {
-        sessionId: r.session.id,
-        text: r.brief
-      }));
-      return { ...r, messageStored: true, messageId: delivery.messageId };
-    } catch (err) {
-      return {
-        ...r,
-        messageStored: false,
-        error: localizeMailboxUserText(err instanceof Error ? err.message : String(err))
-      };
-    }
+    const delivery = await storeSessionRecoveryBrief(ctx, r.session.id, r.brief);
+    return { ...r, session: ctx.sessions.get(r.session.id) ?? r.session, ...delivery };
   });
   // T1.7：Git 页 diff 评论回注。统一先存信，由邮箱唤醒层提醒读信。
   handle('sessions:sendMessage', async (_event, args: { sessionId: string; text: string; idempotencyKey?: string }): Promise<SessionMessageIpcResult> => {
@@ -370,6 +382,7 @@ export function registerSessionIpc(ctx: AppContext): void {
   });
   ctx.sessions.onSessionRemoved(session => {
     if (session.type !== 'terminal' || ctx.sessions.isChatRuntime(session.runtime)) return;
+    void ctx.shellApi?.questions.remove(session.id).catch(error => console.error('[PTY question] history removal failed', error));
     const scope = `cli:${session.id}`, userData = app.getPath('userData');
     try { clearAttachments(userData, scope); }
     catch (error) {
@@ -387,6 +400,16 @@ export function registerSessionIpc(ctx: AppContext): void {
       return { ok: false, error: t('远程附件不能引用宿主本地路径，请重新选择文件') };
     return submitCliComposer(sessionId, text, attachments);
   });
+  handle('pty:hostQuestions', (_event, sessionId: string) => {
+    const session = ctx.sessions.peek(sessionId);
+    return session?.type === 'terminal' && !ctx.sessions.isChatRuntime(session.runtime)
+      ? ctx.shellApi?.questions.list(sessionId) ?? [] : [];
+  });
+  handle('pty:answerHostQuestion', (_event, sessionId: string, questionId: string, action: 'answer' | 'abort',
+    answers?: NonNullable<import('../../shared/types').ChatUserQuestionView['answers']>) => ({
+    ok: (action === 'answer' || action === 'abort') &&
+      ctx.shellApi?.questions.respond(sessionId, questionId, action, answers) === true
+  }));
   ipcMain.on('sessions:touch-used', (_e, sessionId: string) => {
     ctx.sessions.touchUsed(sessionId);
   });

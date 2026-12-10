@@ -86,13 +86,15 @@ test('已有项目 → 调度建 Worker → 离线回放 → 还原基准 → �
     await panel.getByRole('button', { name: '发送', exact: true }).click();
     await expect(panel.getByText(reply, { exact: true }).last()).toBeVisible({ timeout: 22000 });
     await expect.poll(() => author.evaluate(async name => (await window.api.sessions.list()).sessions.some(s => s.name === name), name)).toBe(true);
-    await panel.getByRole('button', { name: /1 个工具调用/ }).click();
-    await expect(panel.getByRole('button', { name: /1 个工具调用/ })).toHaveAttribute('aria-expanded', 'true');
+    // 交互调度只显示正文投影：工具调用不再渲染折叠卡（ChatMessageView 的
+    // plainSchedulerReply；对照 scheduler-background.spec.ts 的同款断言）。
+    // 工具执行结果由下面的会话创建断言覆盖。
+    await expect(panel.locator('.chat-msg.is-scheduler-reply .chat-text', { hasText: reply })).toHaveCount(1);
     await author.screenshot({ path: info.outputPath('01-author.png') });
     await expect(cli('--demo-delete')).rejects.toThrow();
     // Leave a recording cue on screen long enough to inspect it in the replay.
     await author.waitForTimeout(1400);
-    await author.locator('.agent-float-backdrop').click({ position: { x: 12, y: 30 } });
+    await author.locator('.agent-float-backdrop').click({ position: { x: 12, y: 60 } });
     const parent = await author.evaluate(async workspaceId => {
       const parent = await window.api.sessions.create({ workspaceId, rootId: 'existing', runtime: 'pi', name: '字幕编辑' });
       await window.api.agentSession.setMode(parent.id, 'auto');
@@ -136,15 +138,25 @@ test('已有项目 → 调度建 Worker → 离线回放 → 还原基准 → �
     expect(recorded).toMatch(/\d{8}T\d{9}Z-/);
     const viewer = await launch('--demo-run', '--replay');
     const reconstruction = viewer.frameLocator('.replayer-wrapper > iframe');
+    // 先证明暂停真的生效：录制约 0.8s 打开调度面板、约 1.8s 出现回复。
+    // 在回复前按 Space 暂停并等 1.5s；若 iframe 键盘监听失效（bindKeys
+    // 被还原），回放会继续，1.5s 内就出现会话行，下面的 toHaveCount(0) 转红。
+    await expect(reconstruction.locator('.agent-float-panel.is-open')).toBeVisible({ timeout: 15000 });
+    // 在回放 iframe 内部真实按键（Locator.press 聚焦帧内 body）：父窗口监听
+    // 收不到 iframe 内的按键，只能靠 iframe 上的同源监听，还原 bindKeys 即转红。
+    await reconstruction.locator('body').press('Space');
+    await viewer.waitForTimeout(1500);
+    await expect(reconstruction.locator('.session-item').filter({ hasText: name })).toHaveCount(0);
+    await reconstruction.locator('body').press('Space');
     await expect(reconstruction.getByText(reply, { exact: true }).last()).toBeVisible({ timeout: 22000 });
-    await expect(reconstruction.getByRole('button', { name: /1 个工具调用/ })).toHaveAttribute('aria-expanded', 'true');
-    await viewer.keyboard.press('Space');
-    await expect(reconstruction.locator('.session-item').filter({ hasText: name }).first()).toBeVisible();
+    // 回放同样沿用正文投影，不出现工具折叠卡；工具调用的可见结果是暂停后
+    // 会话行里的「片头校对」（记录时由 host_sessions_create 创建）。
+    await expect(reconstruction.locator('.chat-msg.is-scheduler-reply', { hasText: reply })).toBeVisible();
     expect(await viewer.evaluate(() => typeof window.api)).toBe('undefined');
     expect(await viewer.locator('.replayer-wrapper > iframe').getAttribute('sandbox')).not.toContain('allow-scripts');
     expect(requests).toBe(before);
     await viewer.screenshot({ path: info.outputPath('02-replay.png') });
-    await viewer.keyboard.press('Space');
+    await expect(reconstruction.locator('.session-item').filter({ hasText: name }).first()).toBeVisible({ timeout: 20000 });
     await expect(reconstruction.locator('.session-item.active').filter({ hasText: child.name }).first()).toBeVisible({ timeout: 20000 });
     await expect(reconstruction.locator('.agent-chat-view.is-shown').getByText(childReply, { exact: true }).last()).toBeVisible();
     await viewer.screenshot({ path: info.outputPath('04-child-replay.png') });

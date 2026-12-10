@@ -137,6 +137,7 @@ import { isConfirmed } from '../shared/confirmDialog';
 import { createExtensionAppSystem, type ExtensionAppSystem } from './extensions/extensionAppSystem';
 import { collectStartupSchemes } from './extensions/startupSchemes';
 import { configureBrowserCdpAtBoot } from './browser/cdpBoot';
+import { matchesPanelCloseShortcut } from './panelCloseShortcut';
 import { prepareWorkbenchLoginShellPath } from './shell/loginEnv';
 import { errorMessage } from '../shared/errors';
 import { createTray } from './tray';
@@ -144,7 +145,7 @@ import { applyLocaleSetting, t } from '../shared/i18n';
 import { detectGitBashPath } from './shell/profiles';
 import type { BootResult } from '../shared/boot';
 import { CoreReasoningCatalogStore } from './agent/coreReasoningCatalog';
-import { piReasoningSources, setPublishedModelInputSpecifications } from './agent/piConfigSync';
+import { piReasoningSources, setLivePiCatalog, setPublishedModelInputSpecifications } from './agent/piConfigSync';
 import { userDataStorage } from './runtimeKernel/storageRootResolver';
 import { installMainConsoleCapture, appendMainLog } from './logs/mainLog';
 import { CrashConsoleRing, CRASH_CONSOLE_DUMP_MAX, buildRenderGoneEntry, formatChildGoneLine } from '../shared/crashContext';
@@ -414,6 +415,12 @@ function createWindow(): BrowserWindow {
   // Menu=null 无 Edit 加速键；只补粘贴，避免挂 editMenu 吞掉终端 Ctrl+C
   win.webContents.on('before-input-event', (event, input) => {
     if (input.type !== 'keyDown') return;
+    const frame = win.webContents.focusedFrame;
+    if (frame && frame.parent && win.isFocused() && matchesPanelCloseShortcut(input, bootConfig.get().keybindings)) {
+      event.preventDefault();
+      if (!input.isAutoRepeat) win.webContents.send('workbench:close-in-frame', {});
+      return;
+    }
     if (input.key.toLowerCase() !== 'v') return;
     if (input.alt || input.shift) return;
     const isMac = process.platform === 'darwin';
@@ -1112,11 +1119,14 @@ app.whenReady().then(async () => {
           close: (id, opts) => agentSessions.close(id, opts),
           refresh: (id) => void agentSessions.refresh(id),
           release: (id) => agentSessions.release(id),
+          waitForEventWriteInterruption: (id) => agentSessions.waitForEventWriteInterruption(id),
+          prepareStorageRecovery: (id) => agentSessions.prepareStorageRecovery(id),
           nativeHistory: (s) => s.runtime ? agentSessions.drivers.get(s.runtime)?.nativeHistory : undefined
         });
         agentSessions.onPush((p) => {
           if (p.kind !== 'busy' || p.busy !== false) return;
           ctx.workerDelivery?.observeGuiTurn(p.sessionId, () => agentSessions.observe(p.sessionId)?.lastReply);
+          if (p.outcome === 'storage_error') return; // The failed writer already alerted the scheduler.
           if (p.outcome === 'network_error') {
             orchEventPump?.onTurnFailed(p.sessionId, {
               error: p.error,
@@ -1260,7 +1270,9 @@ app.whenReady().then(async () => {
       const coreReasoningCatalog = new CoreReasoningCatalogStore(
         path.join(userDataStorage(app.getPath('userData')).resolve('app', 'cache'), 'core-reasoning-v1.json'),
         () => {
-          setPublishedModelInputSpecifications(coreReasoningCatalog.snapshot.capabilities);
+          const catalog = coreReasoningCatalog.snapshot;
+          setPublishedModelInputSpecifications(catalog.capabilities);
+          setLivePiCatalog(catalog.pi);
           ctx.getWindow()?.webContents.send('agentSession:coreReasoningCatalogUpdated', {});
           void ctx.agentSessions?.refreshModelParameters();
           orchestrator.emitContextStatus(orchestrator.activeWorkspaceId);

@@ -3,6 +3,7 @@
  * 会话工具集物化、记忆注入、政策层提示词材料化、driver.connect、
  * 注入快照入信封与事件泵挂载。切模型/流死亡都经这里重建（历史经 resume token 续聊）。
  */
+import { app } from 'electron';
 import { nativeConfigIdentity, publishNativeConfig } from './nativeConfigState';
 import { sameNativeConfigIdentity, type NativeConfigIntent } from '../../../shared/nativeSessionConfig';
 import type { SessionMeta } from '../../../shared/types';
@@ -10,7 +11,7 @@ import { derivePermissionMode } from '../../../shared/guiWorkerPolicy';
 import { resolveLlmConfig } from '../../config';
 import { llmConnectionIdentity } from '../../agent/llmConnectionIdentity';
 import { getMemoryService } from '../../memory/runtime';
-import { firstGuiUserMessageContext, formatGuiHostContext, materializeGuiWorkerPrompt } from '../prompt';
+import { expertFriendSystemPrompt, firstGuiUserMessageContext, formatGuiHostContext, materializeGuiWorkerPrompt } from '../prompt';
 import { buildSessionToolset } from '../tools/registry';
 import { buildProjectedGuiTools } from '../tools/projectedGuiTools';
 import type { GuiDriverConnectInput, GuiRuntimeConnection, GuiRuntimeDriver } from '../types';
@@ -35,6 +36,7 @@ import { assertWorkerRouteCurrent, workerCrossHarnessSnapshot } from '../../task
 import { validateWorkerConfig } from '../../tasks/workerRoutingCatalog';
 import { sessionModelSourceCwd } from '../harnessCatalogSource';
 import { hasConfiguredModelParameterDefault } from '../../../shared/modelParameters';
+import { readGuiHarnessHandoffContext } from '../../handover/documents';
 
 /** resolveMode 的解析产物（引擎侧模式合同） */
 type ResolvedEngineMode = Exclude<ReturnType<NonNullable<GuiRuntimeDriver['resolveMode']>>, null>;
@@ -95,23 +97,27 @@ export function resolveConnectionModel(opts: {
   return { effModel, modelKey };
 }
 
-export function ensureConnection(host: HostCore, entry: SessionEntry): Promise<GuiRuntimeConnection> {
+export function ensureConnection(host: HostCore, entry: SessionEntry, requiredResumeToken?: string): Promise<GuiRuntimeConnection> {
   if (entry.connecting) return entry.connecting;
   let pending: Promise<GuiRuntimeConnection>;
-  pending = prepareConnection(host, entry).finally(() => {
+  pending = prepareConnection(host, entry, requiredResumeToken).finally(() => {
     if (entry.connecting === pending) entry.connecting = null;
   });
   entry.connecting = pending;
   return pending;
 }
 
-async function prepareConnection(host: HostCore, entry: SessionEntry): Promise<GuiRuntimeConnection> {
+async function prepareConnection(host: HostCore, entry: SessionEntry, requiredResumeToken?: string): Promise<GuiRuntimeConnection> {
   if (entry.permissionStrategySwitch) throw new Error('Harness 正在切换权限策略，请稍后重试');
   // Keep the session editable so an incompatible imported/created mode can be repaired.
   if (entry.runtimeId === 'pi' && !supportsGuiPermissionMode(entry.runtimeId, entry.mode)) {
     return Promise.reject(new Error(t('当前引擎不支持此权限档，请更换权限档后重试')));
   }
   const session = host.ctx.sessions.get(entry.sessionId);
+  const expertPrompt = expertFriendSystemPrompt(session);
+  if (requiredResumeToken && session?.runtimeResumeToken !== requiredResumeToken) {
+    throw new Error(t('恢复期间会话已变化，请重新发起压缩。'));
+  }
   const registrySession = host.ctx.sessions.peek?.(entry.sessionId);
   // 会话选定的引擎侧模式（Pi 自定义模式）：经 driver 合同解析，宿主不感知引擎细节
   const resolvedMode = session?.piModeId
@@ -132,9 +138,11 @@ async function prepareConnection(host: HostCore, entry: SessionEntry): Promise<G
   const catalogCwd = session && sessionModelSourceCwd(cfg, session);
   const llmNow = resolveLlmConfig(cfg);
   const capturedContext = entry.turnWorkspaceContext ?? (session ? captureWorkspaceExecutionContext(cfg, session, host.ctx.sessions.rootDependencyRoster?.() ?? host.ctx.sessions.list?.()) : undefined);
-  const workspaceContext = host.store?.withAttachmentReadAccess?.(entry.sessionId, capturedContext) ?? capturedContext;
+  const handoff = session?.guiHarnessHandoff;
+  const workspaceContext = entry.turnWorkspaceContext ??
+    (host.store?.withAttachmentReadAccess?.(entry.sessionId, capturedContext, handoff?.hasHistory ? handoff.id : undefined) ?? capturedContext);
   const executionCwd = workspaceContext?.cwd ?? session?.cwd ?? entry.cwd;
-  const workspaceKey = JSON.stringify(workspaceContext ?? null);
+  const contextKey = JSON.stringify([workspaceContext ?? null, expertPrompt]);
   const resolved = resolveConnectionModel({ runtimeId: entry.runtimeId, session, llmNow, resolvedMode });
   const driver = getDriver(host, entry.runtimeId);
   const configurePermissions = session?.configurePermissions === true || !!session?.workerRouting?.attempts.at(-1)?.crossHarness;
@@ -190,11 +198,10 @@ async function prepareConnection(host: HostCore, entry: SessionEntry): Promise<G
     ? JSON.stringify([entry.mode, entry.planExecuting])
     : entry.runtimeId === 'pi' || driver?.permissionStrategyHot ? '' : String(configurePermissions);
   const modelKey = `${version ? `${baseModelKey}/${version}` : baseModelKey}/parameters:${parameterKey}/permissions:${permissionKey}${llmIdentity === undefined ? '' : `/llm:${llmIdentity}`}${coreReasoning ? `/reasoning:${JSON.stringify(coreReasoning)}` : ''}`;
-  // 模型切换重建（Cherry reconcile 的精简版）：连接建立时的生效 provider/model 与当前
-  // 不一致 → 拆旧连接（含 MCP），本轮用新模型新建。切模型即「下回合生效」。
+  // 模型、目录或专家角色段有变化时，在下一回合重建连接并沿用原会话历史。
   if (entry.closed || entry.clearing || entry.abortRequested) throw new Error(t('会话已关闭或正在清空'));
   if (entry.connection) {
-    if (entry.connectionModelKey === modelKey && entry.connectionWorkspaceKey === workspaceKey) {
+    if (entry.connectionModelKey === modelKey && entry.connectionContextKey === contextKey) {
       connectionConfigurationChecks.set(entry.connection, assertLlmCurrent);
       if (entry.pendingUsageModelKey === usageModelKey) entry.pendingUsageModelKey = undefined;
       return Promise.resolve(entry.connection);
@@ -203,7 +210,7 @@ async function prepareConnection(host: HostCore, entry: SessionEntry): Promise<G
       host,
       entry,
       'info',
-      `连接配置已变化（模型或工作区目录），重建连接（历史经 resume token 续聊）`
+      '连接配置已变化，重建连接（历史经 resume token 续聊）'
     );
     retireConnection(host, entry);
   }
@@ -230,7 +237,7 @@ async function prepareConnection(host: HostCore, entry: SessionEntry): Promise<G
     assertLlmCurrent();
     if (entry.closed || entry.clearing) throw new Error(t('会话已关闭或正在清空'));
     entry.connectionModelKey = modelKey;
-    entry.connectionWorkspaceKey = workspaceKey;
+    entry.connectionContextKey = contextKey;
     // B2（capability-delivery-mcp-relay-plan）：pi 的进程内 MCP 代理桥已退役——
     // 第三方 MCP 不再直连引擎，经宿主中转（mcp.search/mcp.call）。
     const extensionAgent = host.ctx.extensionSystem?.agent;
@@ -296,7 +303,8 @@ async function prepareConnection(host: HostCore, entry: SessionEntry): Promise<G
       ? renderWorkerDirectoryScope(workspaceContext, directoryNote)
       : '';
     const workerPrompt = includeHostIntro ? materializeGuiWorkerPrompt(
-      { id: entry.sessionId, cwd: executionCwd, worktreePath: entry.worktreePath, parentSessionId: session?.parentSessionId },
+      { id: entry.sessionId, cwd: executionCwd, worktreePath: entry.worktreePath,
+        parentSessionId: session?.parentSessionId, expertFriend: session?.expertFriend },
       entry.mode,
       toolset,
       {
@@ -306,8 +314,10 @@ async function prepareConnection(host: HostCore, entry: SessionEntry): Promise<G
     ) : undefined;
     const extensionPrompt = taskResources?.prompt ?? extensionAgent?.extensionPromptForSession(entry.sessionId);
     const isExtensionAgentSession = !taskResources && !!extensionPrompt;
-    const workerIntro = workerPrompt?.text ?? '';
-    const systemPromptAppend = [persona, extensionPrompt].filter(Boolean).join('\n\n');
+    const handoffContext = includeHostIntro && handoff?.hasHistory
+      ? await readGuiHarnessHandoffContext(app.getPath('userData'), handoff.id) : '';
+    const workerIntro = [workerPrompt?.text, handoffContext].filter(Boolean).join('\n\n');
+    const systemPromptAppend = [expertPrompt, persona, extensionPrompt].filter(Boolean).join('\n\n');
     let conn: GuiRuntimeConnection;
     const configIdentity = session && entry.runtimeId !== 'pi' ? nativeConfigIdentity(host, session) : undefined;
     const route = session?.workerRouting;
@@ -377,6 +387,8 @@ async function prepareConnection(host: HostCore, entry: SessionEntry): Promise<G
     }
     try {
       assertLlmCurrent();
+      const storageFault = host.ctx.sessions.get(entry.sessionId)?.eventWriteFault;
+      if (storageFault) throw new Error(t('请先处理会话的存储错误。'));
       conn = await driver.connect({
         nativeConfig: nativeIntent,
         automaticPermissions: !configurePermissions,
@@ -418,7 +430,8 @@ async function prepareConnection(host: HostCore, entry: SessionEntry): Promise<G
         permissionMode: derivePermissionMode(entry.mode, entry.planExecuting),
         modeController: entry.modeController,
         resumeToken: session?.runtimeResumeToken,
-        hasPriorConversation: !entry.workerRouteHandoff && (
+        ...(handoff ? { nativeConversationId: handoff.id } : {}),
+        hasPriorConversation: !!requiredResumeToken || !entry.workerRouteHandoff && (!handoff || !includeHostIntro) && (
           entry.messages.some((message) => message.role === 'assistant' && message.id !== entry.assistant?.id) ||
           entry.messages.filter((message) => message.role === 'user' && !message.queued).length > 1),
         forkTranscriptPending: !!(entry.forkTranscriptSource || entry.forkTranscript),
@@ -440,7 +453,7 @@ async function prepareConnection(host: HostCore, entry: SessionEntry): Promise<G
       if (e instanceof ConnectionCleanupError) markRetirementFailure(host, entry.sessionId, e);
       throw e;
     }
-    if (entry.closed || entry.clearing) {
+    if (entry.closed || entry.clearing || entry.eventWriteCleanup) {
       // close/release 抢在 connect 落地前执行：这条迟到连接无人认领，就地回收，
       // 否则引擎子进程可能常驻泄漏
       try {
@@ -479,7 +492,7 @@ async function prepareConnection(host: HostCore, entry: SessionEntry): Promise<G
     recordInjectionSnapshot(
       host,
       entry,
-      workerPrompt?.policy ?? '',
+      [expertPrompt, workerPrompt?.policy].filter(Boolean).join('\n\n'),
       memorySection,
       persona,
       conn.engineCapture,

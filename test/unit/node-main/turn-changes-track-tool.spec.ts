@@ -31,6 +31,10 @@ it('binds explicit batches to the active caller and captured writable roots', as
   const call = turnChangesHost['turnChanges.trackFiles'];
   const ctx = {} as Parameters<typeof call>[0];
   await expect(call(ctx, { action: 'begin', paths: ['a.txt'] })).rejects.toThrow('No active review turn');
+  const scheduler = service.begin('dispatch:ws', 's1', first, [first]);
+  await expect(runAsAgentWorkspace('ws', () => runAsSchedulerTool(() =>
+    call(ctx, { action: 'begin', paths: ['a.txt'] })))).rejects.toThrow('No active review turn');
+  expect((await scheduler.finish()).files).toHaveLength(0);
   const begin = await runAsAgentSession('a', () => call(ctx, { action: 'begin', paths: ['a.txt'], rootId: 'root-2' }));
   const id = (begin as { captureId: string }).captureId;
   await expect(runAsAgentSession('b', () => call(ctx, { action: 'complete', captureId: id, paths: ['a.txt'] }))).rejects.toThrow('采集批次不存在');
@@ -41,15 +45,7 @@ it('binds explicit batches to the active caller and captured writable roots', as
   expect(result.files).toHaveLength(1);
   expect(result.files[0].revertible).toBe(false);
   await expect(runAsAgentSession('a', () => call(ctx, { action: 'complete', captureId: id, paths: ['a.txt'] }))).rejects.toThrow('No active review turn');
-
-  const scheduler = service.begin('dispatch:ws', 's1', first, [first]);
-  fs.writeFileSync(path.join(first, 'b.txt'), 'x');
-  const invoke = (args: Parameters<typeof call>[1]) => runAsAgentWorkspace('ws', () => runAsSchedulerTool(() => call(ctx, args)));
-  const scheduled = await invoke({ action: 'begin', paths: ['b.txt'] });
-  fs.writeFileSync(path.join(first, 'b.txt'), 'y');
-  await invoke({ action: 'complete', captureId: (scheduled as { captureId: string }).captureId, paths: ['b.txt'] });
-  expect((await scheduler.finish()).files).toHaveLength(1);
-  await Promise.allSettled([a.ready, b.ready, scheduler.ready]);
+  await Promise.allSettled([a.ready, b.ready]);
 });
 
 it('delivers and executes the tool through the actual GUI catalog and gateway', async () => {
@@ -57,7 +53,7 @@ it('delivers and executes the tool through the actual GUI catalog and gateway', 
   fs.writeFileSync(path.join(tmp, 'a.txt'), 'before');
   const service = state.service = new Service(path.join(tmp, 'store'));
   const tracker = service.begin('gui:session', 'message', tmp, [tmp]);
-  const ctx = { bgTasks: null, sessions: {} } as unknown as AppContext;
+  const ctx = { bgTasks: null, sessions: { peek: () => undefined } } as unknown as AppContext;
   const toolset = buildSessionToolset(ctx, { runtimeId: 'pi', sessionIdentity: { sessionId: 'session', cwd: tmp } });
   const input = { sessionId: 'session', cwd: tmp, hostTools: toolset.hostTools,
     getTurnId: () => 'turn', getPolicyState: () => ({ mode: 'default' as const, planExecuting: false }),

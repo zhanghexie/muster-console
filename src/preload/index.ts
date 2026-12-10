@@ -183,7 +183,7 @@ const api = {
       activeId: string | null;
       schedulerByWs?: Record<string, import('../shared/schedulerStatus').SchedulerStatus>;
     }> => ipcRenderer.invoke('sessions:list'),
-    create: (opts?: {
+    create: <Report extends boolean = false>(opts?: {
       extensionSource?: import('../shared/boardTodo').ExtensionTaskSource;
       cliLaunchOptions?: import('../shared/cliLaunchOptions').CliLaunchOptions;
       activate?: boolean;
@@ -206,7 +206,11 @@ const api = {
       modelParameters?: import('../shared/modelParameters').ModelParameterValues;
       /** 预检逃生门：true=跳过 runtime 可用性预检强创 */
       force?: boolean;
-    }) => ipcRenderer.invoke('sessions:create', opts),
+      reportWorktreeDiskSpace?: Report;
+    }): Promise<import('../shared/worktreeStoragePolicy').WorktreeCreationResult<SessionMeta, Report>> =>
+      ipcRenderer.invoke('sessions:create', opts),
+    composerFork: (args: { sessionId: string; workspaceId: string; name?: string }): Promise<import('../shared/canvasHandover').ComposerForkResult> =>
+      ipcRenderer.invoke('sessions:composerFork', args),
     canvasFork: (sourceId: string): Promise<{ session: SessionMeta; }> =>
       ipcRenderer.invoke('sessions:canvasFork', sourceId),
     canvasHandover: (sourceId: string): Promise<import('../shared/canvasHandover').CanvasHandoverDraft> =>
@@ -258,7 +262,7 @@ const api = {
       ipcRenderer.invoke('sessions:previewForceRemoveUnregistered', id, path),
     forceRemoveUnregistered: (id: string, token: string): Promise<{ ok: boolean; message?: string }> =>
       ipcRenderer.invoke('sessions:forceRemoveUnregistered', id, token),
-    delegate: (input: {
+    delegate: <Report extends boolean = false>(input: {
       extensionSource?: import('../shared/boardTodo').ExtensionTaskSource;
       cliLaunchOptions?: import('../shared/cliLaunchOptions').CliLaunchOptions;
       select?: boolean;
@@ -283,7 +287,9 @@ const api = {
       handoverSupplement?: string;
       attachments?: import('../shared/types').ChatImageAttachment[];
       submissionId?: string;
-    }): Promise<import('../shared/types').TaskDelegateResult> => ipcRenderer.invoke('tasks:delegate', input),
+      reportWorktreeDiskSpace?: Report;
+    }): Promise<import('../shared/worktreeStoragePolicy').WorktreeCreationResult<import('../shared/types').TaskDelegateResult, Report>> =>
+      ipcRenderer.invoke('tasks:delegate', input),
     recommendIsolate: (): Promise<boolean> => ipcRenderer.invoke('sessions:recommendIsolate'),
     /** 新建任务预检：隔离推荐 + 主仓 dirty（null=git 不可用未知） */
     precheck: (workspaceId?: string, rootId?: string, rootsRevision?: number): Promise<{ isolate: boolean; dirty: boolean | null; }> =>
@@ -295,6 +301,12 @@ const api = {
       session: SessionMeta;
       brief: string;
       sourceId: string;
+      messageStored?: boolean;
+      messageId?: string;
+      idempotencyKey?: string;
+      state?: 'awaiting-brief';
+      message?: string;
+      error?: string;
       injected?: boolean;
       queued?: boolean;
     }> => ipcRenderer.invoke('sessions:resumeInterrupted', id),
@@ -389,7 +401,12 @@ const api = {
       ipcRenderer.invoke('pty:submitComposer', sessionId, text, attachments),
     resize: (sessionId: string, cols: number, rows: number) =>
       ipcRenderer.send('pty:resize', sessionId, cols, rows),
-    getBuffer: (sessionId: string): Promise<string> => ipcRenderer.invoke('pty:getBuffer', sessionId)
+    getBuffer: (sessionId: string): Promise<string> => ipcRenderer.invoke('pty:getBuffer', sessionId),
+    hostQuestions: (sessionId: string): Promise<import('../shared/ipcEvents').IpcEventMap['pty:hostQuestions']['records']> =>
+      ipcRenderer.invoke('pty:hostQuestions', sessionId),
+    answerHostQuestion: (sessionId: string, questionId: string, action: 'answer' | 'abort',
+      answers?: import('../shared/types').ChatUserQuestionView['answers']): Promise<{ ok: boolean }> =>
+      ipcRenderer.invoke('pty:answerHostQuestion', sessionId, questionId, action, answers)
   },
   suggestions: {
     clear: (request: import('../shared/replySuggestions').ClearReplySuggestionsRequest): Promise<import('../shared/replySuggestions').ClearReplySuggestionsResult> =>
@@ -399,6 +416,16 @@ const api = {
     list: (owner: import('../shared/turnChanges').TurnChangeOwner): Promise<{ ok: boolean; entries: import('../shared/turnChanges').TurnReviewEntry[]; error?: string }> => ipcRenderer.invoke('turnChanges:list', owner),
     diff: (target: import('../shared/turnChanges').TurnChangeTarget, file: string): Promise<{ ok: boolean; diff?: string; error?: string }> => ipcRenderer.invoke('turnChanges:diff', { target, file }),
     revert: (target: import('../shared/turnChanges').TurnChangeTarget): Promise<import('../shared/turnChanges').TurnRevertResult> => ipcRenderer.invoke('turnChanges:revert', target)
+  },
+  expertFriends: {
+    list: (workspaceId: string): Promise<import('../shared/expertFriends').ExpertFriendSummary[]> =>
+      ipcRenderer.invoke('expertFriends:list', workspaceId),
+    detail: (workspaceId: string, expertId: string): Promise<import('../shared/expertFriends').ExpertFriendDetails> =>
+      ipcRenderer.invoke('expertFriends:detail', workspaceId, expertId),
+    create: (workspaceId: string, input: import('../shared/expertFriends').ExpertFriendProfileInput): Promise<import('../shared/expertFriends').ExpertFriendSummary> =>
+      ipcRenderer.invoke('expertFriends:create', workspaceId, input),
+    update: (workspaceId: string, expertId: string, input: import('../shared/expertFriends').ExpertFriendProfileInput): Promise<import('../shared/expertFriends').ExpertFriendSummary> =>
+      ipcRenderer.invoke('expertFriends:update', workspaceId, expertId, input)
   },
   agentSession: {
     describeNativeConfig: (args: { runtimeId: string; presetId?: string; source: { workspaceId: string; rootId: string; rootsRevision?: number; cwd?: string }; refresh?: boolean }):
@@ -424,8 +451,8 @@ const api = {
       ipcRenderer.invoke('agentSession:send', { sessionId, text, images, ...opts }),
     abort: (sessionId: string, opts?: { holdQueue?: boolean }): Promise<void> =>
       ipcRenderer.invoke('agentSession:abort', opts?.holdQueue ? { sessionId, holdQueue: true } : sessionId),
-    retry: (sessionId: string): Promise<{ ok: boolean; error?: string; }> =>
-      ipcRenderer.invoke('agentSession:retry', sessionId),
+    retry: (sessionId: string, messageId?: string): Promise<{ ok: boolean; error?: string; }> =>
+      ipcRenderer.invoke('agentSession:retry', sessionId, messageId),
     recallAborted: (
       sessionId: string,
       messageId?: string
@@ -517,9 +544,11 @@ const api = {
       ipcRenderer.invoke('agentSession:setThinking', { sessionId, level }),
     planAction: (
       sessionId: string,
-      action: 'execute' | 'abandon'
+      action: 'execute' | 'abandon' | 'revise',
+      messageId?: string,
+      feedback?: string
     ): Promise<{ ok: boolean; error?: string; }> =>
-      ipcRenderer.invoke('agentSession:planAction', { sessionId, action }),
+      ipcRenderer.invoke('agentSession:planAction', { sessionId, action, messageId, feedback }),
     search: (sessionId: string, query: string, name: string, requestId: string): Promise<import('../shared/chatSearch').ChatSearchOutcome<import('../shared/chatSearch').ChatSearchHit[]>> =>
       ipcRenderer.invoke('agentSession:search', sessionId, query, name, requestId),
     searchCancel: (requestId: string): Promise<void> => ipcRenderer.invoke('agentSession:searchCancel', requestId),
@@ -663,8 +692,10 @@ const api = {
       targetMessageId?: string
     ): Promise<import('../shared/chatSurface').ChatHistoryPage> =>
       ipcRenderer.invoke('chat:historyRange', workspaceId, before, limit, targetMessageId),
-    state: (workspaceId?: string): Promise<{ busy: boolean; schedulerBackground: boolean }> =>
-      ipcRenderer.invoke('chat:state', workspaceId),
+    state: (workspaceId?: string, backgroundTurnId?: string): Promise<{
+      busy: boolean; schedulerBackground: boolean; schedulerBackgroundTurnId?: string;
+      backgroundMessage?: import('../shared/types').ChatMessage;
+    }> => ipcRenderer.invoke('chat:state', workspaceId, backgroundTurnId),
     sessionsList: (
       workspaceId?: string
     ): Promise<import('../shared/types').AgentSessionSummary[]> =>
@@ -727,7 +758,9 @@ const api = {
     llmCall: (
       id: string
     ): Promise<import('../shared/usageStats').UsageLlmCall | null> =>
-      ipcRenderer.invoke('usage:llm-call', id)
+      ipcRenderer.invoke('usage:llm-call', id),
+    harnessQuotas: (refresh = false, rowId?: string): Promise<import('../shared/harnessQuota').HarnessQuotaSnapshot> =>
+      ipcRenderer.invoke('usage:harness-quotas', refresh, rowId)
   },
   evidence: {
     /** 会话证据索引（时间线数据源；无归档返回 null） */
@@ -768,8 +801,8 @@ const api = {
   config: {
     get: (): Promise<AppConfig> => ipcRenderer.invoke('config:get'),
     waitingTips: (): Promise<import('../shared/waitingTips').WaitingTipsResult> => ipcRenderer.invoke('config:waitingTips'),
-    update: (patch: Partial<AppConfig>): Promise<AppConfig> =>
-      ipcRenderer.invoke('config:update', patch),
+    update: (patch: Partial<AppConfig>, expectedLlm?: AppConfig['llm'] | null): Promise<AppConfig> =>
+      expectedLlm === undefined ? ipcRenderer.invoke('config:update', patch) : ipcRenderer.invoke('config:update', patch, expectedLlm),
     testLlm: (provider: {
       baseUrl: string;
       apiKey: string;
@@ -788,6 +821,18 @@ const api = {
   inboundMcp: {
     status: (): Promise<import('../shared/inboundMcp').InboundMcpSetupStatus> => ipcRenderer.invoke('inboundMcp:status'),
     install: (): Promise<import('../shared/inboundMcp').InboundMcpSetupStatus> => ipcRenderer.invoke('inboundMcp:install')
+  },
+  mobileRemote: {
+    status: (): Promise<import('../shared/mobileRemoteAccess').MobileRemoteStatus> =>
+      ipcRenderer.invoke('mobileRemote:status'),
+    saveRendezvous: (change: import('../shared/mobileRemoteAccess').MobileRendezvousChange | null): Promise<import('../shared/mobileRemoteAccess').MobileRemoteResult<{ status: import('../shared/mobileRemoteAccess').MobileRemoteStatus }>> =>
+      ipcRenderer.invoke('mobileRemote:saveRendezvous', change),
+    createInvite: (endpoint?: string): Promise<import('../shared/mobileRemoteAccess').MobileRemoteResult<{ invite: import('../shared/mobileRemoteAccess').MobilePairingInvite; status: import('../shared/mobileRemoteAccess').MobileRemoteStatus }>> =>
+      ipcRenderer.invoke('mobileRemote:createInvite', endpoint),
+    cancelInvite: (id: string): Promise<import('../shared/mobileRemoteAccess').MobileRemoteResult<{ status: import('../shared/mobileRemoteAccess').MobileRemoteStatus }>> =>
+      ipcRenderer.invoke('mobileRemote:cancelInvite', id),
+    revoke: (id: string): Promise<import('../shared/mobileRemoteAccess').MobileRemoteResult<{ status: import('../shared/mobileRemoteAccess').MobileRemoteStatus }>> =>
+      ipcRenderer.invoke('mobileRemote:revoke', id)
   },
   webAccess: {
     status: (): Promise<import('../shared/webAccess').WebAccessStatusInfo> =>
@@ -844,6 +889,10 @@ const api = {
     list: (): Promise<AgentRuntimeEntry[]> => ipcRenderer.invoke('runtimes:list'),
     register: (manifest: import('../shared/types').RegisterRuntimeManifestArgs): Promise<import('../shared/types').RuntimeMutationResult> => ipcRenderer.invoke('runtimes:register', manifest),
     availability: (force?: boolean): Promise<import('../shared/runtimeAvailability').RuntimeAvailabilitySnapshot> => ipcRenderer.invoke('runtimes:availability', force === true),
+    npmStatus: (id: string): Promise<import('../shared/runtimeNpmTools').RuntimeNpmSnapshot> =>
+      ipcRenderer.invoke('runtimes:npmStatus', id),
+    npmApply: (request: import('../shared/runtimeNpmTools').RuntimeNpmRequest): Promise<import('../shared/runtimeNpmTools').RuntimeNpmSnapshot> =>
+      ipcRenderer.invoke('runtimes:npmApply', request),
     get: (id: string): Promise<AgentRuntimeDetail> => ipcRenderer.invoke('runtimes:get', id),
     update: (args: UpdateRuntimeArgs): Promise<RuntimeMutationResult> =>
       ipcRenderer.invoke('runtimes:update', args),
@@ -891,6 +940,8 @@ const api = {
   workspaceBookmarks: {
     read: (workspaceId: string): Promise<import('../shared/bookmarks').WorkspaceBookmarksResult> =>
       ipcRenderer.invoke('workspaceBookmarks:read', workspaceId),
+    peek: (workspaceId: string): Promise<import('../shared/bookmarks').WorkspaceBookmarksResult> =>
+      ipcRenderer.invoke('workspaceBookmarks:peek', workspaceId),
     change: (workspaceId: string, change: import('../shared/bookmarks').BookmarkChange): Promise<import('../shared/bookmarks').WorkspaceBookmarksResult> =>
       ipcRenderer.invoke('workspaceBookmarks:change', workspaceId, change)
   },
@@ -1059,8 +1110,8 @@ const api = {
       ipcRenderer.invoke('git:fetch', repoPath),
     pull: (repoPath: string): Promise<GitActionResult> =>
       ipcRenderer.invoke('git:pull', repoPath),
-    push: (repoPath: string): Promise<GitActionResult> =>
-      ipcRenderer.invoke('git:push', repoPath),
+    push: (repoPath: string, publish?: import('../shared/types').GitPublishBranchRequest): Promise<GitActionResult> =>
+      ipcRenderer.invoke('git:push', repoPath, ...(publish ? [publish] : [])),
     /** 推送指定分支并建上游（开 PR 专用；worktree 分支通常无 upstream） */
     pushBranch: (repoPath: string, branch: string): Promise<GitActionResult> =>
       ipcRenderer.invoke('git:pushBranch', repoPath, branch),

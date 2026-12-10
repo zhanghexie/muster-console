@@ -14,6 +14,7 @@ type IconProps = {
 export function IconGlobe(p: IconProps): React.JSX.Element { return <svg {...base(p)}><circle cx="8" cy="8" r="6"/><ellipse cx="8" cy="8" rx="2.5" ry="6"/><path d="M2 8h12"/></svg>; }
 export function IconHome(p: IconProps): React.JSX.Element { return <svg {...base(p)}><path d="M2 7 8 2l6 5M3.5 6v7.5h9V6M6.5 13.5V9h3v4.5"/></svg>; }
 export function IconLayout(p: IconProps): React.JSX.Element { return <svg {...base(p)}><rect x="2" y="2.5" width="12" height="11" rx="1.5"/><path d="M8 2.5v11"/></svg>; }
+export function IconStageManager(p: IconProps): React.JSX.Element { return <svg {...base(p)}><rect x="6.5" y="2.5" width="7.5" height="11" rx="1.3"/><path d="M2 4h2m-2 4h2m-2 4h2"/></svg>; }
 export function IconPin(p: IconProps): React.JSX.Element { return <svg {...base(p)}><path d="m6 2 6 6-3 1-2 3-3-3-2-1 3-2zM6 10l-4 4"/></svg>; }
 export function IconPencil(p: IconProps): React.JSX.Element { return <svg {...base(p)}><path d="m3 10 8-8 3 3-8 8-4 1zM9 4l3 3"/></svg>; }
 export function IconCheck(p: IconProps): React.JSX.Element { return <svg {...base(p)}><path d="m3 8 3.3 3.3L13 4.7"/></svg>; }

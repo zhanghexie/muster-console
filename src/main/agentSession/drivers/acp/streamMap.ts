@@ -29,6 +29,7 @@ type AcpToolCall = {
 
 export interface AcpStreamState {
   agentId?: string;
+  fileReviewEnabled: boolean;
   toolCalls: Map<string, AcpToolCall>;
   endedTools: Set<string>;
   toolDiffs: Map<string, Map<string, ReportedDiff>>;
@@ -36,8 +37,8 @@ export interface AcpStreamState {
   diffWarnings: Set<string>;
 }
 
-export function createAcpStreamState(agentId?: string): AcpStreamState {
-  return { agentId, toolCalls: new Map(), endedTools: new Set(),
+export function createAcpStreamState(agentId?: string, fileReviewEnabled = true): AcpStreamState {
+  return { agentId, fileReviewEnabled, toolCalls: new Map(), endedTools: new Set(),
     toolDiffs: new Map(), diffBytes: 0, diffWarnings: new Set() };
 }
 
@@ -218,11 +219,11 @@ export function mapAcpSessionUpdate(
           ...(term.done ? { reviewLate: true } : {})
         });
       }
-      if (rememberDiffs(state, id, u.content)) events.push({ type: 'review-warning', message: '引擎差异达到大小上限，部分改动未记录' });
+      if (state.fileReviewEnabled && rememberDiffs(state, id, u.content)) events.push({ type: 'review-warning', message: '引擎差异达到大小上限，部分改动未记录' });
       if (term.done) {
         state.toolCalls.delete(id);
         state.endedTools.add(id);
-        const reviewChanges = takeDiffs(state, id);
+        const reviewChanges = state.fileReviewEnabled ? takeDiffs(state, id) : [];
         events.push({
           type: 'tool-result',
           toolCallId: id,

@@ -9,6 +9,7 @@ export const EXTENSION_REASON_KEYS = [
   '扩展目录包含符号链接或不是目录', '扩展上次启动异常，已进入安全模式',
   '原生扩展上次运行异常，请先禁用再重新启用以确认重试',
   'extension.json 必须是对象', '包含未知字段或已移除的扩展接口',
+  '扩展包根目录缺少 extension.json', 'extension.json 超过 64 KiB', 'extension.json 不是有效的 JSON',
   '扩展 ID 与目录名必须一致', '扩展名称或描述不合法', 'scope 必须是 global 或 project',
   '项目扩展必须绑定项目，全局扩展不能绑定项目', 'data 声明不合法', '只有全局扩展可以声明共享数据',
   'views 必须是至多 32 项的数组', 'view 字段或权限不合法', 'view.id 重复',

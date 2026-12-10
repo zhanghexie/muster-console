@@ -6,8 +6,13 @@ import {afterEach,afterAll,beforeEach,describe,expect,it,vi} from 'vitest';
 import type {AppContext} from '../../../src/main/context';
 import type {SessionMeta} from '../../../src/shared/types';
 import type {GuiChatMessage} from '../../../src/shared/guiWorker';
-const env=vi.hoisted(()=>({root:''}));
-vi.mock('electron',()=>({app:{getPath:()=>env.root}}));
+import {CORE_DISPATCH_HARNESS} from '../../../src/shared/harnessPicker';
+const env=vi.hoisted(()=>({root:'', handlers: new Map<string, (event: unknown, ...args: unknown[]) => unknown>()}));
+vi.mock('electron',()=>({app:{getPath:()=>env.root, getAppPath:()=>env.root}, ipcMain: {
+  handle: (channel: string, fn: (event: unknown, ...args: unknown[]) => unknown) => env.handlers.set(channel, fn),
+  removeHandler: (channel: string) => env.handlers.delete(channel), on: () => {}
+}}));
+vi.mock('../../../src/main/turnChanges/ipc', () => ({ registerTurnChangesIpc: () => {} }));
 import {AgentSessionHost} from '../../../src/main/agentSession/host/agentSessionHost';
 import {GuiSessionStore} from '../../../src/main/agentSession/persist';
 import {getNodeReplManager} from '../../../src/main/agentSession/tools/nodeRepl';
@@ -16,6 +21,11 @@ import * as connections from '../../../src/main/agentSession/host/connection';
 import type {GuiRuntimeConnection} from '../../../src/main/agentSession/types';
 import * as turn from '../../../src/main/agentSession/host/turn';
 import {startTurn} from '../../../src/main/agentSession/host/turn';
+import {retireSessionWriter} from '../../../src/main/agentSession/host/retirement';
+import { registerAgentSessionIpc } from '../../../src/main/ipc/agentSession';
+import { registerSessionIpc } from '../../../src/main/ipc/sessions';
+import { registerScopedIpc } from '../../../src/main/ipc/handle';
+import { LifecycleScope } from '../../../src/main/runtimeKernel/lifecycleScope';
 vi.stubGlobal('window',globalThis);
 // turn.ts 与 messaging.ts 互相 import：用 vi.mock(...,importOriginal) 会在加载真实 turn 时
 // 把 messaging 提前求值并捕获真实 startTurn，注册的 mock 对它无效（真实回合还会启动连接、
@@ -23,7 +33,9 @@ vi.stubGlobal('window',globalThis);
 beforeEach(()=>{vi.spyOn(turn,'startTurn').mockImplementation(async()=>{});});
 const roots:string[]=[];
 const deferred:string[]=[];
-afterEach(()=>{
+const ipcScopes: LifecycleScope[] = [];
+afterEach(async ()=>{
+  for (const scope of ipcScopes.splice(0)) await scope.dispose();
   vi.restoreAllMocks();
   for(const root of roots.splice(0)){
     try{fs.rmSync(root,{recursive:true,force:true,maxRetries:10,retryDelay:200});}
@@ -35,10 +47,11 @@ afterAll(()=>{
     try{fs.rmSync(root,{recursive:true,force:true,maxRetries:20,retryDelay:250});}catch{/* 系统占用，留给 OS 清理临时目录 */}
   }
 });
-function fixture(){
+function fixture(tail: GuiChatMessage[] = []){
   env.root=fs.mkdtempSync(path.join(os.tmpdir(),'gui-cold-browse-'));roots.push(env.root);
   const meta={id:'cold-browse',name:'Cold',type:'terminal',runtime:'codex-gui',workspaceId:'ws',cwd:env.root,createdAt:1,guiMode:'ask'} as SessionMeta;
   const messages:GuiChatMessage[]=Array.from({length:3000},(_,i)=>({id:`message-${i}`,role:'assistant',ts:i+1,finishedAt:i+2,parts:[{kind:'text',text:`body ${i}`}]}));
+  messages.push(...tail);
   const seed=new GuiSessionStore(env.root);seed.save(meta.id,messages);seed.flushSync();
   const config={activeWorkspaceId:'ws',workspaces:[{id:'ws',name:'Workspace',path:env.root}],liveThinkingOnly:true};
   const sessions={get:(id:string)=>id===meta.id?meta:undefined,engineSweepRoster:()=>[meta],rootDependencyRoster:()=>[meta],list:()=>[meta],
@@ -47,7 +60,182 @@ function fixture(){
   return{meta,messages,ctx,host:new AgentSessionHost(ctx,{userDataDir:env.root})};
 }
 
+function coldIpc(tail: GuiChatMessage[] = []) {
+  const { host, ctx, meta } = fixture(tail);
+  ctx.agentSessions = host;
+  ctx.sessions.peek = ctx.sessions.get;
+  ctx.sessions.isChatRuntime = runtime => runtime === 'codex-gui' || runtime === 'pi';
+  ctx.sessions.autoNameFromInstruction = vi.fn();
+  ctx.sessions.onSessionRemoved = vi.fn();
+  ctx.usage = { recordSessionActivity: vi.fn(), recordGuiWorkerSend: vi.fn() } as unknown as AppContext['usage'];
+  const scope = new LifecycleScope('cold-gui-ipc');
+  ipcScopes.push(scope);
+  registerScopedIpc('cold-gui-ipc', scope, () => { registerAgentSessionIpc(ctx); registerSessionIpc(ctx); });
+  const invoke = async (channel: string, ...args: unknown[]) => env.handlers.get(channel)!({ sender: { id: 3, isDestroyed: () => false } }, ...args);
+  return { host, ctx, meta, invoke, close: async () => { await scope.dispose(); await host.closeAll(); } };
+}
+
+const sent: GuiChatMessage = { id: 'original-user', role: 'user', ts: 4000, parts: [{ kind: 'text', text: 'Original message' }] };
+
+it('opens cold history on explicit retry and pins the original failed message', async () => {
+  const chat = coldIpc([sent, { id: 'failed', role: 'assistant', ts: 4001, finishedAt: 4002, parts: [], error: 'Example failure' }]);
+  try {
+    expect(chat.host.getHistoryRange(chat.meta.id, undefined, 1)?.messages[0]?.id).toBe('failed');
+    expect(chat.host.isOpen(chat.meta.id)).toBe(false);
+    await expect(chat.invoke('agentSession:retry', chat.meta.id, 'replaced')).resolves.toMatchObject({ ok: false });
+    await expect(chat.invoke('agentSession:retry', chat.meta.id, 'failed')).resolves.toMatchObject({ ok: true });
+    expect(startTurn).toHaveBeenCalledTimes(1);
+  } finally { await chat.close(); }
+});
+
+it('recalls a stopped input directly from cold history without starting a turn', async () => {
+  const chat = coldIpc([sent, { id: 'stopped', role: 'assistant', ts: 4001, finishedAt: 4002, parts: [], aborted: true }]);
+  try {
+    expect(chat.host.isOpen(chat.meta.id)).toBe(false);
+    await expect(chat.invoke('agentSession:recallAborted', { sessionId: chat.meta.id, messageId: sent.id }))
+      .resolves.toEqual({ ok: true, text: 'Original message' });
+    expect(startTurn).not.toHaveBeenCalled();
+  } finally { await chat.close(); }
+});
+
+it('forks an unregistered cold source at the requested page without retaining a projection', async () => {
+  const chat = coldIpc();
+  const source = chat.ctx.sessions.get;
+  let child: SessionMeta | undefined;
+  chat.ctx.sessions.get = id => child?.id === id ? child : source(id);
+  chat.ctx.sessions.createTerminal = (async options => {
+    const next = { ...chat.meta, id: randomUUID() };
+    await options?.prepareGuiSession?.(next);
+    child = next;
+    return next;
+  }) as typeof chat.ctx.sessions.createTerminal;
+  try {
+    expect(chat.host.isOpen(chat.meta.id)).toBe(false);
+    const result = await chat.invoke('agentSession:fork', { sessionId: chat.meta.id, uptoMessageId: 'message-42' });
+    expect(result).toMatchObject({ ok: true, sessionId: child?.id });
+    expect(chat.host.getHistoryRange(child!.id, undefined, 1)?.messages[0]?.id).toBe('message-42');
+    expect(chat.host.entries.size).toBe(0);
+  } finally { await chat.close(); }
+});
+
+it('checks the active plan ID before changing a cold plan card', async () => {
+  const chat = coldIpc([{ id: 'active-plan', role: 'assistant', ts: 4000, finishedAt: 4001, parts: [{ kind: 'text', text: 'Plan' }],
+    plan: { active: true, markdown: 'Plan', status: 'pending', steps: [{ step: 1, text: 'Step', completed: false }] } }]);
+  try {
+    await expect(chat.invoke('agentSession:planAction', { sessionId: chat.meta.id, action: 'abandon', messageId: 'old-plan' })).resolves.toMatchObject({ ok: false });
+    await expect(chat.invoke('agentSession:planAction', { sessionId: chat.meta.id, action: 'abandon', messageId: 'active-plan' })).resolves.toMatchObject({ ok: true });
+    expect(chat.host.getHistoryRange(chat.meta.id, undefined, 1)?.messages[0]?.plan?.status).toBe('abandoned');
+    expect(startTurn).not.toHaveBeenCalled();
+  } finally { await chat.close(); }
+});
+
+it.each(['permissions', 'mode'])('persists cold %s changes without materialization', async change => {
+  const chat = coldIpc();
+  chat.meta.runtime = 'pi';
+  chat.ctx.sessions.updateConfigurePermissions = vi.fn(async (_id, enabled, validate, commit) => {
+    validate(); chat.meta.configurePermissions = enabled; commit();
+  });
+  try {
+    expect(chat.host.isOpen(chat.meta.id)).toBe(false);
+    if (change === 'permissions') {
+      await expect(chat.invoke('sessions:setConfigurePermissions', chat.meta.id, true)).resolves.toMatchObject({ ok: true });
+      expect(chat.meta.configurePermissions).toBe(true);
+    } else {
+      await expect(chat.invoke('agentSession:setMode', { sessionId: chat.meta.id, mode: 'plan' })).resolves.toMatchObject({ ok: true });
+      expect(chat.meta.guiMode).toBe('plan');
+    }
+    expect(chat.host.entries.size).toBe(0);
+  } finally { await chat.close(); }
+});
+
+it.each(['release', 'stop', 'archive', 'switch'])('guards sends waiting for prior writer cleanup when it ends by %s', async ending => {
+  const chat = coldIpc();
+  let release!: () => void;
+  const retiring = new Promise<void>(resolve => { release = resolve; });
+  const send = vi.spyOn(chat.host, 'send').mockResolvedValue({ ok: true });
+  try {
+    retireSessionWriter(chat.host, chat.meta.id, () => retiring);
+    const result = chat.invoke('agentSession:send', { sessionId: chat.meta.id, text: 'Send once' });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(send).not.toHaveBeenCalled();
+    if (ending === 'stop') await chat.invoke('agentSession:abort', chat.meta.id);
+    if (ending === 'archive') chat.meta.archived = true;
+    if (ending === 'switch') chat.meta.runtime = 'pi';
+    release();
+    await expect(result).resolves.toMatchObject({ ok: ending === 'release' });
+    expect(send).toHaveBeenCalledTimes(ending === 'release' ? 1 : 0);
+  } finally { release(); await chat.close(); }
+});
+
+it('resumes the native token for a cold manual compact and does not add a user message', async () => {
+  const chat = coldIpc();
+  chat.meta.runtime = 'pi';
+  chat.meta.runtimeResumeToken = 'original-native-conversation';
+  const compact = vi.fn(async () => ({ ok: true }));
+  const connect = vi.spyOn(connections, 'ensureConnection').mockImplementation(async (_host, entry) => {
+    const connection = { compact, close: vi.fn(), abort: vi.fn(), send: vi.fn() } as unknown as GuiRuntimeConnection;
+    entry.connection = connection;
+    return connection;
+  });
+  try {
+    const previous = chat.host.getHistoryRange(chat.meta.id, undefined, 1)?.total;
+    await expect(chat.invoke('agentSession:compact', { sessionId: chat.meta.id })).resolves.toMatchObject({ ok: true });
+    expect(connect).toHaveBeenCalledOnce();
+    expect(compact).toHaveBeenCalledOnce();
+    expect(startTurn).not.toHaveBeenCalled();
+    expect(chat.host.getHistoryRange(chat.meta.id, undefined, 1)?.total).toBe(previous);
+  } finally { await chat.close(); }
+});
+
+function harnessSwitchFixture() {
+  const { host, ctx, meta } = fixture();
+  ctx.sessions.peek = ctx.sessions.get;
+  ctx.sessions.isChatRuntime = runtime => runtime === 'codex-gui' || runtime === 'pi';
+  ctx.sessions.commitGuiHarnessSwitch = vi.fn(async (_id, replacement, validate, commit) => {
+    validate();
+    Object.assign(meta, replacement);
+    commit(meta);
+  });
+  const connect = vi.fn(async () => { throw new Error('Harness switching must not connect an engine'); });
+  host.registerDriver({ runtimeId: 'pi', connect });
+  return { host, ctx, meta, connect };
+}
+
 describe('GUI browsing owns no execution projection',()=>{
+  it('switches a browsable cold Codex chat to Core using the existing history', async () => {
+    const { host, meta, connect } = harnessSwitchFixture();
+    // Legacy GUI records can have an exited runtime marker while the chat still exists.
+    meta.lifecycle = 'exited';
+    try {
+      expect(host.getHistoryRange(meta.id, undefined, 1)?.messages[0]?.id).toBe('message-2999');
+      expect(host.isOpen(meta.id)).toBe(false);
+      const result = await host.switchGuiHarness(meta.id, CORE_DISPATCH_HARNESS, null, {}, () => {});
+      expect(result).toEqual({ ok: true, applied: 'immediate' });
+      expect(host.isOpen(meta.id)).toBe(true);
+      expect(meta).toMatchObject({ id: 'cold-browse', runtime: 'pi', guiHarnessHandoff: { hasHistory: true } });
+      expect(host.getHistoryRange(meta.id, undefined, 1)?.messages[0]?.id).toBe('message-2999');
+      expect(connect).not.toHaveBeenCalled();
+      expect(startTurn).not.toHaveBeenCalled();
+    } finally { await host.closeAll(); }
+  });
+
+  it('waits for a cold session writer to retire and keeps the session closed if it is archived in the meantime', async () => {
+    const { host, ctx, meta } = harnessSwitchFixture();
+    let finish!: () => void;
+    const released = new Promise<void>(resolve => { finish = resolve; });
+    retireSessionWriter(host, meta.id, () => released);
+    const switched = host.switchGuiHarness(meta.id, CORE_DISPATCH_HARNESS, null, {}, () => {});
+    const asserted = expect(switched).rejects.toThrow('请在归档列表中恢复后再试');
+    try {
+      expect(host.isOpen(meta.id)).toBe(false);
+      meta.archived = true;
+      finish();
+      await asserted;
+      expect(host.isOpen(meta.id)).toBe(false);
+      expect(ctx.sessions.commitGuiHarnessSwitch).not.toHaveBeenCalled();
+    } finally { finish(); await host.closeAll(); }
+  });
+
   it('opens and reads indexed pages without snapshots, retained adapters or pending-fork bodies',async()=>{
     const {host,meta}=fixture();
     const snapshot=vi.spyOn(host.store,'loadSnapshot').mockImplementation(()=>{throw new Error('browsing cannot read complete snapshot');});

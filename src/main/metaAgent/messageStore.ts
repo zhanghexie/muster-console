@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { sqliteFilePath } from '../sqliteFilePath';
 import { safeScopedKey, userDataStorage } from '../runtimeKernel/storageRootResolver';
 import { coerceSourceAgentIdentity } from '../../shared/subagentCharacters';
+import { isHostNotification } from '../../shared/hostNotification';
 import {
   AGENT_MESSAGE_TEXT_MAX, AGENT_MESSAGE_PREVIEW_CHARS, agentMessageReplyToExists, appendAgentMessage,
   emptyAgentMessageLedger, isPendingInitialAssignment, markAgentMessagesRead, parseAgentMessageLedger,
@@ -18,6 +19,10 @@ const MAILBOX_SCHEMA = `
     sequence INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, entry_json TEXT NOT NULL, body_path TEXT
   );
   CREATE INDEX IF NOT EXISTS mailbox_message_id ON mailbox_message(id);
+  CREATE TABLE IF NOT EXISTS mailbox_wake_failure (
+    id TEXT PRIMARY KEY, attempts INTEGER NOT NULL, expired INTEGER NOT NULL DEFAULT 0,
+    body_pending INTEGER NOT NULL DEFAULT 0
+  );
   INSERT OR IGNORE INTO mailbox_meta(key,value) VALUES ('schema','1'),('seq','0');
 `;
 export const AGENT_MESSAGES_DIR = 'agent-messages';
@@ -80,6 +85,10 @@ function openMailbox(workspaceId: string, create: boolean): Opened | undefined {
     const columns = db.prepare('PRAGMA table_info(mailbox_message)').all() as Array<{ name?: string }>;
     if (!columns.some(column => column.name === 'body_path')) throw new Error('邮箱 schema v1 不支持旧的内嵌正文列，请执行发布前 reset');
     db.prepare("INSERT OR IGNORE INTO mailbox_meta(key,value) VALUES ('workspace_id',?)").run(workspaceId);
+    const pendingBodies = db.prepare(`SELECT failure.id FROM mailbox_wake_failure AS failure
+      WHERE failure.expired=1 AND failure.body_pending=1
+      AND NOT EXISTS (SELECT 1 FROM mailbox_message WHERE id=failure.id)`).all() as { id: string }[];
+    removeExpiredMailBodies(db, workspaceId, pendingBodies.map(row => row.id));
     const stat = fs.statSync(file);
     const opened = { db, file, size: stat.size, mtimeMs: stat.mtimeMs }; mailboxConnections.set(file, opened); return opened;
   } catch (error) {
@@ -131,6 +140,21 @@ function messageBodyPath(workspaceId: string, messageId: string): string {
   return path.join(userDataStorage(userDataDir()).scopedPath('workspace', 'agent-messages', workspaceId.trim() || 'default', id => `${workspaceFileKey(id)}-bodies`), `${key}.txt`);
 }
 export function agentMessageBodyPath(workspaceId: string, messageId: string): string { return messageBodyPath(workspaceId, messageId); }
+
+function removeExpiredMailBodies(db: DatabaseSync, workspaceId: string, ids: readonly string[]): void {
+  if (!ids.length) return;
+  const complete = db.prepare('UPDATE mailbox_wake_failure SET body_pending=0 WHERE id=?');
+  for (const id of ids) {
+    try {
+      fs.rmSync(messageBodyPath(workspaceId, id), { force: true });
+      complete.run(id);
+    } catch (error) {
+      // Keep the cleanup marker for the next open, without retrying delivery.
+      console.warn('[mailbox] 信件正文清理将在下次打开邮箱时重试', id, error);
+    }
+  }
+}
+
 function ensureImmutableBody(workspaceId: string, messageId: string, body: string): { file: string; created: boolean } {
   const file = messageBodyPath(workspaceId, messageId);
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -166,6 +190,9 @@ export function appendAgentMessageToStore(_root: string, workspaceId: string, in
       const duplicateRow = input.id ? opened.db.prepare('SELECT entry_json FROM mailbox_message WHERE id=?').get(input.id) as { entry_json: string } | undefined : undefined;
       const duplicate = duplicateRow ? decode(duplicateRow.entry_json) : undefined;
       if (duplicate) { if (options?.reuseInitialAssignment && duplicate.meta?.initialAssignment && duplicate.to === input.to) return duplicate; const desired = appendAgentMessage(current, input).entry; if (duplicate.from !== input.from || duplicate.to !== input.to || duplicate.kind !== (input.kind ?? 'notice') || duplicate.replyTo !== input.replyTo || JSON.stringify(duplicate.meta) !== JSON.stringify(desired.meta) || bodyFor(workspaceId, opened.db, duplicate) !== input.text) throw new Error('相同寄信标识对应不同内容，请使用新的标识'); return duplicate; }
+      if (input.id && opened.db.prepare('SELECT 1 FROM mailbox_wake_failure WHERE id=? AND expired=1').get(input.id)) {
+        throw new Error('信件因收信提醒重试耗尽已删除，重新寄信请使用新的标识');
+      }
       if (input.replyTo?.trim() && !options?.replyValidated && !opened.db.prepare('SELECT 1 FROM mailbox_message WHERE id=?').get(input.replyTo)) throw new AgentMessageReplyToNotFound(input.replyTo);
       body = input.text; const { ledger: next, entry } = appendAgentMessage(current, input.receipt === 'stored' ? { ...input, text: input.text.slice(0, AGENT_MESSAGE_PREVIEW_CHARS), bodyChars: input.text.length } : input);
       const storedBody = input.receipt === 'stored' ? ensureImmutableBody(workspaceId, entry.id, body) : undefined;
@@ -185,11 +212,125 @@ export function appendAgentMessageToStore(_root: string, workspaceId: string, in
 export function readAgentMessageBody(_root: string, workspaceId: string, entry: AgentMessageLedgerEntry): string { const opened = openMailbox(workspaceId, false); if (!opened) throw new Error(`信件 ${entry.id} 正文读取失败：邮箱不存在`); try { return bodyFor(workspaceId, opened.db, entry); } catch (error) { throw new Error(`信件 ${entry.id} 正文读取失败：${error instanceof Error ? error.message : String(error)}`); } finally { close(opened.db); } }
 export function reserveInitialAssignmentInStore(_root: string, workspaceId: string, recipient: string, id: string, reservation: InitialAssignmentReceipt): Promise<boolean> { const file = agentMessagesFilePath(workspaceId); return enqueue(file, () => { const opened = openMailbox(workspaceId, false); if (!opened) return false; try { return tx(opened.db, () => { const row = opened.db.prepare('SELECT entry_json FROM mailbox_message WHERE id=?').get(id) as { entry_json: string } | undefined; if (!row) return false; const current = decode(row.entry_json); if (current.to !== recipient || !isPendingInitialAssignment(current)) return false; updateEntry(opened.db, id, () => ({ ...current, initialAssignmentReceipt: reservation })); return true; }); } finally { close(opened.db); } }); }
 export function settleInitialAssignmentInStore(_root: string, workspaceId: string, id: string, reservationId: string, deliveredAt?: number): Promise<void> { const file = agentMessagesFilePath(workspaceId); return enqueue(file, () => { const opened = openMailbox(workspaceId, false); if (!opened) return; try { tx(opened.db, () => { updateEntry(opened.db, id, message => { const receipt = message.initialAssignmentReceipt; if (!receipt || receipt.reservationId !== reservationId || receipt.deliveredAt !== undefined) return message; if (deliveredAt === undefined) { const next = { ...message }; delete next.initialAssignmentReceipt; return next; } const next = { ...message, initialAssignmentReceipt: { ...receipt, deliveredAt } }; delete next.wakeError; delete next.wakeDeferred; return next; }); }); } finally { close(opened.db); } }); }
-export function updateAgentMessageWakeInStore(_root: string, workspaceId: string, ids: readonly string[], result: { notifiedAt?: number; error?: string; deferred?: string; atIdle?: true; interruption?: AgentMessageLedgerEntry['interruption']; deliveryMethod?: AgentMessageLedgerEntry['deliveryMethod']; uncertain?: boolean }): Promise<void> { const file = agentMessagesFilePath(workspaceId); return enqueue(file, () => { const opened = openMailbox(workspaceId, false); if (!opened) return; try { tx(opened.db, () => { for (const id of new Set(ids)) updateEntry(opened.db, id, message => { const next = { ...message }; if (result.interruption) next.interruption = result.interruption; if (result.deliveryMethod) next.deliveryMethod = result.deliveryMethod; if (result.uncertain === true) next.wakeUncertain = true; else if (result.uncertain === false || result.notifiedAt !== undefined) delete next.wakeUncertain; if (result.atIdle) next.wakeAtIdle = true; if (result.notifiedAt !== undefined) { next.notifiedAt = result.notifiedAt; delete next.wakeError; delete next.wakeDeferred; delete next.wakeAtIdle; } else if (result.error) { next.wakeError = result.error.slice(0, 500); delete next.wakeDeferred; } else if (result.deferred && !message.read) { next.wakeDeferred = result.deferred.slice(0, 500); delete next.wakeError; } return next; }); }); } finally { close(opened.db); } }); }
+
+/** Count explicit wake failures against each still-unread letter in the attempted batch. */
+export function recordAgentMessageWakeFailureInStore(workspaceId: string, ids: readonly string[], error: string,
+  maxAttempts: number): Promise<{ changed: boolean; expired: number }> {
+  return enqueue(agentMessagesFilePath(workspaceId), () => {
+    const opened = openMailbox(workspaceId, false);
+    if (!opened) return { changed: false, expired: 0 };
+    const { db } = opened;
+    try {
+      const errorText = error.slice(0, 500);
+      const bodies: string[] = [];
+      const result = tx(db, () => {
+        const select = db.prepare('SELECT entry_json,body_path FROM mailbox_message WHERE id=?');
+        const setError = db.prepare('UPDATE mailbox_message SET entry_json=? WHERE id=?');
+        const increment = db.prepare(`INSERT INTO mailbox_wake_failure(id,attempts) VALUES (?,1)
+          ON CONFLICT(id) DO UPDATE SET attempts=attempts+1 RETURNING attempts`);
+        const expire = db.prepare('UPDATE mailbox_wake_failure SET expired=1,body_pending=? WHERE id=?');
+        const remove = db.prepare('DELETE FROM mailbox_message WHERE id=?');
+        let changed = false, expired = 0;
+        for (const id of new Set(ids)) {
+          const row = select.get(id) as { entry_json: string; body_path: string | null } | undefined;
+          if (!row) continue;
+          const message = decode(row.entry_json);
+          if (message.receipt !== 'stored' || message.read || message.notifiedAt !== undefined || message.wakeUncertain ||
+              message.deliveryMethod || message.initialAssignmentReceipt) continue;
+          if (!message.meta?.initialAssignment && !message.meta?.interrupt && !message.interruption && !isHostNotification(message)) {
+            const { attempts } = increment.get(id) as { attempts: number };
+            if (attempts >= maxAttempts) {
+              expire.run(row.body_path ? 1 : 0, id);
+              remove.run(id);
+              if (row.body_path) bodies.push(id);
+              expired++;
+              continue;
+            }
+          }
+          if (message.wakeError !== errorText || message.wakeDeferred) {
+            message.wakeError = errorText;
+            delete message.wakeDeferred;
+            setError.run(JSON.stringify(message), id);
+            changed = true;
+          }
+        }
+        return { changed: changed || expired > 0, expired };
+      });
+      // Commit the index change and cleanup marker before unlinking immutable bodies.
+      removeExpiredMailBodies(db, workspaceId, bodies);
+      if (result.expired) emitChanged(workspaceId);
+      return result;
+    } finally { close(db); }
+  });
+}
+
+export function updateAgentMessageWakeInStore(_root: string, workspaceId: string, ids: readonly string[],
+  result: { notifiedAt?: number; error?: string; deferred?: string; atIdle?: true;
+    interruption?: AgentMessageLedgerEntry['interruption']; deliveryMethod?: AgentMessageLedgerEntry['deliveryMethod']; uncertain?: boolean }): Promise<void> {
+  return enqueue(agentMessagesFilePath(workspaceId), () => {
+    const opened = openMailbox(workspaceId, false);
+    if (!opened) return;
+    const { db } = opened;
+    try {
+      tx(db, () => {
+        const clearFailure = result.notifiedAt === undefined ? undefined : db.prepare('DELETE FROM mailbox_wake_failure WHERE id=? AND expired=0');
+        for (const id of new Set(ids)) {
+          updateEntry(db, id, message => {
+            const next = { ...message };
+            if (result.interruption) next.interruption = result.interruption;
+            if (result.deliveryMethod) next.deliveryMethod = result.deliveryMethod;
+            if (result.uncertain === true) next.wakeUncertain = true;
+            else if (result.uncertain === false || result.notifiedAt !== undefined) delete next.wakeUncertain;
+            if (result.atIdle) next.wakeAtIdle = true;
+            if (result.notifiedAt !== undefined) {
+              next.notifiedAt = result.notifiedAt;
+              delete next.wakeError;
+              delete next.wakeDeferred;
+              delete next.wakeAtIdle;
+              clearFailure?.run(id);
+            } else if (result.error) {
+              next.wakeError = result.error.slice(0, 500);
+              delete next.wakeDeferred;
+            } else if (result.deferred && !message.read) {
+              next.wakeDeferred = result.deferred.slice(0, 500);
+              delete next.wakeError;
+            }
+            return next;
+          });
+        }
+      });
+    } finally { close(db); }
+  });
+}
 export function persistAgentMessageSourceAgentInStore(_root: string, workspaceId: string, id: string, sourceAgent: import('../../shared/subagentCharacters').SourceAgentIdentity): Promise<void> { const file = agentMessagesFilePath(workspaceId); return enqueue(file, () => { const opened = openMailbox(workspaceId, false); if (!opened) return; try { const snapshot = coerceSourceAgentIdentity(sourceAgent); if (!snapshot) return; tx(opened.db, () => { updateEntry(opened.db, id, message => message.sourceAgent ? message : { ...message, sourceAgent: snapshot }); }); } finally { close(opened.db); } }); }
 export function queryAgentMessageOutboxFromStore(root: string, workspaceId: string, query: AgentMessageOutboxQuery = {}): AgentMessageOutboxResult { return queryAgentMessageOutbox(readAgentMessageLedger(root, workspaceId), query); }
 export function agentMessageReplyToExistsInStore(root: string, workspaceId: string, replyTo: string): boolean { return agentMessageReplyToExists(readAgentMessageLedger(root, workspaceId), replyTo); }
-export function markAgentMessagesReadInStore(_root: string, workspaceId: string, ids: readonly string[], signal?: AbortSignal): Promise<void> { const file = agentMessagesFilePath(workspaceId); return enqueue(file, () => { if (signal?.aborted) throw new Error('收信已取消，未写入已读回执'); const opened = openMailbox(workspaceId, false); if (!opened) return; try { let changed = false; tx(opened.db, () => { const current = ledger(opened.db), wanted = new Set(ids.map(s => s.trim()).filter(Boolean)); if (!current.messages.some(m => wanted.has(m.id) && !m.read)) return; changed = true; for (const m of current.messages.filter(item => wanted.has(item.id))) updateEntry(opened.db, m.id, item => markAgentMessagesRead({ schemaVersion: 1, seq: 0, messages: [item] }, [item.id]).messages[0]!); }); if (changed) emitChanged(workspaceId); } finally { close(opened.db); } }); }
+export function markAgentMessagesReadInStore(_root: string, workspaceId: string, ids: readonly string[], signal?: AbortSignal): Promise<void> {
+  return enqueue(agentMessagesFilePath(workspaceId), () => {
+    if (signal?.aborted) throw new Error('收信已取消，未写入已读回执');
+    const opened = openMailbox(workspaceId, false);
+    if (!opened) return;
+    const { db } = opened;
+    try {
+      const changed = tx(db, () => {
+        const wanted = new Set(ids.map(id => id.trim()).filter(Boolean));
+        const messages = ledger(db).messages.filter(message => wanted.has(message.id));
+        if (messages.length < wanted.size) {
+          const expired = db.prepare('SELECT 1 FROM mailbox_wake_failure WHERE id=? AND expired=1');
+          if ([...wanted].some(id => expired.get(id))) throw new Error('信件已删除，请重新查询邮箱');
+        }
+        const unread = messages.filter(message => !message.read);
+        const clearFailure = db.prepare('DELETE FROM mailbox_wake_failure WHERE id=? AND expired=0');
+        for (const message of unread) {
+          updateEntry(db, message.id, item => markAgentMessagesRead({ schemaVersion: 1, seq: 0, messages: [item] }, [item.id]).messages[0]!);
+          clearFailure.run(message.id);
+        }
+        return unread.length > 0;
+      });
+      if (changed) emitChanged(workspaceId);
+    } finally { close(db); }
+  });
+}
 export function resetMessageStoreChainsForTest(): void {
   writeChains.clear();
   for (const opened of mailboxConnections.values()) { try { opened.db.close(); } catch { /* already closed */ } }

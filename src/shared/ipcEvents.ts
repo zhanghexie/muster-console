@@ -37,6 +37,7 @@ export type IpcEventMap = {
   'uiWidget:draft': { sessionId: string; text: string };
   'pty:data': PtyDataEvent;
   'pty:exit': PtyExitEvent;
+  'pty:hostQuestions': { sessionId: string; records: Array<{ createdAt: number; userQuestion: import('./types').ChatUserQuestionView }> };
   'pty:respawn': { sessionId: string };
   'sessions:changed': { sessions: SessionMeta[]; activeId: string | null };
   /** 邮箱索引/回执变化，不触发收发动画。 */
@@ -65,7 +66,7 @@ export type IpcEventMap = {
   'agent:done': AgentDoneEvent;
   'agent:history': AgentHistoryEvent | ChatMessage[];
   'agent:context': AgentContextEvent;
-  'agent:schedulerBackground': { workspaceId: string; schedulerBackground: boolean };
+  'agent:schedulerBackground': { workspaceId: string; schedulerBackground: boolean; turnId?: string };
   'ui:bubble': { text: string; status: AgentStatus; workspaceId?: string };
   'ui:desktopSetup': import('./desktopSetup').DesktopSetupStatus;
   'ui:confirm': {
@@ -98,6 +99,7 @@ export type IpcEventMap = {
   'fs:changed': FsChangedPayload;
   'runtimes:changed': AgentRuntimeEntry[];
   'runtimes:availabilityChanged': Record<string, never>;
+  'runtimes:npmProgress': import('./runtimeNpmTools').RuntimeNpmProgress;
   'extensions:changed': Record<string, never>;
   'extensionCenter:installProgress': import('./extensionCenter').ExtensionCenterInstallSnapshot;
   'workbench:changed': import('./extension').ExtensionNavigationSnapshot;
@@ -109,6 +111,7 @@ export type IpcEventMap = {
   'workbench:panelReturned': { token: string };
   'workbench:panelError': { token: string; error: string };
   'workbench:middleClick': Record<string, never>;
+  'workbench:close-in-frame': Record<string, never>;
   'themes:changed': ThemesChangedPayload;
   /** 界面语言变更（主进程侧改 locale 时广播；渲染层切换走本地路径不经此事件） */
   'locale:changed': { locale: AppLocale };
@@ -170,6 +173,7 @@ export type IpcEventMap = {
   'browser:focus-request': import('./browser').BrowserFocusRequest;
   'browser:guest-click': { tabId: string };
   'browser:escape': { tabId: string };
+  'browser:close-shortcut': { tabId: string };
   /** 自动更新状态全量快照（状态迁移即时推；下载进度约 500ms 节流） */
   'updater:status': UpdaterStatus;
   'capabilityManagement:changed': { revision?: number; kind: 'skills' | 'mcp' };
@@ -197,6 +201,7 @@ export const IPC_EVENT_CHANNELS = [
   'uiWidget:draft',
   'pty:data',
   'pty:exit',
+  'pty:hostQuestions',
   'pty:respawn',
   'sessions:changed',
   'messages:changed',
@@ -225,6 +230,7 @@ export const IPC_EVENT_CHANNELS = [
   'fs:changed',
   'runtimes:changed',
   'runtimes:availabilityChanged',
+  'runtimes:npmProgress',
   'extensions:changed',
   'extensionCenter:installProgress',
   'workbench:changed',
@@ -236,6 +242,7 @@ export const IPC_EVENT_CHANNELS = [
   'workbench:panelReturned',
   'workbench:panelError',
   'workbench:middleClick',
+  'workbench:close-in-frame',
   'themes:changed',
   'locale:changed',
   'terminal:capture-request',
@@ -275,6 +282,7 @@ export const IPC_EVENT_CHANNELS = [
   'browser:focus-request',
   'browser:guest-click',
   'browser:escape',
+  'browser:close-shortcut',
   'updater:status',
   'capabilityManagement:changed',
   'inboundMcp:changed',

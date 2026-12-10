@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { createInterface, type Interface as ReadlineInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
+import { HUMAN_RESPONSE_TIMEOUT_MESSAGE } from '../../../../shared/humanInteraction';
 import type { GuiDriverConnectInput, GuiUserQuestionRequest } from '../../types';
 import type { CodexClientHandle, CodexInput, CodexThreadHandle, CodexThreadOptions, CodexTurnOptions } from './protocol';
 import { challengeCodexWorker, codexWorkerAsset, type CodexWorkerLimits } from './workerProcess';
@@ -201,13 +202,14 @@ export function createCodexAppServerClient(options: CodexAppServerClientOptions,
           const events = new AsyncEventQueue<unknown>({ maxBuffered: 512 });
           // 生图引用只放行本次 Codex home 的 generated_images：用实际 spawn env 解析根目录
           const generatedImagesRoot = generatedImagesRootFor(options.env);
-          const mapper = new CodexAppServerEventMapper({ generatedImagesRoot });
+          const fileReviewEnabled = options.host.fileReviewEnabled !== false;
+          const mapper = new CodexAppServerEventMapper({ generatedImagesRoot, fileReviewEnabled });
           const requests = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
           const interactions = new Map<string, Interaction>();
           const interactionQueue: Interaction[] = [];
           const childThreads = new Set<string>();
           const childTurns = new Map<string, string>();
-          const childReviewMapper = new CodexAppServerEventMapper({ generatedImagesRoot });
+          const childReviewMapper = fileReviewEnabled ? new CodexAppServerEventMapper({ generatedImagesRoot }) : undefined;
           let draining = false, finished = false, submitted = false, turnId = '', hostTurn = '';
           let nextId = 1, earlyBytes = 0;
           const early: ServerMessage[] = [];
@@ -269,7 +271,7 @@ export function createCodexAppServerClient(options: CodexAppServerClientOptions,
             return boundedAcpRequest(promise, timeoutMs, `Codex ${method}`, turn.signal);
           };
           const respond = (serverId: RpcId, result: Obj): void => { write({ id: serverId, result }); };
-          const respondError = (serverId: RpcId, message: string): void => { write({ id: serverId, error: { code: -32601, message } }); };
+          const respondError = (serverId: RpcId, message: string, code = -32601): void => { write({ id: serverId, error: { code, message } }); };
           const current = (it: Interaction): boolean => !finished && !it.settled && !it.controller.signal.aborted &&
             options.host.getTurnId?.() === it.hostTurn;
           const denied = (it: Interaction): Obj => it.method === 'item/permissions/requestApproval' ? { permissions: {}, scope: 'turn' }
@@ -283,6 +285,7 @@ export function createCodexAppServerClient(options: CodexAppServerClientOptions,
               if (!questions || !options.host.requestUserQuestion) { if (current(it)) respond(it.id, denied(it)); return; }
               const answer = await options.host.requestUserQuestion(questions, it.controller.signal);
               if (!current(it)) return;
+              if (answer.kind === 'timedOut') { respondError(it.id, HUMAN_RESPONSE_TIMEOUT_MESSAGE, -32000); return; }
               const answers: Obj = {};
               if (answer.kind === 'answered') for (const value of answer.answers) {
                 if (!questions.questions.some(question => question.id === value.id)) continue;
@@ -310,6 +313,7 @@ export function createCodexAppServerClient(options: CodexAppServerClientOptions,
               nativeSource: 'Codex', nativeChoices: choices.map(choice => choice.view),
               ...(str(p.reason) ? { reason: str(p.reason) } : {}) }, it.controller.signal);
             if (!current(it)) return;
+            if (decision.timedOut) { respondError(it.id, HUMAN_RESPONSE_TIMEOUT_MESSAGE, -32000); return; }
             const after = evaluate();
             const selected = choices.find(choice => choice.view.id === decision.nativeChoiceId);
             respond(it.id, selected && JSON.stringify(after) === JSON.stringify(before) ? selected.result : denied(it));
@@ -360,7 +364,10 @@ export function createCodexAppServerClient(options: CodexAppServerClientOptions,
               if (id && p.threadId === id) observeSettings(obj(p.threadSettings));
               return;
             }
-            if (!turnId && submitted && (/^(turn|item|mcpServer|serverRequest)\//.test(method) || method === 'thread/tokenUsage/updated')) {
+            // A native error can arrive before the start reply binds the turn.
+            // Buffer it with preceding item events so delivery settles in wire order.
+            if (!turnId && submitted && (method === 'error' ||
+                /^(turn|item|mcpServer|serverRequest)\//.test(method) || method === 'thread/tokenUsage/updated')) {
               const size = Buffer.byteLength(JSON.stringify(message));
               if (early.length >= 512 || earlyBytes + size > 4 * maxFrame) throw new Error('Codex 回合关联缓冲超限');
               early.push(message); earlyBytes += size; return;
@@ -375,13 +382,13 @@ export function createCodexAppServerClient(options: CodexAppServerClientOptions,
             if (message.id != null) { acceptInteraction(message); return; }
             const eventThread = str(p.threadId);
             if (/^(turn|item)\//.test(method) && !eventThread) throw new Error('Codex 回合事件缺少会话标识');
-            if (eventThread && eventThread !== id && !childThreads.has(eventThread)) return;
+            if (eventThread && eventThread !== id && (!childReviewMapper || !childThreads.has(eventThread))) return;
             const eventTurn = str(p.turnId) || str(obj(p.turn).id);
             if (/^(turn|item)\//.test(method) && !eventTurn) throw new Error('Codex 回合事件缺少回合标识');
             if (eventThread === id && eventTurn && eventTurn !== turnId) return;
             if (eventThread && eventThread !== id && method === 'turn/started') childTurns.set(eventThread, eventTurn);
             const childCurrent = eventThread !== id && childTurns.get(eventThread) === eventTurn && !!eventTurn;
-            if ((method === 'item/started' || method === 'item/completed') && eventThread && (eventThread === id || childCurrent)) {
+            if (childReviewMapper && (method === 'item/started' || method === 'item/completed') && eventThread && (eventThread === id || childCurrent)) {
               const item = obj(p.item);
               if (item.type === 'collabAgentToolCall' && str(item.senderThreadId) === eventThread && Array.isArray(item.receiverThreadIds)) {
                 for (const target of item.receiverThreadIds) if (typeof target === 'string' && target && childThreads.size < 256) childThreads.add(target);
@@ -394,7 +401,7 @@ export function createCodexAppServerClient(options: CodexAppServerClientOptions,
                 childTurns.delete(eventThread);
                 return;
               }
-              if (!childCurrent) return;
+              if (!childReviewMapper || !childCurrent) return;
               const item = obj(p.item);
               const isFileOrShell = (method === 'item/started' || method === 'item/completed') &&
                 (item.type === 'fileChange' || item.type === 'commandExecution');

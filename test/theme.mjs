@@ -335,8 +335,10 @@ assert.equal(seenTerminal.size, TERMINAL_COLOR_KEYS.length, '色盘 UI 无多余
 
 /* ---------- Agent 工具（themesHost）：同一 ThemeService 底座 ---------- */
 const broadcasts = [];
+let confirmThemeRemoval = () => ({ confirmed: true });
 const agentCtx = {
   themes: svc,
+  ui: { confirm: (...args) => Promise.resolve(confirmThemeRemoval(...args)) },
   getWindow: () => ({
     setBackgroundColor() {},
     setTitleBarOverlay() {},
@@ -387,7 +389,7 @@ assert.equal(globalAct.scope, 'global', '缺省 scope=global');
 assert.equal(globalAct.activeId, agentMade.id);
 assert.ok(broadcasts.length > before, 'activate 广播');
 assert.equal(cfgState.themeId, agentMade.id, 'activate 写 config');
-assert.throws(() => themesHost['themes.remove'](agentCtx, { id: 'dark' }), /内置/, '内置不可删');
+await assert.rejects(() => themesHost['themes.remove'](agentCtx, { id: 'dark' }), /内置/, '内置不可删');
 // 工作区作用域：scope=workspace 只写覆盖，全局默认不动
 assert.equal(
   themesHost['themes.activate'](agentCtx, { id: agentMade.id, scope: 'workspace' }).scope,
@@ -407,7 +409,16 @@ assert.equal(cfgState.themeByWorkspace['ws-1'], undefined, 'followGlobal 清除�
 assert.equal(themesHost['themes.list'](agentCtx, {}).activeId, 'dark', '清除后回到跟随全局');
 // 删除级联：正被工作区覆盖引用的主题可删，覆盖一并清理
 themesHost['themes.activate'](agentCtx, { id: agentMade.id, scope: 'workspace' });
-assert.deepEqual(themesHost['themes.remove'](agentCtx, { id: agentMade.id }), { ok: true });
+confirmThemeRemoval = title => { assert.match(title, /Agent 夜/); return { confirmed: false }; };
+await assert.rejects(themesHost['themes.remove'](agentCtx, { id: agentMade.id }), /用户取消/);
+assert.equal(cfgState.themeByWorkspace['ws-1'], agentMade.id);
+confirmThemeRemoval = () => {
+  themesHost['themes.update'](agentCtx, { id: agentMade.id, name: 'edited while confirming' });
+  return { confirmed: true };
+};
+await assert.rejects(themesHost['themes.remove'](agentCtx, { id: agentMade.id }), /主题内容已变化/);
+confirmThemeRemoval = () => ({ confirmed: true });
+assert.deepEqual(await themesHost['themes.remove'](agentCtx, { id: agentMade.id }), { ok: true });
 assert.equal(cfgState.themeByWorkspace['ws-1'], undefined, '删除级联清理工作区覆盖');
 assert.equal(svc.get(agentMade.id), undefined, 'Agent 删除后读取不到');
 

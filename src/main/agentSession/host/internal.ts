@@ -64,6 +64,8 @@ export interface QueuedItem {
 export interface ActiveApproval {
   approvalId: string;
   toolCallId: string;
+  message?: GuiChatMessage;
+  deadlineAt?: number;
   nativeChoices?: import('../../../shared/nativeSessionConfig').NativeApprovalChoice[];
   isCurrent?: () => boolean;
   resolve: (d: GuiApprovalDecision) => void;
@@ -72,6 +74,7 @@ export interface ActiveApproval {
 export interface ActiveSubagentApproval {
   cardId: string;
   sessionId: string;
+  deadlineAt: number;
   nativeChoices?: ActiveApproval['nativeChoices'];
   isCurrent: () => boolean;
   resolve: ActiveApproval['resolve'];
@@ -79,6 +82,8 @@ export interface ActiveSubagentApproval {
 
 export interface ActiveUserQuestion {
   questionId: string;
+  message?: GuiChatMessage;
+  deadlineAt?: number;
   resolve: (r: GuiUserQuestionOutcome) => void;
 }
 
@@ -116,7 +121,7 @@ export interface SessionEntry {
   planMessageId: string | null;
   /** 连接建立时的 provider/model 快照（切模型检测用） */
   connectionModelKey: string | null;
-  connectionWorkspaceKey?: string;
+  connectionContextKey?: string;
   hostIntroDelivery?: import('../persist').GuiHostIntroDelivery;
   pendingHostIntro?: { context: string; assistantMessageId?: string };
   connectionAdmissionModel?: import('../modelAdmissionPolicy').AdmissionModel;
@@ -189,6 +194,14 @@ export interface SessionEntry {
    * 那个是「最近一次回合开始」，收口不清）。sessions.observe 的 activeTurnMs 据此算。
    */
   activeTurnStartedAt?: number;
+  eventWriteDeadline?: ReturnType<typeof setTimeout>;
+  /** Edits awaiting the first successful drain of the failed batch. */
+  deferredEventWrite?: Set<GuiChatMessage> | 'replace';
+  deferEventWrite?: boolean;
+  eventWriteDrain?: Promise<void>;
+  eventWriteCleanup?: Promise<void>;
+  eventWriteProgress?: string;
+  resumeQueueAfterEventWrite?: boolean;
   /** Stable engine execution identity, even when steering splits a visible assistant message. */
   activeExecutionTurnId?: string;
   memoryAuthority?: ReturnType<typeof import('../../agent/turnScope').createPromptAuthorityScope>;

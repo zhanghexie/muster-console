@@ -1,6 +1,7 @@
 import type { AppContext } from '../../context';
 import type { ThemeActivateOptions, WorkbenchTheme } from '../../../shared/theme';
 import { t } from '../../../shared/i18n';
+import { isConfirmed } from '../../../shared/confirmDialog';
 
 /** 主题变更推送：与 IPC themes:* 同一事件，UI 即时刷新（载荷含全局/工作区主题信息） */
 function broadcast(ctx: AppContext): void {
@@ -99,8 +100,18 @@ export const themesHost = {
     };
   },
 
-  'themes.remove': (ctx: AppContext, args: { id: string }) => {
-    const res = ctx.themes.remove(String(args?.id ?? ''));
+  'themes.remove': async (ctx: AppContext, args: { id: string }, opts?: { signal?: AbortSignal }) => {
+    const id = String(args?.id ?? '');
+    const theme = ctx.themes.get(id);
+    if (!theme) throw new Error(t('主题不存在: {{id}}', { id }));
+    if (theme.builtin) throw new Error(t('内置主题不可删除'));
+    const approved = await ctx.ui.confirm(t('确认删除主题「{{name}}」？', { name: theme.name }),
+      t('删除主题文件；引用它的界面会自动回落（全局回退深色，工作区回到跟随全局）'),
+      { dangerous: true, signal: opts?.signal });
+    opts?.signal?.throwIfAborted();
+    if (!isConfirmed(approved)) throw new Error(t('用户取消了该操作（或确认超时），未产生任何副作用'));
+    if (JSON.stringify(ctx.themes.get(id)) !== JSON.stringify(theme)) throw new Error(t('主题内容已变化，请重新确认删除。'));
+    const res = ctx.themes.remove(id);
     if (!res.ok) throw new Error(res.error);
     broadcast(ctx);
     return { ok: true };

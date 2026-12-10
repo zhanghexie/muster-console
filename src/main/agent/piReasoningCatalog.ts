@@ -1,8 +1,9 @@
 import type { ModelThinkingLevel, ThinkingLevelMap } from '@earendil-works/pi-ai';
+import type { PiCatalogModel } from '../../shared/piCatalog';
 
 export const PI_THINKING_LEVELS: readonly ModelThinkingLevel[] = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 
-export interface PiReasoningModel {
+export interface PiReasoningModel extends Pick<PiCatalogModel, 'name' | 'contextWindow' | 'maxTokens' | 'input' | 'cost'> {
   readonly id: string;
   readonly baseUrl: string;
   readonly api: string;
@@ -82,7 +83,24 @@ export function projectPiReasoningModel(value: unknown, provider?: string): PiRe
     }
   }
   const compat = reasoningCompat(value.compat);
-  return { id, baseUrl, api, reasoning, ...(map ? { thinkingLevelMap: map } : {}), ...(compat ? { compat } : {}) };
+  const { name, input, contextWindow, maxTokens, cost } = value;
+  const modalities = Array.isArray(input) ? input.filter((kind): kind is 'text' | 'image' => kind === 'text' || kind === 'image') : undefined;
+  const validLimit = (limit: unknown): limit is number => typeof limit === 'number' && Number.isSafeInteger(limit) && limit > 0;
+  let rates: PiCatalogModel['cost'];
+  if (isCatalogRecord(cost)) {
+    const { input, output, cacheRead, cacheWrite } = cost;
+    const validRate = (rate: unknown): rate is number => typeof rate === 'number' && Number.isFinite(rate) && rate >= 0;
+    if (validRate(input) && validRate(output) && validRate(cacheRead) && validRate(cacheWrite)) rates = { input, output, cacheRead, cacheWrite };
+  }
+  return { id, baseUrl, api, reasoning,
+    ...(typeof name === 'string' && name.length <= 256 ? { name } : {}),
+    ...(modalities?.length ? { input: modalities } : {}),
+    ...(validLimit(contextWindow) ? { contextWindow } : {}),
+    ...(validLimit(maxTokens) ? { maxTokens } : {}),
+    ...(rates ? { cost: rates } : {}),
+    ...(map ? { thinkingLevelMap: map } : {}),
+    ...(compat ? { compat } : {})
+  };
 }
 
 export function parsePiReasoningShard(value: unknown, provider?: string): PiReasoningShard {

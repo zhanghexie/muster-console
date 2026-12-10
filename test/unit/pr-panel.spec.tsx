@@ -45,6 +45,20 @@ function connected() {
 }
 
 describe('GitHub PR panel', () => {
+  it('offers reconnect on an auth failure without making the user disconnect first', async () => {
+    const mock = connected();
+    let account: GitHubConnection = { state: 'connected', login: 'developer' };
+    mock.override('pr.connection', async () => ({ ok: true, value: account }));
+    mock.override('pr.repository', async () => ({ ok: false, kind: 'auth', message: 'GitHub 登录已失效，请重新连接' }));
+    mock.override('pr.authorize', async () => ({ ok: true, value: account = { state: 'pending', userCode: 'ABCD-1234',
+      verificationUrl: 'https://github.com/login/device', expiresAt: Date.now() + 60_000 } }));
+    renderPanel();
+    fireEvent.click(await screen.findByRole('button', { name: '重新连接 GitHub' }));
+    expect(mock.mockOf('pr.authorize')).toHaveBeenCalledWith(true);
+    expect(mock.mockOf('pr.disconnect')).not.toHaveBeenCalled();
+    await screen.findByText('ABCD-1234');
+  });
+
   it('新建 PR 打开详情后返回列表，同一结果不会再次强制打开', async () => {
     connected();
     const created = { number: pr.number, url: pr.url };

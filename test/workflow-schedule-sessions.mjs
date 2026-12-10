@@ -33,7 +33,7 @@ try {
   const statuses = new Map(), receipts = [], checks = [], deleted = [];
   const deps = {
     workspaceIds: () => ['ws'], workspaceRoot: () => root,
-    trustState: () => 'trusted', ensureTrusted: async () => true, emit() {}, now: () => now,
+    trustState: () => 'trusted', ensureTrusted: async (_ws, wf) => ({ source: 'existing-trust', fingerprint: wf.fingerprint }), emit() {}, now: () => now,
     preflightWorkerOutput: async (_ws, definition, _signal, reuse) => checks.push({ id: definition.id, reuse }),
     workerExecutionStatus: (_ws, id) => ({ status: statuses.get(id) }),
     stopGraphWorker: async () => {}, deleteSessionAsHuman: async (_ws, id) => deleted.push(id),

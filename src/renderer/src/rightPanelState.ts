@@ -21,7 +21,7 @@ export function readRightPanelState(workspaceId: string): RightPanelSnapshot {
 
 export type AgentRightContent = PanelBrowserPresentation | Extract<RightContent, { kind: 'file' | 'image' | 'git' | 'diff' | 'session' | 'utility' | 'review' }>;
 export interface AgentRightOpenResult { tabId: string; existing: boolean; selected: boolean }
-type OpenHandler = (workspaceId: string, content: AgentRightContent, focus: boolean) => Promise<AgentRightOpenResult>;
+type OpenHandler = (workspaceId: string, content: AgentRightContent, focus: boolean, origin?: 'user' | 'agent') => Promise<AgentRightOpenResult>;
 const openHandlers = new Set<OpenHandler>();
 
 export function registerAgentRightOpen(handler: OpenHandler): () => void {
@@ -29,10 +29,11 @@ export function registerAgentRightOpen(handler: OpenHandler): () => void {
   return () => { openHandlers.delete(handler); };
 }
 
-export function openAgentRightContent(workspaceId: string, content: AgentRightContent, focus = false): Promise<AgentRightOpenResult> {
+export function openAgentRightContent(workspaceId: string, content: AgentRightContent, focus = false, origin?: 'user' | 'agent'): Promise<AgentRightOpenResult> {
   assertWorkspaceNotClosing(workspaceId);
   if (openHandlers.size !== 1) throw new Error('Right panel is unavailable or ambiguous');
-  return [...openHandlers][0]!(workspaceId, content, focus);
+  const open = [...openHandlers][0]!;
+  return origin ? open(workspaceId, content, focus, origin) : open(workspaceId, content, focus);
 }
 
 export type AgentCenterFile = Extract<RightContent, { kind: 'file' | 'image' }>;

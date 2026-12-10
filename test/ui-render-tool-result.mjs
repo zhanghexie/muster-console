@@ -56,7 +56,7 @@ try {
     assert.ok(wire.length <= RESULT_MAX_CHARS, 'the complete model success envelope fits');
     assert.equal(output.ok, true);
     const receipt = output.result;
-    for (const key of ['link', 'markdown', 'version', 'usage', 'diagnosticsOmitted']) assert.deepEqual(receipt[key], raw[key], key);
+    for (const key of ['link', 'markdown', 'version', 'usage', 'pending', 'diagnosticsOmitted']) assert.deepEqual(receipt[key], raw[key], key);
     assert.deepEqual(receipt.receipt, raw.receipt, 'generation/visibility facts are not shortened or promoted');
     assert.equal(receipt.warnings.length, raw.warnings.length, 'warnings are retained as individually marked previews');
     assert.equal(receipt.diagnostics.length, raw.diagnostics.length);
@@ -67,11 +67,13 @@ try {
     assert.equal(receipt.modelReceiptTruncated.reason, 'tool-result-budget');
     assert.ok(receipt.modelReceiptTruncated.fields.some(pointer => pointer.startsWith('/warnings/')));
     assert.ok(receipt.modelReceiptTruncated.fields.some(pointer => pointer.startsWith('/diagnostics/')));
-    if (raw.presentation) {
-      for (const key of ['opened', 'url', 'tabId']) assert.equal(receipt.presentation[key], raw.presentation[key]);
+    for (const key of ['surface', 'opened', 'url', 'tabId']) assert.equal(receipt.presentation[key], raw.presentation[key]);
+    if (raw.presentation.surface === 'browser-session') {
       assert.equal(receipt.presentation.opened, false, 'automatic-open failure stays explicit');
       assert.ok(receipt.presentation.error.length > 0);
       assert.ok(receipt.modelReceiptTruncated.fields.includes('/presentation/error'));
+    } else {
+      assert.deepEqual(receipt.presentation, { surface: 'conversation', opened: false });
     }
     assert.deepEqual(raw, before, 'raw services and renderer consumers retain the complete source receipt');
     assert.equal(modelToolResult('host.ui.inspect', {}, raw), raw, 'explicit inspection is not a write receipt');

@@ -37,9 +37,9 @@ it('lets the user delete pending and completed items, preserving other reminders
   api.override('sessionReminders.delete', async (_target, _scope, id) => { items = items.filter(item => item.id !== id); });
   render(<SessionReminders kind="session" id="gui" visible/>);
   const trigger = screen.getByRole('button', { name: '用户待办提醒' });
-  expect(trigger.textContent).toContain('我的提醒');
   await waitFor(() => expect(trigger.textContent).toContain('1'));
   await user.click(trigger);
+  expect(screen.getByRole('dialog', { name: '用户待办提醒' })).toBeTruthy();
   await user.click(screen.getByRole('button', { name: '删除提醒：确认目标分支' }));
   await waitFor(() => expect(trigger.querySelector('.session-reminder-count')).toBeNull());
   expect(screen.getByRole('button', { name: '用户待办提醒' })).toBe(trigger);

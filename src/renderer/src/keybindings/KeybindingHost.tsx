@@ -19,7 +19,7 @@ import {
   type KeybindingOverrides,
   type KeybindingSearchRow
 } from '../../../shared/keybindings';
-import { closeTopOverlay, getSetupInteractionLock, overlayDepth, popOverlay, pushOverlay } from './overlayStack';
+import { canDismissTopOverlayWithEscape, closeTopOverlay, getSetupInteractionLock, overlayDepth, popOverlay, pushOverlay } from './overlayStack';
 import { t } from '../../../shared/i18n';
 import { resolveCtrlFSurface } from './findSurface';
 
@@ -205,22 +205,26 @@ export function KeybindingProvider({ children }: { children: React.ReactNode }):
   useEffect(() => {
     const onKey = (ev: KeyboardEvent): void => {
       if (recordingRef.current) return;
-      if (ev.defaultPrevented) return;
+      if (ev.defaultPrevented || ev.isComposing || ev.keyCode === 229) return;
+      const plain = !ev.ctrlKey && !ev.altKey && !ev.metaKey && !ev.shiftKey;
+      const rootKey = ev.key === '/' || ev.key === 'ArrowLeft' || ev.key === 'ArrowRight';
+      const keyboardRoot = plain && (rootKey || ev.key === 'Escape') ? document.querySelector('.app-key-sink') : null;
+      if (keyboardRoot && (ev.target === keyboardRoot || ev.target === document.body) &&
+          rootKey && !overlayDepth()) return;
       const chord = eventToChord(ev);
       if (!chord) return;
       const serialized = serializeChord(chord);
       const ov = overridesRef.current;
 
       const overlayChord = resolveBinding('overlay.close', ov);
-      if (overlayChord === serialized) {
+      if (overlayChord === serialized || keyboardRoot && ev.key === 'Escape') {
         if (getSetupInteractionLock()) return;
         // The UA must consume Escape in a customizable picker before our parent
         // overlay. Preventing its default here would leave the picker open.
         if (typeof CSS !== 'undefined' && CSS.supports('appearance', 'base-select')
           && document.querySelector('select.c-select-native:open')) return;
-        if (overlayDepth() === 0) return;
-        // IME 合成期 Esc 是取消候选，不能关浮层（查找条/输入框主场景）
-        if (ev.isComposing || ev.keyCode === 229) return;
+        const canDismiss = plain && ev.key === 'Escape' ? canDismissTopOverlayWithEscape() : overlayDepth() > 0;
+        if (!canDismiss) return;
         ev.preventDefault();
         ev.stopPropagation();
         closeTopOverlay();
@@ -238,6 +242,7 @@ export function KeybindingProvider({ children }: { children: React.ReactNode }):
         ev.stopPropagation();
         const setupLock = getSetupInteractionLock();
         if (setupLock && (row.id !== 'globalBoard.toggle' || setupLock.dataset.setupAllowBoard !== 'true')) return;
+        if (row.id === 'panel.close' && ev.repeat) return;
         handler!();
         return;
       }
@@ -271,14 +276,14 @@ export function useKeybinding(id: string, handler: Handler, enabled = true): voi
   }, [register, id, enabled]);
 }
 
-export function useOverlayDismiss(open: boolean, onClose: () => void): void {
+export function useOverlayDismiss(open: boolean, onClose: () => void, { dismissOnEscape = true } = {}): void {
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
   useEffect(() => {
     if (!open) return;
-    const id = pushOverlay(() => closeRef.current());
+    const id = pushOverlay(() => closeRef.current(), dismissOnEscape);
     return () => popOverlay(id);
-  }, [open]);
+  }, [open, dismissOnEscape]);
 }
 
 export function KeyChordHint({

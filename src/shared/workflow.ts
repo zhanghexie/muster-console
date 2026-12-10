@@ -258,6 +258,11 @@ export function workflowNavigation(records: WorkflowRunRecord[], workspaceId: st
   return { definitions: [...definitions.values()].sort((a, b) => a.name.localeCompare(b.name) || a.workflowId.localeCompare(b.workflowId)), runs, sessionOwners };
 }
 
+/** How this run obtained permission for the exact definition it starts. */
+export type WorkflowExecutionAuthorization =
+  | { source: 'existing-trust'; fingerprint: string }
+  | { source: 'user-confirmed'; fingerprint: string; approvalId: string };
+
 export interface WorkflowRunRecord {
   version: 1;
   runId: string;
@@ -269,6 +274,8 @@ export interface WorkflowRunRecord {
   args: Record<string, unknown>;
   /** 启动时 graph.json 的内容指纹；续跑时不一致则标记中断 */
   fingerprint: string;
+  /** Historical runs can predate the launch authorization receipt. */
+  authorization?: WorkflowExecutionAuthorization;
   maxDelegates: number;
   maxHours: number;
   startedAt: number;
@@ -315,6 +322,14 @@ function num(v: unknown, dflt: number): number {
   return typeof v === 'number' && Number.isFinite(v) ? v : dflt;
 }
 
+export function parseWorkflowExecutionAuthorization(value: unknown, fingerprint: string): WorkflowExecutionAuthorization | undefined {
+  if (!isObj(value) || !/^[a-f0-9]{16}$/.test(fingerprint) || value.fingerprint !== fingerprint) return;
+  if (value.source === 'existing-trust') return { source: value.source, fingerprint };
+  if (value.source === 'user-confirmed' && typeof value.approvalId === 'string' && /^[a-z0-9-]{1,80}$/i.test(value.approvalId)) {
+    return { source: value.source, fingerprint, approvalId: value.approvalId };
+  }
+}
+
 /** 读盘宽容解析：关键字段缺失返回 null（坏记录跳过，不挡其它 run） */
 export function parseWorkflowRunRecord(raw: unknown): (WorkflowRunRecord & { graph: WorkflowGraphSnapshot }) | null {
   let o: unknown = raw;
@@ -348,6 +363,8 @@ export function parseWorkflowRunRecord(raw: unknown): (WorkflowRunRecord & { gra
   const startedAt = num(o.startedAt, 0);
   const graph = parseWorkflowGraphSnapshot(o.graph, runId);
   if (!graph) return null;
+  const fingerprint = typeof o.fingerprint === 'string' ? o.fingerprint : '';
+  const authorization = parseWorkflowExecutionAuthorization(o.authorization, fingerprint);
   return {
     version: 1,
     runId,
@@ -357,7 +374,8 @@ export function parseWorkflowRunRecord(raw: unknown): (WorkflowRunRecord & { gra
     depth: num(o.depth, 0),
     status,
     args: isObj(o.args) ? o.args : {},
-    fingerprint: typeof o.fingerprint === 'string' ? o.fingerprint : '',
+    fingerprint,
+    ...(authorization ? { authorization } : {}),
     maxDelegates: num(o.maxDelegates, WORKFLOW_LIMITS.defaultMaxDelegates),
     maxHours: num(o.maxHours, WORKFLOW_LIMITS.defaultMaxHours),
     startedAt,
@@ -564,6 +582,7 @@ export function describeWorkflowRun(rec: WorkflowRunRecord, now: number, opts: {
     runId: rec.runId,
     name: rec.name,
     status: rec.status,
+    ...(rec.authorization ? { authorization: rec.authorization } : {}),
     ...(rec.graph ? { graphStatus: rec.graph.status } : {}),
     ...(rec.parentRunId ? { parentRunId: rec.parentRunId } : {}),
     ...(rec.trigger && rec.trigger !== 'manual' ? { trigger: rec.trigger } : {}),

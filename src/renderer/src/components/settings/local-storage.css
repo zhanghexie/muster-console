@@ -3,6 +3,26 @@
 .settings-tabpane[data-settings-item='localStorage'] .settings-pane-title { flex-shrink: 0; }
 .settings-tabpane[data-settings-item='localStorage'] > .settings-col > .settings-content { flex: 1 1 0; min-height: 0; padding-bottom: 0; }
 .local-storage { display: flex; flex: 1 1 0; flex-direction: column; min-width: 0; min-height: 0; }
+.settings-page .settings-group-body.local-storage-policy { flex: none; margin-bottom: 16px; }
+.local-storage-policy fieldset { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; min-width: 0; padding: 0; margin: 0; border: 0; }
+.local-storage-policy label, .local-storage-policy-limit { display: flex; align-items: center; gap: 8px; }
+.settings-page .local-storage-policy input[type='checkbox'] { appearance: auto; -webkit-appearance: auto; position: static; flex: none; width: 16px; height: 16px; margin: 0; border-radius: 3px; box-shadow: none; background: initial; accent-color: var(--fg-primary); }
+.settings-page .local-storage-policy input[type='checkbox']::before, .settings-page .local-storage-policy input[type='checkbox']::after { content: none; }
+.local-storage-policy-limit .s-input {
+  box-sizing: border-box;
+  width: 5.5em;
+  min-width: 0;
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--input-border);
+  border-radius: var(--radius-control);
+  background: var(--surface-input);
+  color: var(--input-fg-primary);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+}
+.local-storage-policy-limit .s-input:focus-visible { outline: 1px solid var(--input-border-focus); }
+.local-storage-policy p { margin: 4px 0 0; color: var(--fg-secondary); font-size: var(--font-ui); line-height: 1.6; }
 .local-storage-heading { display: flex; flex-shrink: 0; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; margin-bottom: var(--settings-group-content-gap); }
 .settings-page .settings-group-body.local-storage-body { display: flex; flex: 1 1 0; flex-direction: column; min-height: 0; }
 .local-storage-heading-copy { flex: 1 1 190px; min-width: 0; }

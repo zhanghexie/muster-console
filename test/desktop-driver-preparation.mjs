@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { gzipSync, zipSync } from 'fflate';
 import { resolveAsset, supportedTargets } from '../scripts/desktop-driver/catalog.mjs';
 import { extractVerifiedArchive, verifyBundle } from '../scripts/desktop-driver/archive.mjs';
-import { downloadPinned } from '../scripts/desktop-driver/download.mjs';
+import { downloadDriverInScratch, downloadPinned } from '../scripts/desktop-driver/download.mjs';
 import { describeDesktopEnvironment, describeTarget, inspectPrepared, prepareDriver, verifyNotices } from '../scripts/desktop-driver/prepare.mjs';
 import { assertUnlinkedDirectory, cleanupOwnedScratch, directoryIdentity, outputLocation, publishContents } from '../scripts/desktop-driver/cache.mjs';
 
@@ -143,6 +143,32 @@ try {
   await assert.rejects(downloadPinned(downloadAsset, location('bad-host'), async () => new Response(null, { status: 302, headers: { location: 'https://example.com/file' } })), /untrusted origin/);
   await assert.rejects(downloadPinned(downloadAsset, location('bad-length'), async () => new Response(downloaded, { headers: { 'content-length': '999' } })), /length/);
   await assert.rejects(downloadPinned(downloadAsset, location('http-error'), async () => new Response(null, { status: 404 })), /HTTP 404/);
+  const attempts = [];
+  const waits = [];
+  const driverArchive = await downloadDriverInScratch({ ...downloadAsset, name: 'fixture.tar.gz' }, temp, {
+    pause: async wait => waits.push(wait),
+    download: async (asset, target) => {
+      attempts.push(target);
+      if (attempts.length === 1) {
+        fs.writeFileSync(target, 'interrupted transfer');
+        throw new Error('terminated', { cause: { code: 'UND_ERR_SOCKET' } });
+      }
+      await downloadPinned(asset, target, async () => new Response(downloaded));
+    },
+  });
+  assert.deepEqual(waits, [4_000]);
+  assert.equal(attempts.length, 2);
+  assert.notEqual(attempts[0], driverArchive);
+  assert.deepEqual(fs.readFileSync(driverArchive), downloaded);
+  for (const [response, error] of [
+    [new Response(null, { status: 404 }), /HTTP 404/],
+    [new Response(Buffer.alloc(downloaded.length)), /pinned SHA-256/],
+  ]) {
+    await assert.rejects(downloadDriverInScratch({ ...downloadAsset, name: `bad-${response.status}.tar.gz` }, temp, {
+      pause: () => assert.fail('permanent download errors must not be retried'),
+      download: (asset, target) => downloadPinned(asset, target, async () => response),
+    }), error);
+  }
 
   const platform = process.platform, arch = 'x64';
   if (['win32', 'linux', 'darwin'].includes(platform)) {

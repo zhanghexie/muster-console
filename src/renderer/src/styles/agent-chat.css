@@ -56,7 +56,7 @@
    RO 不触发，输入框就会偏左。 */
 .agent-chat-col {
   width: 100%;
-  max-width: var(--chat-col-max, 760px);
+  max-width: var(--chat-col-max, 920px);
   margin: 0 auto;
   display: flex;
   flex-direction: column;
@@ -123,18 +123,42 @@
    * 2026-10-10 用户定稿），故取 14：比滚动条槽宽（~11px）大，滚出的
    * 滚动条与输入条右缘仍留 ~3px 空隙 */
   --composer-dock-inset: 14px;
+  /* 输入条每侧比消息列多留的宽度。 */
+  --composer-cover: 6px;
   /* 滚到最底时，末条消息与输入条之间的额外空隙 */
   --composer-scroll-gap: 24px;
   /* 阅读列上限 + 与 .chat-list 左右 padding 对齐的 inset。
      消息列、输入条和会话历史共用。 */
-  --chat-col-max: 760px;
+  --chat-col-max: 920px;
   --chat-col-inset: 12px;
 }
 
 
+.chat-event-write-fault {
+  flex: 0 0 auto;
+  width: min(var(--chat-col-max), calc(100% - 2 * var(--composer-dock-inset)));
+  align-self: center;
+  margin-block: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--canvas-status-danger-border);
+  border-radius: var(--radius-chat-card);
+  color: var(--canvas-status-danger-fg);
+  font-size: var(--font-caption);
+  overflow-wrap: anywhere;
+}
+
+.chat-event-write-fault p {
+  margin: 4px 0 0;
+  color: var(--canvas-fg-primary);
+}
+
+.chat-event-write-fault button {
+  margin-top: 8px;
+}
+
 /* 历史面板和输入条取同一个会话容器的宽度，祖先的进场变换不影响对齐。 */
 :is(.agent-chat-composer-wrap, .chat-history-pos) {
-  width: min(var(--chat-col-max, 760px), calc(100% - 2 * var(--chat-col-inset, 12px)));
+  width: min(var(--chat-col-max, 920px), calc(100% - 2 * var(--chat-col-inset, 12px)));
 }
 
 .agent-chat-composer-wrap {
@@ -163,16 +187,17 @@
    消息列中轴恒为视口中线，滚动条出现与否都不移轴。
    输入条左右可见边距 = 底边悬浮间距（--composer-dock-inset，2026-10-10 用户
    定稿：压到最窄时三边一致）——不再按槽宽收缩，dock-inset(14) > 槽宽(~11)，
-   滚出的滚动条与输入条右缘仍留空隙。宽窗上限仍比消息列宽 2*cover 盖住头像。 */
+   滚出的滚动条与输入条右缘仍留空隙。消息列每侧至少比输入条内缩 cover，
+   让贴边的消息和头像滚过原圆角时也能收进输入条下方。 */
 .agent-chat-view .chat-list,
 .agent-float-panel .chat-list {
   scrollbar-gutter: stable;
+  --chat-min-inset: calc(var(--composer-dock-inset) + var(--composer-cover));
 }
 
 :is(.agent-chat-view, .agent-float-panel) :is(.agent-chat-composer-wrap, .chat-history-pos) {
-  --composer-cover: 6px;
   width: min(
-    calc(var(--chat-col-max, 760px) + 2 * var(--composer-cover)),
+    calc(var(--chat-col-max, 920px) + 2 * var(--composer-cover)),
     calc(100% - 2 * var(--composer-dock-inset))
   );
 }
@@ -182,6 +207,87 @@
   width: 100%;
   pointer-events: auto;
 }
+
+.composer-requests {
+  position: relative;
+  flex: 0 0 auto;
+  min-width: 0;
+  margin-bottom: 6px;
+  pointer-events: auto;
+  transform-origin: bottom center;
+  background: var(--surface-canvas);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-chat-card);
+  /* 让滚动详情的底色沿外框圆角裁切。 */
+  overflow: clip;
+}
+.composer-requests[inert] { pointer-events: none; }
+.composer-request[hidden], .composer-request > [hidden] { display: none; }
+.composer-request-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-height: 40px;
+  padding: 5px 12px;
+  border: 0;
+  border-radius: var(--radius-chat-card);
+  background: transparent;
+  color: var(--fg-primary);
+  text-align: start;
+  cursor: pointer;
+}
+.composer-request-summary:hover { background: var(--interaction-hover); }
+.composer-request-summary:focus-visible { outline: 2px solid var(--border-focus); outline-offset: -2px; }
+.composer-request-summary > svg { flex: none; }
+.composer-request-title { display: flex; align-items: baseline; gap: 8px; min-width: 0; font-size: var(--font-control); }
+.composer-request-title > span { flex: none; color: var(--fg-secondary); }
+.composer-request-title > strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.composer-request-countdown {
+  flex: none;
+  margin-inline-start: auto;
+  font-size: var(--font-caption);
+  font-variant-numeric: tabular-nums;
+  color: var(--fg-secondary);
+}
+.composer-request-nav {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 5px 10px 0;
+  color: var(--fg-secondary);
+  font-size: var(--font-caption);
+}
+.composer-request-nav > span { margin-inline-end: auto; }
+.composer-request-content {
+  max-height: min(45dvh, 24rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+}
+.composer-request-content > :is(.ac-uq, .ac-approval) { border: 0; border-radius: 0; }
+.composer-request-content > p { padding-inline: 12px; }
+.ac-approval-outcome { color: var(--fg-secondary); font-size: var(--font-control); }
+
+.pty-question-history {
+  min-width: 0;
+  border-radius: var(--radius-chat-card);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-canvas);
+}
+.pty-question-history > summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 36px;
+  padding: 5px 10px;
+  cursor: pointer;
+}
+.pty-question-history > summary span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pty-question-history > summary small { flex: none; color: var(--fg-secondary); }
+.pty-question-history-list { display: grid; gap: 8px; padding: 8px; max-height: 35dvh; overflow-y: auto; }
 
 .chat-send-flight.chat-msg {
   position: absolute;
@@ -228,6 +334,12 @@
   padding: 0;
 }
 .composer-actions-header > .acc { min-width: 0; max-width: 100%; }
+.composer-fork-result { justify-content: flex-end; padding: 0 var(--frame-gap) var(--frame-gap); }
+.composer-fork-result > [role="status"] { flex: 1 1 auto; text-align: end; }
+.composer-fork-result-actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; margin-inline-start: auto; }
+.composer-fork-result .btn { min-block-size: 24px; min-inline-size: 24px; }
+.composer-repository-choices { max-block-size: 45vh; overflow: auto; padding-inline-start: 18px; }
+.composer-repository-choices .btn { max-inline-size: 100%; overflow-wrap: anywhere; white-space: normal; }
 .composer-actions-header > .acc > .acc-body { display: flex; align-items: center; }
 .composer-actions-header:has(.suggestion-capsules, .agent-composer-qscapsule, .composer-cmd-chip, .model-request-shortcut-wrap) { padding: 0 14px; }
 .composer-actions-header .suggestion-capsules,
@@ -322,10 +434,13 @@
 
 .chat-surface-view .chat-list {
   /* overlay-h 已含 wrap 的 dock padding（offsetHeight 计量）。
-     scrollbar-gutter 只在右侧留槽，左 padding 补一槽宽（--chat-sb 实测）：
-     消息列（margin:auto）的中轴便恒等于视口中线，与输入条同心 */
-  padding-left: calc(var(--chat-col-inset, 12px) + var(--chat-sb, 0px));
-  padding-right: var(--chat-col-inset, 12px);
+     左右总留白相同。右侧已有滚动条槽（--chat-sb 实测），从 padding 中扣除。 */
+  --chat-content-inset: max(
+    calc(var(--chat-col-inset) + var(--chat-sb, 0px)),
+    var(--chat-min-inset, 0px)
+  );
+  padding-left: var(--chat-content-inset);
+  padding-right: calc(var(--chat-content-inset) - var(--chat-sb, 0px));
   padding-bottom: calc(var(--composer-overlay-h, 120px) + var(--composer-scroll-gap, 24px) + var(--composer-suggestion-filler, 0px));
 }
 

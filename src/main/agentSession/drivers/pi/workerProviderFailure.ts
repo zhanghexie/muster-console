@@ -1,5 +1,5 @@
 import type { Agent } from '@earendil-works/pi-agent-core';
-import { classifyWorkerRuntimeFailure, type WorkerRuntimeFailure } from '../../../tasks/workerRoutingPolicy';
+import { classifyWorkerRuntimeFailure, workerProviderError, type WorkerRuntimeFailure } from '../../../tasks/workerRoutingPolicy';
 
 const BODY_LIMIT = 8192;
 const BODY_DEADLINE_MS = 500;
@@ -44,7 +44,9 @@ export function observeWorkerProviderFailure(agent: Pick<Agent, 'streamFunction'
         const header = response.headers.get('retry-after');
         const seconds = header === null ? NaN : Number(header);
         const retryAfterMs = Number.isFinite(seconds) ? seconds * 1000 : header ? Date.parse(header) - Date.now() : undefined;
-        record(classifyWorkerRuntimeFailure({ status: response.status, retryAfterMs, error: await readErrorJson(response) }));
+        const body = await readErrorJson(response);
+        const failure = classifyWorkerRuntimeFailure({ status: response.status, retryAfterMs, error: body });
+        record(failure && { ...failure, providerError: workerProviderError(response.status, body) });
       }
       return response;
     };

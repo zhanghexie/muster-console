@@ -3,11 +3,14 @@ import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import type { MutableRefObject } from 'react';
 import { HARNESS_CATALOG } from '../../../../shared/harnessCatalog';
+import { sameHarness } from '../../../../shared/harnessPicker';
+import { AppConfirmDialog } from '../AppConfirmDialog';
 import { HarnessIcon } from '../HarnessIcon';
 import { IconCube } from '../icons';
 import type { Presence } from '../motion';
-import { HarnessModelPicker } from '../HarnessModelPicker';
+import { HarnessModelPicker, type PickerSelection } from '../HarnessModelPicker';
 import { pageForOverlay, useDismissOnPagePeek } from '../../hooks/useDismissOnPagePeek';
+import { usePendingDecision } from '../../hooks/usePendingDecision';
 import type { Props as ComposerProps } from './composerTypes';
 
 interface Props {
@@ -40,6 +43,10 @@ export function ComposerModelCluster({ interactionActive, statusModel, harnessId
     opening.current.open = showModelMenu;
     if (showModelMenu) opening.current.generation++;
   }
+  const active = supported && showModelMenu && interactionActive;
+  const key = `${JSON.stringify(target)}\0${opening.current.generation}`;
+  livePicker.current = active ? key : '';
+  const confirmation = usePendingDecision<string, boolean>(active ? key : null, false);
   useDismissOnPagePeek(showModelMenu, modelMenuRef, () => setShowModelMenu(false));
   React.useLayoutEffect(() => {
     if (!showModelMenu || !supported) return;
@@ -94,9 +101,10 @@ export function ComposerModelCluster({ interactionActive, statusModel, harnessId
     setShowModelMenu(false);
     modelMenuRef.current?.querySelector<HTMLButtonElement>('.agent-composer-model-trigger')?.focus({ preventScroll: true });
   };
-  const active = showModelMenu && interactionActive;
-  const key = `${JSON.stringify(target)}\0${opening.current.generation}`;
-  livePicker.current = active ? key : '';
+  const selectDispatchHarness = 'dispatch' in target && target.dispatch.selectHarness;
+  const selectSessionHarness = 'sessionId' in target && target.selectHarness;
+  const switchesHarness = ({ catalog, harness }: PickerSelection) => !!(selectSessionHarness || selectDispatchHarness) &&
+    !!catalog.currentHarness && !sameHarness(catalog.currentHarness, harness);
   const parameterSummary = chatStatus?.modelParameters?.map(control => {
     const label = control.descriptor.options.find(option => option.value === control.effectiveValue)?.label;
     return `${control.descriptor.label}: ${control.override === null ? t('默认') + (label ? ` · ${label}` : '') : label ?? control.override}`;
@@ -116,16 +124,27 @@ export function ComposerModelCluster({ interactionActive, statusModel, harnessId
             if (event.key !== 'Escape' || event.nativeEvent.isComposing || event.keyCode === 229) return;
             event.preventDefault(); event.stopPropagation(); close();
           }}>
-          <HarnessModelPicker key={key} target={target} active={active} confirmLabel={t('确认配置')} onCancel={close}
-            defaultLabel={harnessId === 'codex' ? t('跟随 Codex 配置') : 'dispatch' in target ? t('跟随全局') : undefined}
-            onConfirm={async ({ catalog, model, parameters }) => {
-              const expected = catalog.commitStamp ?? catalog.sessionStamp;
+          <HarnessModelPicker key={key} target={target} active={active} onCancel={close}
+            confirmLabel={selection => t(switchesHarness(selection) ? '切换 Harness' : '确认配置')}
+            validate={selection => selectSessionHarness && switchesHarness(selection) && chatStatus?.harnessSwitchBusy ? t('源会话正在回复，请等待当前回合结束后交接') : undefined}
+            initial={selectDispatchHarness ? { harness: chatStatus?.pickerHarness } : undefined}
+            defaultLabel={selectDispatchHarness || selectSessionHarness ? undefined : harnessId === 'codex' ? t('跟随 Codex 配置') : 'dispatch' in target ? t('跟随全局') : undefined}
+            beforeConfirm={selection => switchesHarness(selection) ? confirmation.request(selection.harnessLabel) : undefined}
+            onConfirm={async selection => {
+              const { catalog, model, parameters } = selection;
+              const switching = switchesHarness(selection);
+              const expected = switching ? catalog.commitStamp : catalog.commitStamp ?? catalog.sessionStamp;
               if (!expected) return { ok: false, error: t('会话配置已变化，请重新读取') };
-              const result = await commit({ expected, model: model && { providerId: model.providerId, modelId: model.modelId }, parameters });
+              const result = await commit({ expected, model: model && { providerId: model.providerId, modelId: model.modelId }, parameters,
+                ...(selectDispatchHarness || switching ? { harness: catalog.harness } : {}) });
               if (result.ok && livePicker.current === key) close();
               return result;
             }} />
         </div>, placement.host) : null}
     </div>
+    <AppConfirmDialog open={active && confirmation.value !== null} focusCancel containFocus
+      title={t('切换到 {{name}}？', { name: confirmation.value ?? '' })}
+      detail={t('当前 Harness 的上下文缓存会失效，聊天记录会保留。是否继续？')}
+      confirmLabel={t('继续切换')} onConfirm={() => confirmation.settle(true)} onCancel={() => confirmation.settle(false)} />
   </div>;
 }

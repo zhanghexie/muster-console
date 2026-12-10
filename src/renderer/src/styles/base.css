@@ -376,6 +376,7 @@
   --elevation-sheet: none; /* 面级容器去投影：纸边由 --surface-rim 单独承担 */
   --elevation-raised: none; /* 卡片去投影只留描边：描边由 --border-control 单独承担 */
   --backdrop-blur: blur(16px) saturate(1.2);
+  --chrome-bar-h: 36px;
   --frame-gap: 4px; /* 工作面外缘与底边留白。 */
   --resize-divider-active-width: 3px; /* 对齐扩展 AI 侧栏的悬停与调宽反馈。 */
   --page-gap: var(--frame-gap); /* 中央页缝与外缘一致，默认 4px。 */

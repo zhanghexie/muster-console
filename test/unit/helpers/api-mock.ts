@@ -32,6 +32,8 @@ const DEFAULTS: Record<string, unknown> = {
   'chat.search': { hits: [], truncated: false },
   'agentSession.historyRange': { messages: [], mode: 'auto', busy: false, before: 0, total: 0, hasEarlier: false },
   'agentSession.search': { hits: [], truncated: false },
+  'expertFriends.list': [],
+  'mobileRemote.status': { running: false, canPair: false, disabledReason: '', devices: [] },
   'fs.openFile': { ok: true },
   'fs.closeFile': { ok: true },
   'sessions.list': { sessions: [], activeId: null },

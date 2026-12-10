@@ -9,7 +9,7 @@ export function nextSessionActivity(
   previous: SessionActivity | undefined, kind: StructuredActivityKind, event: string | undefined,
   toolUseId: string | undefined, now: number
 ): SessionActivity {
-  const newTurn = event === 'gui-turn-start' || event === 'user-prompt-submit';
+  const newTurn = event === 'gui-turn-start' || event === 'gui-host-turn-start' || event === 'user-prompt-submit';
   const pending = new Set(newTurn ? [] : previous?.pendingTools ?? []);
   let unpaired = newTurn ? 0 : previous?.unpairedTools ?? 0;
   if (event === 'shell-start') {

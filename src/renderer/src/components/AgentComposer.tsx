@@ -68,6 +68,7 @@ function AgentComposerInner({
   busy,
   schedulerBackground,
   disabled,
+  placeholder,
   interactionActive = true,
   replySuggestions,
   reserveReplySuggestions = false,
@@ -126,6 +127,7 @@ function AgentComposerInner({
   const objectsAvailable = !creation && !isWebGateway() && (surfaceKind === 'dispatch' || !!receiverRuntime &&
     (!isChatRuntimeId(receiverRuntime) || getChatCapabilities(receiverRuntime).hostToolsAvailable !== false));
   const sessionActions = useComposerSessionActions({ workspaceId, sessionId, sessions,
+    workCommands: surfaceKind === 'gui-session' ? 'gui' : undefined,
     enabled: !creation && interactionActive && !disabled && !isWebGateway() && (!!sessionId || surfaceKind === 'dispatch') });
   const draftBucket = creation ? null : draftKey ?? workspaceId;
   const inputPendingQuestion = !!pendingQuestion;
@@ -438,6 +440,7 @@ function AgentComposerInner({
       style={flyoutAnchor ? { anchorName } as React.CSSProperties : undefined} onDragOver={inserts.onDragOver} onDrop={inserts.onDrop}>
       {flyoutAnchor ? interactionActive && !modelMention.request && (trigger.presence.mounted || qip.qipPresence.mounted) &&
         <ComposerFlyout anchor={flyoutAnchor}>{suggestions}</ComposerFlyout> : suggestions}
+      {sessionActions.node}
       <div className="chat-input-row">
         <div className="chat-input-shell">
           {!creation && <QueueSendPanel
@@ -497,7 +500,7 @@ function AgentComposerInner({
               noteTokens={noteTokens}
               disabled={inputLocked}
               placeholder={
-                qip.cmdMode === 'quickInput'
+                placeholder ?? (qip.cmdMode === 'quickInput'
                   ? t('输入即搜索，↑↓ 选择，Enter 插入')
                   : creation ? creation.placeholder
                   : inputPendingQuestion && !imgs.images.length
@@ -512,7 +515,7 @@ function AgentComposerInner({
                           : t('Agent 正在工作，输入内容发送后将排队…')
                     : allowImages
                       ? t('对 Agent 说点什么（可粘贴/选择文件，/ 快捷指令，Enter 发送）')
-                      : t('对 Agent 说点什么（/ 快捷指令，Enter 发送）')
+                      : t('对 Agent 说点什么（/ 快捷指令，Enter 发送）'))
               }
               onChange={inserts.onEditorChange}
               onCaretMove={inserts.onEditorCaretMove}
@@ -675,7 +678,6 @@ function AgentComposerInner({
         onInterrupt={() => void completeFallback('interrupt')}
       />
       <WorkerTargetDialog mention request={modelMention.request} onClose={modelMention.close} onSelect={modelMention.apply} />
-      {sessionActions.node}
     </>
   );
 }

@@ -169,7 +169,7 @@ export async function listDesktop(ctx: AppContext, args: DesktopListArgs = {}, s
     if (args.query !== undefined || args.status !== undefined || args.snapshotId !== undefined || args.offset !== undefined) {
       throw new Error('Application discovery parameters require view=applications');
     }
-    return withDesktopActivity(ctx, false, signal, active => listDesktopInternal(ctx, args, active));
+    return listDesktopInternal(ctx, args, signal);
   }
   if (args.displayOffset !== undefined || args.windowOffset !== undefined ||
       (args.limit !== undefined && (!Number.isSafeInteger(args.limit) || args.limit < 1 || args.limit > 10)) ||
@@ -290,7 +290,9 @@ export async function lookDesktop(ctx: AppContext, args: DesktopLookArgs,
   if (!['image', 'semantic', 'both'].includes(mode)) throw new Error('Invalid desktop observation mode');
   if (mode === 'image') {
     const { surfaceId } = args;
-    if (typeof surfaceId !== 'string' || !surfaceId.trim()) throw new Error('Display surfaceId is required');
+    if (typeof surfaceId !== 'string' || !surfaceId.trim()) {
+      throw new Error('Display surfaceId is required. Call host.desktop.run with action=list and params={} and use a displays.surfaces[].surfaceId.');
+    }
     if (args.windowId !== undefined || args.snapshotId !== undefined || args.offset !== undefined) throw new Error('Window parameters require mode=semantic or mode=both');
     if (!ctx.desktopMetadata || !ctx.desktopScreen) return unsupported(ctx, 'look', signal, runtime);
     const failure = runtime === 'macos' ? macPreflight(ctx, 'look', ['screenRecording'], signal) : undefined;

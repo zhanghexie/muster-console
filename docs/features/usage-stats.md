@@ -1,6 +1,6 @@
 # 使用统计（Usage Stats）
 
-「实用功能 → 使用统计」按日期范围展示新建会话、活跃会话、能力调用和扩展 LLM。表头横跨面板，标题靠左、刷新靠右，不显示返回终端按钮。日期范围、统计卡片和下钻详情共用水平居中的正文列，列宽上限为 1180px，窄面板保留两侧内边距。日期范围统一控制概览和下钻；详情只由点击卡片或页签切换，默认展示新建会话，刷新不改变选择。快捷键 `utility.usage`（默认 Ctrl+Shift+U）。
+「实用功能 → 使用统计」包含「统计概览」和「额度」。统计概览按日期展示新建会话、活跃会话、能力调用和扩展 LLM。额度页集中查看各 Harness 的可用额度和查询状态。表头横跨面板，标题靠左，刷新靠右。两页共用正文列宽；概览默认展开新建会话，刷新保留当前页签和下钻选择。快捷键 `utility.usage`（默认 Ctrl+Shift+U）。
 
 ## 功能职责
 
@@ -18,8 +18,10 @@
 | shared | `src/shared/usageStats.ts` | 日桶/活跃会话/失败明细类型，归一、日历算法、范围聚合与跨日会话去重 |
 | main | `src/main/usage/service.ts` | 日桶、扩展LLM明细、能力失败明细的采集与保留 |
 | main | `src/main/store.ts` | userData 下 JSON 读写与排队落盘 |
-| main | `src/main/ipc/usage.ts` | `usage:summary` 范围汇总、`usage:llm-call` 单条明细 |
-| renderer | `src/renderer/src/components/UsageStatsPanel.tsx` | 日期范围、四卡、手动下钻与失败列表 |
+| shared | `src/shared/harnessQuota.ts` | 额度快照、状态、周期窗口与余额契约 |
+| main | `src/main/ipc/usage.ts` | `usage:summary` 范围汇总、`usage:llm-call` 单条明细、`usage:harness-quotas` 额度 |
+| main | `src/main/usage/harnessQuotas.ts`、`nativeHarnessQuota.ts`、`quotaSources.ts` | Harness 清单与状态、CLI 原生读取、服务商路由与额度数据归一 |
+| renderer | `src/renderer/src/components/UsageStatsPanel.tsx`、`HarnessQuotaPanel.tsx` | 概览和额度页签、额度明细、整页与单行刷新、官方查看入口 |
 | renderer | `src/renderer/src/components/UsageCalendar.tsx` | 双月日历，usePresence + mp-pop |
 | renderer | `src/renderer/src/styles/usage.css` | 统计面板与列表布局 |
 
@@ -45,7 +47,25 @@ usage.summary({fromKey,toKey,llmLimit})
 usage.llmCall(id) → 扩展LLM完整记录
 ```
 
-失败文本限2000字符，屏蔽常见 Bearer/API key 等凭据形式，不保存调用参数。启动、写入、查询时裁剪失败明细，并排队回写裁剪结果。面板固定每15秒刷新，无退役运行导致的高频轮询。
+失败文本限2000字符，屏蔽常见 Bearer/API key 等凭据形式，不保存调用参数。启动、写入、查询时裁剪失败明细，并排队回写裁剪结果。统计概览每15秒刷新；额度按需查询。
+
+## Harness 额度页
+
+打开「额度」会列出至少有一个入口已启用且确认已安装的 Harness，包含自定义注册项。Muster Core 随应用内置，启用后即可列出。需要配置或登录的项仍显示相应状态。每行复用 Harness 接入页的品牌图标，缺少品牌素材时使用首字母图标。列表左缘与首个切换栏标签的文字起点对齐，切换栏和正文共用滚动条预留空间。初次显示与 Harness 接入设置变动时重读清单。日期范围只控制统计概览。
+
+表头「刷新全部额度」重新检测清单，并查询列表中的账号和服务商。行尾按钮只读取该 Harness 的额度来源，其他行保留已有数据。单行失败在该行提示并可重试，重新检测到卸载时移除该行。桌面 IPC `usage:harness-quotas(refresh, rowId?)` 接受可选的行标识，指定时只返回该行或空列表。
+
+| 接入 | 读取口径 |
+|---|---|
+| Codex | App Server `account/rateLimits/read`，使用当前工作区配置和官方 ChatGPT 会话；展示来源返回的限额桶、重置时间和 Credits |
+| Claude Code | 原生 Agent SDK 实验性用量读取；仅走原生订阅，隔离配置启用时可分别显示工作台与本机配置 |
+| MiniMax Code | 使用本机 `mcode` 当前选中的官方 Token Plan Key 查询套餐窗口与重置时间。OAuth 登录保留原生 `/status` 查看入口。 [MiniMax CLI 官方说明](https://github.com/MiniMax-AI/minimax-code#2-sign-in-or-bring-your-own-api-key) |
+| Muster Core | 列出当前设置中的启用服务商；直连官方 MiniMax Coding Plan、DeepSeek、OpenRouter、OpenCode Go，分别读取额度窗口、账户余额、当前 API Key 预算、Go 的 5 小时/周/月用量窗口 |
+| 其余 Harness | 显示可用性和额度覆盖状态；有已知官方查看方式时提供控制台、文档或命令入口 |
+
+窗口百分比、余额、无限制与重置时间保留各来源口径。确实读到的零显示为零；未知、未登录、无返回、频率限制和失败各自显示。服务商端点返回 401 时显示「请检查登录或凭据」；OpenCode Go 的 403（Key 未被 Go 套餐覆盖）显示「当前连接无此套餐额度」；无可识别的官方额度源时显示「暂无额度来源」。每项显示查询时间，重置后可手动重新读取。单次刷新最多并发两个来源，同时进行的刷新共用同一来源尚在进行的查询。快照绑定当前工作区，主进程不持久化额度数据和查询结果。凭据只在主进程现有连接中使用；Core 仅允许预设官方 HTTPS 源且禁止重定向。IPC 仅限桌面端。
+
+各 Harness 的计费口径与可用数据源见[额度调研](../research/harness-account-quota-2026-12-06.md)。
 
 ## 交互与已知边界
 
@@ -62,7 +82,9 @@ usage.llmCall(id) → 扩展LLM完整记录
 ## 定向验证
 
 - `node test/run.mjs usage-stats`：日桶归一、历法/范围、活跃去重/持久化、失败脱敏/保留/查询。
-- `npm run test:unit -- usage-stats-panel`：退役入口消失、活跃下钻、超过旧轮播周期保持选中、错误/取消/历史无详情提示。
+- `npm run test:unit -- usage-stats-panel`：概览下钻、键盘切换额度页、整页及单行刷新、零额度、独立失败与焦点。
+- `node test/harness-quota.mjs`：安装证据、单行查询范围、额度归一、官方路由识别、IPC 的桌面限制。
+- `npm run test:e2e -- harness-quota.spec.ts`：隔离 Electron 中验证切换栏与列表左缘、启用状态同步、行刷新 IPC 和卸载后隐藏。
 - `node test/utility-header-alignment-visual.mjs`：检查不同面板宽度下表头的对齐与统计正文的两侧留白。
 
 ## 设计初衷（2026-10-26 与用户定稿）

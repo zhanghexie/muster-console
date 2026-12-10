@@ -42,7 +42,7 @@ export function registerPrIpc(ctx: AppContext): void {
   register('appSetup', () => auth.appSetup());
   register('configureApp', auth.configureApp.bind(auth));
   register('connection', () => auth.connection());
-  register('authorize', () => auth.authorize());
+  register('authorize', (reconnect?: boolean) => auth.authorize(reconnect === true));
   register('disconnect', async () => { auth.disconnect(); return auth.connection(); });
   register('repository', service.repository.bind(service));
   register('list', (scope: PrRepoScope, filter: PrFilter, cursor?: string) => service.list(scope, filter, cursor));

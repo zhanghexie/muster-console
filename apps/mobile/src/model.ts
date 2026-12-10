@@ -1,0 +1,66 @@
+import type { MobileConversation, MobileHost, MobileQuestionReply, MobileTarget, MobileThread, MobileTurnState } from '@muster/mobile-protocol';
+
+export type MobileThreadRef = MobileTarget & { hostId: string };
+export const MOBILE_DRAFT_TEXT_LIMIT = 12_000;
+
+export interface MobileDraftAttachment {
+  id: string;
+  uri: string;
+  name: string;
+  mimeType: string;
+  size: number;
+}
+
+export interface MobileDevice extends MobileHost {
+  mediaVersion?: number;
+  state: 'connecting' | 'online' | 'offline' | 'revoked';
+  error?: string;
+  agents: MobileConversation[];
+  conversations: MobileConversation[];
+}
+
+export interface MobileOpenThread {
+  ref: MobileThreadRef;
+  hostName: string;
+  data?: MobileThread;
+  /** Current foreground connection observation, independent of cached history. */
+  turnState?: MobileTurnState;
+  queuedCount?: number;
+  delivery?: 'sent' | 'queued';
+  loading: boolean;
+  error?: string;
+  draftSaveError?: string;
+  draftDenied?: boolean;
+  attachmentDraftReady?: boolean;
+  attachmentDraftError?: string;
+}
+
+export interface MobileModel {
+  ready: boolean;
+  refreshing: boolean;
+  error?: string;
+  devices: readonly MobileDevice[];
+  recent: readonly MobileThreadRef[];
+  pinnedRecent?: readonly MobileThreadRef[];
+  unreadRecent?: readonly MobileThreadRef[];
+  thread?: MobileOpenThread;
+  refresh(): Promise<void>;
+  pair(invite: string): Promise<void>;
+  removeHost(id: string): Promise<void>;
+  retryHost(id: string): Promise<void>;
+  openThread(ref: MobileThreadRef, options?: { fromBoard: true }): Promise<void>;
+  removeRecent(ref: MobileThreadRef): Promise<void>;
+  setRecentPinned?(ref: MobileThreadRef, pinned: boolean): Promise<void>;
+  closeThread(): void;
+  loadOlder(ref: MobileThreadRef): Promise<void>;
+  loadImage?(ref: MobileThreadRef, messageId: string, imageId: string): Promise<string>;
+  loadWorkspaceAvatar?(hostId: string, workspaceId: string, imageId: string): Promise<string>;
+  send(ref: MobileThreadRef, text: string, attachments?: readonly MobileDraftAttachment[]): Promise<void>;
+  draftText(ref: MobileThreadRef): string | undefined;
+  rememberDraftText(ref: MobileThreadRef, text: string): void;
+  setModel?(ref: MobileThreadRef, modelId: string): Promise<void>;
+  draftAttachments?(ref: MobileThreadRef): readonly MobileDraftAttachment[];
+  rememberDraftAttachments?(ref: MobileThreadRef, attachments: readonly MobileDraftAttachment[]): Promise<void>;
+  approve(ref: MobileThreadRef, approvalId: string, approved: boolean): Promise<void>;
+  answer(ref: MobileThreadRef, questionId: string, answer: MobileQuestionReply): Promise<void>;
+}

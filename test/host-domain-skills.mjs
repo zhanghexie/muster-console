@@ -17,7 +17,8 @@ try {
   assert.equal(SKILL_ROOT, '~/.muster/skills');
   assert.equal(resolveHostSkillRootDir(), path.join(os.homedir(), '.muster', 'skills'));
   const domains = [...hostSkillDomainDirs()];
-  assert.equal(domains.length, 19, '宿主声明域技能数量');
+  assert.equal(domains.length, 21, '宿主声明域技能数量');
+  assert.ok(domains.includes('apps'), 'scheduler app skill ships with the host');
   assert.ok(domains.includes('core-context'));
   assert.ok(domains.includes('panel'), 'panel domain skill ships with the host');
   assert.ok(domains.includes('github'), 'GitHub domain skill ships with the host');

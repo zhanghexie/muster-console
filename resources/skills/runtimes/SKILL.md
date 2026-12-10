@@ -1,5 +1,5 @@
 ---
-x-muster-version: 0.1.37
+x-muster-version: 0.1.37.1
 name: runtimes
 description: Parameter reference for host.runtimes.run — listing, inspecting and managing built-in and declaratively registered CLI runtimes.
 ---
@@ -55,6 +55,8 @@ Permission configuration is opt-in. With `configurePermissions` omitted or false
 ## Runtime Manifest
 
 Pass the JSON below as `params.manifest` with `action: "register"`. Set `terminal`, `chat`, or both. Commands must be installed program names or absolute executable paths. Review shows the resolved executable and arguments. Optional `installUrl` is a public HTTPS URL. Optional `capabilities` applies to the terminal and declares model (`--model`), permissions, modes and reasoning. `permissionFlags` and `modeFlags` map conflicting flags to booleans indicating whether the flag takes a value. The terminal uses the declared runtime ID. ACP chat uses `runtime: "acp"` and `piModeId` equal to the manifest ID.
+
+Optional `npmPackage` declares the npm distribution for the runtime commands as a bare package name such as `@vendor/tool`. The desktop review includes it. Registration still resolves commands from an existing installation. Desktop users can install or update the declared package in Settings → Harnesses by using the detected global npm prefix. Use `preflight` to check runtime availability. Package installation and update require the desktop button.
 
 Use optional `chat.mcpPermissionMetadata` for ACP agents that omit the standard programmatic tool name from permission requests. `toolNameKey` names the MCP tool identity field in `toolCall._meta`. `requireApprovalKeys` optionally lists `_meta` keys whose truthy values require a human decision. Keys must be namespaced in the form `vendor.example/key`. The engine supplies its own approval options. Host tool execution applies the host identity, directory, tool rule, and direct human-confirmation checks.
 

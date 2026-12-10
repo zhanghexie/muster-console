@@ -8,7 +8,7 @@
 
 调度与 GUI 的输入框底栏挂共用的 `SessionReminders` 入口，专用记忆会话显式关闭；CLI 在 `CliSessionView` 的输入框底栏挂同组件。展开的面板可以覆盖输入区；作用域、状态同步和原消息定位边界见[用户待办提醒](session-reminders.md)。
 
-代理间邮件的前台展示位于壳层：普通会话由 `CenterPanel` 按可见分屏格挂 `MailEnvelopeViewport`，调度单窗和并排视图的可见列挂同一组件。可见 Worker 会话展示收发信封，调度仅展示前台寄信。后台轮的输入、工具和正文由宿主从聊天投影中过滤，输入框使用独立的后台活动状态，发送仍遵守会话 busy 和队列。收发、前台过滤与读取状态边界见 [会话邮箱](session-mailbox.md#前台收发信展示)。
+代理间邮件的前台展示位于壳层：普通会话由 `CenterPanel` 按可见分屏格挂 `MailEnvelopeViewport`，调度单窗和并排视图的可见列挂同一组件。可见 Worker 会话展示收发信封，调度展示前台寄信。调度聊天末尾的 [后台回合](scheduler-panel-entry.md#后台回合) 按需展开，使用同一个 `ChatMessageView` 显示本轮的工具和来信。收发和前台投影见 [会话邮箱](session-mailbox.md#前台收发信展示)。
 
 ```
 AgentFloat / SchedulerOverview（单窗与并排行）            AgentChatView（顶栏/Harness 透明开关/批注编排）
@@ -57,11 +57,13 @@ GUI 原生会话重显可用已完整加载的消息版本做条件历史读取�
 
 Gui 消息工具映射在 `guiToolDisplay.ts` 按不可变源工具弱引用复用，正文 delta 不再串行化旧工具参数；id/name/input/status/output/patch 变化仍失效。工具卡保留 React.memo 边界。对应成本与更新契约由 snapshot-stability、shell-subscription、avatar-context-stability、gui-tool-display 与 chat-tool-card-memo 回归覆盖；真实性能见 [performance.md](performance.md)。
 
+GUI 转写保持可读、可选和可复制。宿主通过会话元数据发布写入故障时，`ChatSurfaceView` 显示可读屏的错误提示，暂停输入，保留手动中断或续作入口。故障提示的「中断」与输入框的停止动作共用 `agentSessionSurface` 的中断入口，故障视图负责提示中断请求失败。详见 [GUI Worker](gui-worker-session.md#会话事件写入故障)。
+
 ## 关键文件
 
 调度模型菜单的思考档沿用工作区级 `chat:setThinking`，当前模型档位随上下文状态传入统一 Composer；`contextSeq` 防止迟到上下文覆盖较新的模型状态，切档响应同时校验工作区生命周期和模型身份。
 
-调度正文使用左侧气泡，前台回合开始后显示「处理中…」，直到开始输出正文、出现待答提问或回合结束。隐藏工具和思考之后，相邻的正文段共用同一个气泡。可见的提问和交付卡保留原顺序。其余会话使用 `ChatMessageView.tsx` 的 `TurnFold` 和原有工具/思考分组，回合时长优先使用 Harness 记录或消息的开始/结束时间。展示及历史过滤见 [chat-transcript.md](chat-transcript.md#当前思考展示与展示记录)。
+调度正文使用左侧气泡，前台回合开始后在回复气泡内显示「处理中…」。首段正文接管同一气泡，待答提问或回合结束时收起空占位。相邻的正文段共用气泡，可见提问和交付卡保留原顺序。其余会话使用 `ChatMessageView.tsx` 的 `TurnFold` 和原有工具/思考分组，回合时长优先使用 Harness 记录或消息的开始/结束时间。展示及历史过滤见 [chat-transcript.md](chat-transcript.md#当前思考展示与展示记录)。
 
 | 文件 | 职责 |
 |---|---|
@@ -84,7 +86,7 @@ Gui 消息工具映射在 `guiToolDisplay.ts` 按不可变源工具弱引用复�
 
 ## 加会话级功能 checklist（改一处、两表面生效）
 
-轮末文件改动共用 `TurnChangesCard`，由两个 binding 的 `getInlineCards().changes` 提供，在唯一 `ChatTranscript` 中挂于 assistant 后、工具折叠之外。文件悬浮预览 Diff、点击在右侧审阅；`ChatSurfaceView` 的 `useInterruptedTurnGuard` 在中断后重新编辑或新发送前统一询问文件回退，选择取消保留草稿与历史。文件恢复走独立 `turnChanges` IPC；范围、快照与活动回合保护见 [turn-checkpoint.md](turn-checkpoint.md)。
+GUI Worker 的轮末文件改动由 GUI binding 的 `getInlineCards().changes` 提供 `TurnChangesCard`，在唯一 `ChatTranscript` 中挂于 assistant 后、工具折叠之外。文件悬浮预览 Diff、点击在右侧审阅；`ChatSurfaceView` 的 `useInterruptedTurnGuard` 在 GUI Worker 中断后重新编辑或新发送前询问文件回退，选择取消保留草稿与历史。文件恢复走独立 `turnChanges` IPC；范围、快照与活动回合保护见 [turn-checkpoint.md](turn-checkpoint.md)。
 
 1. **共同语义** → `ChatSurfaceActions` 加必选方法（或 `ChatSurfaceSnapshot` 加字段）：
    `tsc` 立刻报缺实现的适配器；补齐各用途实现，不能把通用工程动作隐式授予记忆会话。
@@ -117,6 +119,8 @@ Gui 消息工具映射在 `guiToolDisplay.ts` 按不可变源工具弱引用复�
 
 `AgentFloat` 以调度为主体，表头脑按钮打开正文内底部记忆子系统面板；调度表头不被覆盖，不把两种用途写入 orchestrator 的 workspaceId 桶。记忆 surface 缓存按 workspace 建立独立用途实例，草稿键 `memory:<workspaceId>`，转写身份 `memory:<workspaceId>:<generation>`；调度保持原身份。首次打开记忆子系统才 attach/state，打开或加载历史不 send、不恢复模型。
 
+在同一正文区打开专家朋友时，`ExpertFriendSheet` 用 `useAgentSessionSurface` 按专家会话 ID 接入已有 GUI 历史与 `AgentComposer`。用户发送走该专家会话的普通输入路径，视图切换后按 ID 恢复草稿与阅读位置。 [专家朋友](expert-friends.md#桌面入口)
+
 同工作区两个视图以 xfade/inert 保活，各自保留输入和阅读位置；隐藏视图停止交互与前台动画，后台是否运行由宿主决定。切工作区重新 attach 只读快照，工作区删除 dispose 并逐出；epoch、generation和updatedAt共同拒绝迟到结果。调度 busy 与记忆 running/paused/pending/failed 分离，读历史失败有独立重读动作。
 
 真实 `GuiChatMessage` 文本和工具输入/结果复用现有转写，私有 thinking 被过滤。暂停调专用 setPaused，清空只清记忆转录并换代，不删除知识。输入框沿用 AgentComposer 的草稿、发送失败保稿、输入法回车和模型按钮行为；记忆 surface 的模型动作转发到当前 workspace 的 `chat.switchModel`。真实五工具白名单和空资源加载器在主进程 `memory/curator/` 强制执行。回归见 `test/unit/memory-curator-panel.spec.tsx`，后端范围见 [记忆系统](memory-system.md)。
@@ -125,19 +129,21 @@ Gui 消息工具映射在 `guiToolDisplay.ts` 按不可变源工具弱引用复�
 
 `ChatSurfaceView` 在 `caps.fork` 开启、适配器提供 `actions.fork` 且会话空闲时向转写传入分叉动作。调度适配器关闭该能力，单窗、并排视图和手机聊天共用这个配置。已有调度分支记录沿用[调度会话存储](scheduler-session-storage.md)。`test/unit/orchestrator-fork.spec.tsx` 验证调度的用户和助手消息均无分叉按钮，以及 GUI Worker 按所选消息分叉。`test/e2e/scheduler-chat-scroll.spec.ts` 在 Electron 调度单窗中检查悬停操作条。
 
-## 调度 askQuestion（结构化提问卡）
+桌面 GUI Composer 的 `/fork [名称]` 走 `sessions:composerFork`，从当前会话最新的已结算截点尝试原生分叉。仅在明确不支持时调用 `prepareCanvasHandover` 并由用户确认新任务。普通失败直接返回诊断，避免重复创建。原生分叉与已确认交接都将新会话加入列表，原聊天保留打开或并排入口。消息操作条继续沿用该消息的分叉能力与回退。 [交接文档及取消清理](free-canvas-create.md#4-交接)
 
-调度 Catalog（1.28.0）注入 `askQuestion`，语义对齐 Worker 侧自定义问卷（`shared/cursorAskQuestion.ts`：title + questions / label / allow_multiple）。不在 Worker 白名单。
+## 调度提问与审批
 
-- **工具**：`uiHost.askQuestion` → `Orchestrator.requestUserQuestion`（映射入参、挂卡到当前 assistant、`setBubble('等你回答','confirm')`）→ 用户作答后返回 `{answers}`；取消则工具失败（与 Worker `formatCursorAskQuestionResult` 同文案）。
+调度通过 `host.ask` 发起确认、文本或结构化提问，和 Worker 共用参数解析。等待期间由 `ComposerInteractions` 在输入区显示请求，结算后仍可在原锚点查看。计时与跨端处理见 [会话提问与审批](human-interactions.md)。
+
+- **工具**：`executeWorkerHostAsk` → `Orchestrator.requestUserQuestion`（映射请求、挂卡到当前 assistant、`setBubble('等你回答','confirm')`）。正常作答按请求类型返回确认、文本或选项。截止时间到达时返回超时错误。
 - **回注**：专用通道 `chat:respondUserQuestion`（继续原用户提问回合）。渲染层 `DispatchUserQuestionCard` 复用同一套 `UserQuestionCard` 样式。
-- **等待态**：`ChatMessage.userQuestion` + `dispatchWaitState` 让转写跟随待答消息。结构化消息按正文片段锚点显示卡片。前台投影只保留提问或旧消息只有正文时，卡片显示在消息内容末尾，待答时仍可点选、作答或取消。`Orchestrator.getHumanWait` / `AppContext.onOrchestratorHumanWait` 提供主进程的人机等待状态。
+- **等待态**：`ChatMessage.userQuestion` + `dispatchWaitState` 保留贴底跟随语义。待处理请求在输入区作答、批准或取消。转写按正文片段锚点展示只读结果，旧消息缺锚点时显示在正文末尾。`Orchestrator.getHumanWait` 提供主进程的人机等待状态。
 - **卡片身份隔离**：`UserQuestionCard` 内部表单按 `[sessionId, questionId]` 重挂，调度/GUI 共用。新请求重置选中项、自定义文本、分页和提交中状态；同一请求刷新或分页仍保留草稿。`abortPendingAsk` 只结算主进程旧请求，不能代替 React 状态隔离。
-- **文本输入**：GUI 提问卡可按请求呈现单行或多行文本框及默认值；用户显式提交的空字符串、首尾空格和换行经 IPC 原样保留，取消与提交空文本不同。Worker 的 `host.ask` 适配器使用此能力，但公开工具注册仍随工具面迁移统一切换。
+- **文本输入**：单行或多行文本框支持默认值，显式提交的空字符串、首尾空格和换行经 IPC 原样保留。
 - **呈现边界**：结构化 `askQuestion` / GUI 问卷始终映射到提问卡；系统提示要求需要用户决策的提问走卡片。普通模型正文仍是正文，不按问号等文本特征自动猜测、生成或提交问卷，不能保证任意模型永远遵守提示。
-- **输入框路由**：仅单题、去首尾空白后为单行且精确等于唯一选项 label 的文本快捷作答；不猜编号/字母。自由文本、多行、引用、多题与带附件消息走普通 `chat.send`，自定义答案需在卡内提交。`noteAnnotations.NOTE_ANNOTATION_PREFIX` 是展开端和识别端共享的批注协议标识，含会话/文件/网页批注的文本即使与选项相同也不作答。
+- **输入框路由**：普通单题允许用去首尾空白后精确命中唯一选项的单行文本快捷作答。审批、自定义答案和结构化多题通过输入区卡片处理。自由文本、多行、引用、批注与带附件消息走普通 `chat.send`。
 - **新消息取代**：主进程 `sendPipeline` 成功将用户原文入队后调用 `abortPendingAsk(..., 'superseded')`，提问 Promise 返回 `{kind:'aborted',reason:'superseded'}`，工具按既有取消格式返回；卡片保留 `status:'aborted'` 并带 `abortReason:'superseded'`，显示「已被新消息取代」。原文/附件留在正常队列，原回合退出工具等待后照常续发；队列满、图片校验拒绝或宿主通知不取消提问。GUI `agentSessionSurface` 直接走 `agentSession.send`，没有输入框文本转答案的同款分支。
-- **生命周期**：第二张提问卡到达或 `stop`/回合收口/清空/切历史会话时取消旧卡；重启装载 `sanitizeRestoredAskQuestions` 把 pending 翻 aborted。
+- **生命周期**：新提问取代旧提问时保留此前结算内容。停止回合、清空、切换历史会话或恢复时按各自生命周期取消原等待。桌面和手机切换当前可见页面沿用同一截止时间。
 - **回归**：`test/orchestrator-ask-question.mjs`（注册、挂卡、回注和消毒）、`test/unit/dispatch-ask-question.spec.tsx`（卡渲染和点选回注）、`test/unit/orchestrator-suggested-replies.spec.tsx`（空正文卡和输入框发送边界）、`test/unit/node-main/orchestrator-question-supersede.spec.ts`（受理后解除工具等待与拒收保护）、`test/e2e/question-supersede.spec.ts`（Electron 中作答后恢复原回合，新消息取代待答后照常续发）。
 
 ## 手动上下文压缩（/compact）

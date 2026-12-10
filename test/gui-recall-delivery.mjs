@@ -24,7 +24,7 @@ const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 // jobs=4 下固定 35ms 不足以等 host 组完正文；有界轮询等断言条件成立，断言本身不变。
 const waitFor=async(check,label)=>{const deadline=Date.now()+8000;for(;;){try{return check();}catch(error){if(Date.now()>=deadline)throw new Error(`${label}: ${error.message}`);await sleep(10);}}};
 const messages=[],row={id:'recall',name:'recall',runtime:'pi',type:'terminal',cwd:tmp};
-const ctx={getWindow:()=>null,store:{loadSessions:()=>[]},sessions:{get:id=>id===row.id?row:undefined,engineSweepRoster:()=>[row],
+const ctx={getWindow:()=>null,store:{loadSessions:()=>[]},sessions:{get:id=>id===row.id?row:undefined,peek:id=>id===row.id?row:undefined,engineSweepRoster:()=>[row],
   applyActivitySignal(){},touchUsed(){},updateRuntimeHandle(){},resetRuntimeHandle(){},rootDependencyRoster:()=>[]},
   config:{get:()=>({workspaces:[],llm:{providers:[{id:'p1',name:'Fixture provider',baseUrl:'https://example.test/v1',apiKey:'fixture',models:[{id:'m1',name:'Fixture model'}],enabled:true}],activeProviderId:'p1',activeModelId:'m1'},agentRules:[]}),effectiveMcp:()=>({servers:[]})},
   runtimes:{list:()=>[]},bgTasks:null};

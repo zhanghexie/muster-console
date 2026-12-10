@@ -109,6 +109,13 @@ export function createMemoryCuratorPiFactory(options: CuratorPiOptions): Curator
     const api = provider.api ?? 'openai-completions';
     const baseUrl = api === 'openai-completions' || api === 'openai-responses'
       ? normalizePiBaseUrl(provider.baseUrl) : provider.baseUrl.trim().replace(/\/+$/, '');
+    const bundledModel = api === 'openai-completions' ? modelRuntime.getModel(provider.id, configuredModel.id) : undefined;
+    const bundledCompat = bundledModel?.compat;
+    // Pin the instruction role before registering the isolated model. Only trust bundled
+    // capabilities on the same endpoint, since a provider id can also point to a custom gateway.
+    const bundledDeveloperRole = bundledModel?.api === 'openai-completions' && bundledModel.baseUrl !== '' &&
+      normalizePiBaseUrl(bundledModel.baseUrl) === baseUrl && bundledCompat !== undefined &&
+      'supportsDeveloperRole' in bundledCompat && bundledCompat.supportsDeveloperRole === true;
     const defaults = inferModelSyncDefaults(configuredModel.id, configuredModel);
     const budget=curatorContextBudget(configuredModel),requestLimit=curatorRequestLimit(input.maxModelRequests);
     modelRuntime.registerProvider(provider.id, {
@@ -116,6 +123,7 @@ export function createMemoryCuratorPiFactory(options: CuratorPiOptions): Curator
       models: [{ id: configuredModel.id, name: configuredModel.name || configuredModel.id, ...defaults,
         contextWindow:budget.contextWindow,maxTokens:budget.outputTokens, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
         ...(api === 'openai-completions' ? { compat: {
+          supportsDeveloperRole: provider.compat?.supportsDeveloperRole ?? bundledDeveloperRole,
           ...(provider.thinking?.thinkingFormat ? { thinkingFormat: provider.thinking.thinkingFormat } : {}),
           ...(provider.thinking?.reasoningEffortField === false ? { supportsReasoningEffort: false } : {})
         } } : {}) }]

@@ -9,6 +9,7 @@
  * 零 API 态度：不代填厂商凭证；找不到 CLI 或需 authenticate 时给出 setup 指引。
  */
 import { appendGuiHostContext, firstGuiUserMessageContext } from '../../prompt';
+import { HUMAN_RESPONSE_MAX_MS, HUMAN_RESPONSE_TIMEOUT_MESSAGE } from '../../../../shared/humanInteraction';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -342,7 +343,7 @@ export class AcpRuntimeDriver implements GuiRuntimeDriver {
     if ('error' in launch) throw new Error(launch.error);
 
     const queue = new AsyncEventQueue<GuiDriverStreamEvent>();
-    const streamState = createAcpStreamState(agentId);
+    const streamState = createAcpStreamState(agentId, input.fileReviewEnabled);
 
     let catalogPath: string | undefined;
     let gateway: Awaited<ReturnType<typeof startHostToolGateway>> | undefined;
@@ -429,6 +430,7 @@ export class AcpRuntimeDriver implements GuiRuntimeDriver {
     let acpSessionId: string | null = null;
     let lastResume: string | null = null;
     let acceptsImages = false;
+    let nativeResumeMethod: string | undefined;
     let turnActive = false;
     let finalized = true;
     let closed = false;
@@ -539,14 +541,21 @@ export class AcpRuntimeDriver implements GuiRuntimeDriver {
         }
         const controller = new AbortController();
         interactions.add(controller);
-        const timer = setTimeout(() => controller.abort(), this.deps.approvalTimeoutMs ?? ACP_APPROVAL_TIMEOUT_MS);
+        const timeoutMs = Math.min(this.deps.approvalTimeoutMs ?? ACP_APPROVAL_TIMEOUT_MS, HUMAN_RESPONSE_MAX_MS);
+        const timer = setTimeout(() => controller.abort(HUMAN_RESPONSE_TIMEOUT_MESSAGE), timeoutMs);
         timer.unref?.();
         void (async () => {
           try {
             const parsed = msg.method === 'cursor/ask_question' ? parseCursorQuestions(msg.params) : undefined;
             const request = parsed?.request ?? cursorPlanQuestion(msg.params);
             const aborted = new Promise<{ kind: 'aborted' }>(resolve => controller.signal.addEventListener('abort', () => resolve({ kind: 'aborted' }), { once: true }));
-            const result = await Promise.race([input.requestUserQuestion!(request, controller.signal), aborted]);
+            const result = await Promise.race([input.requestUserQuestion!({
+              ...request, timeoutMs, ...(parsed ? {} : { approval: true })
+            }, controller.signal), aborted]);
+            if (result.kind === 'timedOut' || controller.signal.reason === HUMAN_RESPONSE_TIMEOUT_MESSAGE) {
+              rpc.respondError(requestId, HUMAN_RESPONSE_TIMEOUT_MESSAGE);
+              return;
+            }
             const current = !closed && turnActive && !cancelled && !controller.signal.aborted && (!input.getTurnId || input.getTurnId() === origin);
             rpc.respond(requestId, !current ? { outcome: { outcome: 'cancelled' } }
               : parsed ? cursorQuestionResponse(parsed.questions, result) : cursorPlanResponse(result, request.questions[0]?.options?.[0]?.label));
@@ -744,12 +753,12 @@ export class AcpRuntimeDriver implements GuiRuntimeDriver {
       // B2：session/new.mcpServers 只装宿主自家 stdio shim——用户 MCP 不再按
       // `acp:<presetId>` 过滤注入，initialize 的 mcpCapabilities 协商随之退役
       mcpServers = hostServer ? [hostServer] : [];
+      const resumeCapability = asRecord(caps.sessionCapabilities).resume;
+      nativeResumeMethod = resumeCapability === true || (resumeCapability && typeof resumeCapability === 'object')
+        ? 'session/resume' : caps.loadSession === true ? 'session/load' : undefined;
       const resume = rawResume ? decodeAcpResumeToken(agentId, rawResume) : '';
       if (resume) {
-        const resumeCapability = asRecord(caps.sessionCapabilities).resume;
-        const method = resumeCapability === true || (resumeCapability && typeof resumeCapability === 'object')
-          ? 'session/resume'
-          : caps.loadSession === true ? 'session/load' : '';
+        const method = nativeResumeMethod;
         if (!method) throw new Error('该 ACP 引擎未声明会话恢复能力；请保留历史并新建会话');
         try {
           await withTimeout(
@@ -867,6 +876,7 @@ export class AcpRuntimeDriver implements GuiRuntimeDriver {
 
     return {
       events: queue,
+      nativeResumeSupported: !!nativeResumeMethod,
       getNativeConfig: () => nativeState,
       setNativeConfig,
       refreshPermissionStrategy,

@@ -1,7 +1,7 @@
 import { handle, invokeIpcChannel, type IpcHandler } from './handle';
 import { GIT_SCOPED_METHODS, type GitOperationScope } from '../../shared/gitOperations';
 import type { AppContext } from '../context';
-import type { GitCheckoutRequest, GitAdoptHunkKey, GitDiscardMode } from '../../shared/types';
+import type { GitCheckoutRequest, GitAdoptHunkKey, GitDiscardMode, GitPublishBranchRequest } from '../../shared/types';
 import { notifyAdoptAppliedForWorktree } from '../orchestrator/settleNotify';
 import { t } from '../../shared/i18n';
 import { localizeGitUserError } from '../../shared/gitUserErrors';
@@ -64,7 +64,7 @@ export function registerGitIpc(ctx: AppContext, syncGitWatches?: () => void): vo
   );
   repoHandle('git:fetch', (_e, repoPath: string) => ctx.git.fetch(repoPath));
   repoHandle('git:pull', (_e, repoPath: string) => ctx.git.pull(repoPath));
-  repoHandle('git:push', (_e, repoPath: string) => ctx.git.push(repoPath));
+  repoHandle('git:push', (_e, repoPath: string, publish?: GitPublishBranchRequest) => ctx.git.push(repoPath, publish));
   // 开 PR 专用：worktree 分支无 upstream，需 -u origin <branch> 才能建 PR
   repoHandle('git:pushBranch', (_e, repoPath: string, branch: string) =>
     ctx.git.pushBranch(repoPath, branch)

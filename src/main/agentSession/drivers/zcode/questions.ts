@@ -1,4 +1,5 @@
 import type { GuiUserQuestionOutcome, GuiUserQuestionRequest } from '../../types';
+import { HUMAN_RESPONSE_TIMEOUT_MESSAGE } from '../../../../shared/humanInteraction';
 import { asZCodeRecord as object, zcodeString as string } from './process';
 
 type Question = {
@@ -64,6 +65,7 @@ export function parseZCodeQuestionnaire(params: Record<string, unknown>): ZCodeQ
 
 /** ZCode's broker indexes answers by the exact original question text. */
 export function formatZCodeQuestionnaireAnswer(form: ZCodeQuestionnaire, result: GuiUserQuestionOutcome): Record<string, unknown> {
+  if (result.kind === 'timedOut') return { action: 'cancel', reason: HUMAN_RESPONSE_TIMEOUT_MESSAGE };
   if (result.kind === 'aborted') return { action: 'cancel' };
   if (result.answers.length !== form.questions.length) throw new Error('ZCode 问卷答案不完整');
   const answers: Record<string, string> = Object.create(null) as Record<string, string>;

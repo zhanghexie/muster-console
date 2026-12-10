@@ -19,13 +19,13 @@ export const SESSIONS_OPS_TOOL_DEFS: ToolDef[] = [
         decision: {
           type: 'string',
           enum: ['passed', 'rejected', 'deferred', 'processed'],
-          description: "passed=merge isolated tree, else complete+archive; rejected=mail send-back note; deferred=park in needs-you list; processed=complete+archive without merging."
+          description: "passed=merge isolated tree, else complete+archive; rejected=mail send-back; deferred=park in needs-you; processed=complete+archive, no merge."
         },
         note: { type: 'string', description: "Send-back body or review note." },
         skipDimensionGate: {
           type: 'boolean',
           description:
-            "For passed only: override a red gate ONLY for a verified false positive; recorded in acceptance history."
+            "For passed only: override a red gate ONLY for a verified false positive; recorded in history."
         }
       },
       required: ['sessionId', 'decision']
@@ -35,7 +35,7 @@ export const SESSIONS_OPS_TOOL_DEFS: ToolDef[] = [
     name: 'sessions.setStatus',
     summary: "Report phase or update status capsule",
     description:
-      `${SESSION_PHASE_GUIDANCE} Supply phase or note. Omit sessionId for your own session. Budget: ${ESCALATE_BUDGET_LIMIT} attention notifications per session. If refused, do not retry.`,
+      `${SESSION_PHASE_GUIDANCE} Supply phase or note. Omit sessionId for your own session. Budget: ${ESCALATE_BUDGET_LIMIT} attention notifications per session. If refused, don't retry.`,
     dangerous: false,
     parameters: {
       type: 'object',
@@ -58,12 +58,12 @@ export const SESSIONS_OPS_TOOL_DEFS: ToolDef[] = [
           type: 'string',
           maxLength: 10,
           description:
-            "Choose any status text up to 10 Unicode characters; no preset vocabulary. Does not change phase; defaults by phase. Longer text is rejected."
+            "Any text up to 10 characters; no preset vocabulary. Does not change phase; defaults by phase. Longer text is rejected."
         },
         reason: {
           type: 'string',
           description:
-            "Required for needs_you within 60s of turn start. For a blocker, give one focused question with attempts/blocker/evidence."
+            "Required for needs_you within 60s of turn start; for a blocker give one focused question (attempts/blocker/evidence)."
         },
         kind: {
           type: 'string',
@@ -145,7 +145,7 @@ export const SESSIONS_OPS_TOOL_DEFS: ToolDef[] = [
   {
     name: 'waitFor',
     summary: 'Arm a one-shot continuation without stopping the current turn',
-    description: "Arm a mail/event/session/time wait and keep working. Continuations use the session's ordinary input. Normal waits for the turn boundary; preempt tries available interruption and otherwise also waits for idle. If the turn ends first, the session parks until the fire or deadlineMs timeout. The note (≤2000 chars) returns verbatim: include the wait, next action and relevant paths/IDs. Finish other work before parking; this is the only waiting primitive, never poll an inbox. Ignore an already handled fireInstanceId.",
+    description: "Arm a one-shot mail, event, session or time wait and keep working. A matching session state is ready immediately. Normal delivers at idle; preempt can interrupt only the turn that armed it, if supported. A later turn always keeps its boundary. The continuation includes firedBy, observedAt, fireInstanceId and your note verbatim. Ignore an already handled fireInstanceId. See ~/.muster/skills/sessions/SKILL.md.",
     dangerous: false,
     parameters: {
       type: 'object',
@@ -194,11 +194,11 @@ export const SESSIONS_OPS_TOOL_DEFS: ToolDef[] = [
         ...sessionIdProp,
         target: {
           type: 'string',
-          description: "Default: each repo's recorded base; legacy fallback origin/HEAD or main/master. Explicit branch applies to all repos; missing in any rejects all."
+          description: "Default: each repo's recorded base (legacy: origin/HEAD or main/master). Explicit branch applies to all repos; missing in any rejects all."
         },
         message: {
           type: 'string',
-          description: "Merge commit message; default Git text, or host-generated with noFf."
+          description: "Merge commit message; default Git text (host text with noFf)."
         },
         noFf: {
           type: 'boolean',
@@ -207,7 +207,7 @@ export const SESSIONS_OPS_TOOL_DEFS: ToolDef[] = [
         stashMain: {
           type: 'boolean',
           description:
-            "Default false. Stash only overlapping main-repo files, then pop after merge. Not forwarded by sessions.review."
+            "Default false: stash overlapping main-repo files, then pop after merge. Not forwarded by sessions.review."
         },
         skipNpmInstall: {
           type: 'boolean',

@@ -12,6 +12,7 @@ import { pathToFileURL } from 'node:url';
 import { createHash, randomUUID } from 'node:crypto';
 import type { ConfigManager } from '../config';
 import { t } from '../../shared/i18n';
+import { matchesPanelCloseShortcut } from '../panelCloseShortcut';
 import { PRODUCT_EXECUTABLE_NAME } from '../../shared/productIdentity';
 import { buildBrowserPickerScript, type BrowserPickerAppearance } from '../../shared/browserPicker';
 import { DEFAULT_RESOLVED_DARK } from '../../shared/resolvedAppearance';
@@ -906,14 +907,15 @@ export class BrowserTabService {
       // checks that this guest is actually displayed in the current split.
       if (input.button === 'left') humanInputHost()?.webContents.send('browser:guest-click', { tabId });
     });
-    wc.on('before-input-event', (_event, input) => {
+    wc.on('before-input-event', (event, input) => {
       if (input.type !== 'keyDown') return;
       humanInput();
-      const host = this.getWindow();
-      if (input.key === 'Escape' && current() && this.activeId === tabId && this.inputScopes.get(tabId)?.source !== 'agent' &&
-          host && !host.isDestroyed() && host.isVisible() && host.isFocused()) {
-        host.webContents.send('browser:escape', { tabId });
-      }
+      const host = humanInputHost();
+      if (!host || this.activeId !== tabId) return;
+      if (input.key === 'Escape') host.webContents.send('browser:escape', { tabId });
+      if (!matchesPanelCloseShortcut(input, this.config.get().keybindings)) return;
+      event.preventDefault();
+      if (!input.isAutoRepeat) host.webContents.send('browser:close-shortcut', { tabId });
     });
     const forgetNativeDialogs = (): void => {
       for (const entry of this.dialogQueue.get(tabId)?.filter(d => d.transport === 'native') ?? []) this.removeDialog(entry);

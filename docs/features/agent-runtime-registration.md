@@ -4,7 +4,11 @@
 
 Runtime Manifest 用一份 JSON 声明原生终端、ACP 聊天或两者。桌面用户可在「设置 → Harness 接入 → 默认与通用」提交 JSON。调度 AI 可调用 `host.runtimes.run({ action: "register", params: { manifest } })` 提交同一格式。确认框展示主进程解析后的绝对程序路径、启动参数及集成配置。有终端入口时标题标注「终端仅启动」。用户确认后立即可选，重启后继续可用。
 
+可选 `npmPackage` 声明入口对应的 npm 包名。包名随 Manifest 展示并经原确认流程保存，注册仍要求已安装的可执行文件。设置页在原 npm prefix 内处理安装与更新。动作与路径检测见 [设置页 npm 工具安装与更新](settings-npm-tools.md)。
+
 内置目录也可随应用分发 Manifest。CodeBuddy Code 的产品、CLI `codebuddy`、聊天 `codebuddy --acp`、终端启动选项和 MCP / Skills 路径全部写在 `src/main/runtime/builtins/registry.json`。现有脚本和特殊协议仍使用各自的内置适配器。CodeBuddy 的程序和登录由本机 CLI 提供，工作台按已有安装发现流程查找程序。
+
+MiniMax Code 在内置目录声明 `minimax-code` ACP 预设和 `minimax-code-cli` 终端。终端使用 Manifest 的 `mcode` 入口，聊天使用 `mcode acp`。两者在设置中显示为同一个产品，可分别启用。预检及两种启动方式共用 `manifestLaunch.ts` 的本机程序发现。安装路径、认证和模型能力见 [MiniMax Code](acp-gui-driver.md#minimax-code)。
 
 ACP 引擎可用 `chat.mcpPermissionMetadata` 在标准程序标识 `toolCall.name` 缺失时声明 MCP 工具标识对应的 `_meta` 键。引擎给出原生审批选项，宿主仍校验实际宿主工具调用。见 [ACP 审批](acp-gui-driver.md#codebuddy-code-的-mcp-审批)。
 
@@ -27,7 +31,7 @@ ACP 引擎可用 `chat.mcpPermissionMetadata` 在标准程序标识 `toolCall.na
 
 启动时 `RuntimeHost.ensureSeeded()` 将内置种子和脚本复制到 userData 并升级现有条目。`reload()` 装载种子和具有匹配确认指纹的 Manifest。工作台使用 `RuntimeHost.list()` 和可用性预检共同生成产品与新建会话选项。每个 Manifest 的聊天入口使用 `runtimeId=acp` 和 `piModeId=<manifest.id>`。原生终端使用 `<manifest.id>`。有两个入口的产品可以分别启用终端和聊天。MCP 文件与 Skills 路径进入现有 Harness 集成流程。
 
-`runtimes.run` 支持 `list`、`get`、`register`、`update`、`remove`、`restoreBuiltins` 和 `preflight`。`update` 可以修改显示名与启用状态。带启动脚本的内置入口可另外修改启动参数和脚本。自定义 Manifest 的命令与参数由确认后的声明固定。删除内置入口后，应用下次启动会从种子补回。设置页仍可配置外部 Pi、OMP、Muse 和 ZCode 的可执行文件路径。
+`runtimes.run` 支持 `list`、`get`、`register`、`update`、`remove`、`restoreBuiltins` 和 `preflight`。`update` 可以修改显示名与启用状态。内置终端可修改附加参数，带脚本的入口还可修改脚本。自定义 Manifest 的命令与参数由确认后的声明固定。删除内置入口后，应用下次启动会从种子补回。设置页仍可配置外部 Pi、OMP、Muse 和 ZCode 的可执行文件路径。
 
 模型面的 `list` 对可通过 `get(id)` 完整读取的 Manifest / chat 条目返回目录摘要：保留标识、名称、启用/内置状态、更新时间、`surface` 和终端续接声明；`declaredSurfaces` 列出 Manifest 声明的入口，并不表示实际可用。旧脚本型 PTY 的 `get` 带任意长度脚本，可能超过结果预算，故 `list` 保留其完整元数据；如果 Manifest / chat 的完整详情本身过大，也保留原始条目。脚本、启动参数、Manifest 与集成配置可用 `get(id)` 查看；`preflight` 才检查可用性。列表和详情是两次独立读取，期间配置可能变化；完整列表或详情仍可能超过结果预算。宿主内部和设置页继续使用完整条目。
 

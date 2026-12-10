@@ -26,7 +26,7 @@ export function readMailPresentations(calls: readonly ToolCallRecord[]): ReadMai
         const args = call.input ?? JSON.parse(call.arguments || '{}');
         name = args.name ?? '';
       }
-      if (!/(?:^|[._])sessions[._]readMessages$/.test(name)) continue;
+      if (!/(?:^|[._])(?:sessions[._]readMessages|mail[._]read)$/.test(name)) continue;
       let data = JSON.parse(call.result);
       for (let depth = 0; depth < 6 && data; depth++) {
         if (data.ok === false || data.isError) break;

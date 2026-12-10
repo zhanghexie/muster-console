@@ -15,6 +15,7 @@ import {
 import type { SubscribeRateLedger } from '../../shared/runtimeFactsSubscribe';
 
 export const EVENTS_REL_DIR = 'events';
+const REGISTRY_STATUSES = ['retired', 'pending', 'approved', 'rejected'] as const;
 
 export function eventsRoot(workspaceRoot: string): string {
   return path.join(workspaceRoot, META_AGENT_DIR, EVENTS_REL_DIR);
@@ -64,7 +65,8 @@ export class EventRegistry {
 
   list(workspaceRoot: string, status?: EventRegistration['status']): EventRegistration[] {
     const root = eventsRoot(workspaceRoot);
-    const dirs = status ? [status] : (['pending', 'approved', 'rejected'] as const);
+    const dirs = status ? [status] : REGISTRY_STATUSES;
+    const seen = new Set<string>();
     const out: EventRegistration[] = [];
     for (const dir of dirs) {
       const folder = path.join(root, dir);
@@ -77,14 +79,17 @@ export class EventRegistry {
       for (const name of names) {
         if (!name.endsWith('.json')) continue;
         const entry = this.readFile(path.join(folder, name));
-        if (entry) out.push(entry);
+        if (entry && !seen.has(entry.id) && (dir === 'retired' || !this.readFile(eventFilePath(workspaceRoot, 'retired', entry.id)))) {
+          out.push(entry);
+          seen.add(entry.id);
+        }
       }
     }
     return out.sort((a, b) => b.createdAt - a.createdAt);
   }
 
   get(workspaceRoot: string, id: string): EventRegistration | undefined {
-    for (const status of ['pending', 'approved', 'rejected'] as const) {
+    for (const status of REGISTRY_STATUSES) {
       const entry = this.readFile(eventFilePath(workspaceRoot, status, id));
       if (entry) return entry;
     }
@@ -117,6 +122,15 @@ export class EventRegistry {
     }
     this.writeEntry(workspaceRoot, entry);
     return entry;
+  }
+
+  retire(workspaceRoot: string, entry: EventRegistration, actorId: string): EventRegistration {
+    if (entry.status === 'retired') return entry;
+    const retired: EventRegistration = { ...entry, status: 'retired', retiredAt: Date.now(), retiredBy: actorId };
+    // Write the authoritative tombstone first so an interruption cannot re-enable emissions.
+    this.writeEntry(workspaceRoot, retired);
+    this.removeFile(eventFilePath(workspaceRoot, entry.status, entry.id));
+    return retired;
   }
 
   /**

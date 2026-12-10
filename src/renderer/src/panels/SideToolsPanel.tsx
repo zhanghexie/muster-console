@@ -15,7 +15,7 @@ import { useRightBrowserHistoryRetention } from '../hooks/useRightBrowserHistory
 import { useScopedState } from '../hooks/useScopedState';
 import { useIpcEvent } from '../hooks/useIpcEvent';
 import { BrandLoading } from '../components/BrandLoader';
-import React, { Suspense, useCallback, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useImperativeHandle, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { randomUuid } from '../../../shared/randomUuid';
@@ -38,7 +38,11 @@ import { setExtensionPlacement, useExtensionWorkbenchNavigation } from '../exten
 import { ExtensionTabHost, extensionSurfaceKey } from '../components/ExtensionSurface';
 import { usePresence } from '../components/motion';
 import { usePaneFullscreen } from '../hooks/usePaneFullscreen';
-import { type RightPanelSplit } from '../../../shared/rightPanelLayout';
+import { rightLayoutBeside, type RightPanelSplit } from '../../../shared/rightPanelLayout';
+import { isBookmarkUrl } from '../../../shared/bookmarks';
+import { previewKindForPath } from '../../../shared/filePreview';
+import { workspaceFileKey } from '../../../shared/workspaceRoots';
+import { publishPaletteRightWorkspace, type PaletteRightTarget } from '../paletteRightWorkspace';
 import { useRightWorkspaceSplit } from '../hooks/useRightWorkspaceSplit';
 import { RightWorkspaceSnapPicker, RightWorkspaceSplitControls, type RightSnapSource } from '../components/RightWorkspaceSplitControls';
 import { isWebGateway } from '../webGatewayEnvironment';
@@ -54,7 +58,10 @@ interface TabOperation {
   extensions: string[];
 }
 
-function SideToolsPanelInner({ active, pageVisible = true, gitEverActive, transitioning = false }: { active: boolean; pageVisible?: boolean; gitEverActive: boolean; transitioning?: boolean }): React.JSX.Element {
+function SideToolsPanelInner({ active, pageVisible = true, gitEverActive, transitioning = false, settingsDirty = false, closeViewRef }: {
+  active: boolean; pageVisible?: boolean; gitEverActive: boolean; transitioning?: boolean;
+  settingsDirty?: boolean; closeViewRef?: React.Ref<(browserId?: string) => void>;
+}): React.JSX.Element {
   const { t } = useTranslation();
   const remote = isWebGateway();
   const { activeWorkspaceId, workspaces } = useWorkspaceStore();
@@ -91,7 +98,7 @@ function SideToolsPanelInner({ active, pageVisible = true, gitEverActive, transi
   const trackAgentOpen = usePendingAgentRightOpens(model, requestScopeRef.current);
   useAgentCenterFileSurface(modelRef, panelReadRef, dispatch);
   useRightPanelPublication(model, workspaceId);
-  const filesRef = useRef<FilesPanelHandle>(null);
+  const filesRef = useRef<FilesPanelHandle | null>(null);
   const flushers = useRef(new Map<string, () => Promise<void>>());
   useRightWorkspaceFileClose(modelRef, flushers, dispatch);
   const [toolbar, setToolbar] = useState<HTMLDivElement | null>(null);
@@ -149,6 +156,10 @@ function SideToolsPanelInner({ active, pageVisible = true, gitEverActive, transi
     const before = modelRef.current;
     const closing = visibleRightTabs(before).filter(tab => ids.includes(tab.id));
     if (!closing.length) return;
+    if (settingsDirty && closing.some(tab => tab.content.kind === 'utility' && tab.content.sel === 'settings')) {
+      flashTip(t('设置正在使用或有未保存的更改'));
+      return;
+    }
     const scope = rightScope(before), epoch = requestScopeRef.current;
     const op = startTabOperation(closing);
     const closed: string[] = [];
@@ -179,7 +190,13 @@ function SideToolsPanelInner({ active, pageVisible = true, gitEverActive, transi
       if (closed.length) flushSync(() => dispatch({ type: 'close', ids: closed, scope }));
       finishTabOperation();
     }
-  }, [finishTabOperation, flashTip, flushClosingFiles, startTabOperation, t]);
+  }, [finishTabOperation, flashTip, flushClosingFiles, settingsDirty, startTabOperation, t]);
+  useImperativeHandle(closeViewRef, () => (browserId?: string) => {
+    const selected = activeRightTab(modelRef.current);
+    if (!contentActive || transitioning || !selected) return;
+    if (browserId && (selected.content.kind !== 'web' || selected.content.browserId !== browserId)) return;
+    void closeTabs([selected.id]);
+  });
   const selectRightTab = useCallback((id: string): boolean => {
     if (operation.current) return false;
     const tab = visibleRightTabs(modelRef.current).find(item => item.id === id);
@@ -270,7 +287,7 @@ function SideToolsPanelInner({ active, pageVisible = true, gitEverActive, transi
   const dockedTabs = projectRightTabs(model).filter(tab => tab.content.kind === 'session' || tab.content.kind === 'utility');
   useKeybinding('sideTools.back', () => navigate(-1), active);
   useKeybinding('sideTools.forward', () => navigate(1), active);
-  useRightWorkspaceFileRequest(openWorkspaceFile, clearOpenWorkspaceFile, filesRef, requestScopeRef, workspaceId, flashTip, gitEverActive);
+  const fileRequest = useRightWorkspaceFileRequest(openWorkspaceFile, clearOpenWorkspaceFile, filesRef, requestScopeRef, workspaceId, flashTip);
   const split = useRightWorkspaceSplit(scopeIdentity, tabs, current?.id, full, selectRightTab);
   rightSplitRef.current = split.snapshot;
   const paneStyles = split.styles;
@@ -289,6 +306,59 @@ function SideToolsPanelInner({ active, pageVisible = true, gitEverActive, transi
   const dismissSnap = useCallback(() => setSnapSource(null), []);
   const snap = !full && !transitioning && !operationBusy && snapSource?.scope === scopeIdentity &&
     tabs.some(tab => tab.id === snapSource.id) ? snapSource : null;
+  const paletteState = useRef({ full, transitioning, split, scopeIdentity });
+  paletteState.current = { full, transitioning, split, scopeIdentity };
+  const openFromPalette = async (target: PaletteRightTarget, beside: boolean): Promise<boolean> => {
+    const scope = requestScopeRef.current, before = modelRef.current;
+    const allowed = () => requestScopeRef.current === scope && !operation.current &&
+      !paletteState.current.full && !paletteState.current.transitioning && before.workspaceId === modelRef.current.workspaceId;
+    if (!allowed() || remote || !ready || configWorkspaceId !== before.workspaceId) return false;
+    const find = (predicate: (tab: RightTab) => boolean) => visibleRightTabs(modelRef.current).find(predicate);
+    const stage = (content: RightContent): void => flushSync(() => dispatch({ type: 'openOwned',
+      workspaceId: before.workspaceId, sessionId: before.sessionId, content, scope: 'workspace', focus: false, origin: 'user', record: true }));
+    let tab: RightTab | undefined;
+    if (target.kind === 'tab') tab = find(candidate => candidate.id === target.id && rightContentKey(candidate.content) === target.contentKey);
+    else if (target.kind === 'bookmark') {
+      if (!isBookmarkUrl(target.url)) return false;
+      const matches = (candidate: RightTab) => candidate.content.kind === 'web' && candidate.content.url === target.url;
+      tab = find(matches);
+      if (!tab) {
+        const result = await window.api.browser.open({ url: target.url, workspaceId: before.workspaceId, sessionId: before.sessionId, scope: 'workspace', background: true });
+        if (!allowed()) return false;
+        const hasBrowserId = (candidate: RightTab) => candidate.content.kind === 'web' && candidate.content.browserId === result.id;
+        if (!find(hasBrowserId)) stage({ kind: 'web', browserId: result.id, url: target.url, title: '' });
+        tab = find(hasBrowserId);
+      }
+    } else {
+      const { fileRef, line } = target;
+      if (fileRef.workspaceId !== before.workspaceId) return false;
+      const matches = (candidate: RightTab) => (candidate.content.kind === 'file' || candidate.content.kind === 'image') &&
+        !!candidate.content.fileRef && workspaceFileKey(candidate.content.fileRef) === workspaceFileKey(fileRef);
+      tab = find(matches);
+      if (!tab || line) {
+        const result = await window.api.fs.statRef(fileRef);
+        if (!allowed()) return false;
+        if (!result.ok) throw new Error(result.error);
+        if (result.isDirectory) return false;
+        stage({ kind: previewKindForPath(fileRef.relativePath) === 'image' ? 'image' : 'file', path: fileRef.relativePath, fileRef,
+          ...(line ? { line, revealNonce: Date.now() } : {}) });
+        tab = find(matches);
+      }
+    }
+    if (!tab || !allowed()) return false;
+    const id = tab.id, currentLayout = paletteState.current;
+    const layout = beside ? rightLayoutBeside({ selectedTabId: activeRightTab(modelRef.current)?.id ?? null, split: currentLayout.split.snapshot }, id) : undefined;
+    if (layout === null) setSnapSource({ id, scope: currentLayout.scopeIdentity, replaceOccupied: true });
+    else {
+      if (!selectRightTab(id)) return false;
+      if (layout) currentLayout.split.apply(layout);
+    }
+    requestShowWorkspace();
+    return true;
+  };
+  const paletteOpen = useRef(openFromPalette);
+  useLayoutEffect(() => { paletteOpen.current = openFromPalette; });
+  useLayoutEffect(() => publishPaletteRightWorkspace({ model, bookmarkError: bookmarks.error, open: (target, beside) => paletteOpen.current(target, beside) }), [model, bookmarks.error]);
   useAgentRightPanelCommands({ modelRef, panelReadRef, dispatch, sessionsRef, runtimesRef, requestScopeRef, trackAgentOpen,
     transitioning, full, operation, snap: !!snap, splitBody, navigation, split });
   const shown = (id: string) => current?.id === id || !!paneStyles?.has(id);
@@ -355,9 +425,13 @@ function SideToolsPanelInner({ active, pageVisible = true, gitEverActive, transi
   });
   const content = <div className="right-workspace-main" {...(operationBusy ? { inert: '' } : {})}>
     {!split.visible && current?.content.kind !== 'extension' && <RightWorkspaceContentToolbar toolbarRef={setToolbar} locationRef={setLocation}/>}
+    {fileRequest.timedOut && <div className="ui-row">
+      <span role="alert">{t('文件面板加载超时。')}</span>
+      <button type="button" className="ui-btn tiny" onClick={fileRequest.retry}>{t('重新打开文件')}</button>
+    </div>}
     <div ref={attachSplitBody} className={`right-workspace-content${split.visible ? ' is-split' : ''}`}>
     {gitEverActive ? <Suspense fallback={<div className="right-empty"><BrandLoading>{t('加载中…')}</BrandLoading></div>}>
-      <FilesPanel ref={filesRef} active={contentActive} sideTab={resources.panel} onSideTab={selectResource}/>
+      <FilesPanel ref={fileRequest.attachFiles} active={contentActive} sideTab={resources.panel} onSideTab={selectResource}/>
       {projectRightTabs(model).filter(tab => !tab.suspended && (tab.content.kind === 'git' || tab.content.kind === 'diff' || tab.content.kind === 'review')).map(tab => {
         // Git and review descendants keep their original tab-specific toolbar
         // contract while the shared tab model remains authoritative.

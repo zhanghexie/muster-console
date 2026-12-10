@@ -16,6 +16,7 @@ import { frag as workflowGraphRunFrag } from './fragments/workflow-graph-run';
 import { frag as workflowRunErrorsFrag } from './fragments/workflow-run-errors';
 import { frag as workflowPanelRedesignFrag } from './fragments/workflow-panel-redesign';
 import { frag as chatFrag } from './fragments/chat';
+import { frag as runtimeNpmToolsFrag } from './fragments/runtime-npm-tools';
 import { frag as memoryCuratorFrag } from './fragments/memoryCurator';
 import { frag as dataFrag } from './fragments/data';
 import { frag as extFrag } from './fragments/ext';
@@ -71,6 +72,16 @@ export const en: Record<string, string> = {
   '读取代办失败：{{message}}': 'Failed to load to-dos: {{message}}',
   '过滤': 'Filter',
   '面板': 'Panels',
+  '已打开': 'Open tabs',
+  '开关调度 Agent': 'Toggle dispatcher Agent',
+  '展开或收起并排对话': 'Toggle side-by-side chats',
+  '工作台键盘导航': 'Workbench keyboard navigation',
+  '关闭当前窗口': 'Close current view',
+  '请先保存文件再关闭面板': 'Save the file before closing the pane.',
+  '在旁边打开': 'Open beside',
+  '目标暂时无法打开，请重试': 'Could not open this result. Try again.',
+  '中栏分屏已满，请先收起一格': 'The center split is full. Collapse a pane first.',
+  '搜索会话、文件、书签、面板和命令…': 'Search sessions, files, bookmarks, panels, and commands…',
   '全选工作区': 'Select all workspaces',
   '全选面板': 'Select all panels',
   '工作流会话': 'Workflow sessions',
@@ -797,7 +808,15 @@ export const en: Record<string, string> = {
   '测试连通性': 'Test connection',
   '删除此供应商': 'Delete this provider',
   '✔ 连通测试成功 ({{durationMs}}ms)': '✔ Connection test succeeded ({{durationMs}}ms)',
+  '✔ 模型列表可访问 ({{durationMs}}ms)': '✔ Model list reachable ({{durationMs}}ms)',
   '✖ 连通失败: {{error}}': '✖ Connection failed: {{error}}',
+  '请先在模型列表中选择或添加一个可用模型，再测试连通性。':
+    'Select or add an available model in the model list, then test the connection again.',
+  '供应商不接受该模型。请在模型列表选择或添加可用模型后重试。':
+    'The provider rejected this model. Select or add an available model in the model list and try again.',
+  '供应商未返回可用模型列表。': 'The provider returned no usable models.',
+  '自动切换输出参数后仍未连通。请核对供应商地址及模型支持的 API 格式后重试。':
+    'The connection still failed after switching the output limit field. Check the provider URL and the model’s supported API format, then try again.',
   'API 格式': 'API format',
   'Chat Completions (/v1/chat/completions) - 兼容大部分第三方':
     'Chat Completions (/v1/chat/completions) - works with most third-party providers',
@@ -854,10 +873,44 @@ export const en: Record<string, string> = {
 
   // ── 左栏实用功能项（UTILITY_ITEMS，数据驱动）──
   '使用统计': 'Usage Stats',
+  '使用统计页面': 'Usage pages',
+  '统计概览': 'Overview',
+  '额度': 'Quota',
+  '已安装且启用的 Harness': 'Installed and enabled Harnesses',
+  '本机 Claude 配置': 'Local Claude profile',
+  '刷新全部额度': 'Refresh all quotas',
+  '刷新 {{name}} 额度': 'Refresh {{name}} quota',
+  '额度来源已变化，请重新刷新': 'The quota source changed. Refresh to read it again.',
+  '额度读取失败，请重新刷新。': 'Could not read quotas. Refresh to try again.',
+  '正在读取 Harness 额度…': 'Reading Harness quotas…',
+  '未检测到已安装且启用的 Harness': 'No installed and enabled Harnesses detected',
+  'Harness 额度状态': 'Harness quota status',
+  '等待手动刷新': 'Refresh to read',
+  '请在原生服务中查看': 'View with the provider',
+  '暂无额度来源': 'No quota source available',
+  '请检查登录或凭据': 'Check sign-in or credentials',
+  '当前连接无此套餐额度': 'This connection does not use this subscription',
+  '来源未返回额度': 'Source did not return quota data',
+  '已读取': 'Available',
+  '额度查询受限，请稍后重试': 'Quota lookup was rate limited. Try again later.',
+  '额度读取失败': 'Quota lookup failed',
+  '5 小时窗口': '5-hour window',
+  '每周窗口': 'Weekly window',
+  '每月窗口': 'Monthly window',
+  '{{n}} 分钟窗口': '{{n}}-minute window',
+  '额度窗口': 'Quota window',
+  '查询于 {{time}}': 'Checked {{time}}',
+  '无预算上限': 'No budget cap',
+  '剩余未知': 'Remaining unknown',
+  '剩余 {{percent}}%': '{{percent}}% remaining',
+  '{{name}}剩余比例': '{{name}} remaining',
+  '{{time}} 重置': 'Resets {{time}}',
+  '可用余额': 'Available balance',
+  'Key 剩余预算': 'Remaining key budget',
+  '查看官方说明': 'View provider details',
   '扩展管理': 'Extensions',
   '定时执行提示词任务': 'Run prompt tasks on a schedule',
-  '会话 / 无头运行 / 能力调用 / 扩展 LLM 统计':
-    'Stats for sessions, headless runs, capability calls and extension LLM',
+  '会话、能力调用、扩展 LLM 与 Harness 额度': 'Sessions, capability calls, extension LLM and Harness quotas',
   '记忆整理（即将推出）': 'Memory curation (coming soon)',
   '管理本工作区扩展（.muster/extensions/）': 'Manage extensions of this workspace (.muster/extensions/)',
 
@@ -891,6 +944,7 @@ export const en: Record<string, string> = {
   '可用': 'Ready',
   '未配置': 'Not configured',
   '脚本缺失': 'Script missing',
+  '无法恢复内置启动文件，请检查应用安装或尝试重新安装。': 'Could not restore the built-in launcher. Check the application installation or reinstall it.',
   '· {{message}}': '· {{message}}',
   '修复：': 'Fix: ',
   'runtime 已禁用': 'runtime is disabled',
@@ -1541,6 +1595,7 @@ export const en: Record<string, string> = {
   ...workflowRunErrorsFrag,
   ...workflowPanelRedesignFrag,
   ...chatFrag,
+  ...runtimeNpmToolsFrag,
   ...memoryCuratorFrag,
   ...dataFrag,
   ...extFrag,

@@ -7,7 +7,7 @@ import { cloneOrchestratorForkMessage } from '../../shared/orchestratorFork';
 import { schedulerConversationMessage } from '../../shared/schedulerForeground';
 import { STALE_TURN_MS } from '../../shared/chatStaleTurn';
 import { safeScopedKey, userDataStorage } from './storageRootResolver';
-import { SchedulerSqliteStore, schedulerSqlitePath, type SchedulerSqliteSnapshot } from './schedulerSqlite';
+import { SchedulerSqliteStore, schedulerSqlitePath, type SchedulerSqliteSnapshot, type SchedulerHarnessCheckpoint } from './schedulerSqlite';
 import type { SearchCursor } from '../chatHistorySearch';
 import { CHAT_HISTORY_PAGE_SIZE } from '../../shared/chatHistory';
 import type { SessionLogFactory } from './sessionManager';
@@ -179,9 +179,15 @@ export class SchedulerSessionAdapter {
 
   persist(next: SchedulerSessionSnapshot): void { this.replaceState(next); }
 
-  persistMetadata(api: unknown[], piSessionFile?: string): void {
-    if (JSON.stringify(api) === JSON.stringify(this.state.api) && piSessionFile === this.state.piSessionFile) return;
-    this.store.writeMetadata(api, piSessionFile);
+  getHarnessCheckpoint(): SchedulerHarnessCheckpoint | undefined { return this.store.readHarnessCheckpoint(); }
+
+  setHarnessCheckpoint(value: SchedulerHarnessCheckpoint | undefined): void {
+    this.store.writeHarnessCheckpoint(value);
+  }
+
+  persistMetadata(api: unknown[], piSessionFile?: string, discardHarnessCheckpoint = false): void {
+    if (!discardHarnessCheckpoint && JSON.stringify(api) === JSON.stringify(this.state.api) && piSessionFile === this.state.piSessionFile) return;
+    this.store.writeMetadata(api, piSessionFile, discardHarnessCheckpoint);
     this.state.api = structuredClone(api);
     this.state.piSessionFile = piSessionFile;
   }
@@ -297,6 +303,14 @@ export function loadSchedulerHistoryRange(rootDir: string, workspaceId: string, 
     const page = store.page(before, limit, targetMessageId, scope);
     return { ...page, messages: sanitizeRestoredSchedulerMessages(page.messages) };
   } finally { store.close(); }
+}
+
+export function loadSchedulerQueuedConversationCount(rootDir: string, workspaceId: string): number {
+  const sessionId = resolveSchedulerSessionId(rootDir, workspaceId);
+  if (!fs.existsSync(schedulerSqlitePath(rootDir, sessionId))) return 0;
+  const store = new SchedulerSqliteStore(rootDir, sessionId);
+  try { return store.queuedConversationCount; }
+  finally { store.close(); }
 }
 
 /** Own one connection per cold search. Keep no read transaction across yields

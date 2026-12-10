@@ -45,6 +45,7 @@ export interface GuiToolExecContext {
 
 export interface GuiApprovalRequest {
   toolCallId: string;
+  timeoutMs?: number;
   toolName: string;
   input: Record<string, unknown>;
   /** 为什么需要审批（如「工作区外路径」） */
@@ -58,6 +59,7 @@ export interface GuiApprovalRequest {
 
 export interface GuiApprovalDecision {
   approved: boolean;
+  timedOut?: true;
   nativeChoiceId?: string;
   reason?: string;
   /** C2 计划门：批准回灌「Approved Plan」文本（driver 注入上下文） */
@@ -69,6 +71,9 @@ export interface GuiApprovalDecision {
 /** 用户提问请求（ask_user_question / 计划审阅；questions 词表与 GuiUserQuestionItem 同形） */
 export interface GuiUserQuestionRequest {
   questions: ChatUserQuestionItem[];
+  timeoutMs?: number;
+  approval?: true;
+  localOnly?: true;
 }
 
 /** 作答结果；driver 侧 reject（或 resolve aborted）表示用户取消作答 */
@@ -77,7 +82,7 @@ export interface GuiUserQuestionResult {
   answers: Array<{ id: string; selected: string[]; custom?: string; }>;
 }
 
-export type GuiUserQuestionOutcome = GuiUserQuestionResult | { kind: 'aborted'; };
+export type GuiUserQuestionOutcome = GuiUserQuestionResult | { kind: 'aborted' } | { kind: 'timedOut' };
 
 export type GuiDriverStreamEvent =
   | { type: 'engine-input'; identity: GuiForkIdentity; text: string }
@@ -211,6 +216,8 @@ export interface GuiInputAuthority {
 }
 
 export interface GuiDriverConnectInput {
+  /** Host opt-out for connections that do not collect turn file changes. */
+  fileReviewEnabled?: boolean;
   /** Explicit, host-validated creation selections. Never reconstructed from guiMode. */
   nativeConfig?: NativeConfigIntent;
   /** Host-selected default. Drivers may only apply verified native permission values. */
@@ -228,6 +235,8 @@ export interface GuiDriverConnectInput {
   /** The selected Core endpoint's catalog capability, frozen with the turn. */
   coreReasoning?: import('../agent/coreReasoningCatalog').CoreReasoningBinding | null;
   sessionId: string;
+  /** Fresh native conversation identity when this logical chat changes Harness. */
+  nativeConversationId?: string;
   /** Host session task identity, when this connection belongs to a background task. */
   taskId?: string;
   /** Human-facing names are host snapshots, never renderer supplied. */
@@ -431,6 +440,8 @@ export interface GuiSendImage {
 }
 
 export interface GuiRuntimeConnection {
+  /** A negotiated false lets a host prepare a fresh handover without attempting an unsupported resume. */
+  nativeResumeSupported?: boolean;
   events: AsyncIterable<GuiDriverStreamEvent>;
   getNativeConfig?(): NativeConfigState;
   refreshPermissionStrategy?(): Promise<void>;
@@ -575,6 +586,7 @@ export interface GuiRuntimeDriver {
 /** purge 输入：sessionId 必有；引擎侧句柄来自删除前的 SessionMeta 快照（clear 场景为作废旧句柄） */
 export interface GuiDriverPurgeInput {
   sessionId: string;
+  nativeConversationId?: string;
   externalSessionId?: string;
   runtimeResumeToken?: string;
 }
@@ -582,7 +594,7 @@ export interface GuiDriverPurgeInput {
 /** sweepOrphans 的保留集：仍存活会话的 id/引擎句柄（含运行中的 hidden 会话）+ 父会话仍存活的 bg 任务 token（形如 `bg-<taskId>`）+ 名单快照时刻（错峰等待不改基准，防睡眠窗口内新建的会话被误删） */
 export interface GuiDriverSweepKeep {
   metas: Array<
-    Pick<SessionMeta, 'id' | 'runtime' | 'externalSessionId' | 'runtimeResumeToken'>
+    Pick<SessionMeta, 'id' | 'runtime' | 'externalSessionId' | 'runtimeResumeToken' | 'guiHarnessHandoff'>
   >;
   bgTokens: string[];
   /** 名单快照时刻（ms epoch）：时效护栏基准，创建晚于它的引擎数据一律不动 */

@@ -24,7 +24,7 @@ import type { HostCore, SessionEntry } from './internal';
 import {FORK_TRANSCRIPT_MAX} from './internal';
 import { applyInjectQueueChange, applySignal, cancelStreamingPersist, log, persistEntry, push, syncEntry } from './base';
 import { pushContext } from './usage';
-import { cancelPlanApproval, resolveUserQuestionInternal, takePlanApprovedFeedback } from './approvals';
+import { cancelPlanApproval, resolveApprovalInternal, resolveUserQuestionInternal, takePlanApprovedFeedback } from './approvals';
 import { updatePlanAfterTurn } from './plan';
 import { assertConnectionConfigurationCurrent, ensureConnection } from './connection';
 import { parameterSnapshot } from './modelParameters';
@@ -45,6 +45,8 @@ import { resolveSessionTarget } from '../../sessions/targets';
 import { assertWorkspaceExecutionContextCurrent } from '../../workspaceExecutionContext';
 import { classifyWorkerRuntimeFailure, type WorkerRuntimeFailure } from '../../tasks/workerRoutingPolicy';
 import { handleWorkerRouteFailure, rejectWorkerAssignment, type WorkerFailureBoundary } from './workerRoute';
+import { eventWriteBlockMessage, interruptForEventWriteFault, pendingEventWriteFlush } from './eventWriteFault';
+import { SessionEventWriteBackpressure } from '../../runtimeKernel/sessionEventWriteError';
 
 function sendEngineTurn(host: HostCore, entry: SessionEntry, conn: GuiRuntimeConnection, text: string, images: GuiSendImage[] | undefined,
   authority: Parameters<GuiRuntimeConnection['send']>[3]): Promise<void> {
@@ -112,15 +114,21 @@ export async function startTurn(
   host: HostCore,
   entry: SessionEntry,
   input: { text: string; images?: GuiSendImage[]; insertAt?: number; userText?: string; userMessageId?: string; desktopUserInstruction?: boolean;
-    desktopContinuation?: import('../../../shared/hostNotification').HostDesktopContinuation; messagingAssistantId?: string; workflowAssistantMessageId?: string }
+    hostInput?: boolean;
+    desktopContinuation?: import('../../../shared/hostNotification').HostDesktopContinuation; messagingAssistantId?: string; workflowAssistantMessageId?: string;
+    retryInitialDelivery?: true }
 ): Promise<void> {
   if (entry.closed || entry.busy || entry.clearing || entry.forking || entry.workerSwitch) return;
+  if (eventWriteBlockMessage(host, entry.sessionId)) return;
+  entry.eventWriteCleanup = undefined;
+  entry.eventWriteProgress = undefined;
   if (entry.forkPendingError || entry.forkDeliveryState === 'unknown') {
     push(host, { kind: 'error', sessionId: entry.sessionId, message: entry.forkPendingError ?? '分叉上下文的上次投递状态未知，请检查引擎历史后新建会话' });
     return;
   }
   const messagingInput = isMessagingUserMessageId(input.userMessageId);
   const originalUserText = messagingInput ? undefined : input.userText;
+  const userMessage = entry.messages.find(message => message.id === input.userMessageId);
   if (originalUserText !== undefined || messagingInput) desktopTurnGrants.nextUserMessage(entry.sessionId);
   const assistant: GuiChatMessage = {
     id: input.workflowAssistantMessageId ?? input.messagingAssistantId ?? randomUUID(),
@@ -171,8 +179,8 @@ export async function startTurn(
     }
     entry.turnStartedAt = Date.now();
     entry.activeTurnStartedAt = entry.turnStartedAt;
-    applySignal(host, entry, 'active', 'gui-turn-start');
-    persistEntry(host, entry, insertAt != null && insertAt < entry.messages.length - 1 ? 'replace' : [entry.messages.find(message => message.id === input.userMessageId), assistant]);
+    applySignal(host, entry, 'active', input.hostInput || userMessage?.host ? 'gui-host-turn-start' : 'gui-turn-start');
+    persistEntry(host, entry, insertAt != null && insertAt < entry.messages.length - 1 ? 'replace' : [userMessage, assistant]);
     syncEntry(host, entry);
     push(host, { kind: 'busy', sessionId: entry.sessionId, busy: true, queued: entry.queue.length });
     // Review registration is synchronous and never delays the connection;
@@ -189,7 +197,7 @@ export async function startTurn(
     const routeTarget = route && route.phase === 'starting' ? await resolveSessionTarget(host.ctx.config.get(), route.plan.scope) : undefined;
     if (route && routeTarget) {
       assertWorkerRouteCurrent(host.ctx, routeTarget, route.plan);
-      if ('targetRef' in route.plan.requested) await validateWorkerReference(host.ctx, routeTarget, route.plan.requested.targetRef);
+      if ('targetRef' in route.plan.requested && !input.retryInitialDelivery) await validateWorkerReference(host.ctx, routeTarget, route.plan.requested.targetRef);
     }
     if (originalUserText !== undefined && !source?.workspaceId && hasWorkerModelMentions(input.text)) throw new Error('Worker model references need a registered source folder.');
     const preparedText = originalUserText !== undefined && source?.workspaceId ? await prepareWorkerModelMentions(host.ctx,
@@ -311,6 +319,11 @@ export async function startTurn(
       await assignment?.rejectBeforeSubmission();
       throw error;
     }
+    if (eventWriteBlockMessage(host, entry.sessionId)) {
+      await assignment?.rejectBeforeSubmission();
+      await interruptForEventWriteFault(host, entry);
+      return;
+    }
     const context = [widgetContext, staleHint, planFeedback, bgDigest?.text, pendingForkTranscript];
     const userInput = knowledgeContext ? `${skillPrep.text}\n\n${knowledgeContext}` : skillPrep.text;
     const prependContext = (prefix: string) => prefix ? `${prefix}\n\n${userInput}` : userInput;
@@ -341,6 +354,12 @@ export async function startTurn(
       handleTurnFailure(host, entry, (e as Error).message, delivery, classifyWorkerRuntimeFailure(e), delivery ?? 'unknown');
     });
   } catch (e) {
+    if (e instanceof SessionEventWriteBackpressure) {
+      // The writer's failure edge is queued after the current projection edit.
+      await Promise.resolve();
+      await interruptForEventWriteFault(host, entry);
+      return;
+    }
     if (entry.assistant === assistant) {
       if (entry.abortRequested) await stopBeforeDispatch(host, entry);
       else handleTurnFailure(host, entry, (e as Error).message, undefined, classifyWorkerRuntimeFailure(e), 'not-submitted');
@@ -406,6 +425,10 @@ export function cancelTurnRetry(entry: SessionEntry): void {
 export function handleTurnFailure(host: HostCore, entry: SessionEntry, message: string, delivery?: GuiDeliveryError['delivery'],
   workerFailure?: WorkerRuntimeFailure, workerBoundary: WorkerFailureBoundary = delivery ?? 'unknown'): void {
   if (!entry.busy) return;
+  if (eventWriteBlockMessage(host, entry.sessionId)) {
+    void interruptForEventWriteFault(host, entry).catch(error => log(host, entry, 'error', String(error)));
+    return;
+  }
   if (entry.turnRetryTimer) {
     if (delivery !== 'unknown') return;
     cancelTurnRetry(entry);
@@ -515,6 +538,10 @@ export async function resumeFailedTurn(
   errorMessage: string
 ): Promise<void> {
   if (entry.closed || entry.clearing || !entry.busy) return;
+  if (eventWriteBlockMessage(host, entry.sessionId)) {
+    await interruptForEventWriteFault(host, entry);
+    return;
+  }
   if (entry.abortRequested) {
     await stopBeforeDispatch(host, entry);
     return;
@@ -582,9 +609,9 @@ export async function resumeFailedTurn(
   });
 }
 
-export function finishTurn(host: HostCore, entry: SessionEntry, opts?: { outcome?: 'network_error'; holdQueue?: boolean; confirmed?: boolean }): void {
-  if (entry.abortPreparing) return;
-  if (entry.execution && entry.execution.process !== 'released') {
+export function finishTurn(host: HostCore, entry: SessionEntry, opts?: { outcome?: 'network_error'; holdQueue?: boolean; confirmed?: boolean; storageError?: string }): void {
+  if (entry.abortPreparing && !opts?.storageError) return;
+  if (entry.execution && entry.execution.process !== 'released' && !opts?.storageError) {
     log(host, entry, 'warn', '拒绝提前收口：执行资源尚未释放');
     return;
   }
@@ -600,6 +627,10 @@ export function finishTurn(host: HostCore, entry: SessionEntry, opts?: { outcome
     if (entry.forkDeliveryState === 'sending') markForkUncertain(host, entry);
   }
   if (!entry.busy) return;
+  if (opts?.storageError && entry.assistant) {
+    entry.assistant.error = opts.storageError;
+    entry.assistant.aborted = true;
+  }
   if (entry.activeDesktopTurnId) host.ctx.desktopTurns?.().end(entry.sessionId, entry.activeDesktopTurnId);
   // If a compact operation is interrupted by a stream/stop event, its late
   // promise must not release a newer turn or settle that turn's fork guard.
@@ -614,17 +645,15 @@ export function finishTurn(host: HostCore, entry: SessionEntry, opts?: { outcome
   // 僵尸卡，看板也停在 blocked（finishTurn 的 idle 信号被 active 卡拦住）
   cancelPlanApproval(entry);
   if (entry.activeApproval) {
-    const ap = entry.activeApproval;
-    entry.activeApproval = null;
-    if (entry.assistant) entry.assistant.approval = undefined;
-    ap.resolve({ approved: false, reason: t('回合已结束，审批自动取消') });
+    resolveApprovalInternal(host, entry, entry.activeApproval.approvalId,
+      { approved: false, reason: t('回合已结束，审批自动取消') }, true);
   }
   if (entry.activeUserQuestion) {
     resolveUserQuestionInternal(host, entry, entry.activeUserQuestion.questionId, {
       kind: 'aborted'
     });
   }
-  if (entry.abortRequested && entry.assistant && entry.execution?.result !== 'completed') {
+  if (entry.abortRequested && entry.assistant && entry.execution?.result !== 'completed' && !opts?.storageError) {
     entry.assistant.aborted = true;
     if (entry.abortError) entry.assistant.error = entry.abortError;
     else delete entry.assistant.error;
@@ -679,8 +708,11 @@ export function finishTurn(host: HostCore, entry: SessionEntry, opts?: { outcome
     entry.preparedBgDigest = undefined;
     entry.assignmentDelivery = undefined;
     entry.activeDesktopTurnId = undefined;
-    endWorkspaceContext(entry);
+    // For a write fault the logical turn has ended, while the retirement
+    // owner still holds its workspace leases until real process cleanup.
+    if (!opts?.storageError) endWorkspaceContext(entry);
     entry.abortRequested = false;
+    if (opts?.storageError) entry.abortPreparing = false;
     entry.abortError = undefined;
     entry.lastSteeredTexts = [];
     entry.activeTurnStartedAt = undefined;
@@ -720,7 +752,7 @@ export function finishTurn(host: HostCore, entry: SessionEntry, opts?: { outcome
   entry.skipUsagePersistUntilTurn = false;
   pushContext(host, entry);
   // 回合截图证据（任务 D）：本回合用过浏览器才截，fire-and-forget，任何失败不影响收口
-  void captureTurnShots(host.ctx, entry.sessionId, finishedAssistant?.id);
+  if (!opts?.storageError) void captureTurnShots(host.ctx, entry.sessionId, finishedAssistant?.id);
 
   persistEntry(host, entry, [finishedAssistant, entry.messages.find(message => message.id === entry.planMessageId)]);
   syncEntry(host, entry);
@@ -738,38 +770,22 @@ export function finishTurn(host: HostCore, entry: SessionEntry, opts?: { outcome
           ...(finishedAssistant?.error ? { error: finishedAssistant.error } : {}),
           retryAttempts
         }
-      : {})
+      : opts?.storageError ? { outcome: 'storage_error' as const, error: opts.storageError } : {})
   });
-  if (!entry.activeApproval && !entry.activeUserQuestion && !entry.workerSwitch && !routePaused) {
+  if (!entry.activeApproval && !entry.activeUserQuestion && !entry.workerSwitch && !routePaused && !opts?.storageError) {
     applySignal(host, entry, 'idle', 'gui-turn-end');
   }
 
-  if (routePaused) return;
+  if (routePaused || opts?.storageError) return;
 
   // 网络死亡用尽续作：不把排队消息打到刚断连的会话上，留给调度处置
   if (opts?.outcome === 'network_error' || holdQueue || entry.forkDeliveryState === 'pending' || entry.forkDeliveryState === 'unknown' || entry.forkPendingError) {
-    if (!entry.closed && !entry.clearing && !entry.forkDeliveryState && !entry.forkPendingError && !entry.workerSwitch) maybeAutoCompact(host, entry);
+    if (!entry.closed && !entry.clearing && !entry.forkDeliveryState && !entry.forkPendingError && !entry.workerSwitch &&
+        !eventWriteBlockMessage(host, entry.sessionId)) maybeAutoCompact(host, entry);
     return;
   }
 
-  const next = entry.queue.shift();
-  if (next && !entry.closed && !entry.clearing) {
-    // 派发即不再是「排队中」：清掉消息上的标记（渲染层的排队框/胶囊从消息派生）
-    const queuedMsg = entry.messages.find((m) => m.id === next.messageId);
-    if (queuedMsg) delete queuedMsg.queued;
-    applyInjectQueueChange(host, entry);
-    // 排队期间带的图片一并发出（对齐调度 drainQueue）
-    void startTurn(host, entry, {
-      text: next.text,
-      userText: queuedMsg && !queuedMsg.host && !queuedMsg.source && queuedMsg.steering !== 'host' ? next.text : undefined,
-      desktopUserInstruction: !next.fromInject && !!queuedMsg && !queuedMsg.host && !queuedMsg.source && queuedMsg.steering !== 'host',
-      userMessageId: queuedMsg?.id,
-      images: next.images
-    });
-  } else if (!entry.closed && !entry.clearing) {
-    // 空闲收口：transcript 占比超阈值则走与 /compact 同一条 compactSession
-    maybeAutoCompact(host, entry);
-  }
+  dispatchAfterTurn(host, entry);
   };
   if (!settlement) {
     publishFinishedTurn();
@@ -809,4 +825,29 @@ export function finishTurn(host: HostCore, entry: SessionEntry, opts?: { outcome
     syncEntry(host, entry);
     publishFinishedTurn();
   });
+}
+
+export function dispatchAfterTurn(host: HostCore, entry: SessionEntry): void {
+  if (entry.closed || entry.clearing || entry.busy) return;
+  if (pendingEventWriteFlush(entry) || eventWriteBlockMessage(host, entry.sessionId)) {
+    entry.resumeQueueAfterEventWrite = true;
+    return;
+  }
+  entry.resumeQueueAfterEventWrite = undefined;
+  const next = entry.queue.shift();
+  if (!next) {
+    maybeAutoCompact(host, entry);
+    return;
+  }
+  // 派发即不再是「排队中」：从消息上清除排队标记，图片随消息发送。
+  const queuedMsg = entry.messages.find((m) => m.id === next.messageId);
+  if (queuedMsg) delete queuedMsg.queued;
+  applyInjectQueueChange(host, entry);
+  void startTurn(host, entry, {
+    text: next.text,
+    userText: queuedMsg && !queuedMsg.host && !queuedMsg.source && queuedMsg.steering !== 'host' ? next.text : undefined,
+    desktopUserInstruction: !next.fromInject && !!queuedMsg && !queuedMsg.host && !queuedMsg.source && queuedMsg.steering !== 'host',
+    userMessageId: queuedMsg?.id,
+    images: next.images
+  }).catch(error => log(host, entry, 'error', String(error)));
 }

@@ -9,8 +9,13 @@ import type { HostCore, SessionEntry } from './internal';
 import { t } from '../../../shared/i18n';
 import { advanceGuiLiveSequence, advanceGuiMessagesVersion, guiMessagesVersion } from './messagesVersion';
 import { guiReplyLine } from '../../../shared/boardReplyPreview';
+import { workerRecentActivity } from '../../mobileRemote/recentActivity';
+import { SessionEventWriteBackpressure } from '../../runtimeKernel/sessionEventWriteError';
+import { SessionEventFlushBackpressure } from '../../runtimeKernel/sessionEventLog';
+import { deferForEventWriteFlush, pendingEventWriteFlush } from './eventWriteFault';
 
 const GUI_SYNC_TAIL_SIZE = 120;
+type MessageChanges = readonly (GuiChatMessage | null | undefined)[] | 'replace';
 
 export function getDriver(host: HostCore, runtimeId: string): GuiRuntimeDriver | undefined {
   return host.drivers.get(runtimeId);
@@ -53,11 +58,18 @@ export function push(host: HostCore, payload: GuiWorkerPush, toolOutputDelta?: s
   // Only message events advance the live cursor. Execution, usage and metadata
   // pushes must not create false gaps for a renderer that is recovering ranges.
   const entry = host.entries.get(payload.sessionId);
-  if (entry && !entry.closed && !entry.clearing) {
+  if (entry && !entry.closed && !entry.clearing && (payload.kind === 'delta' || payload.kind === 'part' && payload.part.kind === 'tool')) {
     // Accept the durable event before publishing the corresponding live event.
-    if (payload.kind === 'delta') host.store.recordDelta(payload.sessionId, payload.messageId, payload.deltaKind, payload.delta);
-    else if (payload.kind === 'part' && payload.part.kind === 'tool') {
-      host.store.recordToolPart(payload.sessionId, payload.messageId, payload.part, toolOutputDelta);
+    const write = () => {
+      if (payload.kind === 'delta') host.store.recordDelta(payload.sessionId, payload.messageId, payload.deltaKind, payload.delta);
+      else if (payload.part.kind === 'tool') host.store.recordToolPart(payload.sessionId, payload.messageId, payload.part, toolOutputDelta);
+    };
+    try { write(); }
+    catch (error) {
+      if (!(error instanceof SessionEventFlushBackpressure)) throw error;
+      const message = entry.messages.find(item => item.id === payload.messageId);
+      deferForEventWriteFlush(host, entry, error, { write, message });
+      return;
     }
   }
   const enriched = entry
@@ -115,6 +127,7 @@ export function applyInjectQueueChange(
 }
 
 export function syncEntry(host: HostCore, entry: SessionEntry): void {
+  if (pendingEventWriteFlush(entry)) return;
   const start = Math.max(0, entry.messages.length - GUI_SYNC_TAIL_SIZE);
   push(host, {
     kind: 'sync',
@@ -151,18 +164,52 @@ export function syncPart(host: HostCore, entry: SessionEntry, msg: GuiChatMessag
   }, toolOutputDelta);
 }
 
-export function persistEntry(host: HostCore, entry: SessionEntry, changes: readonly (GuiChatMessage | null | undefined)[] | 'replace'): void {
+export function retainEventWrite(entry: SessionEntry, changes: MessageChanges): void {
+  if (changes === 'replace') entry.deferredEventWrite = 'replace';
+  else if (entry.deferredEventWrite !== 'replace') {
+    entry.deferredEventWrite ??= new Set();
+    for (const message of changes) if (message) entry.deferredEventWrite.add(message);
+  }
+}
+
+function saveEntryChanges(host: HostCore, entry: SessionEntry, changes: MessageChanges): void {
+  const messages = changes === 'replace' ? entry.messages : changes.filter((message): message is GuiChatMessage => !!message);
+  host.store.save(entry.sessionId, messages, entry.lastUsage,
+    changes === 'replace' ? entry.injections : undefined, changes === 'replace' ? entry.compactions : undefined, changes !== 'replace');
+}
+
+export function saveDeferredEventWrite(host: HostCore, entry: SessionEntry): boolean {
+  const deferred = entry.deferredEventWrite;
+  if (!deferred) return false;
+  saveEntryChanges(host, entry, deferred === 'replace' ? deferred : [...deferred]);
+  entry.deferredEventWrite = undefined;
+  return true;
+}
+
+export function persistEntry(host: HostCore, entry: SessionEntry, changes: MessageChanges): void {
   // Clear owns a durable tombstone and deletes this file after draining prior
   // writes. Late events must not schedule a new history write behind it.
   if (entry.clearing) return;
   // A retired entry can still receive a late driver callback after close has
   // removed it from the host. Do not resurrect its event log or checkpoint.
   if (entry.closed && host.entries.get(entry.sessionId) !== entry) return;
-  host.ctx?.sessions?.setBoardReplyPreview?.(entry.sessionId, guiReplyLine(entry.messages));
+  host.ctx?.sessions?.setBoardReplyPreview?.(entry.sessionId, guiReplyLine(entry.messages),
+    workerRecentActivity(entry.messages, entry.runtimeId));
   // Also cover message edits persisted without a UI push (for example hidden lifecycle work).
   advanceGuiMessagesVersion(entry);
-  host.store.save(entry.sessionId, changes === 'replace' ? entry.messages : changes.filter((message): message is GuiChatMessage => !!message),
-    entry.lastUsage, changes==='replace'?entry.injections:undefined, changes==='replace'?entry.compactions:undefined, changes !== 'replace');
+  if (entry.deferEventWrite) { retainEventWrite(entry, changes); return; }
+  try {
+    saveEntryChanges(host, entry, changes);
+  } catch (error) {
+    if (error instanceof SessionEventFlushBackpressure) {
+      retainEventWrite(entry, changes);
+      deferForEventWriteFlush(host, entry, error);
+      return;
+    }
+    if (!(error instanceof SessionEventWriteBackpressure)) throw error;
+    retainEventWrite(entry, changes);
+    if (!host.ctx.sessions.get(entry.sessionId)?.eventWriteFault?.cleanup && entry.busy) throw error;
+  }
 }
 
 export function applySignal(
@@ -180,7 +227,12 @@ export function scheduleStreamingPersist(host: HostCore, entry: SessionEntry): v
   const timer = setTimeout(() => {
     host.streamPersistTimers.delete(entry.sessionId);
     if (host.entries.get(entry.sessionId) === entry && !entry.closed) {
-      persistEntry(host, entry, []);
+      try { persistEntry(host, entry, []); }
+      catch (error) {
+        // Background accounting must not escape a timer callback during a
+        // write fault. The writer reports the failure and owns the retry.
+        log(host, entry, 'error', String(error));
+      }
     }
   }, 2000);
   timer.unref?.();

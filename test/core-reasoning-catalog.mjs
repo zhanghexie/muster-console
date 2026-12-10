@@ -51,6 +51,14 @@ try {
   assert.equal(describeCoreReasoning(preview).defaultValue, 'xhigh');
   assert.deepEqual(optionsFor(deepseek1017), ['low', 'high', 'max']);
   assert.equal(describeCoreReasoning(deepseek1017).defaultValue, undefined);
+  const glm54 = tokenPlan.models.find(model => model.id === 'glm-5.4');
+  assert.ok(glm54, 'the offline catalog includes the exact Token Plan model');
+  const glmBinding = getConfiguredCoreReasoning(seed, tokenPlan, glm54);
+  assert.deepEqual(optionsFor(glmBinding), ['low', 'high', 'max']);
+  const olderPublication = { ...seed, revision: '2026-11-21.1', models: seed.models.filter(row => row.modelId !== glm54.id) };
+  assert.deepEqual(getConfiguredCoreReasoning(olderPublication, tokenPlan, glm54), glmBinding,
+    'an older online publication cannot erase the bundled fix for an omitted model');
+  assert.equal(getConfiguredCoreReasoning(seed, { ...tokenPlan, baseUrl: 'https://gateway.example.com/v1' }, glm54), undefined);
   const gateway = { ...tokenPlan, baseUrl: 'https://gateway.example.com/v1', models: [{ ...tokenPlan.models[1], reasoning: true }] };
   assert.equal(bindingFor(gateway), undefined);
   assert.equal(getConfiguredPiThinkingLevels(gateway, gateway.models[0]), null, 'an unrelated endpoint cannot inherit a thinking menu');
@@ -58,7 +66,7 @@ try {
   const sources = await piReasoningSources(() => ({ llm: { providers: [tokenPlan, openai, { ...qwen, enabled: false }] } }));
   assert.deepEqual(sources.providers.sort(), ['openai', 'qwen-token-plan-cn']);
 
-  // Exhaustive across the SDK directory, unmodified by the six curated exceptions.
+  // Exhaustive across the SDK directory without the curated exceptions.
   let count = 0;
   for (const providerId of piCatalog.getBuiltinProviders()) {
     for (const model of piCatalog.getBuiltinModels(providerId)) {
@@ -78,8 +86,8 @@ try {
   assert.equal(findCoreReasoning(ambiguous, { ...openai, id: duplicateAlias.providerId }, openai.api, openai.models[0].id).providerId, 'openai-alt');
 
   const next = structuredClone(seed);
-  next.revision = '2026-11-19.2';
-  next.updatedAt = '2026-11-19';
+  next.revision = '2026-12-06.2';
+  next.updatedAt = '2026-12-06';
   next.models[3].reasoning.effort.push('turbo');
   const malformed = { ...next, models: [next.models[0], { ...next.models[1], reasoning: {
     ...next.models[1].reasoning, defaultEffort: 'unsupported'
@@ -149,7 +157,8 @@ try {
     headers: { 'last-modified': modified, etag: '"pi-current"' }
   });
   const piResponses = [shard(supplied, 'Tue, 20 Oct 2026 00:00:00 GMT'), shard(supplied), new Response(null, { status: 304 }),
-    shard({ ...supplied, thinkingLevelMap: { high: ['invalid'] } })];
+    shard({ ...supplied, thinkingLevelMap: { high: ['invalid'] } }),
+    shard({ ...supplied, reasoning: false }, 'Wed, 18 Nov 2026 00:00:00 GMT')];
   const piRequests = [];
   const piFile = path.join(root, 'pi-cache', 'core.json');
   let piChanges = 0;
@@ -182,6 +191,8 @@ try {
     assert.deepEqual(bindingFor(future, restarted.snapshot), futureBinding);
   } finally { console.warn = warn; }
   assert.deepEqual(bindingFor(future, piStore.snapshot), futureBinding, 'invalid responses preserve the last usable shard');
+  await refreshPi();
+  assert.deepEqual(bindingFor(future, piStore.snapshot), futureBinding, 'older network data cannot undo a newer route');
 
   const agentDir = path.join(root, 'pi');
   syncPiConfigFromApp({ providers: [deepseek, openai, qwen, { ...tokenPlan, models: [...tokenPlan.models, ...future.models] }],
@@ -248,6 +259,13 @@ try {
   assert.equal(tokenPlanMax.enable_thinking, true);
   assert.equal(tokenPlanMax.reasoning_effort, 'max');
   assert.equal((await send(deepseek1017Control, 'medium')).reasoning_effort, undefined);
+  const glmControl = configurePiReasoning(runtime, runtime.getModel(tokenPlan.id, glm54.id), glmBinding);
+  for (const level of ['low', 'high', 'max']) assert.equal((await send(glmControl, level)).reasoning_effort, level);
+  for (const level of [undefined, 'medium', 'off', 'xhigh']) {
+    const payload = await send(glmControl, level);
+    assert.equal(payload.reasoning_effort, undefined);
+    assert.equal(payload.enable_thinking, undefined);
+  }
   const nativeControl = configurePiReasoning(runtime, runtime.getModel(future.id, futureId), futureBinding);
   assert.equal((await send(nativeControl, 'xhigh')).reasoning_effort, 'max', 'Pi serializes a newly published native mapping');
   assert.equal((await send(nativeControl)).reasoning_effort, 'low', 'native fallback uses the Pi session default');

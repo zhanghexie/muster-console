@@ -3,6 +3,7 @@ import { t } from './i18n';
 /** Host-owned mailbox errors are translated only when displayed to a person. */
 export const MAILBOX_UI_ERROR_KEYS = [
   'text 不能为空', '寄信标识最多 200 字符', '相同寄信标识对应不同内容，请使用新的标识',
+  '信件因收信提醒重试耗尽已删除，重新寄信请使用新的标识',
   '邮箱包含无效或重复条目，需要修复原文件', '邮箱收件位置无效，需要修复原文件',
   '收信已取消，未写入已读回执', '正文索引不存在', '邮箱不存在',
 ] as const;

@@ -147,7 +147,8 @@ export class GuiSessionEventAdapter {
     options: { preferInitial?: boolean; checkpoint?: GuiSessionCheckpoint; factory?: SessionLogFactory } = {}
   ) {
     this.sessionId = sessionId;
-    this.log = options.factory?.openSync('gui', sessionId) ?? new SessionEventLog(userDataStorage(rootDir).resolve('app', 'agent-session-events'), sessionId);
+    this.log = options.factory?.openSync('gui', sessionId) ?? new SessionEventLog(
+      userDataStorage(rootDir).resolve('app', 'agent-session-events'), sessionId, { retainDuringWriteFailure: true });
     this.projections.register<GuiSessionProjection>({
       id: 'gui-session',
       initial: { messages: [], lastUsage: null, injections: [], compactions: [] },
@@ -195,6 +196,10 @@ export class GuiSessionEventAdapter {
   }
 
   get revision():number{return this.projections.snapshot('gui-session').lastAppliedSeq;}
+
+  subscribeWriteFailure(listener: Parameters<SessionLogHandle['subscribeWriteFailure']>[0]): () => void {
+    return this.log.subscribeWriteFailure(listener);
+  }
 
   replayMaterial(beforeMessageIds?: readonly string[]) {
     return guiReplayMaterial(this.state.messages, this.revision, query => this.log.readRange(query), beforeMessageIds);

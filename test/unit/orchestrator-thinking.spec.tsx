@@ -1,3 +1,4 @@
+import { pickerCatalog } from './helpers/picker-catalog';
 import { mockHistoryRange } from './helpers/chat-history-mock';
 /**
  * 调度面思考档：status.thinking 推送、actions.setThinking 接线和用量环提示。
@@ -132,4 +133,39 @@ describe('调度面思考档', () => {
     expect(ring.title).toContain('上下文用量');
     expect(ring.getAttribute('aria-description')).not.toContain('思考强度');
   });
+});
+
+it('confirms the selected scheduler Harness and leaves drafts with the current Harness until confirmation', async () => {
+  const api = currentApiMock();
+  const core = { harnessId: 'muster-core', runtimeId: 'pi', surface: 'gui' as const };
+  const external = { harnessId: 'deepseek', runtimeId: 'acp', acpPresetId: 'deepseek', surface: 'gui' as const };
+  const workspaceId = 'ws-dispatch-harness';
+  let harness: typeof core | typeof external = core;
+  mockHistoryRange(api, async () => []);
+  api.override('chat.context', async () => ({ ...CONTEXT, harness }));
+  api.override('agentSession.listHarnessPickerChoices', async () => ({ checkedAt: 1, choices: [
+    { ...core, label: 'Muster Core', available: true, status: 'available' },
+    { ...external, label: 'DeepSeek', available: true, status: 'available' }
+  ] }));
+  api.override('agentSession.readHarnessPickerCatalog', async request => pickerCatalog(request, { commitStamp: 'checked-harness' }));
+  api.override('chat.switchModel', async () => {
+    harness = external;
+    return { ok: true, applied: 'immediate' };
+  });
+  ensureOrchestratorHistory(workspaceId);
+  const surface = getOrchestratorSurface(workspaceId);
+  const user = userEvent.setup();
+  render(<StoreProvider><ChatSurfaceView surface={surface} workspaceId={workspaceId} /></StoreProvider>);
+  await user.click(await screen.findByRole('button', { name: '模型与参数' }));
+  await user.click(await screen.findByRole('tab', { name: 'DeepSeek' }));
+  expect(api.mockOf('chat.switchModel')).not.toHaveBeenCalled();
+  const switchHarness = await screen.findByRole<HTMLButtonElement>('button', { name: '切换 Harness' });
+  await waitFor(() => expect(switchHarness.disabled).toBe(false));
+  await user.click(switchHarness);
+  expect(api.mockOf('chat.switchModel')).not.toHaveBeenCalled();
+  await user.click(await screen.findByRole('button', { name: '继续切换' }));
+  await waitFor(() => expect(api.mockOf('chat.switchModel')).toHaveBeenCalledWith(null, workspaceId, {
+    expected: 'checked-harness', parameters: {}, harness: external
+  }));
+  await waitFor(() => expect(surface.getSnapshot().status?.harness).toEqual(external));
 });

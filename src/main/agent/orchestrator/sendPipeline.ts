@@ -120,10 +120,11 @@ async function sendInner(
   }
 
   const bucket = o.ensureBucket(wsId);
-  if (opts?.messageId && bucket.display.some(m => m.id === opts.messageId)) {
-    if (opts.beforeStart?.() !== false) opts.onAccepted?.(); else opts.onSkipped?.();
+  const prior = opts?.messageId ? bucket.display.find(m => m.id === opts.messageId) : undefined;
+  if (prior) {
+    if (opts?.beforeStart?.() !== false) opts?.onAccepted?.(prior.queued === true); else opts?.onSkipped?.();
     onAdmitted?.();
-    releaseGateTokenOnly(o, opts.gateToken);
+    releaseGateTokenOnly(o, opts?.gateToken);
     return;
   }
   const messageId = opts?.messageId ?? randomUUID();
@@ -134,20 +135,25 @@ async function sendInner(
   if (humanInstruction && !opts?.desktopInstructionNoted) {
     o.ctx.desktopTurns?.().noteUserInstruction(`orchestrator:${wsId}`, messageId);
   }
-  // B1 idle 触发（主路径，挂事件唤醒）：调度被事件/人唤醒时，若上次回合完成已久
+  // B1 idle 触发（主路径，挂事件唤醒）：调度被宿主事件唤醒时，若上次回合完成已久
   // （prompt cache 本就过期——「清理挑缓存已死时动手」，ZCode TimeBased 同思路），
-  // 先试微压缩再进回合。放在 busy 判定**之前**：微压缩期间新到的消息走 busy 排队
-  // 分支；压缩完 compactSession 收口 drain 若已抢开回合（busy 翻 true），本消息同样
-  // 自然落队，不会并发双回合。微压缩自带 compactSession busy 窗，与手动 /compact、
+  // 先试微压缩再进回合。
+  // 人工发送不参与：它是交互路径，消息必须先可见、回合必须立即开始；压缩可能持续
+  // 几十秒，期间 Stop 也不会中断它（stop 只 abort 回合，不 abortCompaction），会表现
+  // 成「发送无响应、消息不显示、终止后才发出」。0.8 阈值自动压缩仍在回合内兜底。
+  // 非人工唤醒保留「放在 busy 判定之前」的串行语义：微压缩期间新到的消息走 busy
+  // 排队分支；压缩完 compactSession 收口 drain 若已抢开回合（busy 翻 true），本消息
+  // 同样自然落队，不会并发双回合。微压缩自带 compactSession busy 窗，与手动 /compact、
   // 0.8 自动压缩互斥；失败 fail-open 不挡回合。
   if (humanInstruction) desktopTurnGrants.nextUserMessage(`orchestrator:${wsId}`);
-  await o.maybeIdleMicrocompact(wsId);
+  if (!humanInstruction) await o.maybeIdleMicrocompact(wsId);
   if (opts?.workbenchRemote?.signal.aborted) return;
   // Another call may have admitted the same stable request while compaction
   // awaited I/O. Recheck before queue mutation or a second model dispatch.
-  if (opts?.messageId && bucket.display.some(message => message.id === opts.messageId)) {
-    if (opts.beforeStart?.() !== false) opts.onAccepted?.(); else opts.onSkipped?.();
-    onAdmitted?.(); releaseGateTokenOnly(o, opts.gateToken); return;
+  const admitted = opts?.messageId ? bucket.display.find(m => m.id === opts.messageId) : undefined;
+  if (admitted) {
+    if (opts?.beforeStart?.() !== false) opts?.onAccepted?.(admitted.queued === true); else opts?.onSkipped?.();
+    onAdmitted?.(); releaseGateTokenOnly(o, opts?.gateToken); return;
   }
   // External CLI admission is atomic with model dispatch. Busy work remains in its
   // own persistent queue; never silently discard it in the bounded chat queue.
@@ -160,14 +166,20 @@ async function sendInner(
     // 满闸 drain 撞上忙区的极 rare 路径：token 就地释放（排队消息并入该区现有链，
     // 链自身持有原 token 或本就是人链——自治链=一槽，不叠加占位）
     releaseGateTokenOnly(o, opts?.gateToken);
+    if (opts?.workbenchRemote && opts.beforeStart?.() === false) {
+      opts.onSkipped?.();
+      return;
+    }
     // busy 时排队：消息先进 display（queued 标记），回合正常结束后自动续发
     if (bucket.queue.length >= MAX_AGENT_QUEUE) {
+      const reason = t('排队消息已达上限（{{n}} 条），请等 Agent 完成后再发', { n: MAX_AGENT_QUEUE });
+      if (opts?.workbenchRemote) opts.onSkipped?.(new Error(reason));
       o.ctx.notify.push({
         workspaceId: wsId,
         sessionId: `orchestrator:${wsId}`,
         sessionName: t('调度'),
         kind: 'error',
-        text: formatNotifyText(t('调度'), t('排队消息已达上限（{{n}} 条），请等 Agent 完成后再发', { n: MAX_AGENT_QUEUE })),
+        text: formatNotifyText(t('调度'), reason),
         update: true,
         updateKey: `orch-queue-full:${wsId}`,
         toast: true
@@ -188,10 +200,10 @@ async function sendInner(
     bucket.queue.push({ id: queuedMsg.id, text, images, host: opts?.host,
       ...(humanInstruction ? { desktopInstructionId: messageId } : {}) });
     // 先受理用户原文再解除工具等待；宿主通知不代表用户放弃作答。
-    if (!opts?.host) abortPendingAsk(o, wsId, 'superseded');
+    if (!opts?.host && !opts?.workbenchRemote) abortPendingAsk(o, wsId, 'superseded');
     try { o.emit('agent:message', { ...queuedMsg, workspaceId: wsId }); }
     catch (error) { bucket.queue.pop(); bucket.display.splice(bucket.display.indexOf(queuedMsg), 1); throw error; }
-    onAdmitted?.(); opts?.onAccepted?.();
+    onAdmitted?.(); opts?.onAccepted?.(true);
     o.persistBucket(wsId);
     return;
   }

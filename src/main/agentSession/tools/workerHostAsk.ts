@@ -1,6 +1,7 @@
 import { routeHostAsk } from '../../../shared/hostAsk';
 import { mapCursorAskQuestionArgs } from '../../../shared/cursorAskQuestion';
 import { normalizePromptArgs } from '../../../shared/uiDialog';
+import { HUMAN_RESPONSE_TIMEOUT_MESSAGE } from '../../../shared/humanInteraction';
 import { t } from '../../../shared/i18n';
 import { HOST_ASK_DEF } from '../../capabilities/catalog/hostMerged';
 import type { GuiHostTool, GuiUserQuestionOutcome, GuiUserQuestionRequest } from '../types';
@@ -10,30 +11,34 @@ export async function executeWorkerHostAsk(value: unknown,
   request: (question: GuiUserQuestionRequest, signal?: AbortSignal) => Promise<GuiUserQuestionOutcome>, signal?: AbortSignal): Promise<unknown> {
   if (typeof request !== 'function') throw new Error('Worker question channel is unavailable');
   signal?.throwIfAborted();
+  const ask = async (question: GuiUserQuestionRequest) => {
+    const outcome = await request(question, signal);
+    if (outcome.kind === 'timedOut') throw new Error(HUMAN_RESPONSE_TIMEOUT_MESSAGE);
+    signal?.throwIfAborted();
+    return outcome;
+  };
   const route = routeHostAsk(value);
   if (route.tool === 'askQuestion') {
-    const outcome = await request(mapCursorAskQuestionArgs(route.args), signal);
-    signal?.throwIfAborted();
+    const outcome = await ask(mapCursorAskQuestionArgs(route.args));
     if (outcome.kind !== 'answered') throw new Error('Question was aborted before the user answered');
     return { answers: outcome.answers };
   }
   if (route.tool === 'ui.confirm') {
     const approve = t('确认'), deny = t('拒绝');
-    const outcome = await request({ questions: [{ id: 'host-confirm', question: route.args.title,
-      ...(route.args.detail === undefined ? {} : { detail: route.args.detail }), options: [{ label: approve }, { label: deny }] }] }, signal);
-    signal?.throwIfAborted();
+    const outcome = await ask({ approval: true, questions: [{ id: 'host-confirm', question: route.args.title,
+      ...(route.args.detail === undefined ? {} : { detail: route.args.detail }), options: [{ label: approve }, { label: deny }],
+      intent: { kind: 'plan-review', approve } }] });
     if (outcome.kind !== 'answered') return { confirmed: false, cancelled: true };
     const answers = outcome.answers.filter(answer => answer.id === 'host-confirm');
     const answer = answers.length === 1 ? answers[0] : undefined;
     return { confirmed: !!answer && answer.custom === undefined && answer.selected.length === 1 && answer.selected[0] === approve };
   }
   const prompt = normalizePromptArgs(route.args);
-  const outcome = await request({ questions: [{ id: 'host-text', question: prompt.title,
+  const outcome = await ask({ questions: [{ id: 'host-text', question: prompt.title,
     ...(prompt.message ? { detail: prompt.message } : {}),
     textInput: { ...(prompt.defaultValue === undefined ? {} : { defaultValue: prompt.defaultValue }),
       ...(prompt.placeholder === undefined ? {} : { placeholder: prompt.placeholder }),
-      ...(prompt.multiline === undefined ? {} : { multiline: prompt.multiline }) } }] }, signal);
-  signal?.throwIfAborted();
+      ...(prompt.multiline === undefined ? {} : { multiline: prompt.multiline }) } }] });
   if (outcome.kind !== 'answered') return { cancelled: true, value: null };
   const answers = outcome.answers.filter(answer => answer.id === 'host-text');
   const answer = answers.length === 1 ? answers[0] : undefined;

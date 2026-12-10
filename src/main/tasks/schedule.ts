@@ -2,7 +2,7 @@ import type { TaskSchedule } from '../../shared/types';
 import { t } from '../../shared/i18n';
 
 const MINUTE = 60_000;
-/** 30 天：再大 setInterval 的 delay 会超过 setTimeout 的 2^31ms 上限 */
+/** 定时任务接受的最大相对延迟和间隔为 30 天。 */
 export const MAX_INTERVAL_MINUTES = 43_200;
 
 function atLocal(base: Date, hours: number, minutes: number): Date {

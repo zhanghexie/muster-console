@@ -1,8 +1,10 @@
 # 会话邮箱与宿主唤醒
 
-普通会话、子代理和调度共享宿主邮箱。通信只依赖会话身份、寄信和主动收信，不要求共享任务表、子任务结果状态机或 harness 专用协作协议。会话互感仍由 [sessions.observe](scheduler-observe.md) 提供。
+普通会话、子代理、专家朋友和调度共享宿主邮箱。调度使用专家的会话 ID 寄信，专家通过 `scheduler` 地址回信。通信只依赖会话身份、寄信和主动收信，不要求共享任务表、子任务结果状态机或 harness 专用协作协议。会话互感由 `sessions.observe` 提供。 [会话目录](scheduler-observe.md) · [专家朋友](expert-friends.md)
 
 人工发送或从交互部件发送时，已识别的宿主邮箱错误按界面语言展示；损坏索引、外部错误与路径细节保留，账本和模型工具的原始诊断不改写。
+
+GUI 的宿主收信提醒开启执行回合，并保留当前看板 `phase` 及对应状态胶囊。模型可正常更新交付状态，新的用户输入仍沿用看板重置规则。
 
 调度应用与订阅事实使用宿主事件通道：复用此处的持久队列、去重和空闲准入，按 hostNotification 元数据区分普通信件；实际材料直接写入 Pi 隐藏 custom message，计数留在后台记录。digest 顺带下一实际回合，事件进入上下文后才记消费。普通 `host.mail.read` 不再返回这类事件，历史信纸也不自动展开；跨 harness 普通信件及 Worker 事件仍保留原邮箱行为。事件信正文损坏时按失效退役（标读+日志），应用通知服务缺失时跳过该信留待后续重试，两者均不阻断同批投递。实现和信息预算见 [AI 应用通知](agent-apps.md#ai-上下文与人的活动提示)。
 
@@ -93,6 +95,14 @@ Worker 的界面用信封展示收发。调度只在前台寄信时展示信封�
 - IPC 预览最多带 1400 个 UTF-16 代码单元，完整正文在邮箱读取。动效关闭时可显示已存信件的静态信纸。动画层不拦截输入，查看预览不标已读。
 - 普通会话的 GUI/PTY 共用 `CenterPanel` 会话格覆盖层；调度共用 `AgentFloat` 覆盖层。分屏中各可见会话独立展示，无 harness 专用收发动画协议。
 
+### 桌面对话中的已发送邮件
+
+GUI Worker 与专家朋友的转写末尾显示「已发送」，附收件方、主题和时间。最新一封直接显示摘要，点开摘要阅读正文；其它记录可从「更早的已发送邮件」展开。与来信共用信封标识和只读 Markdown。长信在摘要标明「信件节选」，最多可看已随事件到达的 1400 个 UTF-16 代码单元。
+
+`StoreProvider` 订阅已提交的 `messages:activity`，`sentMailStore.ts` 按存储工作区和邮件 ID 去重，在桌面渲染层 `localStorage` 保留最近 100 条节选。切换、重开会话或重新加载工作台可找回本机缓存，正文默认收起。写入失败时提示用户，本次运行仍可查看。渲染按事件里的寄件会话 `from` 匹配，跨区寄件仍显示在原会话；事件携带的存储工作区是收件侧账本的位置。入口是 `ChatTranscript` 的 `SentMailHistory`，展开和收起沿用 `usePresence` 与 `mp-panel`。
+
+覆盖从启用起桌面实际收到的落盘事件。历史寄件、窗口后台未广播的寄件、前台事件未投影的邮件、超出节选的正文均需通过宿主邮箱工具读取。预览计划事件 `messages:departure` 只负责信封动画。该入口只保存界面节选，邮件列表查询、搜索、分页与已读回执仍由原邮箱处理。当前桌面没有会话邮件未读角标，调度态势的邮箱未读数按收件地址统计。调度转写与终端 TUI 沿用各自原有入口。
+
 ## SQLite v1 存储边界
 
 邮箱文件由 `StorageManifest` 和 `safeScopedKey` 解析为 `userData/agent-messages/<key>.sqlite`，完整正文保存在同一 purpose 下的 `<key>-bodies/<sha256(messageId)>.txt` 不可变文件。消息状态、回执、已读信息和发送状态按消息 ID 在 SQLite 行表中增量更新，行内只保存正文预览和正文文件名；WAL、`synchronous=FULL`、事务和进程级写链覆盖写入与恢复。进程内复用每个 mailbox 的 SQLite 连接，追加只读取 sequence、重复 ID 和 replyTo 索引，不重建完整 ledger。`test/unit/node-main/mailbox-storage.spec.ts` 覆盖正文文件、10,000 条消息追加与恢复。旧 `.muster/messages.json` 只由发布前 reset 清理，运行时不读取、不迁移、不双写。索引损坏或数据库无法打开时保留原文件并返回明确错误，旧的内嵌正文列式 schema 直接 fail-closed。
@@ -121,10 +131,13 @@ Claude TUI 的用户中断不会触发厂商 Stop hook。兼容停止可由当�
 3. 提醒成功受理后，仅本批信件记录 notifiedAt；不标读。同一批即使仍未读、模型未处理或用户停止，也不反复唤醒。真正的新信可以触发下一批。
 4. communication.ts 传递意图，当前连接或运行时脚本的可选 receiveMessage 实现原生通信。GUI 空闲仍复用 send 回合合同。没有原生通道的 PTY 使用键入或 relaunch-resume 兜底。停止的 CLI 经通用 respawn 按原生 ID 恢复，确认 idle 后提醒。缺少恢复能力或原记录时保留信件与失败原因。携带简报的 relaunch-resume 也检查原生 ID 和 cwd。唤醒不改变选中会话或焦点，blocked/quiet 不发回车。ACP 等接入复用既有宿主，无厂商专用协作工具。
 5. 调度提醒继续经过自治回合闸，调度有待答提问卡时暂缓。延迟准入保留通知身份与 idle 条件，实际发起前重查未读。调度自己的 `needs_you` 相位允许空闲唤醒，开回合时在原始读信指令前附上用户待办及状态更新提示。调度处理后台事项时可以接收插话；用户或 IM 发起的前台回合、等待人工答复期间，信件保留到调度空闲再投递。
-6. 调度正忙、等待用户回答或接入明确要求稍后投递时，未读邮件返回 `wakeDeferred: { reason, retryWhileUnread: true }`。宿主先按 500/1500/4000ms 退避，之后每 30 秒检查一次，直到受理、信已读、目标关闭或工作区退出。新信和 idle 边沿可以提前触发，相同原因复用现有记录。`wakeError` 记录实际投递异常或明确无法投递的目标。原生回执不确定时保留 `wakeUncertain`，须核对收件会话，自动重试只覆盖确定尚未投递的尝试。归档、删除和关闭工作区按既有终态处理，已删除会话凭结束墓碑保留邮件。
-7. 普通终端（`launchKind=shell`）不接收唤醒：投递扫描时对其信件写确定性 `wakeError`（「普通 shell 终端不接收唤醒」），不再静默滞留。
+6. 调度正忙、等待用户回答或接入明确要求稍后投递时，未读邮件返回 `wakeDeferred: { reason, retryWhileUnread: true }`。宿主先按 500/1500/4000ms 退避，之后每 30 秒检查一次，直到受理、信已读、目标关闭或工作区退出。新信和 idle 边沿可以提前触发，相同原因复用现有记录。暂缓等候不计入投递失败次数。原生回执不确定时保留信件与 `wakeUncertain`，须核对收件会话。归档、删除和关闭工作区停止唤醒并保留信件，已删除会话仍可凭结束墓碑收信留档。
+7. 常规读信提醒明确未能提交时，宿主记录 `wakeError`，沿同一退避安排最多四次重试。第五次明确失败后，删除本批耗尽额度且仍未读、未曾受理提醒的普通信件。失败次数按信件持久保存，新信并批、空闲边沿和重启均不重置旧信的计数。同一错误持续发生时不重复打印堆栈，删除时记录一次收件人和删除数量。打断类信、旧版首封任务和调度内部通知仍由各自的投递回执管理。
+8. 普通终端（`launchKind=shell`）不接收唤醒：投递扫描时对其信件写确定性 `wakeError`（「普通 shell 终端不接收唤醒」），不再静默滞留。
 
 `deliveryMethod` 区分 `sent`（宿主回合受理）、`steered`（原生插话受理）、`queued`（原生队列受理）、`stopped-and-sent`（接入停止后投递）和 `written`（写入通道或终端）。`notifiedAt` 记录提醒受理。未读的摘要和正文查询可显示当前唤醒回执，首次存信可返回 `wake: pending`，寄件方可查询 sent 取得更新。邮件已读后，各查询仅呈现 `read/readAt` 作为当前收信状态。账本保留已有唤醒记录，已知的旧版暂缓文案会按暂缓解释。
+
+路由暂停的 Worker 仍可收信。Core 首轮明确因参数被拒时，`wakeError` 指向 `host.sessions.recover({sessionId, retryInitialDelivery:true})`。调度修正配置后用它重试原任务。Worker 再次空闲时，仍在邮箱内的未读信沿正常路径提醒。[Worker 自动派活与候选池](worker-routing.md#运行与交接)
 
 原生最终回复保留在原会话，由 observe 读取。需要向别人交付时由模型显式寄信。对登记了完成回执的调度派活，宿主复用该 Worker 已保存的交付信，或保存一封带会话引用的待验收通知。同一派活已有宿主回执时，稍后保存的交付信作为摘要随其他通知发出。普通回合、进度、恢复、已读回执留在各自的查询入口。多个正常寄信保留独立正文和回复链。[Worker 创建与任务投递](worker-inject.md)
 
@@ -178,7 +191,7 @@ Claude Channels 为厂商研究预览：仅在启动参数明确提供 `--danger
 ```
 
 - `shared/agentMessage.ts`：邮件头、稳定 sequence、旧格式解析和问答派生；新 ID 为 `mail-<UUID>`，旧 m-N 保留可读。无 sequence 的历史索引由原有 seq 与追加顺序稳定推导，新写入后持久化；不按消息时间戳定位。幂等键绑定可信寄件身份和收件地址，同一寄收双方、同键同内容返回原信，同键换内容或元数据明确冲突。
-- `main/metaAgent/messageStore.ts`：`userData/agent-messages/<safeScopedKey>.sqlite` 保存邮箱行和可增量更新状态，同 purpose 下 `<safeScopedKey>-bodies/<sha256(messageId)>.txt` 保存不可变完整正文。每个 mailbox 进程内复用 SQLite 连接，正文文件先 fsync 再提交行事务，不按旧 200 条上限淘汰未读、已读或回复锚点。userData 目录由 `index.ts` 启动时注入；注入状态放 `globalThis` 进程级单例，不能退回模块级 `let`。旧 `.muster/messages.json` 只由显式 pre-release reset 清理，运行时不读取或迁移。
+- `main/metaAgent/messageStore.ts`：`userData/agent-messages/<safeScopedKey>.sqlite` 保存邮箱行和可增量更新状态，同 purpose 下 `<safeScopedKey>-bodies/<sha256(messageId)>.txt` 保存不可变完整正文。每个 mailbox 进程内复用 SQLite 连接，正文文件先 fsync 再提交行事务。常规提醒耗尽重试时，在同一事务内复核是否仍未读、删除邮箱行并登记待清理正文，随后移除正文文件。文件暂时被占用时在下次打开邮箱续清理。保留删除标识防止同一幂等请求复活旧信，邮箱 sequence 继续单调增长。邮箱不按旧 200 条上限淘汰历史。userData 目录由 `index.ts` 启动时注入；注入状态放 `globalThis` 进程级单例，不能退回模块级 `let`。旧 `.muster/messages.json` 只由显式 pre-release reset 清理，运行时不读取或迁移。
 - `shared/runtimeCommunication.ts`、`main/messages/{communication,transport}.ts`：意图、回执校验、动态接入与兼容兜底；只有明确不支持才换路径，未知投递不重放。
 - `main/messages/{deliver,read,receive,cursor,watch,wake}.ts`：统一寄信、权限过滤、正文批量/分页、游标、观察投影、批次调度。一次性等待与抢占投递分别位于 `main/resumeWait/`、`main/agentSession/delivery.ts`。GUI/PTY/ACP 的工具身份绑定继续复用 `shared/hostTools/meta.ts` 和现有能力鉴权。
 - `main/messages/{departure,presentation}.ts`、`shared/mailActivity.ts`：寄件视图资格、等待上飞的待写入请求、超时和前后台回退、存信后的展示投影。`MailEnvelopeViewport.tsx`、`components/envelope/*`、`styles/mail-envelope.css`：前台注册、有界合并、阅读停留、原型共用纸封网格与双向轨道。
@@ -197,6 +210,7 @@ Claude Channels 为厂商研究预览：仅在启动参数明确提供 `--danger
 - `test/mailbox-runtime-communication.mjs`：真实 RuntimeHost 的内置 TUI 通道，普通原生队列、父对子原生插话、同信并发去重、Pi 消息接收、deferred 恢复、未知/无效/换代回执留信且不切键盘。`gui-host-lifecycle.mjs` 覆盖 Host 路由、可信身份与迟到受理不制造幽灵回合。
 
 - `test/mailbox-scheduler.mjs` 运行真实调度 send/gate 管线，验证延迟准入、固定通知 ID、满输入队列不接提醒和已读取消；`test/mailbox.mjs`：12 封信不占队列、长正文分页还原、读信身份、寄件回执、跨区回复、幂等、同批去重、失败留信、200 条以上保留、坏索引、停止 CLI 与 blocked 守卫。
+- `test/mailbox-wake-errors.mjs` 验证 Worker 路由暂停的重试上限、按信件跨重启计数、正文删除和占用后的续清理，以及并发已读与不确定回执的保护。
 - `test/mailbox-receive.mjs`：立即取信、末页与空页结束标记、断点续收、响应总预算、未返回信保留未读、长信游标还原、旧游标重放、跨区时钟倒退、旧索引序号稳定、超时/取消清理、回执写前取消、观察失败/启动/删除/调度收口和历史完成去重。
 - `test/worker-initial-assignment.mjs`：空会话无唤醒、短信无需读正文工具、有界长信偏移、并发及换调用方重试复用首信、实际投递与已读分离、未知状态重启不重放、旧首信和普通来信兼容。
 - `test/mailbox-interrupt.mjs`、`test/mailbox-interrupt-pty.mjs`：调度和父子权限、同信重试/不同信并发、先存信、GUI abort 失败；真实受控 Node PTY 的 Ctrl+C、idle/退出后读信和写入失败留信。真实外部 CLI 的状态上报差异须另验。
@@ -208,7 +222,9 @@ Claude Channels 为厂商研究预览：仅在启动参数明确提供 `--danger
 - `test/fixtures/mailbox-notice*.{tsx,mjs}`：生产组件/CSS，深浅主题与 780/390px 字号、换行、身份验收。
 - `test/mailbox-presentation.mjs`、`test/unit/mail-envelope.spec.tsx`：待寄阶段无账本条目、上飞起点提交、提交失败时取消飞行、后台绕过同一账本的待寄邮件、幂等重试、合并上限、反向时钟、减少动态效果与清理。`test/fixtures/mail-envelope*.{tsx,mjs}` 在真实浏览器校验待提交时垂直轨道停在原位、双向轨道、上下同步与 780/390px 深浅主题。`test/e2e/mail-envelope-departure.spec.ts` 覆盖实际工具在分屏的收发顺序、隐藏窗口立即存信和切回前台不重放。
 
-信件在本机 userData，跨机器或多宿主共享邮箱不在本次范围。未新增平台系统 API；Windows Electron 验证与跨平台共用代码测试不能代替 macOS/Linux 真机验收。PTY 没有原生事务性消息 ID，进程在键入提交与写提醒回执之间崩溃时无法保证严格一次；正文与读取状态仍持久保留，失败不会假报已读。界面未新增独立邮箱面板，模型通过既有工具访问。
+信件在本机 userData，跨机器或多宿主共享邮箱不在本次范围。未新增平台系统 API；各平台的 Electron 验证结果按实际运行环境记录。PTY 没有原生事务性消息 ID，进程在键入提交与写提醒回执之间崩溃时无法保证严格一次；正文与读取状态仍持久保留，失败不会假报已读。完整的会话邮箱由既有宿主工具查询，桌面对话展示实际读到的来信页与收到落盘事件的寄件节选。
+
+- `test/unit/sent-mail-history.spec.tsx` 覆盖实际 Worker 和专家入口、方向、落盘前后、重复事件、切换或重开和正文展开。 `test/mailbox-receive.mjs` 核对寄件续页、分箱游标与收件未读计数。 `test/e2e/mail-envelope-departure.spec.ts` 覆盖真实 Electron 分屏发信、落盘后展开，以及重载渲染进程后恢复寄件节选。
 
 
 ## 明确的分页参数

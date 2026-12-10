@@ -3,7 +3,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, expect, it } from 'vitest';
 import { attachmentDir } from '../../../src/main/attachments/service';
-import { beginHandoverSubmission, discardHandoverDraft, finishHandoverSubmission, prepareCanvasHandover, renderGuiHandover } from '../../../src/main/handover/documents';
+import { beginHandoverSubmission, discardHandoverDraft, finishHandoverSubmission, prepareCanvasHandover, prepareGuiHarnessHandoff,
+  prepareSchedulerHandover, readGuiHarnessHandoffContext, renderGuiHandover, schedulerHandoverMessages } from '../../../src/main/handover/documents';
 import { applyLocaleSetting } from '../../../src/shared/i18n';
 import { deleteSessionHandover, existingHandoverDirectory, sweepOrphanHandovers, withHandoverReadAccess } from '../../../src/main/handover/paths';
 import { additionalExecutionDirectories, captureWorkspaceExecutionContext } from '../../../src/main/workspaceExecutionContext';
@@ -267,4 +268,53 @@ it('Claude CLI 读取原生记录，损坏或缺失时明确失败', async () =>
     fs.unlinkSync(file);
     await expect(prepareCanvasHandover(f.ctx, source, f.userData)).rejects.toThrow(/无法读取/);
   } finally { if (original === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = original; }
+});
+
+it('assigns a new engine generation to an empty chat without writing a handover', async () => {
+  const f = fixture();
+  const handoff = await prepareGuiHarnessHandoff(f.userData, f.source, []);
+  expect(handoff.id).not.toBe(f.source.id);
+  expect(handoff.hasHistory).toBeUndefined();
+  expect(existingHandoverDirectory(f.userData, handoff.id)).toBeUndefined();
+  await expect(prepareCanvasHandover(f.ctx, f.source, f.userData)).rejects.toThrow('源会话没有可交接的聊天记录');
+});
+
+it('keeps the full sent history in the switch document and only bounded excerpts in the first-turn brief', async () => {
+  const f = fixture();
+  const previous = `开头${'x'.repeat(1000)}过长消息的中部${'y'.repeat(1000)}结尾`;
+  f.messages.push({ id: 'a', role: 'assistant', ts: 1, parts: [{ kind: 'text', text: previous }] },
+    { id: 'q', role: 'user', ts: 2, queued: true, parts: [{ kind: 'text', text: '尚未发送的内容' }] });
+  const handoff = await prepareGuiHarnessHandoff(f.userData, f.source, f.messages);
+  const directory = existingHandoverDirectory(f.userData, handoff.id)!;
+  const document = fs.readFileSync(path.join(directory, 'history.md'), 'utf8');
+  const brief = await readGuiHarnessHandoffContext(f.userData, handoff.id);
+  expect(handoff.hasHistory).toBe(true);
+  expect(document).toContain(previous);
+  expect(brief).toContain(path.join(directory, 'history.md'));
+  expect(brief).toContain('开头');
+  expect(brief).toContain('结尾');
+  expect(brief).not.toContain('过长消息的中部');
+  expect(document).not.toContain('尚未发送的内容');
+  expect(brief).not.toContain('尚未发送的内容');
+});
+
+it('shares only earlier visible scheduler messages in a handover to a new engine', async () => {
+  const f = fixture();
+  const messages = [
+    { id: 'u', content: 'Prior instruction', role: 'user' as const, createdAt: 1 },
+    { id: 'host', content: 'Host private activity', role: 'assistant' as const, createdAt: 2, schedulerBackground: true as const },
+    { id: 'q', content: 'Queued instruction', role: 'user' as const, createdAt: 3, queued: true },
+    { id: 'a', content: 'Prior response', role: 'assistant' as const, createdAt: 4 },
+    { id: 'current', content: 'Current instruction', role: 'user' as const, createdAt: 5 },
+    { id: 'answer', content: '', role: 'assistant' as const, createdAt: 6 }
+  ];
+  const history = schedulerHandoverMessages(messages, 'answer', 'current');
+  expect(history.map(message => message.id)).toEqual(['u', 'a']);
+  const snapshot = await prepareSchedulerHandover(f.userData, f.source, history);
+  const contents = fs.readFileSync(snapshot.overview.documentPath, 'utf8');
+  expect(contents).toContain('Prior instruction');
+  expect(contents).toContain('Prior response');
+  expect(contents).not.toMatch(/Host private activity|Queued instruction|Current instruction/);
+  expect(schedulerHandoverMessages(messages, 'answer', 'notification-without-user-bubble').map(message => message.id))
+    .toEqual(['u', 'a', 'current']);
 });

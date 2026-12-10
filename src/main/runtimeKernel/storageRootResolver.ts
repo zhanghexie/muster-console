@@ -112,6 +112,8 @@ const PURPOSE_SEGMENT: Record<StoragePurpose, string> = {
 const FILE_SEGMENT = {
   "shell-api": "shell-api.json",
   "web-access": "web-access.json",
+  "mobile-remote": "mobile-remote.json",
+  "mobile-rendezvous": "mobile-rendezvous.json",
   "bg-tasks": "bg-tasks.json",
   "session-ended": "session-ended.json",
   "prompt-tasks": "prompt-tasks.json",

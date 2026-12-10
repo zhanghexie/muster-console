@@ -26,7 +26,7 @@ GUI Worker 主动读到的来信正文是输出内容，折叠工具活动时继
 
 调度和 Worker 协作复用当前 Pi 会话。主进程按可见消息生成调度历史、搜索结果、实时事件和分页索引。宿主发起的回合保留在原始记录中。面向用户的问题与计划卡继续显示；调度通过 `scheduler_publish` 主动发布的内容成为独立的已完成回复，并按正常规则进入未读预览。宿主后台回合的可见性说明只拼在该回合的引擎前缀里，不进用户转写，也不改 system prompt（否则每开一次后台回合都会打穿 provider 前缀缓存），见 [scheduler-prompt-injection.md](scheduler-prompt-injection.md#后台回合的可见性)。
 
-工作区的 `agent:schedulerBackground` 事件和初次打开时的 `chat.state` 提供后台状态。调度在后台工作时，原有停止按钮显示空心方块，悬停提示和无障碍名称说明可停止后台处理。输入框为空且新消息将自动排队时，占位提示说明排队行为。前台转写、建议和未读预览只使用前台生成状态，后台开始或结束本身不新增行、不改变已有回复的折叠或阅读位置。调度窗口不播放 Worker 来信的覆盖动画；前台调度发信、Worker 自己的收发动画仍按原有设置运行。组件回归见 `test/unit/scheduler-background.spec.tsx`、`test/unit/mail-envelope.spec.tsx`。
+工作区的 `agent:schedulerBackground` 事件和首次打开时的 `chat:state` 提供后台状态及回合身份。调度转写末尾显示当前 [后台回合](scheduler-panel-entry.md#后台回合) 的折叠入口和排队提示。展开使用普通消息和工具卡，结束后撤下整个条目。空心方块按钮用于停止后台处理。前台转写、建议和未读预览使用前台生成状态。组件回归见 `test/unit/scheduler-background.spec.tsx`、`test/unit/mail-envelope.spec.tsx`。
 
 调度与 GUI 转写消息支持 `displayItems` 宿主展示记录（`shared/displayItems.ts`）：可信宿主捕获会话、消息和片段锚点，再附加带类型的数据。当前的 `mail` 记录由 GUI Worker 的主动读信生成。记录随展示历史保存和分叉复制，过滤历史思考时同步调整锚点；来源消息被清空或会话实例被替换后拒绝迟到写入。记录不写入模型消息、工具返回值、上下文或分叉种子；原有工具结果照常交给引擎。历史回放兼容既有展示记录和旧版读信工具结果。CLI/TUI 暂不通过本机制显示。支持新的数据类型时需明确来源、权限、渲染、去重和历史兼容，不能把任意模型输出当作可信宿主记录。
 
@@ -51,7 +51,7 @@ GUI `liveSeq` 和调度 `eventSeq` 分别检查重复、乱序与缺口；恢复
 
 ## 等待回复时的功能提示
 
-调度前台回合的空占位使用三个圆点和「处理中…」。正文、待答提问或回合结束会收起等待行。其余会话的空占位使用「努力工作中」，可附一条单行 Tips，收到正文、工具或实时思考后卸载。等待行只在 UI 内存在。`showWaitingTips` 默认开启，设置保存后生效。多条提示每 5 秒随机轮换，新等待行会避开上一次显示的内容，裁剪文字可悬停查看。
+调度前台回合在回复气泡内使用三个圆点和「处理中…」。正文到达时复用同一个气泡，待答提问或回合结束时收起空占位。其余会话的空占位使用「努力工作中」，可附一条单行 Tips，收到正文、工具或实时思考后卸载。等待提示只在 UI 内存在。`showWaitingTips` 默认开启，设置保存后生效。多条提示每 5 秒随机轮换，新等待行会避开上一次显示的内容，裁剪文字可悬停查看。
 
 提示的运行时唯一来源为 Electron `app.getPath('userData')/waiting-tips.json`，设置页显示实际路径。首次访问时从 `resources/waiting-tips.json`（安装包为 `process.resourcesPath/waiting-tips.json`，经 `extraResources` 分发）复制到用户目录，已有文件不覆盖。当前内置内容只是示例，可直接编辑用户目录的文件：UTF-8 JSON，格式为 `{"version": 1, "tips": [{"zh-CN": "中文", "en": "English"}]}`；允许空数组，最多 200 条，每种语言均需非空且不超过 300 字符，文件不超过 256 KiB。读入与校验在主进程 `waitingTips.ts`，通过 `config:waitingTips` 和 preload 向渲染层供数，Web 网关复用同一通道。
 
@@ -80,6 +80,12 @@ GUI `GuiSessionStore.save` 在 `liveThinkingOnly` 开启时从展示投影移除
 Cursor 子代理的嵌套事件将思考与正文放入工具进度，驱动现标记思考来源；开启时宿主直接省略这些嵌套思考增量，避免混入工具输出后落盘，因此这类嵌套思考也不作实时展示。已混入旧工具输出的文本无法可靠区分，不做清理。后台任务展示消息仅内存保存；终端 CLI 的原生界面和引擎自身数据不受此设置约束。
 
 `thinking-indicator.spec.tsx` 用假时钟和 rAF 覆盖不足视口时左锚静止、按帧预算增量追加、突发与每秒 2500 个单元进入扫光、帧停顿积压超界降级、正常结束排空积压再收尾、长时间慢速输出回收左侧已离开遮罩的前缀、降级恢复、卸载清理、减少动态、历史展开和终态省略文本。`thinking-summary-type-scale.spec.tsx` 按 chat.css 文本锁定两条完成态的字阶与 24px 行高契约（还原修复即转红），并校验同一行内徽章与计数的 DOM 结构。`thinking-live-visual.mjs` 在 Chromium 中使用生产组件、CSS 和模拟 IPC，覆盖深浅主题与 390/920px 宽度。它采样逐帧位移、两侧遮罩、扫光方向、收尾透明度、邻近内容坐标、改宽、工具摘要和键盘展开，并实测两种完成态徽章与计数的计算字号、行高一致。历史设置和持久化见 `thinking-display.spec.tsx`、`thinking-persist.spec.ts`、`thinking-host.spec.ts` 和 `cursor-stream-map.mjs`。
+
+## 原生手机会话
+
+[Muster 手机 App](muster-mobile-app.md) 的调度与 GUI 会话从同一份宿主展示历史读取。远程宿主把正文、工具、思考和问答审批按原顺序投影到 `MobileMessage.parts`。客户端把待处理请求交给输入区，转写在原处显示完整答复、审批结果或超时。旧客户端可继续读取摘要正文和顶层的提问、审批字段。计划、文件变化和回合提示使用独立展示项。交互部件、读信卡和文件变更审阅操作在桌面工作台处理。 [会话提问与审批](human-interactions.md)
+
+附件图片、Markdown 内的本地图片、Codex 生成图片与宿主终端截图使用不透明图片标识。手机随当前会话和消息请求图片，宿主读取该消息的可见投影，再按图片来源核对附件作用域、工作区根或宿主产物目录。支持 PNG、JPEG、GIF 和 WebP，每张上限 8 MiB，经加密通道分块读取。外部 HTTP(S) 图片由手机读取。历史页游标按原始历史位置推进，较大的会话条目自动缩短当页范围。
 
 ## 职责与结构
 

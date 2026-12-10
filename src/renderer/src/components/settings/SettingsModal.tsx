@@ -99,6 +99,8 @@ const INSTANT_KEYS = [
   'workspaces',
   'activeWorkspaceId',
   'workspace',
+  'worktreeReclaimArtifacts',
+  'worktreeMinFreeGiB',
   'keybindings',
   'systemShortcuts',
   'locale',
@@ -132,6 +134,7 @@ export function SettingsModal({
   onClose,
   initialTab = 'general',
   focusItem,
+  focusWorktreeSessionId,
   stage = 'in',
   presentation = 'modal',
   active = true,
@@ -145,6 +148,7 @@ export function SettingsModal({
   setupGuide?: 'model' | 'theme';
   initialTab?: SettingsTab;
   focusItem?: string;
+  focusWorktreeSessionId?: string;
   /** presence 进出场阶段（App 侧 usePresence 驱动；缺省 in 兼容直接挂载） */
   stage?: PresenceStage;
   /** Embedded mode is prepared for the panel host; keep one instance across presentations. */
@@ -269,6 +273,11 @@ export function SettingsModal({
     setPreviousFocusItem(focusItem);
     if (focusItem) setFocus(f => ({ id: focusItem, n: (f?.n ?? 0) + 1 }));
   }
+  const [previousWorktreeFocus, setPreviousWorktreeFocus] = useState(focusWorktreeSessionId);
+  if (previousWorktreeFocus !== focusWorktreeSessionId) {
+    setPreviousWorktreeFocus(focusWorktreeSessionId);
+    if (focusWorktreeSessionId) setTab('localStorage');
+  }
 
   const draftReady = cfg !== null;
   useSettingsItemFocus(rootRef, focus, tab, draftReady, setupGuide);
@@ -305,13 +314,21 @@ export function SettingsModal({
             : prompt.draft;
         const cfgRest: Partial<AppConfig> = { ...cfg };
         for (const k of INSTANT_KEYS) delete cfgRest[k];
-        await window.api.config.update({
-          ...cfgRest,
-          dispatcherAppendPrompt
-        });
+        const llmChanged = JSON.stringify(cfg.llm) !== JSON.stringify(baseline?.llm);
+        if (!llmChanged) {
+          delete cfgRest.llm;
+          delete cfgRest.openai;
+        }
+        const patch = { ...cfgRest, dispatcherAppendPrompt };
+        const saved = llmChanged
+          ? await window.api.config.update(patch, baseline?.llm ?? null)
+          : await window.api.config.update(patch);
         setLiveThinkingOnly(cfg.liveThinkingOnly !== false);
         setWaitingTipsEnabled(cfg.showWaitingTips !== false);
-        setBaseline(cfg);
+        const next = saved ? { ...cfg, llm: saved.llm, openai: saved.openai } : cfg;
+        setCfg(prev => prev && prev.llm === cfg.llm && prev.openai === cfg.openai
+          ? { ...prev, llm: next.llm, openai: next.openai } : prev);
+        setBaseline(next);
         setPromptBase(prompt);
       }
       if (routingDraft && !await routingDraft.save()) {
@@ -329,7 +346,7 @@ export function SettingsModal({
     } finally {
       setSaving(false);
     }
-  }, [cfg, capView, prompt, configChangeCount, routingDraft, setTab]);
+  }, [cfg, baseline, capView, prompt, configChangeCount, routingDraft, setTab]);
 
   const discard = useCallback((): void => {
     if (baseline) setCfg(baseline);
@@ -477,7 +494,7 @@ export function SettingsModal({
       case 'keybindings':
         return <KeybindingsPane active={tab === 'keybindings'} />;
       case 'localStorage':
-        return <LocalStoragePane />;
+        return <LocalStoragePane focusWorktreeSessionId={focusWorktreeSessionId} />;
       case 'about':
         return <AboutPane />;
     }

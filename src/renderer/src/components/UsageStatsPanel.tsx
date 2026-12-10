@@ -1,6 +1,6 @@
 import { useInterval } from '../hooks/useInterval';
 import { ErrorTip, ErrorTipDetails } from './ErrorTip';
-import React, { useCallback, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   USAGE_LLM_PAGE_MAX,
@@ -14,8 +14,12 @@ import {
   type UsageSummary
 } from '../../../shared/usageStats';
 import { useWorkspaceStore } from '../store';
+import { useAsyncQuery } from '../hooks/useAsyncQuery';
+import { useIpcEvent } from '../hooks/useIpcEvent';
+import { useScopedState } from '../hooks/useScopedState';
 import { MOTION, usePresence } from './motion';
 import { UsageCalendar, type CalendarRange } from './UsageCalendar';
+import { HarnessQuotaPanel } from './HarnessQuotaPanel';
 
 const REFRESH_MS = 15_000;
 /** 趋势条超过该天数改按周聚合 */
@@ -273,7 +277,24 @@ function quickRange(mode: RangeMode, todayKey: string): CalendarRange {
 
 export function UsageStatsPanel(): React.JSX.Element {
   const { t } = useTranslation();
-  const { workspaces } = useWorkspaceStore();
+  const { workspaces, activeWorkspaceId } = useWorkspaceStore();
+  const [page, setPage] = useState<'stats' | 'quota'>('stats');
+  const [quotaOpened, setQuotaOpened] = useState(false);
+  const workspaceId = activeWorkspaceId ?? '';
+  const [quotaRequest, setQuotaRequest] = useScopedState([workspaceId], { revision: 0, refresh: false });
+  const requestQuotas = (refresh: boolean) => setQuotaRequest(previous => ({ revision: previous.revision + 1, refresh }));
+  const reloadInventory = quotaOpened ? () => requestQuotas(false) : null;
+  useIpcEvent('runtimes:changed', reloadInventory);
+  useIpcEvent('runtimes:availabilityChanged', reloadInventory);
+  const quota = useAsyncQuery(quotaOpened ? [workspaceId, quotaRequest.revision] : null,
+    async () => ({ revision: quotaRequest.revision, snapshot: await window.api.usage.harnessQuotas(quotaRequest.refresh) }));
+  const quotaSnapshot = quota.data?.snapshot.workspaceId === workspaceId ? quota.data.snapshot : undefined;
+  const tabsId = useId();
+  const tabs = useRef<HTMLDivElement>(null);
+  const selectPage = (next: 'stats' | 'quota'): void => {
+    setPage(next);
+    if (next === 'quota') setQuotaOpened(true);
+  };
 
   const [summary, setSummary] = useState<UsageSummary | null>(null);
   const [error, setError] = useState('');
@@ -318,7 +339,7 @@ export function UsageStatsPanel(): React.JSX.Element {
     }
   }, [range.fromKey, range.toKey, llmLimit]);
 
-  useInterval(REFRESH_MS, () => void refresh(), { immediate: true, restartKey: refresh });
+  useInterval(page === 'stats' ? REFRESH_MS : null, () => void refresh(), { immediate: true, restartKey: refresh });
 
   const selectDetail = useCallback((i: number) => setSelected(i), []);
 
@@ -491,17 +512,43 @@ export function UsageStatsPanel(): React.JSX.Element {
         <div>
           <h1>{t('使用统计')}</h1>
           <span>
-            {summary
+            {page === 'quota' ? t('已安装且启用的 Harness') : summary
               ? t('今天 {{todayKey}} · 全部工作区 · 计数永久保留 · 明细 30 天 / 1000 条', { todayKey })
               : t('加载中…')}
           </span>
         </div>
         <div className="prompt-task-toolbar-actions">
-          <button type="button" className="ui-btn" onClick={() => void refresh()}>
-            {t('刷新')}
+          <button type="button" className="ui-btn" disabled={page === 'quota' && quota.loading} onClick={() => {
+            if (page === 'stats') void refresh();
+            else requestQuotas(true);
+          }}>
+            {page === 'quota' ? t('刷新全部额度') : t('刷新')}
           </button>
         </div>
       </header>
+      <div className="usage-page-navigation">
+        <div className="usage-body usage-page-tabs">
+          <div ref={tabs} className="prompt-task-tabs" role="tablist" aria-label={t('使用统计页面')}
+            onKeyDown={event => {
+              if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+              event.preventDefault();
+              const next = event.key === 'Home' ? 'stats' : event.key === 'End' ? 'quota' : page === 'stats' ? 'quota' : 'stats';
+              selectPage(next);
+              tabs.current?.querySelector<HTMLButtonElement>(`[data-page="${next}"]`)?.focus();
+            }}>
+            {(['stats', 'quota'] as const).map(tab => <button key={tab} id={`${tabsId}-${tab}`} data-page={tab}
+              type="button" role="tab" aria-selected={page === tab} tabIndex={page === tab ? 0 : -1}
+              className={`prompt-task-tab${page === tab ? ' is-active' : ''}`} onClick={() => selectPage(tab)}>
+              {tab === 'stats' ? t('统计概览') : t('额度')}
+            </button>)}
+          </div>
+        </div>
+      </div>
+
+      <div className="xfade-stack usage-page-stack">
+      <section role="tabpanel" aria-labelledby={`${tabsId}-stats`} aria-hidden={page !== 'stats'}
+        ref={node => { if (node) node.inert = page !== 'stats'; }}
+        tabIndex={0} className={`xfade usage-page${page === 'stats' ? ' is-shown' : ''}`}>
       {error && <ErrorTip message={error} />}
 
       <div className="usage-body">
@@ -954,6 +1001,14 @@ export function UsageStatsPanel(): React.JSX.Element {
             </DetailEnter>
           </section>
         )}
+      </div>
+      </section>
+      <section role="tabpanel" aria-labelledby={`${tabsId}-quota`} aria-hidden={page !== 'quota'}
+        ref={node => { if (node) node.inert = page !== 'quota'; }}
+        tabIndex={0} className={`xfade usage-page${page === 'quota' ? ' is-shown' : ''}`}>
+        {quotaOpened && <HarnessQuotaPanel key={`${workspaceId}:${quota.data?.revision ?? -1}`}
+          snapshot={quotaSnapshot} busy={quota.loading} failed={!!quota.error} />}
+      </section>
       </div>
     </main>
   );

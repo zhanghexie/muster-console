@@ -51,6 +51,14 @@ export interface InjectionSource {
 }
 
 export const INJECTION_REGISTRY: readonly InjectionSource[] = [
+  { id: 'both.tool-schema.expert-friends', target: 'both', channel: 'tool-schema', mode: 'conditional', survivesCompact: true,
+    note: '主调度与专家朋友使用各自的专家工具目录。调用说明指向 ~/.muster/skills/experts/SKILL.md，专家工具依可信会话身份确定范围。src/main/capabilities/catalog/experts.ts。' },
+  { id: 'worker.system.expert-friend-role', target: 'worker', channel: 'system', mode: 'conditional', survivesCompact: true,
+    note: '内置 Pi 的系统提示词附有专家朋友的角色、工作指引和保存的专家设定。名称或设定改动在下次回合的续聊连接上生效。src/main/agentSession/host/connection.ts + prompt.ts。' },
+  { id: 'worker.turn-prefix.expert-friend-conversation', target: 'worker', channel: 'turn-prefix', mode: 'conditional', survivesCompact: false,
+    note: '外部 Harness 在连接的首条适用输入中收到相同的专家角色、工作指引和专家设定。src/main/agentSession/prompt.ts。' },
+  { id: 'worker.turn-prefix.expert-friend-timer', target: 'worker', channel: 'turn-prefix', mode: 'conditional', survivesCompact: false,
+    note: '专家名下定时任务派出的 Worker 在任务正文末尾收到向所属专家回信的简短说明。宿主重验任务归属后登记父会话。src/main/tasks/manager.ts。' },
   { id: 'scheduler.turn-prefix.background-visibility', target: 'scheduler', channel: 'turn-prefix', mode: 'conditional', survivesCompact: false,
     note: '宿主发起的后台回合在回合前缀收到可见性说明：普通回复与工具活动不进用户聊天，兑现约定提醒、报告交付或会影响用户决定时用 scheduler_publish，需要回答时用 host.ask，内部复查可静默。普通用户回合不注入；不改 system prompt（保 provider 前缀缓存），不写用户转写，压缩后即失。src/shared/schedulerBackgroundTurn.ts + src/main/agent/orchestrator/memoryInjection.ts composeReadPathTurnText。' },
   { id: 'scheduler.tool-schema.publish', target: 'scheduler', channel: 'tool-schema', mode: 'conditional', survivesCompact: true,
@@ -67,7 +75,7 @@ export const INJECTION_REGISTRY: readonly InjectionSource[] = [
     note: 'Core 原生 core_context 查询当前分支、提交分层摘要及分页取回原始证据。src/main/agent/coreContext.ts' },
   { id: 'core.context-management.projection', target: 'both', channel: 'compact', mode: 'conditional', survivesCompact: true,
     note: '已消费的工具文本可摘录。已闭合文本的净收益达到门槛后，随用户请求或在途工具回合推荐具体折叠边界；模型提交摘要后生成前缀或区间检查点。src/main/agent/coreContext.ts' },
-  { id: 'turn-changes.tool-schema', target: 'both', channel: 'tool-schema', mode: 'conditional', survivesCompact: true,
+  { id: 'turn-changes.tool-schema', target: 'worker', channel: 'tool-schema', mode: 'conditional', survivesCompact: true,
     note: '轮次文件登记工具只绑定调用方当前回合；用法指向 turn-changes 技能，显式登记不授予写权限或自动回退资格。src/main/capabilities/catalog/turnChanges.ts。' },
   { id: 'both.tool-schema.session-reminders', target: 'both', channel: 'tool-schema', mode: 'conditional', survivesCompact: true,
     note: '提醒工具定义说明何时为用户建待办、如何复用与完成已有项，以及勾选的含义。src/main/capabilities/catalog/sessionReminders.ts。' },
@@ -103,6 +111,12 @@ export const INJECTION_REGISTRY: readonly InjectionSource[] = [
     note: 'host.apps.run 提供调度自身应用的查询、命令与声明式安装；使用说明仅指向 ~/.muster/skills/apps/SKILL.md。身份来自可信工具作用域，无 UI 参数。src/main/capabilities/catalog/agentApps.ts。' },
   { id: 'apps.notification', target: 'scheduler', channel: 'event-wake', mode: 'conditional', survivesCompact: false,
     note: '应用记录与 outbox 同事务保存，复用持久投递账本和空闲准入；PI 原生 custom message 直接提供有界内容、处理提示及可调用参数。会话仅显示数量提示；外部正文是数据，处理提示不能扩大权限。投递前重验来源/授权/已处理状态。src/main/agentApps/notifications.ts + messages/hostNotifications.ts。' },
+  { id: 'scheduler.turn-prefix.harness-context', target: 'scheduler', channel: 'turn-prefix', mode: 'conditional', survivesCompact: false,
+    note: '外部调度 Harness 在建立原生会话或调度说明变更时，将角色、行为规约、工具索引与目录范围附在本轮输入后。宿主核对实际发送文本和成功回执，在原生续聊绑定内登记说明摘要。src/main/agent/orchestrator/nativeHarness.ts。' },
+  { id: 'scheduler.turn-prefix.harness-handover', target: 'scheduler', channel: 'turn-prefix', mode: 'conditional', survivesCompact: false,
+    note: '外部 Harness 首次接续时读取程序生成的调度交接历史，提示提供文件索引和按行读取工具。只交接前台已发送正文，由登记的调度角色继续当前任务。src/main/handover/documents.ts + agent/orchestrator/nativeHarness.ts。' },
+  { id: 'scheduler.tool-schema.handover-history', target: 'scheduler', channel: 'tool-schema', mode: 'conditional', survivesCompact: false,
+    note: '外部调度 Harness 的 scheduler_history 仅能分页读取当前交接文档。请求不接受文件路径，也不授予额外目录权限。src/main/agent/orchestrator/nativeHarness.ts。' },
   { id: 'scheduler.host-notification', target: 'scheduler', channel: 'event-wake', mode: 'conditional', survivesCompact: false,
     note: '宿主结构化事件经 PI custom message(display=false) 入模型；活动摘要留在后台记录。按总预算合批，digest 随下一回合，准入/上下文消费/业务处理分别记账。外部材料不得升级为用户授权；普通处理不输出回执。src/main/messages/hostNotifications.ts + agent/providers/hostNotification.ts。' },
   { id: 'scheduler.event-wake.needs-you', target: 'scheduler', channel: 'event-wake', mode: 'conditional', survivesCompact: false,
@@ -115,8 +129,10 @@ export const INJECTION_REGISTRY: readonly InjectionSource[] = [
     note: '声明式图派发节点任务、角色职责、尝试身份及有界的上游产物引用。新运行通过宿主工具按需读产物并显式提交，协调者按条件字段提交决定。输入、上游摘要和产物均作为数据。旧运行保留原交付提示。src/main/workflow/graphWorker.ts。' },
   { id: 'worker.turn-prefix.route-handoff', target: 'worker', channel: 'turn-prefix', mode: 'conditional', survivesCompact: false,
     note: '确认前一引擎回合结束后，宿主提供有界的聊天、工具结果和邮件线索。原任务消息通过 host.workers.context 按需读取，旧版首信仍在邮箱。src/main/agentSession/host/workerRoute.ts + capabilities/hosts/workerOptions.ts。' },
+  { id: 'worker.turn-prefix.session-harness-handoff', target: 'worker', channel: 'turn-prefix', mode: 'conditional', survivesCompact: false,
+    note: '桌面用户在当前会话切换 Harness 时，宿主为新的原生会话准备交接文档与有界近期对话。交接信息随下一条适用输入投递，并按原生回执登记。src/main/handover/documents.ts + src/main/agentSession/host/connection.ts。' },
   { id: 'scheduler.system.delegation', target: 'scheduler', channel: 'system', mode: 'conditional', survivesCompact: true,
-    note: '交互调度按本轮工具面接收分工说明。问答、初查、验收和合入由调度处理，实施派 Worker；用户明确亲自执行仅对该轮生效，只读/计划阶段继续遵守范围。src/main/agent/providers/modeExtension.ts。' },
+    note: '交互调度每轮接收优先派 Worker 的说明，自定义正文同样生效。普通模式使用已注册工具，明确要求亲自执行时切换本轮指导；只读和计划模式按各自范围调用工具。src/main/agent/providers/modeExtension.ts。' },
   { id: 'scheduler.system.worker-routing', target: 'scheduler', channel: 'system', mode: 'conditional', survivesCompact: true,
     note: '开放创建 Worker 工具时，在动态 system 段加入当前工作区的有界档位摘要，包括 ID、类别、名称、适用说明和启用候选数，以及选档和精确引用用法。src/main/agent/providers/workerRoutingExtension.ts。' },
   { id: 'both.turn-prefix.worker-model-reference', target: 'both', channel: 'turn-prefix', mode: 'conditional', survivesCompact: false,
@@ -214,7 +230,7 @@ export const INJECTION_REGISTRY: readonly InjectionSource[] = [
     channel: 'system',
     mode: 'always',
     survivesCompact: true,
-    note: `调度正文（customBody 或内置默认）与全局行为规约。内置正文先区分答疑、讨论和执行，再指导派活、验收、跟进和记忆。pi appendSystemPrompt 的 ${SCHEDULER_SEGMENTS[0]} 段（MUSTER_PROMPT_SEGMENTS[0]，会话内字节不变）。src/main/agent/systemPrompt.ts buildMetaAgentAppendPrompt`
+    note: `调度正文（customBody 或内置默认）与全局行为规约。内置正文指导答疑、直接派 Worker、使用或创建专家、跟进负责方的交付和合并代码。pi appendSystemPrompt 的 ${SCHEDULER_SEGMENTS[0]} 段（MUSTER_PROMPT_SEGMENTS[0]，会话内字节不变）。src/main/agent/systemPrompt.ts buildMetaAgentAppendPrompt`
   },
   {
     id: 'scheduler.system.catalog-map',
@@ -382,7 +398,7 @@ export const INJECTION_REGISTRY: readonly InjectionSource[] = [
     channel: 'turn-prefix',
     mode: 'conditional',
     survivesCompact: false,
-    note: '传统 CLI 的首条简报直接携带宿主身份、状态上报指引和当前全局行为规约。src/shared/workerBrief.ts。'
+    note: '传统 CLI 的首条简报直接携带宿主身份、状态上报指引和当前全局行为规约。隔离任务的指引包含审查通过后备份证据、在请求合入前清理可再生产物的规则。src/shared/workerBrief.ts、workerGuidance.ts。'
   },
   {
     id: 'worker.tool-schema.pty-http',
@@ -398,7 +414,7 @@ export const INJECTION_REGISTRY: readonly InjectionSource[] = [
     channel: 'turn-prefix',
     mode: 'conditional',
     survivesCompact: false,
-    note: 'GUI Worker 首条适用输入介绍宿主与 Harness 分工、会话身份和目录，并按可用工具说明状态上报、协作与文件改动登记。GUI 与 CLI 共用需要用户行动和交付完成的判断条件。muster_host_context 标出 GUI 说明，引擎确认后续聊沿用投递状态。src/shared/guiWorkerPrompt.ts、workerGuidance.ts。'
+    note: 'GUI Worker 首条适用输入介绍宿主与 Harness 分工、会话身份和目录，并按可用工具说明状态上报、协作与文件改动登记。GUI 与 CLI 共用需要用户行动和交付完成的判断条件。隔离任务的指引包含审查通过后备份证据、在请求合入前清理可再生产物的规则。muster_host_context 标出 GUI 说明，引擎确认后续聊沿用投递状态。src/shared/guiWorkerPrompt.ts、workerGuidance.ts。'
   },
   {
     id: 'worker.system.pi-persona',

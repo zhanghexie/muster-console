@@ -1,5 +1,5 @@
 ---
-x-muster-version: 0.1.2
+x-muster-version: 0.1.3
 name: panel
 description: Reference for host.panel.run actions, kinds, layout ids and workspace targeting.
 ---
@@ -25,7 +25,7 @@ Each kind accepts only its own fields; any other field is rejected.
 | `file` | `path` or `fileRef` (exactly one) | `line` (integer ≥ 1) |
 | `diff` | `repoPath`, `filePath`, `staged` (boolean) | `untracked` |
 | `git` | `repoPath` | |
-| `review` | `owner` as `{ kind: "gui" \| "dispatch", id }` | `messageId`, `repoPath`, `filePath` |
+| `review` | `owner` as `{ kind: "gui", id }` | `messageId`, `repoPath`, `filePath` |
 | `browser` | `browserId` | |
 | `session` | `sessionId` | |
 | `utility` | `sel` | |

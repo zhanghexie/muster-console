@@ -43,6 +43,8 @@ import { isChatRuntimeId } from '../../shared/agentRuntimeCapabilities';
 import { clearDraft } from './composerDrafts';
 import { clearAttachmentDraft } from './composerAttachmentDrafts';
 import { resolveCenterActiveId } from '../../shared/workspaceActiveSession';
+import { pruneSentMailPreviews, recordSentMailPreview } from './chatSurface/sentMailStore';
+import { isWebGateway } from './webGatewayEnvironment';
 
 /**
  * 会话删除的渲染层残留清理：GUI/CLI 草稿、待发附件与 GUI tosend 队列由渲染层管理，
@@ -52,8 +54,11 @@ import { resolveCenterActiveId } from '../../shared/workspaceActiveSession';
 function pruneRemovedSessionLocals(prev: SessionMeta[], next: SessionMeta[]): void {
   if (!prev.length) return;
   const nextIds = new Set(next.map((s) => s.id));
+  /** 被删会话 id：不论会话类型都连带清掉其寄件节选（节选按 from 归属） */
+  const removed = new Set<string>();
   for (const s of prev) {
     if (nextIds.has(s.id)) continue;
+    removed.add(s.id);
     if (s.type === 'terminal' && s.launchKind !== 'shell' && (!s.runtime || !isChatRuntimeId(s.runtime))) {
       const key = `cli-session:${s.id}`;
       clearAttachmentDraft(key);
@@ -71,6 +76,7 @@ function pruneRemovedSessionLocals(prev: SessionMeta[], next: SessionMeta[]): vo
       /* localStorage 异常等情况非关键路径，忽略 */
     }
   }
+  pruneSentMailPreviews(removed);
 }
 
 /** 气泡默认态：text 保持中文原文作 key（模块级常量不翻），消费点经 t() 翻译 */
@@ -480,9 +486,9 @@ export function StoreProvider({ children }: { children: React.ReactNode; }): Rea
 
   useDomEvent(window, TURN_REVIEW_EVENT, (event: Event) => {
       const detail = (event as CustomEvent<{ target: TurnChangeTarget; filePath?: string }>).detail;
-      if (!detail?.target || !['gui', 'dispatch'].includes(detail.target.kind) || typeof detail.target.id !== 'string' || typeof detail.target.messageId !== 'string') return;
+      if (detail?.target?.kind !== 'gui' || typeof detail.target.id !== 'string' || typeof detail.target.messageId !== 'string') return;
       const { target, filePath } = detail;
-      const wsId = target.kind === 'dispatch' ? target.id : prevSessionsRef.current.find(s => s.id === target.id)?.workspaceId;
+      const wsId = prevSessionsRef.current.find(s => s.id === target.id)?.workspaceId;
       if (!wsId || wsId !== activeWorkspaceIdRef.current) { flashTip(t('请先切换到该会话所在工作区')); return; }
       postTurnReview({ workspaceId: wsId, sessionId: activeReviewSessionRef.current ?? '', nonce: ++openFileNonceRef.current, content: { kind: 'review', owner: { kind: target.kind, id: target.id }, messageId: target.messageId, filePath } });
       requestShowWorkspace();
@@ -594,6 +600,7 @@ export function StoreProvider({ children }: { children: React.ReactNode; }): Rea
     applySessions(sessions);
     setActiveId(activeId);
   });
+  useIpcEvent(isWebGateway() ? null : 'messages:activity', recordSentMailPreview);
   useIpcEvent('scheduler:status', payload => setSchedulerByWs(payload.byWorkspace ?? {}));
   useIpcEvent('workspaces:changed', payload => {
     if (payload.workspaceAccentDefault) setWorkspaceAccentDefault(payload.workspaceAccentDefault);

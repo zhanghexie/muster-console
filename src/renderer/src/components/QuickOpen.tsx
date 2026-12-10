@@ -42,6 +42,11 @@ import { useWorkspaceTransitSwitch } from '../workspaceTransit';
 import { jumpToSession } from '../sessionJump';
 import type { PresenceStage } from './motion';
 import { useQuickOpenContent, useQuickOpenFiles } from './useQuickOpenQueries';
+import { readPaletteRightWorkspace, usePaletteRightWorkspace, type PaletteRightTarget } from '../paletteRightWorkspace';
+import { useWorkflowNavigation } from '../hooks/useWorkflowNavigation';
+import { useAsyncQuery } from '../hooks/useAsyncQuery';
+import type { ExtensionNavigationNode } from '../../../shared/extensionNavigation';
+import { quickOpenBookmarkRows, quickOpenPanelRows, quickOpenTabRows, rankQuickOpenResources, type QuickOpenResource } from './quickOpenResources';
 
 const RESULT_LIMIT = 40;
 
@@ -71,7 +76,8 @@ type ContentItem = {
   preview: string;
   fileRef: WorkspaceFileRef;
 };
-type NavItem = GotoItem | FileItem | CommandItem | SuggestItem | SettingItem | ContentItem;
+type ResourceItem = { kind: 'resource'; key: string; resource: QuickOpenResource };
+type NavItem = GotoItem | FileItem | CommandItem | SuggestItem | SettingItem | ContentItem | ResourceItem;
 
 function isGotoItem(item: NavItem): item is GotoItem {
   return item.kind === 'workspace' || item.kind === 'session';
@@ -105,6 +111,9 @@ export function QuickOpen({
   stage = 'in',
   onRequestMode,
   onOpenSettings,
+  panels,
+  onOpenPanel,
+  onOpenSessionBeside,
   onClose
 }: {
   workspaceId: string;
@@ -114,6 +123,9 @@ export function QuickOpen({
   stage?: PresenceStage;
   onRequestMode: (mode: PaletteMode) => void;
   onOpenSettings: (tab: SettingsTabId, focusId?: string) => void;
+  panels?: ExtensionNavigationNode[];
+  onOpenPanel?: (selection: string, beside: boolean) => boolean;
+  onOpenSessionBeside?: (sessionId: string) => boolean;
   onClose: () => void;
 }): React.JSX.Element {
   const { t } = useTranslation();
@@ -121,6 +133,8 @@ export function QuickOpen({
   const [filter, setFilter] = useState<PaletteFilter>(() => modeToFilter(mode));
   const [selection, setSelection] = useState<{ scope: string; key: string | null } | null>(null);
   const [caseSensitive, setCaseSensitive] = useState(false);
+  const [allBookmarks, setAllBookmarks] = useState(false);
+  const opening = useRef(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const { sessions, activeId } = useSessionStore();
@@ -131,6 +145,23 @@ export function QuickOpen({
 
   const search = parsePaletteQuery(query).search;
   const activeFilter = effectivePaletteFilter(query, filter);
+  const otherSources = activeFilter === 'all' && !!search.trim();
+  const showBookmarks = otherSources || activeFilter === 'bookmarks';
+  const showPanels = otherSources || activeFilter === 'panels';
+  const showTabs = otherSources || activeFilter === 'tabs';
+  const right = usePaletteRightWorkspace();
+  const rightScope = right?.model.workspaceId === workspaceId ? right : null;
+  const workflows = useWorkflowNavigation(stage !== 'out' && showPanels && onOpenPanel ? workspaceId : null);
+  const otherWorkspaces = workspaces.filter(item => item.id !== workspaceId);
+  const crossScopeKey = JSON.stringify([workspaceId, otherWorkspaces.map(item => [item.id, item.rootsRevision])]);
+  const crossBookmarks = useAsyncQuery(allBookmarks && search.trim() && showBookmarks && stage !== 'out' ? [crossScopeKey] : null,
+    async () => ({ key: crossScopeKey, results: await Promise.all(otherWorkspaces.map(async item => {
+      try {
+        const result = await window.api.workspaceBookmarks.peek(item.id);
+        return result.ok ? { workspaceId: item.id, nodes: result.snapshot.bookmarks } : { workspaceId: item.id, error: result.error };
+      } catch (error) { return { workspaceId: item.id, error: String(error) }; }
+    })) }));
+  const otherBookmarks = allBookmarks && crossBookmarks.data?.key === crossScopeKey ? crossBookmarks.data.results : [];
   const needFiles = paletteNeedsFiles(activeFilter, search);
   const needContent = paletteNeedsContent(activeFilter);
   const workspace = workspaces.find(w => w.id === workspaceId);
@@ -192,6 +223,18 @@ export function QuickOpen({
     [workspaces, sessions, search, activeWorkspaceId, activeId]
   );
 
+  const limit = activeFilter === 'all' ? 6 : RESULT_LIMIT;
+  const bookmarkTrees = [{ workspaceId, workspaceName: allBookmarks ? workspace?.name : undefined, nodes: rightScope?.model.bookmarks[workspaceId] ?? [] },
+    ...otherWorkspaces.flatMap(item => {
+      const nodes = otherBookmarks.find(result => result.workspaceId === item.id)?.nodes;
+      return nodes ? [{ workspaceId: item.id, workspaceName: item.name, nodes }] : [];
+    })];
+  const resourceItems = [
+    ...(showBookmarks ? rankQuickOpenResources(quickOpenBookmarkRows(bookmarkTrees, search, t), search, limit) : []),
+    ...(showPanels && onOpenPanel ? rankQuickOpenResources(quickOpenPanelRows(workspaceId, panels ?? [], workflows, isActionRegistered, t), search, limit) : []),
+    ...(showTabs && rightScope ? rankQuickOpenResources(quickOpenTabRows(rightScope.model, new Set(sessions.filter(item => item.archived).map(item => item.id))), search, limit) : [])
+  ];
+
   const resultItems = useMemo((): NavItem[] => {
     const items: NavItem[] = [];
     const wantWs = activeFilter === 'all' || activeFilter === 'workspaces';
@@ -211,6 +254,7 @@ export function QuickOpen({
         items.push({ key: `sess:${hit.id}`, kind: 'session', hit });
       }
     }
+    for (const resource of resourceItems) items.push({ key: resource.key, kind: 'resource', resource });
     if (wantCmd) {
       for (const row of commandHits) {
         items.push({
@@ -247,7 +291,7 @@ export function QuickOpen({
       }
     }
     return items;
-  }, [activeFilter, gotoHits, commandHits, settingsHits, ranked, search, contentHits]);
+  }, [activeFilter, gotoHits, commandHits, settingsHits, ranked, search, contentHits, resourceItems]);
 
   const suggestNewTask =
     (activeFilter === 'all' || activeFilter === 'sessions') &&
@@ -324,7 +368,8 @@ export function QuickOpen({
         return;
       }
       void (async () => {
-        const s = sessions.find((x) => x.id === hit.id);
+        const s = sessions.find((x) => x.id === hit.id && !x.archived);
+        if (!s) return;
         const r = await jumpToSession({
           sessionId: hit.id,
           workspaceId: s?.workspaceId,
@@ -338,6 +383,32 @@ export function QuickOpen({
     },
     [onClose, activeWorkspaceId, switchWorkspace, flashTip, sessions, t]
   );
+
+  const openRight = async (target: PaletteRightTarget, beside: boolean, owner = workspaceId): Promise<void> => {
+    if (opening.current) return;
+    opening.current = true;
+    try {
+      if (owner !== workspaceId) {
+        const switched = await switchWorkspace(owner);
+        if (!switched.ok) throw new Error(switched.message ?? t('工作区可能已关闭'));
+        await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+      }
+      const current = readPaletteRightWorkspace();
+      if (current?.model.workspaceId !== owner || !await current.open(target, beside)) throw new Error(t('目标暂时无法打开，请重试'));
+      if (owner === workspaceId) onClose();
+    } catch (error) { flashTip(error instanceof Error ? error.message : String(error)); }
+    finally { opening.current = false; }
+  };
+
+  const openResource = (resource: QuickOpenResource, beside: boolean): void => {
+    if (resource.kind === 'panel-action') {
+      if (runAction(resource.actionId)) onClose();
+    } else if (resource.kind === 'panel') {
+      if (onOpenPanel?.(resource.selection, beside)) onClose();
+    } else if (resource.kind === 'bookmark') {
+      void openRight({ kind: 'bookmark', url: resource.url }, beside, resource.workspaceId);
+    } else void openRight(resource, beside);
+  };
 
   const runCommand = useCallback(
     (id: string, enabled: boolean) => {
@@ -356,33 +427,41 @@ export function QuickOpen({
     [onRequestMode, onClose, runAction]
   );
 
-  const activate = useCallback(
-    (item: NavItem, source: 'preview' | 'keep' = 'keep') => {
-      if (isGotoItem(item)) {
-        pickGoto(item.hit);
-        return;
-      }
-      if (item.kind === 'file') {
-        pickFile(item.fileRef, undefined, source);
-        return;
-      }
-      if (item.kind === 'content') {
-        pickFile(item.fileRef, item.line, source);
-        return;
-      }
-      if (item.kind === 'command') {
-        runCommand(item.id, item.enabled);
-        return;
-      }
-      if (item.kind === 'setting') {
-        onOpenSettings(item.hit.tab, item.hit.id);
-        onClose();
-        return;
-      }
-      if (item.enabled && runAction(item.id)) onClose();
-    },
-    [pickGoto, pickFile, runCommand, runAction, onOpenSettings, onClose]
-  );
+  const activate = (item: NavItem, source: 'preview' | 'keep' = 'keep', beside = false): void => {
+    if (item.kind === 'resource') {
+      openResource(item.resource, beside);
+      return;
+    }
+    if (beside && item.kind === 'session') {
+      if (onOpenSessionBeside?.(item.hit.id)) onClose();
+      return;
+    }
+    if (item.kind === 'file' || item.kind === 'content') {
+      const line = item.kind === 'content' ? item.line : undefined;
+      if (beside) void openRight({ kind: 'file', fileRef: item.fileRef, line }, true);
+      else pickFile(item.fileRef, line, source);
+      return;
+    }
+    if (isGotoItem(item)) {
+      pickGoto(item.hit);
+      return;
+    }
+    if (item.kind === 'command') {
+      runCommand(item.id, item.enabled);
+      return;
+    }
+    if (item.kind === 'setting') {
+      onOpenSettings(item.hit.tab, item.hit.id);
+      onClose();
+      return;
+    }
+    if (item.enabled && runAction(item.id)) onClose();
+  };
+
+  const selectedItem = navItems[activeIdx];
+  const canOpenBeside = !!selectedItem && (selectedItem.kind === 'file' || selectedItem.kind === 'content' ? !!rightScope :
+    selectedItem.kind === 'session' ? !!onOpenSessionBeside && sessions.some(session => session.id === selectedItem.hit.id && session.workspaceId === workspaceId && session.type === 'terminal') :
+    selectedItem.kind === 'resource' && (selectedItem.resource.kind === 'bookmark' || selectedItem.resource.kind === 'tab' || selectedItem.resource.kind === 'panel' && selectedItem.resource.beside));
 
   useOverlayDismiss(stage !== 'out', onClose);
 
@@ -424,6 +503,7 @@ export function QuickOpen({
           className="quick-open-input"
           type="text"
           role="combobox"
+          aria-label={t('全局搜索')}
           aria-expanded="true"
           aria-controls="quick-open-listbox"
           aria-activedescendant={
@@ -434,11 +514,12 @@ export function QuickOpen({
           placeholder={
             activeFilter === 'content'
               ? t('搜索所有文件内容…')
-              : t('搜索会话、工作区、文件、内容、命令、设置…')
+              : t('搜索会话、文件、书签、面板和命令…')
           }
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
             const chord = eventToChord(e);
             const serialized = chord ? serializeChord(chord) : '';
             if (serialized && gotoChord && serialized === gotoChord) {
@@ -476,7 +557,7 @@ export function QuickOpen({
             } else if (e.key === 'Enter') {
               e.preventDefault();
               const hit = navItems[activeIdx];
-              if (hit) activate(hit);
+              if (hit && (!e.shiftKey || canOpenBeside)) activate(hit, 'keep', e.shiftKey);
             }
           }}
         />
@@ -521,12 +602,16 @@ export function QuickOpen({
           {needContent && contentError ? <ErrorTip message={contentError} /> : null}
           {needContent && contentFailures ? <ErrorTip message={t('部分文件夹搜索失败：{{folders}}', { folders: contentFailures })} /> : null}
           {needContent && contentQuery.result?.truncated ? <div className="quick-open-hint">{t('搜索结果已截断，请缩小范围')}</div> : null}
+          {showBookmarks && rightScope?.bookmarkError ? <ErrorTip message={rightScope.bookmarkError} /> : null}
+          {showBookmarks && allBookmarks && crossBookmarks.loading ? <div className="quick-open-hint" role="status">{t('搜索中…')}</div> : null}
+          {showBookmarks && otherBookmarks.filter(result => result.error).map(result => <ErrorTip key={result.workspaceId}
+            message={`${workspaces.find(item => item.id === result.workspaceId)?.name ?? result.workspaceId} · ${result.error}`} />)}
           {resultItems.length === 0 &&
           !filePending &&
           !loading &&
           !(needContent && contentLoading) ? (
             <div className="quick-open-hint">
-              {needContent && !search.trim() ? t('输入关键字开始搜索') : emptyHint}
+              {(needContent || activeFilter === 'bookmarks') && !search.trim() ? t('输入关键字开始搜索') : emptyHint}
             </div>
           ) : null}
           {resultItems.map((item, idx) => {
@@ -579,6 +664,11 @@ export function QuickOpen({
                     </span>
                     <span className="quick-open-item-meta">{item.hit.detail}</span>
                   </>
+                ) : item.kind === 'resource' ? (
+                  <>
+                    <span className="quick-open-item-name"><Highlighted text={item.resource.title} query={search} /></span>
+                    <span className="quick-open-item-meta" title={item.resource.detail}>{item.resource.detail}</span>
+                  </>
                 ) : item.kind === 'content' ? (
                   <>
                     <span className="quick-open-item-name">
@@ -627,6 +717,19 @@ export function QuickOpen({
           ) : null}
         </div>
         <div className="quick-open-footer">
+          {activeFilter === 'bookmarks' && otherWorkspaces.length > 0 ? <button type="button" className={`quick-open-case${allBookmarks ? ' is-on' : ''}`}
+            aria-pressed={allBookmarks} onMouseDown={e => e.preventDefault()} onClick={() => setAllBookmarks(value => !value)}>{t('所有工作区')}</button> : null}
+          {canOpenBeside && selectedItem ? <button type="button" className="quick-open-case" onMouseDown={e => e.preventDefault()}
+            onClick={() => activate(selectedItem, 'keep', true)}><kbd>Shift+Enter</kbd> {t('在旁边打开')}</button> : null}
+          {selectedItem?.kind === 'resource' && selectedItem.resource.kind === 'bookmark' ? <button type="button" className="quick-open-case"
+            onMouseDown={e => e.preventDefault()} onClick={async () => {
+              const bookmark = selectedItem.resource;
+              if (bookmark.kind !== 'bookmark') return;
+              try {
+                await navigator.clipboard.writeText(bookmark.url);
+                flashTip(t('链接已复制'));
+              } catch (error) { flashTip(t('复制链接失败：{{error}}', { error: String(error) })); }
+            }}>{t('复制链接')}</button> : null}
           {needContent ? (
             <button
               type="button"

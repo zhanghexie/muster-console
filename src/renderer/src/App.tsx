@@ -33,6 +33,7 @@ import { prewarmQuickOpenFiles } from './components/useQuickOpenQueries';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { ExtensionUiDialogLazy } from './components/ExtensionUiDialogLazy';
 import type { SettingsTab } from './components/settings/SettingsModal';
+import { OpenWorktreeStorage } from './taskCreation';
 import { SettingsSurfacePortal } from './components/settings/SettingsSurfacePortal';
 import { normalizeSettingsTab } from '../../shared/commandPalette';
 import { WorkspaceSkeleton } from './components/WorkspaceSkeleton';
@@ -60,7 +61,7 @@ import { useWorkspaceFile } from './hooks/useWorkspaceFile';
 import { useGlobalSidebarWidth } from './sidebarPreferences';
 import { useCenterSplitPrefs } from './hooks/useCenterSplitPrefs';
 import { resolveActualCenterSelection, resolveCenterSplitPrimary, supportsCenterSplitRef } from './centerSplitSupport';
-import { getCenterSplitPaneRefs, samePaneRef } from '../../shared/centerSplit';
+import { deriveCenterSplitIncomingSnapLayout, getCenterSplitPaneRefs, samePaneRef, type CenterPaneSlot, type SplitPaneRef } from '../../shared/centerSplit';
 import { RIGHT_UTILITY_TITLES } from '../../shared/rightWorkspace';
 import { useCenterSplitSelection } from './hooks/useCenterSplitSelection';
 import { subscribeExtensionNavigation, useExtensionWorkbenchNavigation as useWorkbenchNavigation } from './extensionWorkbench';
@@ -76,9 +77,10 @@ import { resolveAppearance } from '../../shared/resolvedAppearance';
 import { workspaceAccent, workspaceAccentEnabled } from '../../shared/workspaceAccent';
 import { getTheme } from './theme';
 import { getTerminalCapture } from './terminalRegistry';
-import { releaseTerminalFocus } from './keybindings/KeybindingHost';
-import { getSetupInteractionLock } from './keybindings/overlayStack';
+import { releaseTerminalFocus, useKeybindingsOptional } from './keybindings/KeybindingHost';
+import { closeTopOverlay, getSetupInteractionLock, overlayDepth } from './keybindings/overlayStack';
 import { useAppKeybindings } from './hooks/useAppKeybindings';
+import { focusWorkbenchComposer, useWorkbenchKeyboard } from './hooks/useWorkbenchKeyboard';
 import {
   getChatFindShared,
   patchChatFindShared,
@@ -98,8 +100,11 @@ import { ExtensionHomePeekContext } from './components/ExtensionSurface';
 import {
   useCenterSplitBridge,
   centerSplitClosePane,
+  centerSplitCommitIncomingSnapLayout,
   centerSplitReconcilePrimary,
   centerSplitSelectAgentRef,
+  centerSplitSelectInPane,
+  centerSplitSetFocused,
   centerSplitToggleShortcut,
   centerSplitTryFill,
   getCenterSplitState,
@@ -390,6 +395,7 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
   const observedCenterSplit = useCenterSplit();
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('general');
   const [settingsFocus, setSettingsFocus] = useState<string | undefined>();
+  const [worktreeStorageFocus, setWorktreeStorageFocus] = useState<string | undefined>();
   // 弹窗 presence：开关驱动进出场（可打断），退场期间保留最后内容
   const settingsPresence = usePresence(settingsOpen);
   const settingsDock = useRightDock();
@@ -415,6 +421,7 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
     // 旧页签 id（如 integrations）在此归一为现役页签，外部 deep link 不断链
     if (tab) setSettingsTab(normalizeSettingsTab(tab));
     setSettingsFocus(focusId);
+    setWorktreeStorageFocus(undefined);
     setSettingsOpen(true);
   }, []);
   const openSetupSettings = (kind: 'model' | 'theme'): void => {
@@ -493,6 +500,11 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
   const [utilityPanel, setUtilityPanelState] = useState<UtilitySelection | null>(null);
   /** 全局看板（顶栏滑出遮幕）：顶栏按钮 / 鼠标中键 toggle / 快捷键 / 探出条点击 */
   const [globalBoardOpen, setGlobalBoardOpen] = useState(false);
+  const openWorktreeStorage = useCallback((sessionId: string): void => {
+    setGlobalBoardOpen(false);
+    openSettings('localStorage');
+    setWorktreeStorageFocus(sessionId);
+  }, [openSettings]);
   const [processMonitorOpen, setProcessMonitorOpen] = useState(false);
   const [viewW, setViewW] = useState(1200);
   const [viewH, setViewH] = useState(800);
@@ -514,6 +526,17 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
   const viewRef = useRef<HTMLDivElement>(null);
   const workAreaRef = useRef<HTMLDivElement>(null);
   const keySinkRef = useRef<HTMLDivElement>(null);
+  const closeCenterView = useRef<() => void>(null);
+  const closeRightView = useRef<(browserId?: string) => void>(null);
+  const keybindings = useKeybindingsOptional();
+  const splitSearchSequence = useRef(0);
+  const [splitSearchFocus, setSplitSearchFocus] = useScopedState<{ slot: CenterPaneSlot; request: number } | null>([activeWorkspaceId], null);
+  const requestSplitSearchFocus = useCallback((slot: CenterPaneSlot) => {
+    setSplitSearchFocus({ slot, request: ++splitSearchSequence.current });
+  }, [setSplitSearchFocus]);
+  const onSplitSearchFocused = useCallback((request: number) => {
+    setSplitSearchFocus(current => current?.request === request ? null : current);
+  }, [setSplitSearchFocus]);
   const { schedule: scheduleHSwitch, cancel: clearHTimer } = useScheduledTimeout();
   const hCoolUntilRef = useRef(0);
   const onExpandBtnRef = useRef(false);
@@ -1502,6 +1525,7 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
       return resolveActualCenterSelection(deps.utilityPanel, deps.displayActiveId, deps);
     },
     getSelectionScope: () => splitDepsRef.current.activeWorkspaceId,
+    requestSearchFocus: requestSplitSearchFocus,
     getUnderlyingPrimary: () => {
       const deps = splitDepsRef.current;
       return resolveActualCenterSelection(null, deps.displayActiveId, deps);
@@ -1577,27 +1601,89 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
     const deps = splitDepsRef.current;
     if (resolveCenterSplitPrimary(deps.utilityPanel, deps.displayActiveId, deps).kind === 'empty') return;
     ensureWorkspaceVisible();
-    centerSplitToggleShortcut();
-  }, [ensureWorkspaceVisible]);
-  const toggleVirtualScreen = useCallback(() => {
-    // 专注期间不动持久化布局（见 enterFocus 注释）：这里若 enableHVs 会写 hVirtualScreen，
-    // 退出专注时又被快照回写覆盖；退专注走中段钮（短按或长按菜单）
-    if (focusMode) return;
-    if (hDock === 'git') showTerminal();
-    else if (!hVs) enableHVs('git');
-    else showGit();
-  }, [enableHVs, focusMode, hDock, hVs, showGit, showTerminal]);
+    const slot = centerSplitToggleShortcut();
+    if (slot != null) requestSplitSearchFocus(slot);
+  }, [ensureWorkspaceVisible, requestSplitSearchFocus]);
+  const openPaletteCenterBeside = (target: SplitPaneRef): boolean => {
+    const deps = splitDepsRef.current, state = getCenterSplitState();
+    if (switching || wsTransit || state.pendingLayout || !supportsCenterSplitRef(target, deps)) return false;
+    const primary = resolveCenterSplitPrimary(deps.utilityPanel, deps.displayActiveId, deps);
+    const refs = getCenterSplitPaneRefs(primary, state);
+    const existing = refs.findIndex(ref => samePaneRef(ref, target));
+    const empty = refs.findIndex(ref => ref.kind === 'empty');
+    if (existing >= 0) {
+      ensureWorkspaceVisible();
+      centerSplitSetFocused(existing as CenterPaneSlot);
+      return true;
+    }
+    if (state.open && empty >= 0) {
+      ensureWorkspaceVisible();
+      return centerSplitSelectInPane(empty as CenterPaneSlot, target);
+    }
+    if (refs.length >= 3) {
+      flashTip(t('中栏分屏已满，请先收起一格'));
+      return false;
+    }
+    if (primary.kind === 'empty') {
+      ensureWorkspaceVisible();
+      if (target.kind === 'utility') { selectUtilityPanel(target.sel as UtilitySelection); return true; }
+      if (target.kind === 'session') { void window.api.sessions.select(target.sessionId); return true; }
+      return false;
+    }
+    const layout = deriveCenterSplitIncomingSnapLayout(primary, state, target, state.open ? { layoutId: 'thirds', index: 2 } : { layoutId: 'halves', index: 1 });
+    if (!layout) return false;
+    ensureWorkspaceVisible();
+    return centerSplitCommitIncomingSnapLayout(layout);
+  };
+  useWorkbenchKeyboard({
+    sink: keySinkRef,
+    focusComposer: () => {
+      if (!appShell || switching || wsTransit) return false;
+      const deps = splitDepsRef.current, split = getCenterSplitState();
+      const primary = resolveCenterSplitPrimary(deps.utilityPanel, deps.displayActiveId, deps);
+      const focused = getCenterSplitPaneRefs(primary, split)[split.open ? split.focused : 0];
+      return focusWorkbenchComposer(appShell, hDock, activeWorkspaceId, focused?.kind === 'session' ? focused.sessionId : undefined);
+    },
+    switchPage: page => {
+      if (focusMode || narrow || switching || wsTransit || schedulerOverviewOpen || page === hDock) return false;
+      if (page === 'terminal') showTerminal();
+      else if (hVs) showGit();
+      else enableHVs('git');
+      return true;
+    }
+  });
   const releaseTerminalFocusAction = useCallback(() => {
     const wasTerm = releaseTerminalFocus(keySinkRef.current);
     flashTip(wasTerm ? t('已退出终端焦点，应用快捷键可用') : t('终端未在输入，快捷键可用'));
   }, [flashTip, t]);
+  const canCloseView = () => !switching && !wsTransit && (!activeWorkspaceId || !isWorkspaceFileClosePending(activeWorkspaceId));
+  useIpcEvent('browser:close-shortcut', ({ tabId }) => {
+    if (canCloseView() && !overlayDepth() && !keybindings?.recording && !getSetupInteractionLock()) closeRightView.current?.(tabId);
+  });
+  const closeCurrentView = (): void => {
+    if (closeTopOverlay() || !canCloseView()) return;
+    const rightFocused = narrow ? rightDrawerOpen : focusMode
+      ? !!document.activeElement?.closest('[data-h-page="git"]') : hVs && hDock === 'git';
+    if (rightFocused || appShell?.querySelector('.right-workspace.is-tab-fullscreen')) {
+      closeRightView.current?.();
+      return;
+    }
+    const scheduler = agentPanelOpen && appShell?.querySelector('.agent-float-anchor > .agent-float-panel.is-open');
+    if (scheduler && getComputedStyle(scheduler).visibility !== 'hidden' && scheduler.getClientRects().length && keybindings?.runAction('scheduler.toggle')) return;
+    closeCenterView.current?.();
+  };
+  useIpcEvent('workbench:close-in-frame', () => {
+    const frame = document.activeElement;
+    if (keybindings?.recording || getSetupInteractionLock() || overlayDepth()) return;
+    if (frame instanceof HTMLIFrameElement && appShell?.contains(frame) && !frame.closest('[inert], [aria-hidden="true"], [data-h-peek]')) closeCurrentView();
+  });
   useAppKeybindings({
     openSettings: () => setSettingsOpen(value => !value),
     findChat,
     toggleGlobalBoard,
     toggleProcessMonitor,
     toggleCenterSplit,
-    toggleVirtualScreen,
+    closeCurrentView,
     goBack: backPanelHistory,
     goForward: forwardPanelHistory,
     releaseTerminalFocus: releaseTerminalFocusAction,
@@ -1955,6 +2041,11 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
             <ErrorTip message={splitPrefsError?.workspaceId === activeWorkspaceId ? splitPrefsError.message : null} />
             <ExtensionHomePeekContext.Provider value={hVs && hDock === 'git' && !focusMode && !narrow}>
             <CenterPanel
+              closeViewRef={closeCenterView}
+              onCloseError={flashTip}
+              settingsDirty={settingsDirty}
+              splitSearchFocus={splitSearchFocus}
+              onSplitSearchFocused={onSplitSearchFocused}
               onSelectUtilityPanel={selectUtilityPanel}
               utilityPanel={utilityPanel}
               onCloseUtilityPanel={closeUtilityPanel}
@@ -2022,6 +2113,8 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
           style={{ width: Math.max(gitPageW, hVs ? 1 : 0) }}
         >
           <SideToolsPanel
+            closeViewRef={closeRightView}
+            settingsDirty={settingsDirty}
             /** 专注模式右区恒激活：否则露条指针管道吞掉浏览器点击、Git 页自动刷新与
              *  侧工具快捷键全部失效（专注下 hDock 恒为 terminal，必须显式并入） */
             active={(narrow ? rightDrawerOpen : focusMode || (hVs && hDock === 'git')) && !switching && !wsTransit}
@@ -2068,6 +2161,7 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
           guideNewWorkspace={setupStep === 'workspace'}
           backdropBlur={sidebarVisible && !agentOnGitPage}
           onOverviewOpenChange={setSchedulerOverviewOpen}
+          onShowScheduler={ensureWorkspaceVisible}
         />
       </div>
     </div>
@@ -2086,9 +2180,10 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
 
   return (
     <WorkspaceTransitContext.Provider value={transitSwitch}>
+    <OpenWorktreeStorage.Provider value={openWorktreeStorage}>
     <div className="app-shell" ref={setAppShell}>
       <LeftNavigationRecorder {...leftNavigationOptions} navigationRef={leftNavigationRef}/>
-      <div ref={keySinkRef} className="app-key-sink" tabIndex={-1} aria-hidden="true" />
+      <div ref={keySinkRef} className="app-key-sink" tabIndex={-1} role="group" aria-label={t('工作台键盘导航')} />
       <ChromeBar
         onOpenSettings={setupStep === 'theme' ? (tab, item) => {
           if (!tab) openSetupSettings('theme');
@@ -2223,6 +2318,17 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
           stage={palettePresence.stage}
           onRequestMode={openCommandPalette}
           onOpenSettings={openSettings}
+          panels={navigation.nodes}
+          onOpenPanel={(selection, beside) => {
+            if (switching || wsTransit) return false;
+            if (beside) return openPaletteCenterBeside({ kind: 'utility', sel: selection });
+            selectUtilityPanel(selection as UtilitySelection);
+            return true;
+          }}
+          onOpenSessionBeside={id => {
+            if (!sessionStore.sessions.some(session => session.id === id && session.workspaceId === activeWorkspaceId && !session.archived)) return false;
+            return openPaletteCenterBeside({ kind: 'session', sessionId: id });
+          }}
           onClose={closeCommandPalette}
         />
       ) : null}
@@ -2234,6 +2340,7 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
           <SettingsModal
             initialTab={settingsTab}
             focusItem={settingsFocus}
+            focusWorktreeSessionId={worktreeStorageFocus}
             stage={settingsPresence.mounted ? settingsPresence.stage : 'in'}
             presentation={settingsPresence.mounted ? 'modal' : 'embedded'}
             active={settingsPresence.mounted || settingsVisible || settingsRightShown}
@@ -2245,6 +2352,7 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
               if (settingsPresence.mounted) {
                 setSettingsOpen(false);
                 setSettingsFocus(undefined);
+                setWorktreeStorageFocus(undefined);
               } else {
                 if (settingsDocked && activeWorkspaceId) requestRightPin({ workspaceId: activeWorkspaceId, ref: { kind: 'utility', sel: 'settings' }, command: 'unpin' });
                 closeUtilityPanel();
@@ -2293,6 +2401,7 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
       <ChatAutoOpener />
       <CliRunNavigation />
     </div>
+    </OpenWorktreeStorage.Provider>
     </WorkspaceTransitContext.Provider>
   );
 }

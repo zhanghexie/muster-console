@@ -3,17 +3,85 @@
  * 数据条只用中性叠白/文字灰（状态色仅用于成功/失败胶囊，复用 tasks.css 的 .task-run-status）。 */
 
 .usage-body {
-  width: min(1180px, 100%);
+  --usage-column-inset: 24px;
+  inline-size: min(1180px, 100%);
   box-sizing: border-box;
   margin-inline: auto;
-  padding: 4px 24px 36px;
+  padding-block: 4px 36px;
+  padding-inline: var(--usage-column-inset);
   display: flex;
   flex-direction: column;
   gap: 24px;
 }
 
+.usage-panel { --usage-tab-label-inset: 14px; overflow: hidden; }
+/* The tab strip and the scrolling panes center their columns in the same available width. */
+.usage-page-navigation,
+.usage-page { scrollbar-gutter: stable; }
+.usage-page-navigation { flex: none; overflow: hidden; }
+.usage-page-tabs { padding-block: 0 12px; }
+.usage-page-tabs .prompt-task-tab { padding-inline: var(--usage-tab-label-inset); }
+.usage-page-stack { overflow: hidden; }
+.usage-page { overflow: auto; overscroll-behavior: contain; }
+
+@media (forced-colors: active) {
+  .usage-page-tabs [role="tab"] { position: relative; }
+  .usage-page-tabs [role="tab"][aria-selected="true"]::after {
+    content: '';
+    position: absolute;
+    inset: auto 10px 0;
+    border-block-end: 2px solid Highlight;
+  }
+}
+
+.quota-body { gap: 12px; padding-inline-start: calc(var(--usage-column-inset) + var(--usage-tab-label-inset)); }
+.quota-list,
+.quota-windows { margin: 0; padding: 0; list-style: none; }
+
+.quota-row {
+  display: grid;
+  grid-template-areas: 'identity details refresh';
+  grid-template-columns: minmax(150px, 1fr) minmax(0, 2fr) auto;
+  align-items: start;
+  gap: 8px 16px;
+  border-bottom: 1px solid var(--border-subtle);
+  padding-block: 12px;
+  overflow-wrap: anywhere;
+}
+
+.quota-row-identity { grid-area: identity; display: flex; align-items: flex-start; gap: 8px; min-width: 0; }
+.quota-row-icon { color: var(--fg-primary); margin-block-start: 1px; }
+.quota-row-title { min-width: 0; }
+.quota-row-title h2 { margin: 0 0 3px; font-size: var(--font-body); font-weight: 500; }
+.quota-row-title a { color: var(--fg-link); font-size: var(--font-caption); }
+.quota-row-details { grid-area: details; min-width: 0; display: grid; align-content: start; gap: 10px; }
+.ui-btn.quota-row-refresh { grid-area: refresh; min-inline-size: 28px; min-block-size: 28px; padding: 0; }
+.quota-row-refresh .ui-spinner { color: var(--fg-secondary); }
+.quota-row-error { color: var(--status-warning-fg); font-size: var(--font-caption); }
+.quota-reading { display: grid; gap: 7px; min-width: 0; }
+.quota-reading-meta,
+.quota-window,
+.quota-balances > div { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 12px; }
+.quota-reading-meta strong { font-weight: 500; }
+.quota-status,
+.quota-reading time { color: var(--fg-muted); font-size: var(--font-caption); }
+.quota-status.is-ready { color: var(--status-success-fg); }
+.quota-status:is(.is-failed, .is-rate-limited) { color: var(--status-warning-fg); }
+.quota-windows { display: grid; gap: 6px; }
+.quota-window,
+.quota-balances { color: var(--fg-secondary); font-size: var(--font-caption); }
+.quota-amount,
+.quota-balances dd { color: var(--fg-primary); font-variant-numeric: tabular-nums; }
+.quota-meter { inline-size: 64px; block-size: 9px; }
+.quota-balances { margin: 0; }
+.quota-balances dd { margin: 0; }
+
 @container prompt-tasks (max-width: 420px) {
-  .usage-body { padding-inline: 16px; }
+  .usage-body { --usage-column-inset: 16px; }
+  .quota-row {
+    grid-template-areas: 'identity refresh' 'details details';
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
 }
 
 /* ---------- 统计卡 ---------- */

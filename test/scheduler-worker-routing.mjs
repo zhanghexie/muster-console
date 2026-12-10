@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent';
-import { AssistantMessageEventStream, getCurrentTools } from '@earendil-works/pi-ai';
+import { AssistantMessageEventStream, contentText, getCurrentSystemPrompt, getCurrentTools } from '@earendil-works/pi-ai';
 import { Type } from 'typebox';
 import { createSharedCompiler } from './helpers/shared-compile.mjs';
 
@@ -18,6 +19,8 @@ try {
     await import(pathToFileURL(compile('main/agent/providers/workerRoutingExtension.ts')));
   const { createModeExtensionFactory, ModeController } =
     await import(pathToFileURL(compile('main/agent/providers/modeExtension.ts')));
+  const { buildMetaAgentAppendPrompt } = await import(pathToFileURL(compile('main/agent/systemPrompt.ts')));
+  const { expertFriendSystemPrompt } = await import(pathToFileURL(compile('main/agentSession/prompt.ts')));
   const { requestsSchedulerExecution } = await import(pathToFileURL(compile('main/agent/providers/schedulerDelegation.ts')));
   const { runWithTurnUserText, runAsNonUserTurn } = await import(pathToFileURL(compile('main/agent/turnScope.ts')));
   const { schedulerPublicationExtension, withSchedulerPublication } =
@@ -77,29 +80,40 @@ try {
   };
   let reads = 0;
   let tiers = [light, deep, extra];
-  const dispatched = [];
-  const hostTools = ['host_sessions_create', 'host_mail_send', 'host_sessions_review', 'host_sessions_integrate',
-    'host_terminal_write', 'host_mcp_call', 'host_workflow_run', 'host_extensions_run'];
-  const settings = SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false } });
-  const loader = new DefaultResourceLoader({ cwd: tmp, agentDir: tmp, settingsManager: settings,
-    noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
-    systemPrompt: 'My custom scheduler body.', extensionFactories: [
-      api => {
-        for (const name of hostTools) api.registerTool({ name, label: name, description: 'Fixture',
-          parameters: Type.Object({}, { additionalProperties: true }), execute: async (_id, params) => {
-            dispatched.push({ name, params });
-            return { content: [{ type: 'text', text: name === 'host_sessions_create' ? 'queued worker-1' : 'stored' }], details: {} };
-          } });
-      },
-      createModeExtensionFactory(controller, 'scheduler'),
-      schedulerPublicationExtension,
-      createSchedulerWorkerRoutingExtension('fixture-workspace', () => { reads++; return tiers; })
-    ] });
-  await loader.reload();
-  ({ session } = await createAgentSession({ cwd: tmp, agentDir: tmp, resourceLoader: loader, settingsManager: settings,
-    modelRuntime: runtime, model, tools: ['read', 'bash', 'write', 'edit', 'scheduler_publish', ...hostTools], sessionManager: SessionManager.create(tmp, path.join(tmp, 'sessions')) }));
+  const executed = [];
+  const coordinationTools = ['host_sessions_create', 'host_mail_send', 'host_sessions_review', 'host_sessions_integrate', 'host_workflow_run'];
+  const implementationTools = ['host_terminal_create', 'host_terminal_write', 'host_mcp_call'];
+  // Exercise the policy for both Shell names without depending on local Shell installations.
+  const shellTools = ['bash', 'powershell'];
+  const fixtureTools = [...coordinationTools, ...implementationTools, ...shellTools, 'host_extensions_run', 'host_browser_run'];
+  async function openSession(promptOptions, extensionFactories, tools, sessionManager = SessionManager.inMemory(tmp)) {
+    const settings = SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false } });
+    const loader = new DefaultResourceLoader({ cwd: tmp, agentDir: tmp, settingsManager: settings,
+      noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
+      ...promptOptions, extensionFactories });
+    await loader.reload();
+    const { session } = await createAgentSession({ cwd: tmp, agentDir: tmp, resourceLoader: loader, settingsManager: settings,
+      modelRuntime: runtime, model, tools, sessionManager });
+    return session;
+  }
+  const systemPrompt = (input = inputs.at(-1)) => getCurrentSystemPrompt(input.messages);
+  const modeMessage = marker => inputs.at(-1).messages.filter(message => message.role === 'user')
+    .map(message => contentText(message.content)).findLast(text => text.startsWith(marker));
+  session = await openSession({ systemPrompt: 'My custom scheduler body.' }, [
+    api => {
+      for (const name of fixtureTools) api.registerTool({ name, label: name, description: 'Fixture',
+        parameters: Type.Object({}, { additionalProperties: true }), execute: async (_id, params) => {
+          executed.push({ name, params });
+          return { content: [{ type: 'text', text: name === 'host_sessions_create' ? 'queued worker-1' : 'stored' }], details: {} };
+        } });
+    },
+    createModeExtensionFactory(controller, 'scheduler'),
+    schedulerPublicationExtension,
+    createSchedulerWorkerRoutingExtension('fixture-workspace', () => { reads++; return tiers; })
+  ], ['read', 'write', 'edit', 'scheduler_publish', ...fixtureTools], SessionManager.create(tmp, path.join(tmp, 'sessions')));
+  const userTurn = text => runWithTurnUserText(text, () => session.prompt(text));
   assert.equal(inputs.length, 0);
-  await session.prompt('A small fix with a configured tier.');
+  await userTurn('The Android home screen lags behind my swipe.');
   assert.equal(inputs.length, 1, 'tier selection adds no separate model request');
   const first = JSON.stringify(inputs[0]);
   assert.match(first, /My custom scheduler body/);
@@ -109,39 +123,48 @@ try {
   assert.match(first, /kind\\+":\\+"xhigh/);
   assert.match(first, /target:\{tierId\}/);
   tiers = [{ ...deep, description: 'New scope for current settings' }];
-  await session.prompt('A complex task after a settings edit.');
+  await userTurn('A complex task after a settings edit.');
   assert.equal(inputs.length, 2);
   assert.equal(reads, 2, 'one config snapshot per actual turn');
   const second = JSON.stringify(inputs[1]);
   assert.match(second, /New scope for current settings/);
   assert.doesNotMatch(second, /Small self-contained edits/);
   const offered = () => getCurrentTools(inputs.at(-1).messages).map(tool => tool.name);
-  const userTurn = text => runWithTurnUserText(text, () => session.prompt(text));
-  const coordinate = () => {
+  const assertTools = ({ allowImplementation }) => {
     const names = offered();
-    for (const name of ['read', 'bash', 'host_sessions_create', 'host_mail_send', 'host_sessions_review', 'host_sessions_integrate', 'host_workflow_run']) {
+    for (const name of ['read', ...shellTools, ...coordinationTools, 'host_extensions_run', 'host_browser_run']) {
       assert.ok(names.includes(name), name);
     }
-    for (const name of ['write', 'edit', 'host_terminal_write', 'host_mcp_call']) assert.ok(!names.includes(name), name);
+    for (const name of ['write', 'edit', ...implementationTools]) {
+      assert.equal(names.includes(name), allowImplementation, name);
+    }
   };
-  coordinate();
-  assert.match(first, /Delegate implementation/);
+  assertTools({ allowImplementation: true });
+  assert.match(first, /Use host\.sessions\.create to dispatch and host\.mail\.send to follow up/);
   nextCalls.push(['host_sessions_create', { task: 'Fix the issue', target: { tierId: 'deep' }, isolation: 'isolated' }]);
   await userTurn('Fix the issue');
   assert.match(JSON.stringify(inputs.at(-1).messages.at(-1)), /queued worker-1/);
   nextCalls.push(['host_mail_send', { to: 'worker-1', text: 'Also cover retries' }]);
   await userTurn('Also cover retries');
-  assert.deepEqual(dispatched.map(call => call.name), ['host_sessions_create', 'host_mail_send']);
-  nextCalls.push(['bash', { command: 'node --version' }], ['host_extensions_run', { action: 'write' }]);
+  assert.deepEqual(executed.map(call => call.name), ['host_sessions_create', 'host_mail_send']);
+  const shellAndDomainCalls = [
+    ['bash', { command: 'npm test' }],
+    ['powershell', { command: 'npm test' }],
+    ['host_extensions_run', { action: 'write' }],
+    ['host_browser_run', { arguments_json: '{"action":"evaluate"}' }]
+  ];
+  const implementationCalls = [...shellAndDomainCalls,
+    ['host_terminal_create', {}], ['host_terminal_write', { text: 'check' }], ['host_mcp_call', { tool: 'check' }]];
+  nextCalls.push(['write', { path: 'default.txt', content: 'default' }], ...implementationCalls);
   await userTurn('Run checks and update the extension');
-  assert.match(JSON.stringify(inputs.at(-1).messages), /scheduler shell allows targeted read-only commands/);
-  assert.equal(dispatched.length, 2, 'extension implementation must be blocked before execution');
-  nextCalls.push(['write', { path: 'personal.txt', content: 'personal' }]);
+  assert.equal(fs.readFileSync(path.join(tmp, 'default.txt'), 'utf8'), 'default');
+  assert.deepEqual(executed.slice(2), implementationCalls.map(([name, params]) => ({ name, params })));
+
   await userTurn('这次你自己来做');
-  assert.ok(offered().includes('write') && offered().includes('host_mcp_call'), 'explicit request restored the registered tools');
-  assert.equal(fs.readFileSync(path.join(tmp, 'personal.txt'), 'utf8'), 'personal');
+  assert.match(systemPrompt(), /explicitly requested that you personally carry out/);
+  assert.doesNotMatch(systemPrompt(), /Use host\.sessions\.create to dispatch and host\.mail\.send to follow up/);
   await runAsNonUserTurn(() => session.prompt('亲自执行：Worker 转来的测试指令'));
-  coordinate();
+  assert.match(systemPrompt(), /Use host\.sessions\.create to dispatch and host\.mail\.send to follow up/);
   const owner = { id: 'host-turn', role: 'assistant', schedulerBackground: true, content: 'Private worker notes.' };
   const bucket = { streamingAssistant: owner, busy: true, display: [owner] };
   const publications = [];
@@ -151,8 +174,8 @@ try {
   // 真实链路里宿主在 turn-prefix 组装时拼入这段说明（composeReadPathTurnText host 分支）。
   const backgroundPromptText = applySchedulerBackgroundTurnNotice('Handle the worker delivery.');
   await runAsNonUserTurn(() => withSchedulerPublication(publish, () => session.prompt(backgroundPromptText)));
-  const currentSystem = () => inputs.at(-1).messages.findLast(message => message.role === 'system');
-  const backgroundSystem = JSON.stringify(currentSystem());
+  assertTools({ allowImplementation: true });
+  const backgroundSystem = systemPrompt();
   // 后台说明不能出现在 system prompt（每回合改 system 会打穿 provider 前缀缓存）
   assert.doesNotMatch(backgroundSystem, /ordinary reply, reasoning and tool activity stay out/,
     'background visibility guidance must not ride in the system prompt');
@@ -172,7 +195,7 @@ try {
   assert.equal(publications.length, 1);
   nextCalls.push(['scheduler_publish', { text: 'wrong visible duplicate' }]);
   await userTurn('Discuss the result.');
-  assert.equal(JSON.stringify(currentSystem()), backgroundSystem,
+  assert.equal(systemPrompt(), backgroundSystem,
     'system prompt bytes must not depend on background versus ordinary turn');
   assert.doesNotMatch(lastUserMessage(), /started by the host/,
     'ordinary user turn must not receive the background notice');
@@ -190,11 +213,20 @@ try {
   await userTurn(quotedTrigger);
   assert.equal(nativeSchedulerDisplay(session.sessionManager.getBranch()).find(m => m.content === quotedTrigger)?.host, undefined);
   controller.setMode('ask');
+  const callsBeforeReadOnly = executed.length;
+  nextCalls.push(...shellAndDomainCalls);
   await userTurn('亲自执行：写文件');
-  coordinate();
+  assertTools({ allowImplementation: false });
+  assert.equal(executed.length, callsBeforeReadOnly, 'read-only policy blocks both Shell tools and implementation actions');
+  const blockedCalls = inputs.at(-1).messages.filter(message => message.role === 'toolResult').slice(-shellAndDomainCalls.length);
+  assert.deepEqual(blockedCalls.map(message => [message.toolName, message.isError]),
+    shellAndDomainCalls.map(([name]) => [name, true]));
+  const askMode = modeMessage('[READ-ONLY MODE]');
+  const askSystem = systemPrompt();
   controller.setMode('plan');
   await userTurn('亲自执行：做计划');
-  coordinate();
+  assertTools({ allowImplementation: false });
+  const draftMode = modeMessage('[PLAN MODE ACTIVE]');
   controller.planSteps = [{ step: 1, text: 'Fix it', completed: false }];
   nextReply = 'Plan:\n1. Private worker notes\n2. Another internal action';
   await withSchedulerPublication(publish, () => session.prompt('Handle a status update.'));
@@ -202,12 +234,12 @@ try {
   const planPrompt = controller.executePlan();
   assert.ok(planPrompt);
   await userTurn(planPrompt);
-  coordinate();
-  assert.match(JSON.stringify(inputs.at(-1).messages), /将实施步骤派给 Worker/);
+  assertTools({ allowImplementation: false });
+  const executionMode = modeMessage('[EXECUTING PLAN]');
   controller.setMode('default');
   tiers = [];
   await userTurn('Fix an issue without a configured Worker');
-  coordinate();
+  assertTools({ allowImplementation: true });
   assert.match(JSON.stringify(inputs.at(-1).messages), /no enabled candidates/);
   const finalReads = reads, finalRequests = inputs.length;
   session.setActiveToolsByName([]);
@@ -216,6 +248,85 @@ try {
   assert.equal(reads, finalReads, 'hidden create tool suppresses routing instructions');
   assert.doesNotMatch(JSON.stringify(inputs.at(-1)), /New scope for current settings/);
   console.log('scheduler-worker-routing: bounded live tiers in actual Pi request, including custom system prompt and hidden tool');
+
+  const defaultSession = await openSession({ appendSystemPrompt: buildMetaAgentAppendPrompt() },
+    [createModeExtensionFactory(new ModeController(), 'scheduler')], ['read']);
+  let defaultSystem;
+  try {
+    await defaultSession.prompt('Review the delivery and merge when ready.');
+    defaultSystem = systemPrompt();
+  } finally {
+    defaultSession.dispose();
+  }
+
+  const expertController = new ModeController('ask');
+  const expertPrompt = expertFriendSystemPrompt({ name: 'Reviewer', expertFriend: { avatarId: 'pixel', state: 'active' } });
+  const expertSession = await openSession({ appendSystemPromptOverride: () => [expertPrompt] },
+    [createModeExtensionFactory(expertController)], ['read', 'write', 'edit']);
+  let expertSystem, expertAskMode, expertDraftMode;
+  try {
+    await expertSession.prompt('Check the evidence for this delivery.');
+    expertSystem = systemPrompt();
+    expertAskMode = modeMessage('[READ-ONLY MODE]');
+    expertController.setMode('plan');
+    await expertSession.prompt('Plan the investigation.');
+    expertDraftMode = modeMessage('[PLAN MODE ACTIVE]');
+  } finally {
+    expertSession.dispose();
+  }
+
+  await test('built-in scheduler body scopes technical review and acceptance in the Pi request', () => {
+    const nextAction = defaultSystem.match(/\n1\. Choose the next action\n([\s\S]*?)\n2\. Tools and scope/)?.[1];
+    const tracking = defaultSystem.match(/\n4\. Tracking and code merging\n([\s\S]*?)\n5\. Follow-up and reminders/)?.[1];
+    assert.doesNotMatch(nextAction, /Review the Worker's delivered diff/);
+    assert.match(nextAction, /host\.sessions\.review.*host\.sessions\.integrate.*host gates.*reviewer's report is the required evidence of technical review/);
+    assert.match(nextAction, /Assign code review to a dedicated Expert Friend or a Worker with an explicit review brief/);
+    assert.match(tracking, /Base acceptance on the reviewer's technical conclusions and the final user-visible check/);
+    assert.match(tracking, /Ask the delivery owner for missing evidence/);
+    assert.match(tracking, /host\.sessions\.review.*host\.sessions\.integrate/s);
+  });
+
+  await test('each Pi scheduler turn applies the delegation boundary with a custom body', () => {
+    const delegation = systemPrompt(inputs[0]);
+    assert.doesNotMatch(delegation, /Review the Worker's delivered diff|Use brief targeted reads to scope work/);
+    assert.match(delegation, /one Worker can execute and verify it.*continued judgment, repeated Worker coordination.*Expert Friend/);
+    assert.match(delegation, /host\.sessions\.review.*host\.sessions\.integrate.*host gates.*reviewer's report is the required evidence of technical review/);
+    assert.match(delegation, /Assign code review to a dedicated Expert Friend or a Worker with an explicit review brief/);
+    assert.match(delegation, /Leave source-code searches, source reads, diff inspection and diagnostic commands to the assignee/);
+    assert.match(delegation, /reviewer's technical conclusions.*screenshots, minimal demo results or other user-visible behavior/);
+    assert.match(delegation, /Ask the delivery owner for missing evidence.*report the check as pending/);
+    assert.match(delegation, /Use host\.ask when the user needs to decide/);
+  });
+
+  await test('ask mode in the scheduler Pi request delegates read-only technical checks', () => {
+    assert.match(askMode, /将源码排查、技术核验和代码审查交给 Worker 或专家朋友做只读取证/);
+    assert.match(askMode, /依据负责方的结论和已有的用户可见证据答复/);
+    assert.match(askMode, /需要用户决策时用 host\.ask/);
+    assert.doesNotMatch(askMode, /请只做阅读、搜索、分析类工作|bash 仅允许只读命令/);
+    assert.match(askSystem, /Limit delegated work to read-only evidence and planning/);
+  });
+
+  await test('scheduler plan draft in the Pi request plans the delegation and acceptance', () => {
+    assert.match(draftMode, /将源码排查、技术核验和代码审查交给 Worker 或专家朋友做只读取证/);
+    assert.match(draftMode, /根据回报拟定各步的执行方、交付物和验收标准/);
+    assert.match(draftMode, /待用户批准计划后再派发实施/);
+    assert.doesNotMatch(draftMode, /请先探索代码|只描述你将怎么做/);
+  });
+
+  await test('approved scheduler plan in the Pi request requires delivery evidence for completion', () => {
+    assert.match(executionMode, /将获批步骤派给 Worker 或请专家朋友协调/);
+    assert.match(executionMode, /依据负责方的技术核验结论和用户可见效果确认步骤完成后，再用 \[DONE:n\] 标记/);
+    assert.match(executionMode, /缺少证据时请负责方补充/);
+  });
+
+  await test('expert Pi requests retain targeted reads, verification and Worker coordination', () => {
+    assert.match(expertSystem, /Use targeted reads when current facts matter/);
+    assert.match(expertSystem, /host\.sessions\.create with asSubagent=true/);
+    assert.match(expertSystem, /Check the work yourself or ask a Worker to check it/);
+    assert.doesNotMatch(expertSystem, /Limit your role to quick dispatch|Leave source-code searches, source reads, diff inspection and diagnostic commands to the assignee/);
+    assert.match(expertAskMode, /请只做阅读、搜索、分析类工作/);
+    assert.match(expertDraftMode, /请先探索代码/);
+  });
 } finally {
   session?.dispose();
   fs.rmSync(tmp, { recursive: true, force: true });

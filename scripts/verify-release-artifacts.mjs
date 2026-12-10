@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { androidUpdateManifestName, verifyGitHubAndroidAssets } from '../apps/mobile/scripts/android-github-release.mjs';
 import { prepareReleaseUpdateFeed } from './prepare-release-update-feed.mjs';
 import { hashFile } from './release-file-hash.mjs';
 
@@ -35,10 +36,24 @@ function collect(dir) {
 }
 
 const files = matrix ? await prepareReleaseUpdateFeed(releaseDir, packageJson.version) : collect(releaseDir);
+if (process.env.MUSTER_ANDROID_VERSION_CODE) {
+  const certificate = process.env.MUSTER_ANDROID_VERIFICATION_CERTIFICATE || undefined;
+  if (!matrix || (bundleDir && certificate)) {
+    throw new Error('A public bundle requires the Android release certificate and the platform matrix.');
+  }
+  files.push(...await verifyGitHubAndroidAssets({
+    directory: path.join(releaseDir, 'android'),
+    repository: process.env.GITHUB_REPOSITORY,
+    version: packageJson.version,
+    versionCode: Number(process.env.MUSTER_ANDROID_VERSION_CODE),
+    certificate,
+  }));
+}
 if (!files.length) throw new Error(`No release installers found under ${releaseDir}`);
 const escapedVersion = packageJson.version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const versionToken = new RegExp(`(?:^|[-_.])${escapedVersion}(?:[-_.]|$)`);
-const missingVersion = files.filter(file => !file.endsWith('.yml') && !versionToken.test(path.basename(file)));
+const missingVersion = files.filter(file => !file.endsWith('.yml') && path.basename(file) !== androidUpdateManifestName &&
+  !versionToken.test(path.basename(file)));
 if (missingVersion.length) {
   throw new Error(`Release artifact filename is missing package version ${packageJson.version}: ${missingVersion.map(file => path.basename(file)).join(', ')}`);
 }

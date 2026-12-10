@@ -51,17 +51,17 @@ export interface SchedulerReplyPreview {
   text: string;
 }
 
-export function schedulerReplyPreview(messages: readonly ChatMessage[]): SchedulerReplyPreview | null {
+export function schedulerReplyPreview(messages: readonly ChatMessage[], formatText?: (text: string) => string): SchedulerReplyPreview | null {
   for (let i = messages.length - 1; i >= 0; i--) {
     const message = messages[i]!;
     if (message.role !== 'assistant' || message.local || message.host) continue;
-    const parts = message.parts?.filter(part => part.kind === 'text');
-    const line = message.parts?.length ? boardReplyPartsLine((parts ?? []).map(part => part.text)) : boardReplyLine(message.content ?? '');
+    const parts = message.parts?.length ? message.parts.filter(part => part.kind === 'text').map(part => part.text) : [message.content ?? ''];
+    const line = boardReplyPartsLine(formatText ? parts.map(formatText) : parts);
     if (line) return { messageId: message.id, text: line };
   }
   return null;
 }
 
-export function schedulerReplyLine(messages: readonly ChatMessage[]): string {
-  return schedulerReplyPreview(messages)?.text ?? '';
+export function schedulerReplyLine(messages: readonly ChatMessage[], formatText?: (text: string) => string): string {
+  return schedulerReplyPreview(messages, formatText)?.text ?? '';
 }

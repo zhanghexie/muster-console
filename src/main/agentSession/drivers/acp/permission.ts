@@ -1,4 +1,5 @@
 import type { NativeApprovalChoice } from '../../../../shared/nativeSessionConfig';
+import { HUMAN_RESPONSE_MAX_MS, HUMAN_RESPONSE_TIMEOUT_MESSAGE } from '../../../../shared/humanInteraction';
 import type { AcpMcpPermissionMetadata } from '../../../../shared/runtimeManifest';
 import type { GuiDriverConnectInput } from '../../types';
 import { evaluateNativeToolBoundary } from '../../tools/policy';
@@ -72,14 +73,16 @@ export async function resolveAcpPermission(opts: {
   const controller = new AbortController();
   const cancel = () => controller.abort();
   opts.signal?.addEventListener('abort', cancel, { once: true });
-  const timer = setTimeout(cancel, opts.timeoutMs ?? ACP_APPROVAL_TIMEOUT_MS);
+  const timeoutMs = Math.min(opts.timeoutMs ?? ACP_APPROVAL_TIMEOUT_MS, HUMAN_RESPONSE_MAX_MS);
+  const timer = setTimeout(() => controller.abort(HUMAN_RESPONSE_TIMEOUT_MESSAGE), timeoutMs);
   timer.unref?.();
   try {
     const abort = new Promise<null>(resolve => controller.signal.addEventListener('abort', () => resolve(null), { once: true }));
     const decision = await Promise.race([opts.input.requestApproval({
-      toolCallId, toolName, input, nativeSource: 'ACP', nativeChoices: choices,
+      toolCallId, toolName, input, nativeSource: 'ACP', nativeChoices: choices, timeoutMs,
       ...(first.ruleReason || preview ? { reason: [first.ruleReason, preview].filter(Boolean).join('\n\n') } : {})
     }, controller.signal), abort]);
+    if (decision?.timedOut || controller.signal.reason === HUMAN_RESPONSE_TIMEOUT_MESSAGE) throw new Error(HUMAN_RESPONSE_TIMEOUT_MESSAGE);
     if (opts.cancelled() || controller.signal.aborted || !decision ||
         JSON.stringify(rule()) !== JSON.stringify(first) ||
         !choices.some(choice => choice.id === decision.nativeChoiceId)) return cancelled;

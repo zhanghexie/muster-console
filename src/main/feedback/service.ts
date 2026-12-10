@@ -6,7 +6,8 @@ import { cleanFeedbackDraft, cleanFeedbackText, cleanManualFeedbackDraft, feedba
 import { FeedbackRemoteError, type FeedbackRemote, type RemoteIssue, type RemoteLookup } from './remote';
 import { githubIssueHandoff } from './githubHandoff';
 
-interface StoredState { version: 1; entries: FeedbackEntry[] }
+type StoredEntry = FeedbackEntry & { proposalOwner?: string };
+interface StoredState { version: 1; entries: StoredEntry[] }
 interface ReviewLease { id: string; revision: number; matches: string; target: FeedbackTarget; expiresAt: number }
 interface HistoryLease {
   id: string; owner: string; items: FeedbackHistoryItem[]; offset: number; localFingerprint: string;
@@ -50,6 +51,8 @@ export class FeedbackService {
   private state: StoredState;
   private reviews = new Map<string, ReviewLease>();
   private histories = new Map<string, HistoryLease>();
+  private replacedHistories = new Map<string, Pick<HistoryLease, 'owner' | 'expiresAt'>>();
+  private openingHistories = new Map<string, symbol>();
   private sendQueue: Promise<void> = Promise.resolve();
 
   constructor(private readonly options: Options) {
@@ -77,7 +80,7 @@ export class FeedbackService {
     this.options.changed?.();
   }
 
-  private find(id: string, revision?: number): FeedbackEntry {
+  private find(id: string, revision?: number): StoredEntry {
     const entry = this.state.entries.find(e => e.id === id);
     if (!entry) throw new Error('反馈不存在');
     if (revision !== undefined && entry.revision !== revision) throw new Error('反馈已变化，请重新检查');
@@ -85,7 +88,7 @@ export class FeedbackService {
   }
 
   snapshot(): FeedbackSnapshot {
-    return { entries: structuredClone(this.state.entries) };
+    return { entries: structuredClone(this.state.entries.map(({ proposalOwner: _owner, ...entry }) => entry)) };
   }
 
   createManual(input: unknown): ManualFeedbackResult {
@@ -101,15 +104,29 @@ export class FeedbackService {
     return fingerprint(this.state.entries.map(e => [e.id, e.revision, e.status, e.title, e.area, e.context, e.actual, e.expected, e.steps, e.impact, e.evidence, e.suggestion, e.editedBody, e.issueUrl, ...(e.environment ? [e.environment] : [])]));
   }
 
+  private historyLease(owner: string, checkId: string): HistoryLease {
+    const lease = this.histories.get(checkId);
+    const now = Date.now();
+    if (lease?.owner === owner && lease.expiresAt >= now) return lease;
+    const replaced = this.replacedHistories.get(checkId);
+    if (replaced?.owner === owner && replaced.expiresAt >= now) {
+      throw new Error('反馈历史快照已被本会话的新读取替换，请使用最新 checkId 或重新读取');
+    }
+    throw new Error('反馈历史已过期，请重新读取');
+  }
+
   /** Paginate unfiltered local and remote history for semantic comparison by the calling AI. */
   async history(owner: string, checkId?: string): Promise<FeedbackHistoryPage> {
-    let lease: HistoryLease | undefined;
-    if (checkId) {
-      lease = this.histories.get(checkId);
-      if (!lease || lease.owner !== owner || lease.expiresAt < Date.now()) throw new Error('反馈历史已过期，请重新读取');
+    let lease: HistoryLease;
+    if (checkId !== undefined) {
+      lease = this.historyLease(owner, checkId);
     } else {
+      const request = Symbol();
+      this.openingHistories.set(owner, request);
       let remote: Awaited<ReturnType<NonNullable<FeedbackRemote['history']>>> | undefined;
       try { remote = await this.options.remote.history?.(); } catch { /* An unavailable repository is not an empty repository. */ }
+      if (this.openingHistories.get(owner) !== request) throw new Error('反馈历史读取已被本会话的新请求替换');
+      this.openingHistories.delete(owner);
       const items: FeedbackHistoryItem[] = this.state.entries.map(e => {
         const body = localHistoryBody(e);
         return { id: e.id, revision: e.revision, needsAiCheck: e.status === 'pending' && e.aiChecked !== true, source: 'local' as const, title: e.title, status: e.status, body: body.slice(0, 4000),
@@ -121,19 +138,28 @@ export class FeedbackService {
       lease = { id: randomUUID(), owner, items, offset: 0, localFingerprint: this.localFingerprint(), remoteAvailable: !!remote,
         remoteBodyHashes: new Map((remote?.issues ?? []).map(issue => [issue.id, issue.bodyHash])),
         ...(remote ? { remoteFingerprint: remoteFingerprint(remote.target, remote.issues) } : {}), expiresAt: Date.now() + 10 * 60_000 };
-      for (const [id, old] of this.histories) if (old.expiresAt < Date.now() || old.owner === owner) this.histories.delete(id);
+      const now = Date.now();
+      for (const [id, old] of this.replacedHistories) if (old.expiresAt < now) this.replacedHistories.delete(id);
+      for (const [id, old] of this.histories) {
+        if (old.expiresAt < now || old.owner === owner) this.histories.delete(id);
+        if (old.owner === owner && old.expiresAt >= now) {
+          this.replacedHistories.set(id, { owner, expiresAt: old.expiresAt });
+        }
+      }
+      while (this.replacedHistories.size > 32) this.replacedHistories.delete(this.replacedHistories.keys().next().value!);
       while (this.histories.size >= 8) this.histories.delete(this.histories.keys().next().value!);
       this.histories.set(lease.id, lease);
     }
     // The host serializes tool results with a 12k-character limit. Budget the actual
     // JSON representation (including escapes), otherwise a page can be discarded
     // after its cursor has already advanced and the AI never saw those records.
+    const exhausted = checkId !== undefined && lease.offset >= lease.items.length;
     const items: FeedbackHistoryItem[] = [];
     const makePage = (rows: FeedbackHistoryItem[], offset: number): FeedbackHistoryPage => ({
-      checkId: lease!.id, items: rows, hasMore: offset < lease!.items.length, remoteAvailable: lease!.remoteAvailable,
-      ...(!lease!.remoteAvailable ? { remoteError: '无法读取远端反馈；目前只能比较本机草稿，完成远端查重前不能发送。' } : {})
+      checkId: lease.id, items: rows, hasMore: offset < lease.items.length, exhausted, remoteAvailable: lease.remoteAvailable,
+      ...(!lease.remoteAvailable ? { remoteError: '无法读取远端反馈；目前只能比较本机草稿，完成远端查重前不能发送。' } : {})
     });
-    const fits = (rows: FeedbackHistoryItem[]) => JSON.stringify({ ok: true, result: makePage(rows, lease!.offset + rows.length) }).length <= 9000;
+    const fits = (rows: FeedbackHistoryItem[]) => JSON.stringify({ ok: true, result: makePage(rows, lease.offset + rows.length) }).length <= 9000;
     while (items.length < 10 && lease.offset + items.length < lease.items.length) {
       const item = lease.items[lease.offset + items.length]!;
       if (fits([...items, item])) { items.push(item); continue; }
@@ -154,13 +180,14 @@ export class FeedbackService {
   }
 
   async historyDetail(owner: string, checkId: string, source: 'local' | 'remote', id: string, offset = 0): Promise<FeedbackHistoryDetail> {
-    const lease = this.histories.get(checkId);
-    if (!lease || lease.owner !== owner || lease.expiresAt < Date.now() || lease.localFingerprint !== this.localFingerprint()) throw new Error('反馈历史已变化，请重新读取并判断');
+    const lease = this.historyLease(owner, checkId);
+    if (lease.localFingerprint !== this.localFingerprint()) throw new Error('反馈历史已变化，请重新读取并判断');
     if (!Number.isSafeInteger(offset) || offset < 0 || !lease.items.some(item => item.source === source && item.id === id)) throw new Error('反馈详情参数无效');
     let body: string;
     if (source === 'local') body = localHistoryBody(this.find(id));
     else {
       const item = await this.options.remote.details?.(id);
+      this.historyLease(owner, checkId);
       if (!item || !item.bodyHash || item.bodyHash !== lease.remoteBodyHashes.get(id) || lease.localFingerprint !== this.localFingerprint()) throw new Error('反馈历史已变化，请重新读取并判断');
       body = item.body;
     }
@@ -204,7 +231,7 @@ export class FeedbackService {
     const lease = await this.checkedHistory(owner, checkId);
     if (this.histories.get(checkId) !== lease || lease.localFingerprint !== this.localFingerprint()) throw new Error('反馈历史已变化，请重新读取并判断');
     this.histories.delete(checkId);
-    return this.propose(input, source, lease.remoteAvailable, lease.remoteFingerprint);
+    return this.propose(input, source, lease.remoteAvailable, lease.remoteFingerprint, owner);
   }
 
   /** AI records its decision on a local draft after reading the same full history. */
@@ -241,7 +268,7 @@ export class FeedbackService {
     return this.snapshot();
   }
 
-  propose(input: unknown, source: string, aiChecked = true, remoteHistoryFingerprint?: string): FeedbackProposalResult[] {
+  propose(input: unknown, source: string, aiChecked = true, remoteHistoryFingerprint?: string, owner?: string): FeedbackProposalResult[] {
     if (!Array.isArray(input) || input.length < 1 || input.length > 10) throw new Error('一次请提交 1–10 条反馈草稿');
     // Validate the whole batch before writing anything.
     const drafts = input.map(item => ({ ...cleanFeedbackDraft(item), impact: '' }));
@@ -251,15 +278,17 @@ export class FeedbackService {
         const exact = state.entries.find(e => normalizedTitle(e.title) === normalizedTitle(draft.title));
         if (exact) {
           if (source && !exact.sources.includes(source)) exact.sources.push(source);
-          results.push({ id: exact.id, title: exact.title, disposition: 'existing', matches: this.localMatches(draft.title, exact.id, state.entries) });
+          if (owner !== exact.proposalOwner) delete exact.proposalOwner;
+          results.push({ id: exact.id, revision: exact.revision, title: exact.title,
+            disposition: 'existing', matches: this.localMatches(draft.title, exact.id, state.entries) });
           continue;
         }
         const now = Date.now();
-        const entry: FeedbackEntry = { ...draft, id: randomUUID(), revision: 1, status: 'pending', createdAt: now, updatedAt: now,
-          sources: source ? [source] : [], appVersion: this.options.appVersion, aiChecked };
+        const entry: StoredEntry = { ...draft, id: randomUUID(), revision: 1, status: 'pending', createdAt: now, updatedAt: now,
+          sources: source ? [source] : [], appVersion: this.options.appVersion, aiChecked, ...(owner ? { proposalOwner: owner } : {}) };
         const matches = this.localMatches(draft.title, entry.id, state.entries);
         state.entries.push(entry);
-        results.push({ id: entry.id, title: entry.title, disposition: 'created', matches });
+        results.push({ id: entry.id, revision: entry.revision, title: entry.title, disposition: 'created', matches });
       }
       if (aiChecked && remoteHistoryFingerprint) for (const result of results) if (result.disposition === 'created') {
         const entry = state.entries.find(e => e.id === result.id)!;
@@ -275,7 +304,7 @@ export class FeedbackService {
     if (entry.status !== 'pending') throw new Error('只有待审核反馈可以编辑');
     const draft = cleanFeedbackDraft(input);
     if (this.state.entries.some(e => e.id !== id && normalizedTitle(e.title) === normalizedTitle(draft.title))) throw new Error('本地已有相同标题的反馈，请作为重复项处理');
-    this.mutate(s => { const item = s.entries.find(e => e.id === id)!; Object.assign(item, draft, { environment: undefined, updatedAt: Date.now(), revision: item.revision + 1, error: undefined, aiChecked: false, aiHistory: undefined, editedBody: undefined }); });
+    this.mutate(s => { const item = s.entries.find(e => e.id === id)!; delete item.proposalOwner; Object.assign(item, draft, { environment: undefined, updatedAt: Date.now(), revision: item.revision + 1, error: undefined, aiChecked: false, aiHistory: undefined, editedBody: undefined }); });
     this.reviews.delete(id);
     this.options.needsAiCheck?.();
     return this.snapshot();
@@ -289,6 +318,7 @@ export class FeedbackService {
     if (this.state.entries.some(e => e.id !== id && normalizedTitle(e.title) === normalizedTitle(title))) throw new Error('本地已有相同标题的反馈，请作为重复项处理');
     this.mutate(state => {
       const item = state.entries.find(e => e.id === id)!;
+      delete item.proposalOwner;
       Object.assign(item, { title, editedBody: body, area: '', context: '', actual: '', expected: '', steps: '', impact: '', evidence: '', suggestion: '', environment: undefined,
         updatedAt: Date.now(), revision: item.revision + 1, error: undefined, aiChecked: false, aiHistory: undefined });
     });
@@ -300,7 +330,7 @@ export class FeedbackService {
   reject(id: string, revision: number): FeedbackSnapshot {
     const entry = this.find(id, revision);
     if (entry.status !== 'pending') throw new Error('只有待审核反馈可以拒绝');
-    this.mutate(s => { const item = s.entries.find(e => e.id === id)!; item.status = 'rejected'; item.revision++; item.updatedAt = Date.now(); });
+    this.mutate(s => { const item = s.entries.find(e => e.id === id)!; delete item.proposalOwner; item.status = 'rejected'; item.revision++; item.updatedAt = Date.now(); });
     this.reviews.delete(id);
     return this.snapshot();
   }
@@ -314,6 +344,17 @@ export class FeedbackService {
     this.reviews.delete(id);
     this.histories.clear();
     return this.snapshot();
+  }
+
+  withdraw(owner: string, id: string, revision: number): { id: string; withdrawn: true } {
+    const entry = this.state.entries.find(item => item.id === id && item.proposalOwner === owner);
+    if (!entry || entry.status !== 'pending' || entry.issueUrl) throw new Error('没有可由当前会话撤回的待审核草稿');
+    const review = this.reviews.get(id);
+    if (review && review.expiresAt >= Date.now() && review.revision === entry.revision) {
+      throw new Error('草稿正在人工审核，请由用户处理');
+    }
+    this.delete(id, revision);
+    return { id, withdrawn: true };
   }
 
   restore(id: string, revision: number): FeedbackSnapshot {

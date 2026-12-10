@@ -1,5 +1,6 @@
 import type { AgentSessionHost } from '../agentSession/host';
 import type { GuiChatMessage } from '../../shared/guiWorker';
+import { isApprovalPending } from '../../shared/humanInteraction';
 
 type Answer = { id: string; selected: string[]; custom?: string };
 type Response = { ok: boolean; value?: { sessionId?: string; approvalId?: string; outcome?: string; answer?: { answers?: Answer[] } } };
@@ -27,7 +28,7 @@ export function observeMessagingInteractions(
 
   return message => {
     if (message.id !== assistantId || !callbacks.onInteraction) return;
-    const approval = message.approval;
+    const approval = message.approval && isApprovalPending(message.approval) ? message.approval : undefined;
     const question = message.userQuestion?.status === 'pending' ? message.userQuestion : undefined;
     const id = approval?.approvalId ?? question?.questionId;
     if (pending && pending.interactionId === id) return;

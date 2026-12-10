@@ -102,6 +102,8 @@
 
 「我的 Agent」展示内置、发现和明确配置的入口；「全部支持」包含未安装项与安装指引。一个产品聚合聊天与原生终端，缺少能力则不显示对应入口。外部引擎以「通用 / 工作台聊天 / 原生终端」表达真实作用域，仅创建存在的页签；`WorkerDetailViews.tsx` 首访挂载、随后保活，隐藏内容 aria-hidden + inert，沿用 usePresence + xfade 和方向键/Home/End。Core 使用连续单页，不制造安装/启动维护页。Agent 页保留默认与通用入口；本机命令行环境放在设置「通用」页，搜索锚点指向该页；Claude 锚点打开聊天页。
 
+已登记 npm 分发的 Harness 在「通用」显示安装状态、版本、prefix 以及安装或更新按钮。它与聊天和终端页的可用性预检共用安装证据，并显示 npm 执行阶段和错误。详见 [设置页 npm 工具安装与更新](settings-npm-tools.md)。
+
 ### 设置项的归属
 
 | 功能 | 通用与资源管理 | 工作台聊天 | 原生终端 |
@@ -144,7 +146,7 @@ Core 只显示启用、模型菜单与参数设置；不显示「关联资源」
 - 能力管理：Skills / MCP / 应用能力 / 宿主接入使用主分类导航，全局/项目范围只选择资源编辑对象；Skills 只展示并管理全局和项目 `.agents/skills` 两个通用根，使用共享只读路径控件，不再提供按 harness 的入口关联或自定义目录登记。编辑、删除、握手、继承只读与独立即时保存合同保留。
 - 调度 Agent：提示词/全局规则与只读运行信息分开，注入清单、Worker 白名单和初始化信息直接展示在运行信息分类。切换不丢编辑草稿，设置搜索可打开对应分类。
 - 外观保留主题对象、工作区主题色、配色编辑器与头像；颜色组属于专门编辑器，可按组展开。文本工具改为功能列表/编辑区，AI 创建入口与默认模型保留，切换不丢草稿。
-- 快捷键区分系统快捷操作与工作台动作；系统操作名称和组合键使用带标签字段，动作表保留搜索与按键录制。通知保留提醒条件和免打扰；远程访问展示全局 Channel 远程输入、网页访问和 Webhook 配置，其他地址按需查看。旧版飞书连接区及其扫码、绑定、命令速查搜索项已移除，账号统一在 Channels 接入。旧 `feishu` 页签深链映射到 `remoteAccess`，不提供旧桥接口。记忆模型配置与关于页更新状态使用普通行式布局。
+- 快捷键区分系统快捷操作与工作台动作；系统操作名称和组合键使用带标签字段，动作表保留搜索与按键录制。通知保留提醒条件和免打扰。远程访问包含 Muster 手机 App 配对、全局 Channel 远程输入、网页访问和 Webhook；桌面端可以生成 10 分钟有效的一次性配对二维码、复制配对链接、查看已授权手机的连接状态和撤销授权。旧 `feishu` 页签深链映射到 `remoteAccess`，账号统一在 Channels 接入。记忆模型配置与关于页更新状态使用普通行式布局。
 
 本轮统一检查使用 `test/settings-redesign-visual.mjs`（2026-11-29 随发布前套件瘦身退役，仅存历史结论）：生产设置壳与真实子组件、全 IPC 模拟，深浅主题 1440px 窗口和 700px 窗口（保留 264px 导航，检查窄内容列）。覆盖模型连接、文件规则与工具路径、技能/MCP 详情，以及其余页面的首屏和相关页底。浏览器守卫检查一致宽度、横向溢出、数值同行与窄模型详情对齐。截图在 `.tmp/ui-captures/settings-redesign-20261031/`；应用能力目录与宿主接入也使用相同模板并纳入检查。视觉检查修正了短数字纵排、模型详情缩进、窄按钮换行与 Webhook 字段分组。该证据限于本机 Chromium 与模拟 IPC，不证明外部模型连接、原生文件管理器或 macOS/Linux 真机效果。
 
@@ -166,7 +168,7 @@ Core 只显示启用、模型菜单与参数设置；不显示「关联资源」
 - **即时生效键**不进草稿计数、也不随保存写入：claude、cursor、mcp、mcpByWorkspace、runtimeOverrides、themeId、themeByWorkspace、workspaceAccentDefault、keybindings、locale、globalPanelGlow、frameEffects、frameBackdrop、frameBackdropByWorkspace、userAvatar（各自在控件里直接调 IPC）。工作区列表与 activeWorkspaceId 快照也剔除，避免表单保存把主题色或工作区切换回滚。远程访问、Worker 内置入口设置、Shell 手工路径等页内操作也都即时生效。
 - **本机交互偏好**独立保存在渲染层 localStorage 的 `muster.interaction.v1`，结构为 `{scrollFeel, scrollDistance, motion}`，不扩展 `AppConfig`、不调 `config.update`，不参与未保存计数、保存或撤销。`main.tsx` 在 React 挂载前初始化；控件走 `setInteractionPreferences`，`useInteractionPreferences`/`subscribeInteractionPreferences` 订阅同窗更新，同源其他窗口通过 `storage` 同步。无效/损坏存储回默认，距离作有限数值校验并限幅；存储不可用时保持该窗口的即时偏好。
 - **主题色入口**位于外观页，支持全局默认 / 仅当前工作区、启用开关、头像色/色板/自定义色与恢复跟随全局；命令面板和设置搜索共用 `appearance-accent` 定位。工作区编辑弹窗只管理名称、目录、头像与代码索引。
-- 保存：`config.update`（剔除即时键、写 `dispatcherAppendPrompt`），成功后更新基线并闪「已保存 ✓」，**不关页**。Ctrl S 同效。保存入口只读取本次操作前保存条的实际 offset 宽高，成功提示及整条退场期间保留该尺寸，按钮移除不会使保存条骤缩；原 `max-width` 随容器尺寸同步钳制，不增加持续测量或布局尺寸动画。消息槽保持原位，普通提示通过 `usePresenceValue` 保留纯文字退场，成功文字与勾号由独立 `usePresence` 以 opacity / 2px 位移交替，使用 `--dur-menu` / `--dur-micro` 和共享曲线，减少动态沿用全局偏好。旧文字立即 `aria-hidden`，不复制按钮或延迟保存、确认、撤销和离开回调；再次编辑立即恢复真实草稿操作，失败仍走「知道了」确认，保存并离开成功后立即执行离开。`test/unit/settings-save-feedback.spec.tsx` 覆盖待保存、成功尺寸保留、快速再次编辑/保存、错误与离开确认，以及旧控件移除和可访问状态；中间帧、窄容器与深浅主题仍需真实浏览器验收，组件测试不代表视觉已通过。MCP 列表由资源专用 IPC 保存，设置草稿不写回。
+- 保存：`config.update`（剔除即时键、写 `dispatcherAppendPrompt`），成功后更新基线并闪「已保存 ✓」，**不关页**。Ctrl S 同效。保存入口只读取本次操作前保存条的实际 offset 宽高，成功提示及整条退场期间保留该尺寸，按钮移除不会使保存条骤缩；原 `max-width` 随容器尺寸同步钳制，不增加持续测量或布局尺寸动画。消息槽保持原位，窄容器中提示和操作按钮可分行，保留可读文字和可点击按钮。普通提示通过 `usePresenceValue` 保留纯文字退场，成功文字与勾号由独立 `usePresence` 以 opacity / 2px 位移交替，使用 `--dur-menu` / `--dur-micro` 和共享曲线，减少动态沿用全局偏好。旧文字立即 `aria-hidden`，不复制按钮或延迟保存、确认、撤销和离开回调；再次编辑立即恢复真实草稿操作，失败仍走「知道了」确认，保存并离开成功后立即执行离开。`test/unit/settings-save-feedback.spec.tsx` 覆盖待保存、成功尺寸保留、快速再次编辑/保存、错误与离开确认，以及旧控件移除和可访问状态；中间帧、窄容器与深浅主题仍需真实浏览器验收，组件测试不代表视觉已通过。MCP 列表由资源专用 IPC 保存，设置草稿不写回。
 - 撤销：`cfg` 回基线，并递增 `formEpoch` 让表单页重挂，丢弃页内派生草稿。
 - 离开（Esc / 返回工作台）：有未保存更改时保存条切成「离开前要保存吗？」，再按 Esc = 放弃并离开；搜索框有字时 Esc 只清空搜索。
 

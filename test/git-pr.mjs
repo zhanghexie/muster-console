@@ -103,6 +103,35 @@ try {
   assert.equal(saved, null);
   assert.deepEqual(await auth.connection(), { state: 'signedOut' });
 
+  let earlyRefreshes = 0, writes = 0;
+  let early = { clientId: app.clientId, login: 'developer', access: 'rejected-access', refresh: 'saved-refresh', expiresAt: now + 3_600_000 };
+  const earlyFetch = async (url, init) => {
+    if (url.endsWith('/login/oauth/access_token')) {
+      earlyRefreshes++;
+      assert.equal(init.body.get('refresh_token'), 'saved-refresh');
+      return ok({ access_token: 'renewed-access', refresh_token: 'next-refresh', expires_in: 3600 });
+    }
+    if (init.method === 'POST' && !url.endsWith('/graphql')) {
+      writes++;
+      return new Response(null, { status: 401 });
+    }
+    if (init.headers.Authorization !== 'Bearer renewed-access') return new Response(null, { status: 401 });
+    return ok({ full_name: version.repository, default_branch: 'main' });
+  };
+  const earlyAccount = new GitHubAppAuth({ app, readApp: () => null, saveApp: () => {}, read: () => early, save: value => { early = value; },
+    assertStorage() {}, now: () => now, fetcher: earlyFetch });
+  const old = await earlyAccount.credentials();
+  const renew = token => earlyAccount.refreshRejectedAccess(token, old.login, old.generation);
+  const firstClient = new GitHubPrClient(earlyFetch, old.token, old.login, renew);
+  const otherClient = new GitHubPrClient(earlyFetch, old.token, old.login, renew);
+  const [firstRead, otherRead] = await Promise.all([firstClient.repository(version.repository), otherClient.repository(version.repository)]);
+  assert.equal(firstRead.name, version.repository); assert.equal(otherRead.name, version.repository);
+  assert.equal(earlyRefreshes, 1, 'simultaneous early 401s share one refresh');
+  await assert.rejects(firstClient.rest('/repos/team/project/pulls/7/reviews', { event: 'COMMENT' }), error => error.kind === 'auth');
+  assert.equal(writes, 1); assert.equal(earlyRefreshes, 1, 'review writes never enter the read-only retry');
+  earlyAccount.disconnect();
+  await assert.rejects(renew(old.token), error => error.kind === 'auth');
+
   const cipher = { isEncryptionAvailable: () => true, getSelectedStorageBackend: () => 'gnome_libsecret',
     encryptString: text => Buffer.from([...text].reverse().join('')), decryptString: bytes => [...bytes.toString()].reverse().join('') };
   for (const platform of ['win32', 'darwin', 'linux']) {

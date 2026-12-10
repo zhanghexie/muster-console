@@ -51,6 +51,7 @@
 |------|------|
 | `src/shared/keybindings.ts` | 和弦解析/格式化、动作目录、覆盖归一、冲突、双向搜索 |
 | `src/main/config.ts` | `normalizeKeybindingOverrides` 写入/读出 |
+| `src/main/panelCloseShortcut.ts` | 内置浏览器 guest 和主窗口 iframe 使用同一绑定，通过 `browser:close-shortcut` 或 `workbench:close-in-frame` 交给工作台关闭当前视图 |
 | `src/renderer/src/keybindings/overlayStack.ts` | 弹出层 LIFO |
 | `src/renderer/src/keybindings/KeybindingHost.tsx` | Provider + 单一 capture `keydown` 分发 + `useKeybinding` / `useOverlayDismiss` / `KeyChordHint` |
 | `src/renderer/src/hooks/useAppKeybindings.ts` | 桌面壳全局动作注册，集中维护 App 状态回调与快捷键目录的绑定边界 |
@@ -61,7 +62,7 @@
 
 | 动作 | 默认 | when |
 |------|------|------|
-| 关闭当前弹出层 | `Esc` | always（仅栈非空时消费） |
+| 关闭当前弹出层 | `Esc` | always（栈顶允许 Esc 时消费） |
 | 打开设置 | `Ctrl+,` | always |
 | 打开命令面板 | `Ctrl+Shift+P` | always（终端里也开，焦点进面板） |
 | 跳转会话或工作区 | `Ctrl+P` | notTyping |
@@ -70,14 +71,24 @@
 | 开关全局看板 | `Ctrl+Shift+G` | notTyping（中键仍可用） |
 | 开关运行监视器 | `Ctrl+Shift+R` | notTyping（顶栏按钮同源） |
 | 新建任务 | `Ctrl+Shift+N` | notTyping |
-| 分屏显示当前面板 | `Ctrl+\` | notTyping（见 [中央区分屏](center-split.md)；原虚拟屏切页让位改 `Ctrl+Shift+\`） |
+| 分屏显示当前面板 | `Ctrl+\` | notTyping（见 [中央区分屏](center-split.md)） |
+| 关闭当前窗口 | `Ctrl+Shift+W` | always（当前弹层、会话视图、中央格或右侧活动标签，可改绑） |
+| 开关调度 Agent | `Ctrl+Shift+D` | always（当前单窗或活动工作区，可改绑） |
+| 展开或收起并排对话 | `Ctrl+Shift+O` | always（可改绑） |
 | 快速打开文件 / 当前文件查找 / 所有文件中搜索 / 会话内查找 | 无默认 / `Ctrl+F` / `Ctrl+Shift+F` / `Ctrl+F` | quickOpen=`notTyping`；find=`filesPanel`（Git/文件虚拟屏激活，或焦点在文件）；findInFiles=`always`（命令面板「内容」档）；chat.find=`chatFind`（工作页或焦点在会话，输入框不劫持） |
 | 侧栏切到文件 / Git / 浏览器 | `F` / `G` / `B` | sideTools 且非输入 |
-| 虚拟屏切 Git/终端 | `Ctrl+Shift+\` | notTyping（原 `Ctrl+\` 让位给分屏） |
 | 左侧面板/分屏/虚拟屏后退 / 前进 | `Alt+←` / `Alt+→` | notTyping |
 | 右侧面板撤销 / 重做（开关标签、同签换内容、网页导航） | `Ctrl+Alt+←` / `Ctrl+Alt+→` | sideTools 且非输入 |
 
 系统剪贴/撤销不进可改表（继续 `app.edit`），避免抢终端 `Ctrl+C`。
+
+「关闭当前窗口」先处理当前弹层，再根据虚拟屏、窄屏抽屉或专注布局的焦点定位视图。单会话通过 `sessions:deselect` 收起视图，保留会话和进程。中央分屏使用格位收起流程，右侧标签沿用保存、显式关闭固定标签和撤销。Electron 内置网页和 iframe 的物理按键使用同一绑定并核对可见目标。组合输入和长按不会连续关闭视图。
+
+展开的「工作区对话」保留弹层栈位置供「关闭当前窗口」使用。只有它位于栈顶时，裸 Esc 留给当前控件，工作区对话保持展开。在它上面打开的筛选、确认框等弹层仍可用 Esc 关闭。
+
+Windows、macOS 和 Linux 共用 Electron 窗口内的键盘事件，无需注册系统全局热键。`test/e2e/workbench-view-shortcuts.spec.ts` 覆盖宽窄布局的分屏输入框焦点、关闭会话视图以及关闭右侧文件、HTML 预览和内置网页。
+
+工作台固定键位由 `useWorkbenchKeyboard` 接管。Esc 让弹层与控件优先处理，退到工作台焦点后，`←` 切到会话页，`→` 切到工具页，`/` 聚焦当前可见的模型输入框。编辑状态的方向键和斜杠继续用于文字操作；输入法合成期由输入法处理。终端内的原生 Escape 继续交给终端，可用「退出终端焦点」返回工作台。三种根焦点导航键不进入快捷键设置。
 
 ## 数据流
 

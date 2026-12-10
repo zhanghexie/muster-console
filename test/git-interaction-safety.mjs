@@ -102,6 +102,37 @@ assert.equal(git(a, 'rev-parse', 'HEAD'), git(remote, 'rev-parse', 'main'));
 assert.equal((await service.push(a)).remote.unchanged, true);
 console.log('ok: fresh/failed/recovered remote checks, real push result, up-to-date receipt');
 
+const publishRemote = path.join(fixture, 'publication.git');
+fs.mkdirSync(publishRemote);
+git(publishRemote, 'init', '--bare', '-q');
+git(a, 'remote', 'add', 'publication', publishRemote);
+git(a, 'config', 'push.default', 'simple');
+git(a, 'config', 'push.autoSetupRemote', 'false');
+git(a, 'checkout', '-qb', 'publish/topic');
+const propose = async () => {
+  const proposal = await service.push(a);
+  assert.equal(proposal.ok, false);
+  assert.equal(proposal.publishBranch.branch, 'publish/topic');
+  assert.deepEqual(proposal.publishBranch.remotes.map(candidate => candidate.name), ['origin', 'publication']);
+  return { branch: 'publish/topic', remote: 'publication', stamp: proposal.publishBranch.remotes[1].stamp };
+};
+const outdated = await propose();
+git(a, 'commit', '--allow-empty', '-qm', 'newer head');
+assert.equal((await service.push(a, outdated)).ok, false, 'a new commit requires a new publication confirmation');
+assert.equal(git(publishRemote, 'for-each-ref'), '');
+const approved = await propose();
+git(a, 'remote', 'set-url', '--push', 'publication', remote);
+assert.equal((await service.push(a, approved)).ok, false, 'a new push URL requires a new publication confirmation');
+assert.equal(git(remote, 'branch', '--list', 'publish/topic'), '');
+git(a, 'remote', 'set-url', '--push', 'publication', publishRemote);
+const firstPublish = await service.push(a, await propose());
+assert.equal(firstPublish.ok, true, firstPublish.message);
+assert.equal(git(publishRemote, 'rev-parse', 'refs/heads/publish/topic'), git(a, 'rev-parse', 'HEAD'));
+assert.equal(git(a, 'rev-parse', '--abbrev-ref', '@{upstream}'), 'publication/publish/topic');
+assert.equal((await service.push(a)).ok, true);
+git(a, 'checkout', '-q', 'main');
+console.log('ok: scoped publish plans pin branch, commit and URL, publish to the chosen bare remote and set upstream');
+
 git(a, 'checkout', '-qb', 'feature'); fs.writeFileSync(path.join(a, 'same.txt'), 'feature\n'); git(a, 'add', '.'); git(a, 'commit', '-qm', 'feature'); git(a, 'checkout', '-q', 'main');
 await service.status(a); fs.writeFileSync(path.join(a, 'same.txt'), 'uncommitted\n');
 const switched = await service.checkout(a, { name: 'feature', stashMode: 'stash-reapply' });

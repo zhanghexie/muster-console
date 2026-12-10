@@ -13,7 +13,8 @@ import { desktopTurnGrants } from '../../desktop/turnGrant';
 import { randomUUID } from 'node:crypto';
 import { formatNotifyText, type ChatImageAttachment, type ChatMessage } from '../../../shared/types';
 import { t } from '../../../shared/i18n';
-import { abortPiTurn, runPiProvider } from '../providers/piProvider';
+import { coreHandoverSeeds, runExternalHarness } from './nativeHarness';
+import { abortPiTurn, runPiProvider, type PiRunArgs } from '../providers/piProvider';
 import { classifyContextOverflowMessage, feedBreakerTurnCompleted } from '../../../shared/compactBreaker';
 import {
   findRetrySourceMessage,
@@ -31,9 +32,6 @@ import { expandWorkflowCommand, parseWorkflowCommand } from '../../../shared/wor
 import { bindModeController, updatePlanCard } from './planModes';
 import { releaseTurnGate } from './turnGate';
 import { beginSchedulerWorkspaceContext, captureSchedulerWorkspaceContext, getSchedulerConnectionContext } from '../schedulerWorkspaceContext';
-import { turnChanges } from '../../turnChanges/runtime';
-import type { TurnChangeTracker } from '../../turnChanges/service';
-import { reviewRootDirs } from '../../turnChanges/rootDirs';
 import { beginSchedulerDesktopTurn, endSchedulerDesktopTurn, observeSchedulerDesktopSteer, type OrchestratorHost } from './internal';
 import type { WsAgentBucket } from './types';
 import type { HostNotificationDelivery } from '../../../shared/hostNotification';
@@ -42,6 +40,7 @@ import { schedulerIsClosing, trackSchedulerWork } from './lifecycle';
 import { hasWorkerModelMentions } from '../../../shared/workerModelMention';
 import { prepareWorkerModelMentions } from '../../tasks/workerRouting';
 import type { SchedulerWorkbenchRemoteTurn } from './internal';
+import { messagingAssistantIdForUserMessage } from '../../messaging/sessionAuthority';
 
 /** 建 assistant 占位并执行回合（send / 排队续发共用） */
 export async function startTurn(
@@ -133,7 +132,7 @@ export function retry(o: OrchestratorHost, wsId: string): { accepted: boolean; e
   commitDisplayEdit(o, wsId, { removeIds: [display[failedIdx].id], upsert: [{ message: assistant, index: failedIdx }] });
   bucket.streamingAssistant = assistant;
 
-  void runTurn(o, bucket, wsId, text, assistant, images, background).catch((e) =>
+  void runTurn(o, bucket, wsId, text, assistant, images, background, undefined, undefined, source?.id).catch((e) =>
     console.error('[orchestrator] retry turn failed', e)
   );
   return { accepted: true };
@@ -216,7 +215,7 @@ async function runTurnOwned(
   workbenchRemote?: SchedulerWorkbenchRemoteTurn
 ): Promise<void> {
   bucket.busy = true;
-  if (assistant.schedulerBackground) o.emit('agent:schedulerBackground', { workspaceId: wsId, schedulerBackground: true });
+  if (assistant.schedulerBackground) o.emit('agent:schedulerBackground', { workspaceId: wsId, schedulerBackground: true, turnId: assistant.id });
   bucket.workbenchRemoteAssistantId = workbenchRemote?.assistantId;
   const cause = causationId ?? desktopInstructionId ?? assistant.id;
   void Promise.resolve().then(() => semanticOperationsFor(o.ctx, `orchestrator:${wsId}`, app.getPath('userData'), o.ctx.sessionLogs)
@@ -236,7 +235,10 @@ async function runTurnOwned(
   o.ctx.usage.recordSessionActivity(`scheduler:${wsId}`, { name: '调度 Agent', runtime: 'scheduler', workspaceId: wsId });
   o.ctx.usage.recordDispatchTurn();
 
-  const forceNewSession = bucket.resetPiOnNextSend;
+  const external = o.harnesses?.[wsId];
+  const initialReset = bucket.resetPiOnNextSend;
+  let returningToCore = false;
+  let handedOverPiFile: string | undefined;
   bucket.resetPiOnNextSend = false;
   // R-12 调度记忆前缀 + B5 读路径（trigger/Lane2）：桶建立/clearHistory/compact 后的
   // 首个回合、或记忆版本变化时把内容作为**回合文本前缀**注入（进 LLM 上下文；display
@@ -246,33 +248,16 @@ async function runTurnOwned(
   const wfCmd = host || workbenchRemote ? null : parseWorkflowCommand(text);
   const engineText = wfCmd ? expandWorkflowCommand(wfCmd) : text;
   let releaseWorkspaceContext: (() => void) | undefined;
-  let fileChanges: TurnChangeTracker | undefined;
   try {
     if (workbenchRemote?.signal.aborted) { assistant.aborted = true; return; }
+    if (bucket.harnessCleanupFailed) throw new Error(bucket.harnessCleanupFailed);
+    returningToCore = !external && !!bucket.schedulerSession?.getHarnessCheckpoint();
+    const forceNewSession = initialReset || returningToCore;
+    if (returningToCore || external) bucket.memoryInjectionDue = true;
     if (!workbenchRemote) beginSchedulerDesktopTurn(o, bucket, wsId, !host && !notification ? desktopInstructionId : undefined, notification?.desktopContinuation);
-    const workspaceContext = captureSchedulerWorkspaceContext(o.ctx.config.get(), wsId, bucket.piSession, bucket.piSessionFile, !!forceNewSession);
+    const workspaceContext = captureSchedulerWorkspaceContext(o.ctx.config.get(), wsId, bucket.piSession, bucket.piSessionFile, !!initialReset);
     if(forceNewSession||bucket.piSession&&JSON.stringify(getSchedulerConnectionContext(bucket.piSession))!==JSON.stringify(workspaceContext))clearRecall(bucket);
     releaseWorkspaceContext = beginSchedulerWorkspaceContext(o.ctx.config, workspaceContext);
-    assistant.turnChanges = { id: '', state: 'collecting', files: [], warnings: [] };
-    o.emit('agent:message', { ...assistant, workspaceId: wsId });
-    o.persistBucket(wsId);
-    // Register synchronously before the provider; capture does not scan roots.
-    fileChanges = turnChanges().begin(`dispatch:${wsId}`, assistant.id, workspaceContext.cwd, workspaceContext.writableDirectories.map(d => d.path), reviewRootDirs(workspaceContext));
-    // The live summary (real snapshot ID, coverage warnings) is published
-    // synchronously; background preparation never gates the provider.
-    assistant.turnChanges = { ...fileChanges.summary };
-    o.emit('agent:message', { ...assistant, workspaceId: wsId });
-    o.persistBucket(wsId);
-    // Late repository identity lands while this turn's message is still current.
-    const review = fileChanges;
-    void review.ready.then(() => {
-      if (o.buckets.get(wsId) !== bucket) return;
-      if (!bucket.display.includes(assistant)) return;
-      if (assistant.turnChanges?.id !== review.summary.id || assistant.turnChanges?.finalizing || assistant.turnChanges?.state !== 'collecting') return;
-      assistant.turnChanges = { ...review.summary };
-      o.emit('agent:message', { ...assistant, workspaceId: wsId });
-      o.persistBucket(wsId);
-    }).catch(() => { /* ready never rejects */ });
     if (assistant.aborted || schedulerIsClosing(o)) return;
     let checkedText = engineText;
     if (!host && !notification && !workbenchRemote && (hasWorkerModelMentions(engineText) || composerObjectReferences(engineText).length > 0)) {
@@ -284,16 +269,15 @@ async function runTurnOwned(
     if (assistant.aborted || schedulerIsClosing(o)) return;
     // A fresh human turn supersedes its previous report. Background wakes preserve it.
     if (!host && !notification) o.ctx.schedulerStatus?.remove(wsId);
-    bindModeController(o, wsId);
+    if (!external) bindModeController(o, wsId);
     if (!assistant.schedulerBackground) o.ctx.ui.setBubble(t('处理中…'), 'thinking', wsId);
-    try { fileChanges?.markExecutionStarted?.(); }
-    catch (error) { console.error('[orchestrator] review execution boundary failed', error); }
     await runAsAgentWorkspace(wsId, () => runWithSchedulerDesktopTurnSource(() => {
       if (bucket.desktopExecution !== desktopExecution) return undefined;
       const id = bucket.desktopTurnId;
       return id ? { sessionId: `orchestrator:${wsId}`, desktopTurnId: id,
         isDesktopCurrent: () => bucket.busy && bucket.desktopTurnId === id } : undefined;
-    }, () => runPiProvider({
+    }, () => {
+      const args: PiRunArgs = {
         ctx: o.ctx,
         text: turnText,
         notification,
@@ -316,11 +300,12 @@ async function runTurnOwned(
         },
         images,
         assistant,
-        fileChanges,
         forceNewSession,
         openSessionFile: bucket.piSessionFile,
+        handoverSeeds: returningToCore ? coreHandoverSeeds(bucket.display, assistant.id, causationId) : undefined,
         onSessionCreated: (file) => {
-          bucket.piSessionFile = file;
+          if (returningToCore) handedOverPiFile = file;
+          else bucket.piSessionFile = file;
         },
         workspaceId: wsId,
         workspaceContext,
@@ -337,8 +322,8 @@ async function runTurnOwned(
           if (assistant.schedulerBackground && c === 'ui:bubble') return;
           if (p && typeof p === 'object') {
             const status = c === 'agent:context' ? o.getContextStatus(wsId) : undefined;
-            const extra = status ? { thinking: status.thinking, injection: status.injection } : {};
-            o.emit(c, { ...(p as object), ...extra, workspaceId: wsId });
+            const extra = status ? { thinking: status.thinking, injection: status.injection, harness: status.harness } : {};
+            o.emit(c, { ...(p as object), ...(external && status ? status : extra), workspaceId: wsId });
           } else {
             o.emit(c, p);
           }
@@ -351,15 +336,22 @@ async function runTurnOwned(
         // 插话切分（queueOps.sendNow steer）换 bucket.streamingAssistant 后，
         // provider 的流式 delta/终态章都落新占位；未切分时回落本回合占位
         getAssistant: () => bucket.streamingAssistant ?? assistant
-      }))
-    );
+      };
+      return external ? runExternalHarness(o, bucket, external, { ...args, workspaceContext, inputId: causationId })
+        : runPiProvider(args);
+    }));
+    if (returningToCore && !assistant.error && !assistant.aborted) {
+      if (!handedOverPiFile) throw new Error(t('未能保存调度的交接历史'));
+      bucket.schedulerSession?.persistMetadata(bucket.api, handedOverPiFile, true);
+      bucket.piSessionFile = handedOverPiFile;
+    }
     finishRecall(bucket,bucket.piSession,piRecallEpoch(bucket.piSession),assistant.id,!assistant.aborted&&!assistant.error&&bucket.streamingAssistant===assistant);
   } catch (e) {
     finishRecall(bucket,bucket.piSession,piRecallEpoch(bucket.piSession),assistant.id,false);
     const msg = (e as Error).message;
     // 插话切分后错误章落当前占位（终态可见），未切分即本回合占位
     (bucket.streamingAssistant ?? assistant).error = msg;
-    if (forceNewSession) bucket.resetPiOnNextSend = true;
+    if (initialReset) bucket.resetPiOnNextSend = true;
     o.invalidatePiSession(wsId);
     // B2 spike：超窗错误面可结构化识别（classifyContextOverflowMessage，模式移植
     // 自 pi-ai overflow.js）。pi 已在回合内自动做过一次 compact+重试（agent-session
@@ -387,31 +379,7 @@ async function runTurnOwned(
       try { endSchedulerDesktopTurn(o, bucket, wsId); }
       catch (error) { console.error('[orchestrator] desktop turn cleanup failed', error); }
     }
-    if (fileChanges) {
-      assistant.turnChanges = { ...fileChanges.summary, finalizing: true };
-      o.emit('agent:message', { ...assistant, workspaceId: wsId });
-      o.persistBucket(wsId);
-      // Review settlement is decoupled from the engine lifecycle: busy release,
-      // context release and queue dispatch below never wait for the snapshot.
-      // A late completion only lands while this bucket, message and snapshot
-      // identity are all still current — cleared/replaced turns stay untouched.
-      const review = fileChanges, ownerBucket = bucket;
-      void review.finish().then(summary => {
-        if (o.buckets?.get(wsId) !== ownerBucket || !ownerBucket.display.includes(assistant)) return;
-        if (assistant.turnChanges?.id !== summary.id) return;
-        assistant.turnChanges = { ...summary };
-        o.emit('agent:message', { ...assistant, workspaceId: wsId });
-        o.persistBucket(wsId);
-        if (summary.state === 'ready' && summary.files.length) turnChanges().requestRetention?.(`dispatch:${wsId}`, { id: summary.id, messageId: assistant.id });
-      }).catch(error => {
-        console.error('[orchestrator] turn review settlement failed', error);
-        if (o.buckets?.get(wsId) === ownerBucket && ownerBucket.display.includes(assistant) && assistant.turnChanges?.id === review.summary.id) {
-          assistant.turnChanges = { id: review.summary.id, state: 'error', files: [], warnings: [`改动快照失败：${String(error)}`] };
-          o.emit('agent:message', { ...assistant, workspaceId: wsId });
-          o.persistBucket(wsId);
-        }
-      });
-    }
+    if (returningToCore && (assistant.aborted || assistant.error)) o.invalidatePiSession(wsId);
     releaseWorkspaceContext?.();
     o.abortPendingAsk(wsId);
     // 终态一律读当前占位：插话切分后 error/aborted/工具计数都落在切分后的新
@@ -433,8 +401,7 @@ async function runTurnOwned(
       nextRetryAttempt: (o.autoRetryAttempts.get(wsId) ?? 0) + 1,
       toolCallCount: finalAssistant.toolCalls?.length ?? 0
     });
-    if (assistant.turnChanges?.state === 'error' && !fileChanges) plan.retryDelayMs = null;
-    if (workbenchRemote) plan.retryDelayMs = null;
+    if (workbenchRemote || external) plan.retryDelayMs = null;
     if (finalAssistant.hostEvent === 'pending') plan.retryDelayMs = null; // Durable queue owns pre-consumption retry/backoff.
     if (assistant.schedulerBackground && bucket.queue.some(item => !item.host)) {
       plan.drainQueue = true;
@@ -552,7 +519,10 @@ export async function drainQueue(o: OrchestratorHost, bucket: WsAgentBucket, wsI
     delete qm.queued;
     o.emit('agent:message', { ...qm, workspaceId: wsId });
   }
-  await startTurn(o, bucket, wsId, next.text, next.images, next.host, undefined, next.host ? undefined : next.desktopInstructionId, next.id);
+  // The host-generated ID survives queue restoration and keeps remote input literal at dispatch.
+  const assistantId = messagingAssistantIdForUserMessage(next.id);
+  const remoteTurn = assistantId ? { assistantId, signal: new AbortController().signal, settle() {} } : undefined;
+  await startTurn(o, bucket, wsId, next.text, next.images, next.host, undefined, next.host ? undefined : next.desktopInstructionId, next.id, remoteTurn);
 }
 
 /** 手动停止当前回合：中止 Pi 生成与在途工具；排队消息保留，回合结束后继续 */
@@ -576,13 +546,15 @@ export function stop(o: OrchestratorHost, workspaceId: string): { stopped: boole
     }
     return { stopped: false };
   }
-  if (b.streamingAssistant?.turnChanges?.preparing) b.streamingAssistant.aborted = true;
   try { endSchedulerDesktopTurn(o, b, workspaceId); }
   catch (error) { console.error('[orchestrator] desktop turn stop failed', error); }
   const assistantId = b.streamingAssistant?.id;
   // Stop remains synchronous and independent of audit I/O. This records the
   // request; only a terminal aborted projection proves cancellation settled.
-  abortPiTurn(workspaceId, b.piSession);
+  if (b.harnessAbort || o.harnesses?.[workspaceId]) {
+    if (b.streamingAssistant) b.streamingAssistant.aborted = true;
+    b.harnessAbort?.();
+  } else abortPiTurn(workspaceId, b.piSession);
   if (assistantId) void Promise.resolve().then(() => semanticOperationsFor(o.ctx, `orchestrator:${workspaceId}`, app.getPath('userData'), o.ctx.sessionLogs)
     .fact('scheduler.cancel-requested', assistantId, [assistantId], { requested: true }))
     .catch(error => console.error('[scheduler] cancellation request fact failed', workspaceId, error));

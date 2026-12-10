@@ -114,6 +114,7 @@ try {
     let configData = saved ? { browser: { tabs: saved } } : {};
     const sent = [];
     const state = { sent, onSend: () => {}, visible: true, focused: true, focusCalls: 0 };
+    state.setKeybindings = keybindings => { configData = { ...configData, keybindings }; };
     const win = { id: 1, isDestroyed: () => false, isVisible: () => state.visible, isFocused: () => state.focused,
       focus: () => { state.focusCalls++; }, webContents: { id: 101, isDestroyed: () => false,
       focus: () => { state.focusCalls++; },
@@ -164,6 +165,27 @@ try {
     f.svc.activate(f.id);
     f.svc.guestDetach(f.id, f.guest.id);
     escape(); assert.equal(delivered().length, 1);
+  });
+
+  await check('only the foreground guest relays its configured close shortcut', async () => {
+    const f = await nativePage();
+    const press = (keys = {}) => {
+      let consumed = false;
+      f.guest.emit('before-input-event', { preventDefault: () => { consumed = true; } }, { type: 'keyDown', key: 'W', control: true, shift: true, ...keys });
+      return consumed;
+    };
+    const delivered = () => f.sent.filter(message => message.channel === 'browser:close-shortcut');
+    assert.equal(press(), true);
+    assert.deepEqual(delivered(), [{ channel: 'browser:close-shortcut', payload: { tabId: f.id } }]);
+    assert.equal(press({ isAutoRepeat: true }), true);
+    assert.equal(press({ isComposing: true }), false);
+    await f.svc.runOperation(f.id, () => assert.equal(press(), false));
+    f.setKeybindings({ 'panel.close': 'alt+w' });
+    assert.equal(press(), false);
+    assert.equal(press({ alt: true, control: false, shift: false }), true);
+    f.setKeybindings({ 'panel.close': null });
+    assert.equal(press({ alt: true, control: false, shift: false }), false);
+    assert.equal(delivered().length, 2);
   });
 
   await check('native clicks relay the clicked guest without changing native activation', async () => {

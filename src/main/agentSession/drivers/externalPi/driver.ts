@@ -152,7 +152,7 @@ export class ExternalPiRuntimeDriver implements GuiRuntimeDriver {
     let ompTextError = '';
     let ompTextUnverified = false;
     const ompTextStreams = new Map<string, { hash: ReturnType<typeof createHash>; length: number }>();
-    const reviewEvents = new ExternalPiReviewEvents(message => input.log('warn', message));
+    const reviewEvents = input.fileReviewEnabled === false ? undefined : new ExternalPiReviewEvents(message => input.log('warn', message));
     let bridgeReady!: () => void;
     const ready = new Promise<void>(resolve => { bridgeReady = resolve; });
     let protocolReady!: (frame: Frame) => void;
@@ -172,7 +172,7 @@ export class ExternalPiRuntimeDriver implements GuiRuntimeDriver {
       }
       forkTurn = undefined;
       forkPoints = undefined;
-      reviewEvents.clear();
+      reviewEvents?.clear();
       active = false;
       turn += 1;
       if (ompTextUnverified && !resultError) input.log('warn', 'Oh My Pi 未提供可逐条校验的最终正文，本回合不记录原生分叉截点');
@@ -314,10 +314,10 @@ export class ExternalPiRuntimeDriver implements GuiRuntimeDriver {
         else if (message.role === 'assistant' && message.stopReason !== 'aborted') lastError = '';
       } else if (kind === 'tool_execution_start') {
         const id = text(frame.toolCallId), name = text(frame.toolName), args = record(frame.args);
-        reviewEvents.start(id, name, args);
+        reviewEvents?.start(id, name, args);
         queue.push({ type: 'tool-start', toolCallId: id, toolName: name, input: args });
       } else if (kind === 'tool_execution_end') {
-        const id = text(frame.toolCallId), reviewChanges = reviewEvents.finish(id, frame.result);
+        const id = text(frame.toolCallId), reviewChanges = reviewEvents?.finish(id, frame.result);
         queue.push({ type: 'tool-result', toolCallId: id, toolName: text(frame.toolName), ok: frame.isError !== true, output: contentText(frame.result),
           ...(reviewChanges ? { reviewChanges } : {}) });
       } else if (kind === 'auto_retry_end') {

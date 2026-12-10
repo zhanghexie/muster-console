@@ -567,7 +567,15 @@ export async function createPiWorkerConnection(input: GuiDriverConnectInput, opt
           fail(new GuiDeliveryError(redact(message.event.message), pendingAdmissions.get(message.generation) ? 'unknown' : 'not-submitted', message.event.summary), true);
           return;
         }
-        queue.push(message.event);
+        const event = message.event;
+        if (event.type === 'error') {
+          const providerError = event.workerFailure?.providerError;
+          queue.push({ ...event, message: redact(event.message), ...(event.workerFailure && providerError ? {
+            workerFailure: { ...event.workerFailure, providerError: { ...providerError,
+              ...(providerError.code ? { code: redact(providerError.code) } : {}),
+              ...(providerError.message ? { message: redact(providerError.message) } : {}) } }
+          } : {}) });
+        } else queue.push(event);
         if (manualCompaction && message.event.type === 'compaction' && message.event.phase === 'end') compacting = false;
         if (message.event.type === 'turn-complete' || message.event.type === 'error') stopTurn();
         return;

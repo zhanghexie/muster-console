@@ -1,7 +1,12 @@
+import { createHash } from 'node:crypto';
 import type { AppContext } from '../../context';
 import { mergeModelAttachmentPolicy } from '../../../shared/attachmentPolicy';
 import { t } from '../../../shared/i18n';
+import { formatLlmConfigJson, LLM_API_KEY_MASK, parseLlmConfigJson } from '../../../shared/llmConfigJson';
+import { configuredLlmModel, usableLlmModelId } from '../../../shared/llmModelSelection';
 import {
+  LLM_API_PROTOCOLS,
+  NEW_LLM_PROVIDER_API,
   LLM_THINKING_FORMATS,
   GUI_THINKING_LEVELS,
   type GuiThinkingLevel,
@@ -10,22 +15,21 @@ import {
   type LlmProviderConfig,
   type LlmThinkingFormat
 } from '../../../shared/types';
-import { testLlmConnection } from '../../agent/openaiClient';
+import { DEFAULT_LLM_CONFIG } from '../../config';
+import { selectProbeModelHint, testLlmConnection } from '../../agent/openaiClient';
+import { chatCompletionOutputLimit, fetchChatCompletion, redactLlmKey } from '../../agent/openaiChatCompletions';
+import { providerSessionHeaders } from '../../agent/providerSessionHeaders';
 import { computeLlmQuota, normalizeQuotaWindowMs, type QuotaSample } from '../../../shared/llmQuota';
 
-const API_KEY_MASK = '***configured***';
+// Escape expansion and the result envelope must fit the tool result budget.
+const JSON_PAGE_LENGTH = 4_000;
 
-const API_PROTOCOLS = [
-  'openai-completions',
-  'openai-responses',
-  'anthropic-messages',
-  'google-generative-ai',
-  'mistral-conversations',
-  'azure-openai-responses'
-] as const;
+function llmJsonRevision(json: string): string {
+  return createHash('sha256').update(json).digest('hex');
+}
 
 function redactKey(key: string): string {
-  return key ? API_KEY_MASK : '';
+  return key ? LLM_API_KEY_MASK : '';
 }
 
 /**
@@ -141,20 +145,20 @@ function upsertProviderInto(
   if (!baseUrl) throw new Error(t('新建服务商必须提供 baseUrl'));
 
   const apiRaw = typeof args.api === 'string' ? args.api.trim() : '';
-  if (apiRaw && !(API_PROTOCOLS as readonly string[]).includes(apiRaw)) {
+  if (apiRaw && !(LLM_API_PROTOCOLS as readonly string[]).includes(apiRaw)) {
     throw new Error(`${t('无效的 API 协议 api')}: ${apiRaw}`);
   }
-  const api: LlmApiProtocol | undefined = apiRaw ? (apiRaw as LlmApiProtocol) : cur?.api;
+  const api: LlmApiProtocol | undefined = apiRaw ? (apiRaw as LlmApiProtocol) : cur ? cur.api : NEW_LLM_PROVIDER_API;
 
   // apiKey 传空或掩码值 = 保留原值（工具结果里密钥永远是掩码，agent 拿不到明文）
   const keyRaw = typeof args.apiKey === 'string' ? args.apiKey.trim() : '';
-  const apiKey = keyRaw && keyRaw !== API_KEY_MASK ? keyRaw : cur?.apiKey ?? '';
+  const apiKey = keyRaw && keyRaw !== LLM_API_KEY_MASK ? keyRaw : cur?.apiKey ?? '';
 
   let models = cur?.models ?? [];
   if (Array.isArray(args.models)) {
     const list = (args.models as Array<Record<string, unknown>>)
       .map((m): LlmProviderConfig['models'][number] | null => {
-        const mid = typeof m?.id === 'string' ? m.id.trim() : '';
+        const mid = usableLlmModelId(m?.id);
         if (!mid) return null;
         const old = cur?.models.find(model => model.id === mid);
         return {
@@ -173,7 +177,6 @@ function upsertProviderInto(
       .filter((m): m is LlmProviderConfig['models'][number] => m !== null);
     if (list.length > 0) models = list;
   }
-  if (models.length === 0) models = [{ id: 'default', name: 'default' }];
 
   const thinking = mergeThinking(cur?.thinking, args.thinking as Record<string, unknown> | undefined);
   let compat = cur?.compat;
@@ -208,9 +211,8 @@ function upsertProviderInto(
 
 /**
  * llm.*（模型服务商配置的 agent 受控读写通道）：
- * - 读恒脱敏（apiKey 掩码）；写走 ctx.config.update（自动同步 Pi 配置 + 失效会话）。
- * - 写操作保留 catalog dangerous 元数据；执行遵循各业务处理器的权限校验
- *   超时自动拒绝，即无人值守改不了配置，这是刻意约束。
+ * - 读取时掩码 API Key，写入经 ConfigManager 同步 Pi 配置。
+ * - 调度面的权限和回合可见性由投影及执行器检查。
  */
 export const llmHost = {
   'llm.listProviders': (ctx: AppContext) => {
@@ -219,6 +221,38 @@ export const llmHost = {
       activeProviderId: llm?.activeProviderId ?? '',
       activeModelId: llm?.activeModelId ?? '',
       providers: (llm?.providers ?? []).map(toPublicProvider)
+    };
+  },
+
+  'llm.readConfigJson': (ctx: AppContext, args: { offset?: number; revision?: string } = {}) => {
+    const json = formatLlmConfigJson(ctx.config.get().llm ?? DEFAULT_LLM_CONFIG);
+    const revision = llmJsonRevision(json);
+    const offset = args.offset ?? 0;
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset >= json.length) {
+      throw new Error(t('模型配置 JSON 的读取位置无效。'));
+    }
+    if ((offset > 0 || args.revision !== undefined) && args.revision !== revision) {
+      throw new Error(t('模型配置已更新。请重新读取后再编辑。'));
+    }
+    const page = json.slice(offset, offset + JSON_PAGE_LENGTH);
+    const end = offset + page.length;
+    return { json: page, revision, ...(end < json.length ? { nextOffset: end } : {}) };
+  },
+
+  'llm.writeConfigJson': (ctx: AppContext, args: { json: string; revision: string }) => {
+    const current = ctx.config.get().llm ?? DEFAULT_LLM_CONFIG;
+    if (llmJsonRevision(formatLlmConfigJson(current)) !== args?.revision) {
+      throw new Error(t('模型配置已更新。请重新读取后再编辑。'));
+    }
+    if (typeof args.json !== 'string') throw new Error(t('模型配置必须是 JSON 字符串。'));
+    const llm = parseLlmConfigJson(args.json, current, 'agent');
+    const saved = ctx.config.update({ llm }).llm ?? DEFAULT_LLM_CONFIG;
+    ctx.getWindow()?.webContents.send('runtimes:availabilityChanged', {});
+    return {
+      revision: llmJsonRevision(formatLlmConfigJson(saved)),
+      activeProviderId: saved.activeProviderId,
+      activeModelId: saved.activeModelId,
+      providerCount: saved.providers.length
     };
   },
 
@@ -231,7 +265,7 @@ export const llmHost = {
     if (!llm.activeProviderId) {
       // 无任何激活项时首个入库的服务商自动成为激活项，否则保持不动
       llm.activeProviderId = provider.id;
-      llm.activeModelId = llm.activeModelId || provider.models[0]?.id || 'default';
+      llm.activeModelId = configuredLlmModel(provider)?.id ?? '';
     }
     // 总闸告警：思考分支在 pi-ai 侧挂在 model.reasoning 上，没标记就整段静默跳过
     const warnings: string[] = [];
@@ -263,8 +297,9 @@ export const llmHost = {
     const provider = llm.providers.find((p) => p.id === providerId);
     if (!provider) throw new Error(t('服务商不存在') + `: ${providerId}`);
     if (provider.enabled === false) throw new Error(t('服务商已禁用，请先在设置里启用') + `: ${providerId}`);
-    const nextModel = modelId || provider.models[0]?.id || 'default';
-    if (!provider.models.some((m) => m.id === nextModel)) {
+    const nextModel = modelId || configuredLlmModel(provider)?.id;
+    if (!nextModel) throw new Error(t('请先在模型设置中配置可用的文本模型'));
+    if (!usableLlmModelId(nextModel) || !provider.models.some((m) => m.id === nextModel)) {
       throw new Error(`${t('该服务商没有此模型')}: ${nextModel}`);
     }
     llm.activeProviderId = providerId;
@@ -295,18 +330,20 @@ export const llmHost = {
     let baseUrl = typeof args?.baseUrl === 'string' ? args.baseUrl.trim() : '';
     let apiKey = typeof args?.apiKey === 'string' ? args.apiKey.trim() : '';
     let api = typeof args?.api === 'string' ? args.api.trim() : '';
-    let model = typeof args?.model === 'string' ? args.model.trim() : '';
+    let model = usableLlmModelId(args?.model);
     if (providerId) {
-      const provider = ctx.config.get().llm?.providers.find((p) => p.id === providerId);
+      const llm = ctx.config.get().llm;
+      const provider = llm?.providers.find((p) => p.id === providerId);
       if (!provider) throw new Error(t('服务商不存在') + `: ${providerId}`);
       baseUrl = baseUrl || provider.baseUrl;
-      if (!apiKey || apiKey === API_KEY_MASK) apiKey = provider.apiKey;
+      if (!apiKey || apiKey === LLM_API_KEY_MASK) apiKey = provider.apiKey;
       api = api || provider.api || 'openai-completions';
-      model = model || ctx.config.get().llm?.activeModelId || provider.models[0]?.id || 'default';
+      model ??= configuredLlmModel(provider, llm?.activeProviderId === providerId ? llm.activeModelId : undefined)?.id;
     } else if (!baseUrl) {
       throw new Error(t('需要 providerId 或 baseUrl'));
     }
     if (args?.thinkingProbe && typeof args.thinkingProbe === 'object') {
+      if (!model) throw new Error(selectProbeModelHint());
       return probeThinking(baseUrl, apiKey, api || 'openai-completions', model, args.thinkingProbe);
     }
     return testLlmConnection({
@@ -357,7 +394,6 @@ async function probeThinking(
   model: string,
   probe: { effort?: string; thinking?: string; prompt?: string }
 ): Promise<Record<string, unknown>> {
-  if (!model) throw new Error(t('需要 providerId 或 baseUrl'));
   const responsesStyle = api === 'openai-responses' || api === 'azure-openai-responses';
   if (api !== 'openai-completions' && !responsesStyle) {
     throw new Error(t('思考探针仅支持 openai-completions / openai-responses 协议'));
@@ -375,20 +411,23 @@ async function probeThinking(
   }
   const body = responsesStyle
     ? { model, input: prompt, max_output_tokens: PROBE_MAX_TOKENS, ...extra }
-    : { model, messages: [{ role: 'user', content: prompt }], max_tokens: PROBE_MAX_TOKENS, ...extra };
+    : { model, messages: [{ role: 'user', content: prompt }], ...chatCompletionOutputLimit(base, PROBE_MAX_TOKENS), ...extra };
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS);
   try {
-    const res = await fetch(url, {
+    const init = {
       method: 'POST',
       signal: controller.signal,
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+      // opencode.ai 系缺 `x-opencode-session` 会被服务端 400，其它供应商不加
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}`, ...providerSessionHeaders(base) },
       body: JSON.stringify(body)
-    });
-    const text = await res.text();
+    };
+    const { response: res, errorBody } = responsesStyle ? { response: await fetch(url, init), errorBody: undefined }
+      : await fetchChatCompletion(url, init);
+    const text = errorBody ?? await res.text();
     if (!res.ok) {
-      return { ok: false, status: res.status, ...(text ? { error: text.slice(0, 600) } : {}) };
+      return { ok: false, status: res.status, ...(text ? { error: redactLlmKey(text, apiKey).slice(0, 600) } : {}) };
     }
     let usage: Record<string, Record<string, unknown>> = {};
     try {
@@ -406,7 +445,7 @@ async function probeThinking(
     };
   } catch (e) {
     const aborted = e instanceof Error && e.name === 'AbortError';
-    return { ok: false, ...(aborted ? { error: t('探测超时') } : { error: (e as Error).message }) };
+    return { ok: false, error: aborted ? t('探测超时') : redactLlmKey((e as Error).message, apiKey) };
   } finally {
     clearTimeout(timer);
   }

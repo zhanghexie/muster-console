@@ -20,6 +20,9 @@ import type { SessionMeta } from '../../src/shared/types';
 
 /** 全字段就位的会话：Required 编译期强制——SessionMeta 新增字段时本文件 typecheck 报错 */
 const BASE: Required<SessionMeta> = {
+  eventWriteFault: { reason: 'disk-full', code: 'ENOSPC', pendingBytes: 7033, updatedAt: 1100, storage: 'pending' },
+  expertFriend: { avatarId: 'pixel', state: 'active' },
+  expertTakenOverFrom: 'expert-1',
   archiveTerminalText: 'Archived output',
   retainedWorktreeOnly: false,
   worktreeCleanupPending: false,
@@ -36,6 +39,7 @@ const BASE: Required<SessionMeta> = {
   createdAt: 1000,
   lastUsedAt: 2000,
   boardReplyPreview: '最近回复',
+  mobileActivity: { updatedAt: 2100, preview: '最近手机版消息' },
   launchKind: 'agent',
   shellProfileId: 'powershell',
   runtime: 'pi',
@@ -80,6 +84,7 @@ const BASE: Required<SessionMeta> = {
   nativeHistoryCwd: 'E:/demo',
   nativeHistoryDeleteReceipt: '["codex:fixture",["resume-1"]]',
   codexContinuationHistory: [{ sourceId: 'previous', stagingId: 'staging' }],
+  guiHarnessHandoff: { id: 'harness-generation', hasHistory: true },
   piModeId: '',
   modelOverride: {
     providerId: 'p',

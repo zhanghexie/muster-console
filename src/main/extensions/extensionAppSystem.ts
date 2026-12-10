@@ -26,6 +26,7 @@ import path from 'node:path';
 import type { ExtensionDiscoveredExtension, ExtensionTransactionPreserveResult } from '../../shared/extension';
 import type { ExtensionCenterInstallProgress, ExtensionCenterInstallResult, ExtensionCenterInstallSnapshot } from '../../shared/extensionCenter';
 import { t } from '../../shared/i18n';
+import { isConfirmed } from '../../shared/confirmDialog';
 
 /** Construct the complete extension application services around the single package host. */
 export function createExtensionAppSystem(ctx: AppContext) {
@@ -112,7 +113,39 @@ export function createExtensionAppSystem(ctx: AppContext) {
   };
   const management = new ExtensionManagementService(catalog, () => ctx.config.get().workspaces, publish, () => workbench?.navigation.recoveryWarning ?? null, () => null, activation, developmentTrust);
   workbench = new ExtensionWorkbench(ctx, management, catalog, extensionHost);
-  const authoringServices = new ExtensionAuthoringServices({ userData, catalog, sourceLayout, workspaces: () => ctx.config.get().workspaces, changed: publish, enabled: input => management.isRunnable(input.workspaceId, input.scope, input.extensionId, input.controlRoot), enabledInAnyWorkspace: id => management.isGlobalEnabledAnywhere(id) });
+  const authoringServices = new ExtensionAuthoringServices({
+    userData, catalog, sourceLayout, workspaces: () => ctx.config.get().workspaces, changed: publish,
+    enabled: input => management.isRunnable(input.workspaceId, input.scope, input.extensionId, input.controlRoot),
+    enabledInAnyWorkspace: id => management.isGlobalEnabledAnywhere(id),
+    confirmPublish: async ({ manifest, workspaceId, fingerprint, updating }, signal) => {
+      const workspace = ctx.config.get().workspaces.find(item => item.id === workspaceId);
+      const receipt = await ctx.ui.confirmWithReceipt(
+        updating ? t('发布全局扩展更新') : t('发布全局扩展'),
+        t('扩展：{{id}}\n工作区：{{workspace}}\n包指纹：{{fingerprint}}\n声明的权限：{{permissions}}\n\n发布后所有工作区可见，启用后扩展代码可在本机执行。', {
+          id: manifest.id, workspace: workspace?.name ?? workspaceId, fingerprint, permissions: manifest.permissions.join(', ') || t('无')
+        }),
+        { dangerous: true, localOnly: true, signal }
+      );
+      return receipt.approvalId ? { approvalId: receipt.approvalId, fingerprint } : undefined;
+    },
+    uninstallGlobal: async (workspaceId, id, fingerprint, signal) => {
+      const record = catalog.get('global', id);
+      if (SAMPLE_IDS.some(sample => sample === id)) throw new Error(t('内置扩展随应用提供，无法卸载'));
+      if (!record || record.fingerprint !== fingerprint) throw new Error(t('扩展内容已变化，请刷新列表后重新卸载'));
+      if (record.downloaded || record.officialRelease) throw new Error(t('请在扩展中心卸载已安装的发行版'));
+      const isInactive = () => storagePackages().find(item => item.id === id)?.enabledWorkspaceIds.length === 0;
+      if (!isInactive()) throw new Error(t('请先关闭所有工作区中的该扩展后再卸载'));
+      const approval = await ctx.ui.confirm(t('卸载全局扩展'),
+        t('扩展：{{id}}\n包指纹：{{fingerprint}}\n\n扩展包将从全局目录移到系统回收站。', { id, fingerprint }),
+        { dangerous: true, localOnly: true, signal });
+      if (!isConfirmed(approval) || signal.aborted) return false;
+      await management.uninstallGlobal(workspaceId, id, fingerprint, {
+        layout: sourceLayout, close: extensionId => extensionHost.closeExtension(extensionId),
+        trash: directory => shell.trashItem(directory), checkInactive: isInactive, signal
+      });
+      return true;
+    }
+  });
   const authoring = new ExtensionAuthoringService(authoringServices, () => ctx.config.get().workspaces);
   const developmentSamples = new Map<string, string>();
   if (development) extensionHost.setReloadPreparation(async (id, installed) => {

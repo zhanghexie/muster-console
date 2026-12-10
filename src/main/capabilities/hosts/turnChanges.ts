@@ -1,14 +1,12 @@
 import type { AppContext } from '../../context';
-import { currentAgentSessionId, currentAgentWorkspaceId, isSchedulerInvocation } from '../../agent/agentScope';
-import { isHeadlessTurn } from '../../agent/turnScope';
+import { currentAgentSessionId } from '../../agent/agentScope';
 import { turnChanges } from '../../turnChanges/runtime';
 
 /** Caller identity comes from the trusted tool scope, never the model's arguments. */
 export const turnChangesHost = {
   'turnChanges.trackFiles': async (_ctx: AppContext, args: { action?: unknown; paths?: unknown; rootId?: unknown; captureId?: unknown }) => {
-    const session = currentAgentSessionId(), workspace = currentAgentWorkspaceId();
-    const owner = session ? `gui:${session}` : isSchedulerInvocation() && workspace && !isHeadlessTurn() ? `dispatch:${workspace}` : undefined;
-    const tracker = owner && turnChanges().activeForOwner(owner);
+    const session = currentAgentSessionId();
+    const tracker = session ? turnChanges().activeForOwner(`gui:${session}`) : undefined;
     if (!tracker) throw new Error('No active review turn is available for this caller.');
     if (!Array.isArray(args.paths) || !args.paths.length || args.paths.some(item => typeof item !== 'string')) throw new Error('paths must contain exact file paths.');
     if (args.action === 'begin') {

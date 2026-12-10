@@ -13,7 +13,7 @@ const electronDir = path.join(fixture, 'node_modules/electron'); fs.mkdirSync(el
 fs.writeFileSync(path.join(electronDir, 'package.json'), JSON.stringify({ name: 'electron', type: 'module', main: 'index.mjs' }));
 fs.writeFileSync(path.join(electronDir, 'index.mjs'), `
 export const handlers = new Map();
-export const app = { getPath: () => ${JSON.stringify(fixture)}, isReady: () => true };
+export const app = { getPath: () => ${JSON.stringify(fixture)}, isReady: () => true, once() {} };
 export const ipcMain = { handle: (channel, handler) => handlers.set(channel, handler), on() {} };
 export const dialog = {}; export const shell = {}; export const clipboard = {}; export const webContents = {};
 export const protocol = {}; export const session = { defaultSession: {} }; export const nativeImage = {};

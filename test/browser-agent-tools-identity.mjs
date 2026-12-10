@@ -12,6 +12,7 @@ const root = path.resolve(import.meta.dirname, '..');
 fs.mkdirSync(path.join(root, '.tmp'), { recursive: true });
 const tmp = fs.mkdtempSync(path.join(root, '.tmp', 'browser-agent-tools-identity-'));
 const require = createRequire(import.meta.url);
+const { errors } = require('playwright-core');
 const globalKey = '__browserAgentToolsIdentityFixture';
 const previousFixture = globalThis[globalKey];
 const deferred = () => {
@@ -88,6 +89,10 @@ function fixture() {
       if (expression?.name === 'performSemanticCoordinateClick') {
         await recordAction('coordinate-click', arg);
         return f.coordinateResult ?? { ok: true };
+      }
+      if (expression?.name === 'performSemanticScroll') {
+        await recordAction('scroll', id);
+        return { requestedDelta: arg, appliedDelta: 0, scrollTop: 0, clamped: true };
       }
       await recordAction(typeof expression === 'function' ? 'scroll' : 'storage', id);
       return 'stored-value';
@@ -191,10 +196,13 @@ try {
     entryPoints: [path.join(root, 'src/main/browser/agentTools.ts')], outfile: output,
     bundle: true, platform: 'node', format: 'cjs', packages: 'external', logLevel: 'silent',
     plugins: [{ name: 'agent-tool-transport-leaves', setup(bundler) {
-      bundler.onResolve({ filter: /^playwright-core$/ }, () => ({ path: 'playwright', namespace: 'fixture' }));
+      bundler.onResolve({ filter: /^playwright-core$/ }, args => args.namespace === 'fixture'
+        ? { path: 'playwright-core', external: true }
+        : { path: 'playwright', namespace: 'fixture' });
       bundler.onResolve({ filter: /\/cdpTypeProxy$/ }, args => args.importer.endsWith('agentTools.ts') ? ({ path: 'proxy', namespace: 'fixture' }) : null);
       bundler.onLoad({ filter: /.*/, namespace: 'fixture' }, args => ({ contents: args.path === 'playwright'
-        ? `export const chromium={connectOverCDP:async()=>{const f=globalThis.${globalKey};f.connected++;f.events.push({event:'connect'});return f.browser;}};`
+        ? `export const errors=require('playwright-core').errors;
+          export const chromium={connectOverCDP:async()=>{const f=globalThis.${globalKey};f.connected++;f.events.push({event:'connect'});return f.browser;}};`
         : `export async function startCdpTypeProxy(){return {port:1,stats:()=>({}),close:async()=>{}};}` }));
     } }]
   });
@@ -346,6 +354,17 @@ try {
     assert.deepEqual((await tool.drag('B', '10.5,20.25', '330.5,300')).to, { x: 330.5, y: 300 });
     assert.equal((await tool.evaluate('B', 'window.focus()')).ok, true);
     assert.equal(f.events.some(e => e.event === 'native-api' || e.event === 'activate' || e.event === 'focus-request'), false);
+  });
+  await check('invalid keys and scroll arguments fail before input; a boundary reports zero applied pixels', async () => {
+    const f = fixture(), tool = make(f);
+    await assert.rejects(tool.pressKey('B', 'NoSuchKey'), /key 无效/);
+    await assert.rejects(tool.pressKey('B', 'Hyper+Enter', '#input'), /修饰键无效/);
+    await assert.rejects(tool.scroll('B', 'down', 6000), /amount.*4000/);
+    await assert.rejects(tool.scroll('B', 'sideways', 600), /direction.*up/);
+    assert.ok(f.events.every(event => event.event !== 'action'));
+    assert.deepEqual(await tool.scroll('B', 'up'), {
+      ok: true, mode: 'semantic', trusted: false, requestedDelta: -600, appliedDelta: 0, scrollTop: 0, clamped: true
+    });
   });
   await check('agent help states upload capability boundary and semantic DOM modes for interactive tools', async () => {
     const f = fixture();
@@ -520,6 +539,18 @@ try {
     assert.equal(f.events.some(e => e.event === 'ensure-guest'), false);
     await assert.rejects(tool.waitFor('missing', { timeMs: 100 }), /不存在/);
   });
+  await check('conditional waitFor reports a typed timeout without Playwright internals', async () => {
+    const f = fixture(), tool = make(f);
+    f.actionError = new errors.TimeoutError('page.waitForSelector: Timeout 500ms exceeded\x1b[2m internal trace');
+    const timeout = await tool.waitFor('B', { selector: '#later', timeoutMs: 500 });
+    assert.deepEqual({ ...timeout, message: undefined }, {
+      ok: false, action: 'waitFor', code: 'timeout', timedOut: true, condition: 'selector', timeoutMs: 500, message: undefined
+    });
+    assert.match(timeout.message, /selector/);
+    assert.doesNotMatch(timeout.message, /\x1b|internal trace|page\.waitForSelector/);
+    f.actionError = new Error('Target closed');
+    await assert.rejects(tool.waitFor('B', { selector: '#later' }), /Target closed/);
+  });
   await check('semantic click triggering synchronous JS dialog resolves immediately via waitForDialog with pendingDialogs', async () => {
     const f = fixture(), tool = make(f);
     const dialogArrival = deferred();
@@ -576,6 +607,41 @@ try {
     assert.equal(full.totalChars, hugeLines.length);
     assert.ok(typeof full.nextOffset === 'number' && full.nextOffset > 0);
     assert.match(full.note, /selector.*interactiveOnly.*offset/);
+
+    const escaped = '- button "Next" [ref=e1]\n' + '\u0000"\\'.repeat(4000) + '\nBOTTOM-MARKER';
+    f.pages = [f.makePage('B', 'A', { ariaSnapshot: async () => escaped })];
+    let offset = 0, assembled = '';
+    for (let count = 0; count < 50; count++) {
+      const part = await tool.snapshot('B', { offset, maxChars: 9700 });
+      assert.equal(part.offset, offset);
+      assert.equal(part.totalChars, escaped.length);
+      assert.ok(JSON.stringify({ ok: true, result: part }).length <= 12_000);
+      assembled += part.snapshot;
+      if (part.nextOffset === null) break;
+      assert.equal(part.truncated, true);
+      assert.ok(part.nextOffset > offset);
+      offset = part.nextOffset;
+    }
+    assert.equal(assembled, escaped);
+    f.pages = [f.makePage('B', 'A', { ariaSnapshot: async () => hugeLines })];
+    const limited = await tool.snapshot('B', { maxChars: 500 });
+    assert.equal(limited.truncated, true);
+    assert.equal(limited.maxChars, 500);
+    assert.equal(limited.limitedBy, 'maxChars');
+    assert.match(limited.note, /maxChars.*500/);
+    assert.doesNotMatch(limited.note, /12KB/);
+    assert.ok(limited.snapshot.length <= 500);
+    assert.equal(limited.nextOffset, limited.snapshot.length);
+    await assert.rejects(tool.snapshot('B', { maxChars: 120 }), /maxChars.*500.*10000/);
+    const finalPage = await tool.snapshot('B', { offset: hugeLines.length - 20, maxChars: 500 });
+    assert.equal(finalPage.truncated, false);
+    assert.equal(finalPage.nextOffset, null);
+    const exhausted = await tool.snapshot('B', { offset: hugeLines.length });
+    assert.deepEqual([exhausted.snapshot, exhausted.truncated, exhausted.nextOffset], ['', false, null]);
+    const beyond = await tool.snapshot('B', { offset: hugeLines.length + 10 });
+    assert.equal(beyond.code, 'offset_out_of_range');
+    assert.equal(beyond.offset, hugeLines.length + 10);
+    assert.equal(beyond.totalChars, hugeLines.length);
 
     const interactive = await tool.snapshot('B', { interactiveOnly: true });
     assert.ok(interactive.snapshot.includes('[ref=e0]'));

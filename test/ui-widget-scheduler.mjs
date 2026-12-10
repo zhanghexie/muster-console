@@ -28,6 +28,15 @@ try {
   // First assertion deliberately exercises the original failure, before mapping-specific tests.
   const first = await schedule(() => host['ui.render'](ctx, input));
   assert.equal(first.version, 1);
+  assert.deepEqual(first.presentation, { surface: 'conversation', opened: false });
+  assert.equal(first.pending, true);
+  const badWidget = await runAsAgentSession('worker-b', () => host['ui.render'](ctx, {
+    ...input, mode: 'browser', html: '<div>Missing end\n<ma-text title="swallowed\n<p>Invisible</p>'
+  }));
+  assert.deepEqual(badWidget.presentation, { surface: 'browser-card', opened: false });
+  assert.match(badWidget.usage, /点击会话中的部件卡/);
+  assert.ok(badWidget.warnings.some(warning => /HTML 第 .*eof-in-tag/.test(warning)));
+  assert.ok(badWidget.warnings.some(warning => /<div> 缺少对应的结束标签/.test(warning)));
   assert.equal(path.basename(path.dirname(path.dirname(first.link))), `orchestrator.${workspace}`);
   assert.equal(identity(directory(sid)), sid);
   assert.notEqual(directory(sid), directory(`orchestrator-${workspace}`), 'scheduler and Worker namespaces cannot collide');

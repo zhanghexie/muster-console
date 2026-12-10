@@ -7,9 +7,22 @@ import { sourceRootsFor, requireSourceRoot } from '../shared/workspaceRoots';
 import { requireWorkspace, resolveRealPathInsideRoot } from './workspacePaths';
 import { pathKey } from './pathKey';
 import { WatcherLifetime } from './watcherLifetime';
+import { t } from '../shared/i18n';
 
 const DEBOUNCE_MS = 200;
 const PENDING_MAX = 1000;
+const WATCH_RECOVERY_DELAYS = [250, 1000, 3000, 7500];
+
+function transientWatchFailure(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException)?.code;
+  return !code || ['ENOENT', 'EIO', 'EAGAIN', 'EBUSY', 'ESTALE', 'ENODEV', 'ENOTCONN', 'EMFILE', 'ENFILE', 'ENOSPC'].includes(code);
+}
+
+function watchFailureMessage(error: unknown): string {
+  const code = (error as NodeJS.ErrnoException)?.code;
+  return code === 'EACCES' || code === 'EPERM' ? t('无法监听源文件夹。请检查目录权限后刷新。')
+    : error instanceof Error ? error.message : String(error);
+}
 
 /** 事件风暴先按整段 skip 名称零分配过滤，再归一化、分发与入队。 */
 function hasSkipSegment(filename: string): boolean {
@@ -49,6 +62,8 @@ export class WorkspaceFsWatcher {
   private pending = new Map<string, Pending>();
   private timers = new Map<string, ReturnType<typeof setTimeout>>();
   private stopped = new Set<string>();
+  private recoveryTimer?: ReturnType<typeof setTimeout>;
+  private recoveryAttempt = 0;
   private closing = false;
   private readonly lifetime = new WatcherLifetime();
   private readonly active = new Set<Promise<void>>();
@@ -64,12 +79,14 @@ export class WorkspaceFsWatcher {
   syncFromConfig(): void {
     if (this.closing) throw new Error('Workspace file watcher is stopping');
     this.stopped.clear();
+    this.resetRecovery();
     this.reconcile();
   }
 
   ensure(workspaceId: string): void {
     if (this.closing) throw new Error('Workspace file watcher is stopping');
     this.stopped.delete(workspaceId);
+    this.resetRecovery();
     this.reconcile();
   }
 
@@ -92,6 +109,7 @@ export class WorkspaceFsWatcher {
   }
 
   stopAll(): void {
+    this.resetRecovery();
     for (const scope of this.watchers.values()) this.close(scope);
     this.watchers.clear();
     for (const key of this.pending.keys()) this.cancelPending(key);
@@ -109,10 +127,29 @@ export class WorkspaceFsWatcher {
     if (failures.length) throw new AggregateError(failures.map(result => result.reason), 'Workspace file watcher shutdown failed');
   }
 
-  private reconcile(): void {
+  private resetRecovery(): void {
+    clearTimeout(this.recoveryTimer);
+    this.recoveryTimer = undefined;
+    this.recoveryAttempt = 0;
+  }
+
+  private scheduleRecovery(): void {
+    const delay = WATCH_RECOVERY_DELAYS[this.recoveryAttempt];
+    if (this.closing || this.recoveryTimer || delay === undefined) return;
+    this.recoveryTimer = setTimeout(() => {
+      this.recoveryTimer = undefined;
+      this.recoveryAttempt++;
+      this.reconcile(true);
+    }, delay);
+    this.recoveryTimer.unref?.();
+  }
+
+  private reconcile(recovering = false): void {
     if (this.closing) return;
     const next = new Map<string, Binding>();
     const errors = new Map<string, string>();
+    const previousErrors = new Map([...this.bindings.values()].map(binding => [binding.key, this.errorForRoot(binding.workspaceId, binding.rootId)]));
+    let retry = false;
     for (const workspace of this.ctx.config.get().workspaces) {
       if (this.stopped.has(workspace.id)) continue;
       let roots;
@@ -122,14 +159,24 @@ export class WorkspaceFsWatcher {
         let physical = path.resolve(root.path);
         let inode = '';
         const key = JSON.stringify([workspace.id, root.id]);
+        const old = this.bindings.get(key);
+        const revision = workspace.rootsRevision ?? 0;
+        const prior = old?.root === root.path && old.revision === revision ? old : undefined;
         try {
           physical = fs.realpathSync.native(physical);
           const stat = fs.statSync(physical, { bigint: true });
           if (!stat.isDirectory()) throw new Error('source folder is not a directory');
           inode = `${stat.dev}:${stat.ino}`;
-        } catch (err) { errors.set(key, err instanceof Error ? err.message : String(err)); }
-        const old = this.bindings.get(key);
-        const revision = workspace.rootsRevision ?? 0;
+          if (recovering && prior && (pathKey(prior.physical) !== pathKey(physical) || (prior.inode && prior.inode !== inode))) {
+            next.set(key, prior);
+            errors.set(key, t('源文件夹指向了不同的目录，请检查工作区设置。'));
+            continue;
+          }
+        } catch (err) {
+          errors.set(key, watchFailureMessage(err));
+          if (transientWatchFailure(err)) retry = true;
+          if (prior) { next.set(key, prior); continue; }
+        }
         next.set(key, old && old.root === root.path && old.physical === physical && old.inode === inode && old.revision === revision
           ? old : { key, workspaceId: workspace.id, rootId: root.id, root: root.path, physical, inode, revision });
       }
@@ -152,7 +199,7 @@ export class WorkspaceFsWatcher {
     }
     this.bindingErrors = errors;
 
-    const roots = [...new Map([...next.values()].map(b => [pathKey(b.physical), b.physical])).values()]
+    const roots = [...new Map([...next.values()].filter(b => !errors.has(b.key)).map(b => [pathKey(b.physical), b.physical])).values()]
       .sort((a, b) => a.length - b.length || a.localeCompare(b));
     const ranges: string[] = [];
     for (const root of roots) if (!ranges.some(parent => covers(parent, root))) ranges.push(root);
@@ -165,10 +212,10 @@ export class WorkspaceFsWatcher {
     for (const root of ranges) {
       const key = pathKey(root);
       const old = this.watchers.get(key);
-      const inode = [...next.values()].find(b => pathKey(b.physical) === key)!.inode;
+      const inode = [...next.values()].find(b => !errors.has(b.key) && pathKey(b.physical) === key)!.inode;
       if (old?.watcher && old.inode === inode) continue;
       if (old) this.close(old);
-      const scope: Scope = { key, root, inode, watcher: null };
+      const scope: Scope = { key, root, inode, watcher: null, error: old?.error };
       this.watchers.set(key, scope);
       try {
         if (!fs.statSync(root).isDirectory()) throw new Error('source folder is not a directory');
@@ -177,9 +224,21 @@ export class WorkspaceFsWatcher {
           if (this.watchers.get(key) !== scope) return;
           this.close(scope);
           this.reportError(scope, err);
+          if (transientWatchFailure(err)) this.scheduleRecovery();
         });
-      } catch (err) { this.reportError(scope, err); }
+        scope.error = undefined;
+      } catch (err) {
+        this.reportError(scope, err);
+        if (transientWatchFailure(err)) retry = true;
+      }
     }
+    for (const binding of next.values()) {
+      if (previousErrors.get(binding.key) && !this.errorForRoot(binding.workspaceId, binding.rootId)) {
+        this.send({ workspaceId: binding.workspaceId, rootId: binding.rootId, rootsRevision: binding.revision, relativePaths: [], watchRecovered: true });
+      }
+    }
+    if (retry) this.scheduleRecovery();
+    else this.resetRecovery();
   }
 
   private close(scope: Scope): void {
@@ -188,7 +247,9 @@ export class WorkspaceFsWatcher {
   }
 
   private reportError(scope: Scope, err: unknown): void {
-    scope.error = err instanceof Error ? err.message : String(err);
+    const message = watchFailureMessage(err);
+    if (scope.error === message) return;
+    scope.error = message;
     console.error('[fs.watch]', scope.root, err);
     for (const binding of this.bindings.values()) {
       if (covers(scope.root, binding.physical)) this.send({ workspaceId: binding.workspaceId,
@@ -212,7 +273,7 @@ export class WorkspaceFsWatcher {
       cursor = parent;
     }
     for (const binding of candidates.values()) {
-      if (!covers(scope.root, binding.physical)) continue;
+      if (this.bindingErrors.has(binding.key) || !covers(scope.root, binding.physical)) continue;
       const relative = rel ? relativeInside(binding.physical, target) : '';
       if (relative !== undefined && !hasSkipSegment(relative)) this.queue(binding, relative);
     }
@@ -261,10 +322,11 @@ export class WorkspaceFsWatcher {
       this.bindingErrors.delete(key);
     } catch (err) {
       if (!this.current(batch.binding)) return;
-      const error = err instanceof Error ? err.message : String(err);
+      const error = watchFailureMessage(err);
       this.bindingErrors.set(key, error);
       this.send({ workspaceId: batch.binding.workspaceId, rootId: batch.binding.rootId,
         rootsRevision: batch.binding.revision, relativePaths: [], error });
+      if (transientWatchFailure(err)) this.scheduleRecovery();
       return;
     }
     const relativePaths: string[] = [];

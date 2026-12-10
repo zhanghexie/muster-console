@@ -197,11 +197,16 @@ try {
   const appModule = { exports: {} };
   const overrides = {
     electron: { app: {}, dialog: {} },
+    'node:path': path,
+    'node:url': { pathToFileURL },
+    '../../../packages/mobile-protocol/wire': {},
     '../systemShortcuts': { sendSystemShortcut: () => {} },
     '../frameBackdropFiles': {},
     '../../shared/frameBackdrop': {},
     qrcode: {},
     './handle': { handle: (channel, fn) => handlers.set(channel, fn) },
+    // 手机配对二维码渲染（e79662ba 从 webAccessStatus 内联 QRCode 调出）；与窗口材质无关。
+    '../mobileRemote/pairingQr': { renderMobilePairingQr: async () => 'data:image/png;base64,fixture' },
     '../capabilities/hosts/terminal': {},
     '../../shared/i18n': { t: (value) => value },
     '../logs/rendererError': {},

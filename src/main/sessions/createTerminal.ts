@@ -1,5 +1,6 @@
 import { assertTaskWorktreeOperationIdle, taskWorktreeOwnership } from '../git/worktreeTaskOperation';
 import { projectPrimaryWorktree } from '../../shared/sessionWorktrees';
+import { WorktreeDiskSpaceError } from '../git/worktreeDiskSpace';
 /**
  * createTerminal 双分支（2026-09-26 sessions.ts → sessions/ 拆分，行为保持）：
  * - shell 分支（createShellTerminalSession）与 agent 分支（createAgentTerminalSession）
@@ -37,7 +38,7 @@ import type { NotifyStore } from '../notify/store';
 import type { RuntimeHost } from '../runtime/host';
 import { shellProfileLabel } from '../shell/profiles';
 import type { UsageStatsService } from '../usage/service';
-import { preflightRuntime } from '../runtime/preflight';
+import { preflightRuntimeForLaunch } from '../runtime/preflight';
 import { RuntimePreflightError } from '../../shared/runtimePreflight';
 import { assertSessionTargetCurrent, type SessionTarget } from './targets';
 import { sourcePathKey } from '../workspacePaths';
@@ -59,6 +60,8 @@ export type SessionServiceAgentSessions = {
 };
 
 export interface CreateTerminalOptions {
+  /** Internal expert creation. Public session creation never supplies this profile. */
+  expertFriend?: SessionMeta['expertFriend'];
   /** Host-owned route attempt and source recheck, outside the public IPC schema. */
   workerRouting?: SessionMeta['workerRouting'];
   assertRoutingCurrent?: () => void;
@@ -120,6 +123,8 @@ export interface CreateTerminalOptions {
   deferModelValidation?: boolean;
   /** Host-only: prepare a GUI fork before the session is registered or broadcast. */
   prepareGuiSession?: (session: SessionMeta) => void | Promise<void>;
+  /** Host-only: the caller starts the continuation after publishing the staged row. */
+  deferLaunch?: boolean;
   /**
    * claude-code 原生 fork：用源 CLI session id `--resume` + `--fork-session`，
    * 新会话自己的 externalSessionId 仍走 allocate。
@@ -324,6 +329,7 @@ export async function createAgentTerminalSession(
     if (!opts.parentSessionId) return;
     const parent = ctx.sessions.find(s => s.id === opts.parentSessionId);
     if (!parent || parent.archived) throw new Error('父会话已归档或删除，不能创建子代理');
+    if (parent.expertFriend && parent.expertFriend.state !== 'active') throw new Error('The expert friend is paused or archived.');
     if (parent.workspaceId !== target.workspaceId) throw new Error('子代理必须与父会话位于同一工作区');
   };
   assertParentCurrent();
@@ -392,7 +398,7 @@ export async function createAgentTerminalSession(
   // 逃生门：force=true 强创（预检报错里会提示）。脚本加载失败/probe 异常落 unknown，同样按不可用拒绝；仅预检流程自身意外抛错才放行。
   if (!opts.force) {
     try {
-      const pre = await preflightRuntime(
+      const pre = await preflightRuntimeForLaunch(
         {
           runtimes: ctx.runtimes,
           config: ctx.config,
@@ -450,7 +456,8 @@ export async function createAgentTerminalSession(
         const details = result.residuals.map(item => `${item.treeRemoved ? '' : item.path + '；'}${item.mainRepo}；${item.branch}；${item.message}`).join('\n');
         if (details) ctx.notify.push({ workspaceId: target.workspaceId, sessionId, sessionName: opts.name ?? t('新会话'), kind: 'error', toast: true,
           text: t('隔离创建回滚有遗留资源：{{details}}', { details }) });
-        throw new Error(t('隔离 worktree 创建失败: {{message}}', { message: [result.message, details].filter(Boolean).join('\n') }));
+        const message = t('隔离 worktree 创建失败: {{message}}', { message: [result.message, details].filter(Boolean).join('\n') });
+        throw result.diskSpace ? new WorktreeDiskSpaceError(message, result.diskSpace) : new Error(message);
       }
       taskCreation = result;
       worktreeGroups = result.state;
@@ -474,7 +481,8 @@ export async function createAgentTerminalSession(
       // 无嵌套仓返回 repos=[]，行为与单仓 addSessionWorktree 完全一致
       const res = await ctx.git.addSessionWorktreeGroup(mainRepo, sessionId, opts.repoSet, provision);
       if (!res.ok || !res.path) {
-        throw new Error(t('隔离 worktree 创建失败: {{message}}', { message: res.message ?? t('未知错误') }));
+        const message = t('隔离 worktree 创建失败: {{message}}', { message: res.message ?? t('未知错误') });
+        throw res.diskSpace ? new WorktreeDiskSpaceError(message, res.diskSpace) : new Error(message);
       }
       isolateCwd = res.path;
       worktreePath = res.path;
@@ -513,7 +521,7 @@ export async function createAgentTerminalSession(
     meta: opts.meta,
     hidden: opts.hidden
   });
-  const persistRoutedSession = !opts.hidden && opts.workerRouting ? ctx.persistStrict : undefined;
+  const persistBeforePublish = !opts.hidden && (opts.workerRouting || opts.expertFriend) ? ctx.persistStrict : undefined;
   const assertCreationCurrent = (): void => {
     assertParentCurrent();
     assertSessionTargetCurrent(ctx.config.get(), target);
@@ -540,12 +548,13 @@ export async function createAgentTerminalSession(
     if (configurePermissions !== undefined) session.configurePermissions = configurePermissions;
     if (cliLaunchOptions) session.cliLaunchOptions = { ...cliLaunchOptions };
     if (opts.workerRouting) session.workerRouting = structuredClone(opts.workerRouting);
+    if (opts.expertFriend) session.expertFriend = structuredClone(opts.expertFriend);
     if (opts.prepareGuiSession) {
       if (!ctx.isChatRuntime(runtime) || !opts.sourceSessionId) throw new Error('GUI fork preparation requires a source session');
       await opts.prepareGuiSession(session);
     }
     const register = () => { ctx.sessions.push(session); };
-    if (persistRoutedSession) await persistRoutedSession(assertCreationCurrent, rows => [...rows, session], register);
+    if (persistBeforePublish) await persistBeforePublish(assertCreationCurrent, rows => [...rows, session], register);
     else register();
   } catch (error) {
     if (taskCreation) {
@@ -568,7 +577,7 @@ export async function createAgentTerminalSession(
   }
   ctx.applySelectDisplay(session, opts.activate);
   if (!opts.hidden) {
-    if (!persistRoutedSession) ctx.persist();
+    if (!persistBeforePublish) ctx.persist();
     ctx.broadcast();
     ctx.usageStats?.recordSessionCreated('agent', runtime);
   }
@@ -585,6 +594,8 @@ export async function createAgentTerminalSession(
       toast: true
     });
   }
+
+  if (opts.hidden && opts.deferLaunch) return ctx.get(session.id)!;
 
   // GUI（chat surface）Worker：不吃 CLI 的 initialPrompt / 宿主介绍注入——
   // 首次任务由邮箱保存并提醒收信；内部交接指令由专用管线处理

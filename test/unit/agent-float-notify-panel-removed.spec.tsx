@@ -4,13 +4,13 @@
  * agent-notify-panel，最新一条 + 更早列表 + 清空）与工作区气泡上的计数胶囊
  * （agent-notify-count）。产品决定彻底移除应用内通知面板，通知一律走系统桌面
  * toast。本用例守住移除不被「顺手恢复」：
- * - 栈上气泡不渲染计数胶囊，主体仍显示工作区名 / live 态；
+ * - 栈上气泡不渲染通知计数，主体显示工作区名，实时状态显示在对话按钮内；
  * - 打开调度会话面板后，头部不再渲染通知中心（agent-bubble 系列全无）；
  * - 主进程残留的 ui:notify 事件推送对 UI 无影响（渲染层不再订阅面板数据）。
  * window.api 走 helpers/api-mock（AGENTS.md 测试规约）。
  */
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { StoreProvider } from '../../src/renderer/src/store';
 import { AgentFloat } from '../../src/renderer/src/panels/AgentFloat';
 import { currentApiMock } from './helpers/api-mock';
@@ -78,16 +78,16 @@ describe('工作区通知面板移除（通知全走系统 toast）', () => {
     renderFloat();
     await screen.findByTitle(/Alpha/);
 
-    currentApiMock().emit('ui:bubble', {
+    act(() => currentApiMock().emit('ui:bubble', {
       text: '正在执行工具',
-      status: 'working',
+      status: 'tool',
       workspaceId: 'ws-a'
-    });
+    }));
     await waitFor(() => {
-      expect(document.querySelector('.agent-notify-bubble')?.className).toContain('is-live');
+      expect(chatButtons()[0].textContent).toBe('正在执行工具');
     });
     expect(document.querySelector('.agent-notify-body .agent-notify-text')?.textContent).toBe(
-      '正在执行工具'
+      'Alpha'
     );
   });
 

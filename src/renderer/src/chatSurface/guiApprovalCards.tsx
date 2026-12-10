@@ -1,6 +1,6 @@
 /**
  * GUI 会话的人机交互卡：工具审批 / 用户提问（ask_user_question / 计划审阅 / askQuestion）。
- * 挂在所属 assistant 消息内（anchorPartIndex 插槽）；子代理面板（BgTasksPanel）同用。
+ * 输入区承接待处理请求，转写显示结算结果。
  * 应答直连 agentSession IPC——本文件属会话协议适配层，不面向通用视图。
  */
 import React from 'react';
@@ -9,6 +9,7 @@ import type { GuiChatMessage } from '../../../shared/guiWorker';
 import type { ChatUserQuestionView } from '../../../shared/types';
 import { safeJson } from './safeJson';
 import { IconChat } from '../components/icons';
+import { isApprovalPending } from '../../../shared/humanInteraction';
 
 export type UserQuestionRespondArgs = {
   questionId: string;
@@ -20,6 +21,7 @@ export type UserQuestionRespondArgs = {
 export function ApprovalCard(props: {
   sessionId: string;
   approval: NonNullable<GuiChatMessage['approval']>;
+  disabled?: boolean;
 }): React.JSX.Element {
   const { sessionId, approval } = props;
   const { t } = useTranslation();
@@ -45,6 +47,11 @@ export function ApprovalCard(props: {
       setResponding(false);
     }
   };
+  const pending = isApprovalPending(approval);
+  const choice = approval.nativeChoices?.find(item => item.id === approval.chosenNativeId);
+  const status = approval.status === 'timedOut' ? t('未处理 · 已超时') :
+    approval.status === 'aborted' ? t('已取消') :
+      approval.status === 'approved' ? t('已批准') : t('已拒绝');
   return (
     <div className="ac-approval">
       <div className="ac-approval-title">
@@ -54,11 +61,11 @@ export function ApprovalCard(props: {
       {approval.reason ? <div className="ac-approval-reason">{approval.reason}</div> : null}
       {Object.keys(approval.input).length ? <pre className="ac-approval-args">{safeJson(approval.input)}</pre> : null}
       {error ? <div role="alert">{error}</div> : null}
-      <div className="ac-approval-actions">
+      {pending ? <div className="ac-approval-actions">
         {approval.nativeChoices ? approval.nativeChoices.map(choice => (
           <button key={choice.id} type="button"
             className={choice.kind?.startsWith('allow') || choice.kind === 'approved' ? 'ac-approval-allow' : 'ac-approval-deny'}
-            disabled={responding}
+            disabled={responding || props.disabled}
             onClick={() => void respond({ nativeChoiceId: choice.id })}
             title={choice.description}>
             {choice.name}
@@ -69,7 +76,7 @@ export function ApprovalCard(props: {
         <button
           type="button"
           className="ac-approval-allow"
-          disabled={responding}
+          disabled={responding || props.disabled}
           onClick={() => void respond({ approved: true })}
         >
           {t('允许')}
@@ -77,13 +84,16 @@ export function ApprovalCard(props: {
         <button
           type="button"
           className="ac-approval-deny"
-          disabled={responding}
+          disabled={responding || props.disabled}
           onClick={() => void respond({ approved: false })}
         >
           {t('拒绝')}
         </button>
         </>}
-      </div>
+      </div> : <div className="ac-approval-outcome">
+        <span>{status}{choice ? ` · ${choice.name}` : ''}</span>
+        {approval.decisionReason ? <div className="ac-approval-reason">{approval.decisionReason}</div> : null}
+      </div>}
     </div>
   );
 }
@@ -99,6 +109,8 @@ type UserQuestionCardProps = {
   card: ChatUserQuestionView;
   /** 缺省走 GUI agentSession IPC；调度面传入 chat.respondUserQuestion */
   onRespond?: (args: UserQuestionRespondArgs) => Promise<{ ok: boolean }>;
+  disabled?: boolean;
+  embedded?: boolean;
 };
 
 export function UserQuestionCard(props: UserQuestionCardProps): React.JSX.Element {
@@ -112,7 +124,10 @@ function UserQuestionCardForm(props: UserQuestionCardProps): React.JSX.Element {
   const [answers, setAnswers] = React.useState<
     Record<string, { selected: string[]; custom: string }>
   >({});
-  const [submitting, setSubmitting] = React.useState(false);
+  const [responding, setSubmitting] = React.useState(false);
+  const [error, setError] = React.useState('');
+  const submitting = responding || !!props.disabled;
+  const inFlight = React.useRef(false);
   const [page, setPage] = React.useState(0);
 
   const total = card.questions.length;
@@ -121,11 +136,13 @@ function UserQuestionCardForm(props: UserQuestionCardProps): React.JSX.Element {
   const header = <div className="ac-uq-head chat-card-header">
     <div className="ac-uq-heading">
       <span className="chat-card-header-icon" aria-hidden="true"><IconChat size={18}/></span>
-      <span className="ac-uq-title">{t('Agent 提问')}</span>
+      <span className="ac-uq-title">{t(card.approval ? '请求审批' : 'Agent 提问')}</span>
     </div>
     <div className="ac-uq-meta">
       {card.status === 'pending' && total > 1 && <span className="ac-uq-step">{t('第 {{current}} 题 / 共 {{total}} 题', { current: index + 1, total })}</span>}
-      <span className="ac-uq-status">{t(card.status === 'pending' ? '待回答' : card.status === 'answered' ? '已回答' : card.abortReason === 'superseded' ? '已被新消息取代' : '已取消')}</span>
+      {card.status !== 'timedOut' ? <span className="ac-uq-status">{t(card.status === 'pending' ? (card.approval ? '待审批' : '待回答') :
+          card.status === 'answered' ? (card.approval ? '已处理' : '已回答') :
+            card.abortReason === 'superseded' ? '已被新消息取代' : '已取消')}</span> : null}
     </div>
   </div>;
 
@@ -149,49 +166,34 @@ function UserQuestionCardForm(props: UserQuestionCardProps): React.JSX.Element {
   };
 
   const respond = async (args: UserQuestionRespondArgs): Promise<void> => {
-    if (onRespond) {
-      await onRespond(args);
-      return;
-    }
-    await window.api.agentSession.respondUserQuestion({
-      sessionId,
-      questionId: args.questionId,
-      action: args.action,
-      answers: args.answers
-    });
-  };
-
-  const submit = async (): Promise<void> => {
+    if (inFlight.current || props.disabled) return;
+    inFlight.current = true;
     setSubmitting(true);
+    setError('');
     try {
-      await respond({
-        questionId: card.questionId,
-        action: 'answer',
-        answers: card.questions.map((item) => {
-          const cur = stateOf(item.id);
-          if (item.textInput) return { id: item.id, selected: [], custom: cur.custom };
-          const custom = cur.custom.trim();
-          if (!item.multiSelect && custom) return { id: item.id, selected: [], custom };
-          return { id: item.id, selected: cur.selected, ...(custom ? { custom } : {}) };
-        })
-      });
-    } catch {
-      /* 主进程侧已结时 sync 会翻卡面 */
+      const result = await (onRespond ? onRespond(args) : window.api.agentSession.respondUserQuestion({ sessionId, ...args }));
+      if (result.ok === false) setError(t('此提问已失效'));
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : t('此提问已失效'));
     } finally {
+      inFlight.current = false;
       setSubmitting(false);
     }
   };
 
-  const abort = async (): Promise<void> => {
-    setSubmitting(true);
-    try {
-      await respond({ questionId: card.questionId, action: 'abort' });
-    } catch {
-      /* ignore */
-    } finally {
-      setSubmitting(false);
-    }
-  };
+  const submit = (): Promise<void> => respond({
+    questionId: card.questionId,
+    action: 'answer',
+    answers: card.questions.map((item) => {
+      const cur = stateOf(item.id);
+      if (item.textInput) return { id: item.id, selected: [], custom: cur.custom };
+      const custom = cur.custom.trim();
+      if (!item.multiSelect && custom) return { id: item.id, selected: [], custom };
+      return { id: item.id, selected: cur.selected, ...(custom ? { custom } : {}) };
+    })
+  });
+
+  const abort = (): Promise<void> => respond({ questionId: card.questionId, action: 'abort' });
 
   if (card.status !== 'pending') {
     const answeredOf = (id: string) => card.answers?.find((a) => a.id === id);
@@ -201,14 +203,15 @@ function UserQuestionCardForm(props: UserQuestionCardProps): React.JSX.Element {
         <div className="ac-uq-body">
         {card.questions.map((item) => {
           const a = answeredOf(item.id);
-          const text = item.textInput && typeof a?.custom === 'string' ?
+          const text = card.status === 'timedOut' ? t(card.approval ? '未处理 · 已超时' : '未回答 · 已超时') :
+            item.textInput && typeof a?.custom === 'string' ?
             (a.custom === '' ? t('空文本') : a.custom.trim() ? a.custom : t('空白文本')) :
-            a?.custom?.trim() ||
-            (a?.selected?.length ? a.selected.join('、') : '') ||
+            [...(a?.selected ?? []), a?.custom?.trim()].filter(Boolean).join('、') ||
             t('未作答');
           return (
             <div key={item.id} className="ac-uq-settled-row">
               <span className="ac-uq-settled-q">{item.question}</span>
+              {item.detail ? <div className="ac-uq-detail">{item.detail}</div> : null}
               <span className="ac-uq-settled-a">{text}</span>
             </div>
           );
@@ -239,9 +242,12 @@ function UserQuestionCardForm(props: UserQuestionCardProps): React.JSX.Element {
 
   return (
     <div className="ac-uq">
-      {header}
+      {props.embedded ? null : header}
       <div className="ac-uq-item ac-uq-body" key={q.id}>
         <div className="ac-uq-prompt">
+          {props.embedded && paged ? <span className="ac-uq-step">
+            {t('第 {{current}} 题 / 共 {{total}} 题', { current: index + 1, total })}
+          </span> : null}
           {q.header ? <span className="ac-uq-header">{q.header}</span> : null}
           <div className="ac-uq-q">
             {q.question}
@@ -282,13 +288,16 @@ function UserQuestionCardForm(props: UserQuestionCardProps): React.JSX.Element {
           ) : null}
           {q.textInput?.multiline ? <textarea
             className="ac-uq-custom" rows={4} placeholder={q.textInput.placeholder ?? t('自定义回答…')}
+            aria-label={q.question}
             value={cur.custom} disabled={submitting} onChange={(e) => setStateOf(q.id, { ...cur, custom: e.target.value })}
           /> : <input
             type="text" className="ac-uq-custom" placeholder={q.textInput?.placeholder ?? t('自定义回答…')}
+            aria-label={q.question}
             value={cur.custom} disabled={submitting} onChange={(e) => setStateOf(q.id, { ...cur, custom: e.target.value })}
           />}
         </div>
       </div>
+      {error ? <div role="alert" className="ac-uq-body">{error}</div> : null}
       <div className="ac-uq-actions">
         {paged ? (
           <div className="ac-uq-nav">
@@ -340,12 +349,16 @@ function UserQuestionCardForm(props: UserQuestionCardProps): React.JSX.Element {
 export function DispatchUserQuestionCard(props: {
   workspaceId: string;
   card: ChatUserQuestionView;
+  disabled?: boolean;
+  embedded?: boolean;
 }): React.JSX.Element {
   const { workspaceId, card } = props;
   return (
     <UserQuestionCard
       sessionId={workspaceId}
       card={card}
+      disabled={props.disabled}
+      embedded={props.embedded}
       onRespond={(args) =>
         window.api.chat.respondUserQuestion({
           workspaceId,

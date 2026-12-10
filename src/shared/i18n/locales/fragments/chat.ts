@@ -38,6 +38,9 @@ export const frag: Record<string, string> = {
   '寄信给 {{name}} · {{count}} 封': 'Sending mail to {{name}} · {{count}} letter(s)',
   '收到 {{name}} 的来信 · {{count}} 封': 'Mail from {{name}} · {{count}} letter(s)',
   '信件节选': 'Letter excerpt',
+  '已发送邮件': 'Sent mail',
+  '更早的已发送邮件（{{count}}）': 'Earlier sent mail ({{count}})',
+  '已发送邮件的节选无法保存到本机，重开后可能丢失。': 'Sent mail previews could not be saved locally and may be lost after reopening.',
   '事件通知：{{kind}}': 'Event notification: {{kind}}',
   '代理间通信': 'Agent correspondence',
   '共 {{count}} 封': '{{count}} letters in total',
@@ -103,6 +106,9 @@ export const frag: Record<string, string> = {
   '工作区对话': 'Workspace chats',
   '工作区对话列表': 'Workspace chat list',
   '统一面板尺寸': 'Reset panels to the same size',
+  '台前调度': 'Stage Manager',
+  '聚焦 {{name}} 面板': 'Focus {{name}} panel',
+  '台前调度偏好保存失败': 'Failed to save the Stage Manager preference',
   '调整 {{name}} 面板大小': 'Resize {{name}} panel',
   '面板尺寸保存失败': 'Failed to save panel sizes',
   '面板状态保存失败': 'Failed to save panel statuses',
@@ -250,6 +256,22 @@ export const frag: Record<string, string> = {
   '上代检查点': 'Previous checkpoint',
   '本次发送': 'Sent in this request',
   '此次请求未检测到 Core 压缩内容': 'No Core compression was detected in this request.',
+  'core_context read 需要历史条目 id。请使用 search 或 sources 返回的 ID。':
+    'core_context read requires a history entry id. Use an ID returned by search or sources.',
+  'core_context {{action}} 需要检查点 id。请先用 core_context status 查看 checkpoints。':
+    'core_context {{action}} requires a checkpoint id. Run core_context status and see checkpoints.',
+  '当前分支找不到此 ID。请用 core_context status 查看 checkpoints。':
+    'Could not find this ID on the current branch. Run core_context status and see checkpoints.',
+  '此 ID 指向普通历史条目。请从 core_context status 的 checkpoints 取用检查点 ID。':
+    'This ID identifies an ordinary history entry. Use a checkpoint ID from core_context status.',
+  '此 Core 检查点已不在活动上下文中。请用 sources 或 read 查阅原始内容。':
+    'This Core checkpoint is no longer active. Use sources or read to inspect the original content.',
+  '上一级 Core 检查点无法恢复。请用 sources 或 read 查阅仍保留的原始内容。':
+    'The preceding Core checkpoint is unavailable. Use sources or read to inspect retained content.',
+  '当前分支找不到此历史条目。请重新用 search 或 sources 查询。':
+    'Could not find this history entry on the current branch. Run search or sources again.',
+  '同一轮工具调用只能提交一个历史变更。请将 fold 或 expand 单独重试。':
+    'Submit only one history change per tool round. Retry fold or expand on its own.',
   '这条记录没有可核对的压缩来源': 'Compression provenance is unavailable for this record.',
   '该调用的来源原文已不可用': 'The original source for this request is unavailable.',
   '原始请求体': 'Raw request body',
@@ -381,6 +403,11 @@ export const frag: Record<string, string> = {
     'Queue the current draft for auto-send (sent in order when the agent is idle)',
   '拖动调整顺序': 'Drag to reorder',
   '长按拖动排序，Alt + 方向键也可调整': 'Hold and drag to reorder, or use Alt + arrow keys',
+  '长按拖动排序，Shift + 方向键也可调整': 'Hold and drag to reorder, or use Shift + arrow keys',
+  '调整 {{name}} 面板顺序': 'Reorder the {{name}} panel',
+  '{{name}} 已移到第 {{position}} 位': '{{name}} moved to position {{position}}',
+  '已取消面板排序': 'Panel reorder cancelled',
+  '面板顺序保存失败': 'Could not save panel order',
   '排序保存失败，重启后可能恢复原顺序': 'Could not save the order; it may reset after restart',
   '重新编辑内容': 'Edit content',
   '取回输入框编辑（含图片）': 'Load back into the composer to edit (with images)',
@@ -494,6 +521,9 @@ export const frag: Record<string, string> = {
 
   // ── 输入区：输入框 / 发送 / 停止 ──
   '后台处理中，发送后将排队…': 'Working in the background. New messages will be queued…',
+  '调度正在后台处理': 'Scheduler is working in the background',
+  '新消息会排队': 'New messages will be queued',
+  '当前回合暂不可用': 'This turn is currently unavailable',
   'Agent 正在工作，Enter 插话…': 'Agent is working. Press Enter to interject…',
   'Agent 正在工作，输入内容发送后将排队…': 'Agent is working; what you send will be queued…',
   '对 Agent 说点什么（可粘贴/选择图片，/ 快捷指令，Enter 发送）':

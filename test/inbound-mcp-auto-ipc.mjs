@@ -13,6 +13,10 @@ const compiled = path.join(temporary, 'compiled');
 const compile = createInboundCompiler(root, compiled);
 const entry = compile('main/ipc/inboundMcp.ts');
 const { defaultInboundMcpEngineFiles } = await import(pathToFileURL(compile('main/inboundMcp/registrar.ts')));
+// RuntimeHost 在任何人读 entry.integrations 之前就把 manifest.integrations 展开到 integrations
+// （host.ts reload / 种子同一条归一路径）。直接喂原始 registry.json 会丢掉只在 manifest 里声明的
+// MCP（如 minimax），让产品看起来少配了一个引擎；夹具走产品自己的展开入口。
+const { builtinHarnessEntries } = await import(pathToFileURL(compile('main/harnessIntegration/seed.ts')));
 const files = defaultInboundMcpEngineFiles(home);
 const gemini = files.find(file => file.id === 'gemini').path;
 fs.mkdirSync(path.dirname(gemini), { recursive: true }); fs.writeFileSync(gemini, '{broken fixture');
@@ -33,7 +37,7 @@ console.error = (...args) => logs.push(args.map(String).join(' '));
 const nextTurn = () => new Promise(resolve => setImmediate(resolve));
 try {
   const { registerInboundMcpIpc } = await import(pathToFileURL(entry));
-  const seed = JSON.parse(fs.readFileSync(path.join(root, 'src/main/runtime/builtins/registry.json'), 'utf8')).runtimes;
+  const seed = builtinHarnessEntries();
   let changed, configChanged; let config = {}; let registry = seed; let runtimeOff = 0, configOff = 0;
   const context = {
     runtimes: { list: () => registry, onChanged(fn) { changed = fn; return () => { runtimeOff++; }; } },

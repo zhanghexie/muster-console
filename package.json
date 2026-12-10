@@ -1,6 +1,6 @@
 {
   "name": "muster-console",
-  "version": "0.1.36-beta.5",
+  "version": "0.1.36-beta.10",
   "description": "Muster Console · 集序：多多益善，集序有方。",
   "author": "Muster",
   "license": "MIT",
@@ -80,8 +80,10 @@
     "jsonc-parser": "^3.3.1",
     "koffi": "^3.3.5",
     "mailparser": "^3.12.3",
+    "mdast-util-from-markdown": "2.0.3",
     "node-pty": "^1.1.0",
     "nodemailer": "^10.2.1",
+    "parse5": "8.0.1",
     "pdfjs-dist": "^6.4.299",
     "picomatch": "^4.0.7",
     "playwright-core": "^1.63.0",
@@ -92,6 +94,7 @@
     "simple-git": "^4.1.0",
     "smol-toml": "1.9.0",
     "undici": "7.30.2",
+    "werift": "0.29.3",
     "ws": "^8.21.1",
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz",
     "yaml": "^2.9.0",
@@ -146,7 +149,8 @@
     "typescript": "^5.5.4",
     "unidiff": "^1.0.4",
     "vite": "^5.3.5",
-    "vitest": "^3.2.7"
+    "vitest": "^3.2.7",
+    "zxing-wasm": "3.1.8"
   },
   "overrides": {
     "@earendil-works/pi-coding-agent": {

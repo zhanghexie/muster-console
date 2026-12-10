@@ -20,17 +20,14 @@ const compiled = ts.transpileModule(source, {
 }).outputText;
 const handlers = new Map();
 let revertImpl;
-const service = { setCollisionHandler() {}, revert: (...args) => revertImpl(...args) };
+const service = { setCollisionHandler() {}, diff: () => 'unexpected legacy diff', revert: (...args) => revertImpl(...args) };
 const module = new Module(file);
 module.require = name => {
   if (name === '../../shared/i18n') return { t: (key, values = {}) => key.replace(/\{\{(\w+)\}\}/g, (_match, field) => String(values[field] ?? '')) };
   if (name === '../workspaceExecutionContext') return { pathWritableInContext: () => true }; // Path policy has real-filesystem coverage in workspace-execution-context.
   if (name === '../ipc/handle') return { handle: (name, callback) => handlers.set(name, callback) };
   if (name === './runtime') return { turnChanges: () => service };
-  if (name === './retention') return { latestAvailableSnapshot: async () => null };
-  if (name === '../agent/schedulerWorkspaceContext') return {
-    captureSchedulerWorkspaceContext: () => ({ writableDirectories: [{ path: root }] })
-  };
+  if (name === './retention') return { latestAvailableSnapshot: async () => { throw new Error('Unexpected disk lookup'); } };
   if (name === '../agentSession/host/base') return {
     syncEntry: (host, entry) => host.sync(entry), persistEntry: (host, entry) => host.persist(entry)
   };
@@ -40,11 +37,10 @@ module.require = name => {
 module._compile(compiled, file);
 const { registerTurnChangesIpc } = module.exports;
 
-function fixture(kind, failure) {
-  const calls = { syncs: [], persists: [], events: [], bucketPersists: [], reverts: [] };
+function fixture(failure) {
+  const calls = { syncs: [], persists: [], reverts: [] };
   const message = { id: 'message', role: 'assistant', turnChanges: { id: 'snapshot', state: 'ready', files: [], warnings: [] } };
   const entry = { sessionId: 'gui-session', cwd: root, messages: [message], closed: false };
-  const bucket = { display: [message] };
   const gui = {
     entries: new Map([['gui-session', entry]]),
     getWorkspaceContext: () => ({ writableDirectories: [{ path: root }] }),
@@ -57,84 +53,62 @@ function fixture(kind, failure) {
       if (failure === 'gui-persist') throw new Error('fixture GUI persistence failed');
     }
   };
-  const dispatch = {
-    buckets: new Map([['workspace', bucket]]),
-    emit: (...args) => {
-      calls.events.push(args);
-      if (failure === 'dispatch-emit') throw new Error('fixture dispatch emit failed');
-    },
-    persistBucket: id => {
-      calls.bucketPersists.push(id);
-      if (failure === 'dispatch-persist') throw new Error('fixture dispatch persistence failed');
-    }
-  };
-  const ctx = { agentSessions: gui, orchestrator: dispatch, config: { get: () => ({}) } };
-  registerTurnChangesIpc(ctx);
+  registerTurnChangesIpc({ agentSessions: gui, orchestrator: { buckets: new Map([['workspace', { display: [message] }]]) } });
   let release;
   const gate = new Promise(resolve => { release = resolve; });
   revertImpl = (...args) => { calls.reverts.push(args); return gate; };
-  const target = { kind, id: kind === 'gui' ? 'gui-session' : 'workspace', messageId: message.id };
+  const target = { kind: 'gui', id: 'gui-session', messageId: message.id };
   const pending = handlers.get('turnChanges:revert')({}, target);
   assert.equal(typeof calls.reverts[0][4], 'function', 'current path policy reaches the restore operation');
-  assert.deepEqual(calls.reverts.map(args => args.slice(0, 4)), [['snapshot', `${kind === 'gui' ? 'gui' : 'dispatch'}:${target.id}`, 'message', [root]]]);
+  assert.deepEqual(calls.reverts.map(args => args.slice(0, 4)), [['snapshot', `gui:${target.id}`, 'message', [root]]]);
   const result = {
     ok: true, restored: ['changed.txt'], conflicts: [],
     summary: { id: 'snapshot', state: 'ready', files: [{ path: 'changed.txt', reverted: true, revertible: false }], warnings: [] }
   };
-  return { calls, message, entry, bucket, gui, dispatch, pending, result, release: () => release(result) };
+  return { calls, message, entry, gui, pending, result, release: () => release(result) };
 }
 
-const published = calls => calls.syncs.length + calls.persists.length + calls.events.length + calls.bucketPersists.length;
-let scenarios = 0;
-for (const kind of ['gui', 'dispatch']) {
-  const current = fixture(kind);
-  current.release();
-  const normal = await current.pending;
-  assert.equal(normal.ok, true);
-  assert.deepEqual(normal.restored, ['changed.txt']);
-  assert.deepEqual(current.message.turnChanges, current.result.summary);
-  if (kind === 'gui') {
-    assert.deepEqual(current.calls.syncs, [current.entry]);
-    assert.deepEqual(current.calls.persists, [current.entry]);
-    assert.equal(current.calls.events.length, 0);
-  } else {
-    assert.deepEqual(current.calls.events, [['agent:message', { ...current.message, workspaceId: 'workspace' }]]);
-    assert.deepEqual(current.calls.bucketPersists, ['workspace']);
-    assert.equal(current.calls.syncs.length, 0);
-  }
-  scenarios++;
+const current = fixture();
+current.release();
+const normal = await current.pending;
+assert.deepEqual(normal.restored, ['changed.txt']);
+assert.deepEqual(current.message.turnChanges, current.result.summary);
+assert.deepEqual(current.calls.syncs, [current.entry]);
+assert.deepEqual(current.calls.persists, [current.entry]);
 
-  const stale = kind === 'gui' ? [
-    ['clear', f => { f.entry.messages = []; }],
-    ['closed', f => { f.entry.closed = true; }],
-    ['removed entry', f => { f.gui.entries.delete('gui-session'); }],
-    ['replaced entry', f => { f.gui.entries.set('gui-session', { ...f.entry }); }],
-    ['replaced message', f => { f.entry.messages = [{ ...f.message }]; }]
-  ] : [
-    ['clear', f => { f.bucket.display = []; }],
-    ['removed bucket', f => { f.dispatch.buckets.delete('workspace'); }],
-    ['replaced bucket', f => { f.dispatch.buckets.set('workspace', { ...f.bucket }); }],
-    ['replaced message', f => { f.bucket.display = [{ ...f.message }]; }]
-  ];
-  stale.push(['changed snapshot', f => { f.message.turnChanges = { ...f.message.turnChanges, id: 'another-snapshot' }; }]);
-  stale.push(['removed snapshot', f => { delete f.message.turnChanges; }]);
-  for (const [name, mutate] of stale) {
-    const f = fixture(kind);
-    mutate(f);
-    const unchanged = f.message.turnChanges;
-    assert.equal(published(f.calls), 0, `${kind} ${name}: no publication while persistence is pending`);
-    f.release();
-    const result = await f.pending;
-    assert.equal(result.ok, true, `${kind} ${name}: actual restoration result survives stale UI`);
-    assert.deepEqual(result.restored, ['changed.txt']);
-    assert.equal(published(f.calls), 0, `${kind} ${name}: removed history must not be published or persisted`);
-    assert.equal(f.message.turnChanges, unchanged, `${kind} ${name}: do not overwrite a stale message or new snapshot`);
-    scenarios++;
-  }
+const dispatch = { kind: 'dispatch', id: 'workspace', messageId: 'message' };
+assert.deepEqual(await handlers.get('turnChanges:list')({}, dispatch), { ok: true, entries: [] });
+assert.equal(handlers.get('turnChanges:diff')({}, { target: dispatch, file: 'changed.txt' }).ok, false);
+assert.deepEqual(await handlers.get('turnChanges:revert')({}, dispatch), {
+  ok: false, restored: [], conflicts: [], error: '本轮改动快照不可用'
+});
+assert.equal(current.calls.reverts.length, 1, 'a legacy dispatch summary never reaches file restoration');
+
+const published = calls => calls.syncs.length + calls.persists.length;
+const stale = [
+  ['clear', f => { f.entry.messages = []; }],
+  ['closed', f => { f.entry.closed = true; }],
+  ['removed entry', f => { f.gui.entries.delete('gui-session'); }],
+  ['replaced entry', f => { f.gui.entries.set('gui-session', { ...f.entry }); }],
+  ['replaced message', f => { f.entry.messages = [{ ...f.message }]; }],
+  ['changed snapshot', f => { f.message.turnChanges = { ...f.message.turnChanges, id: 'another-snapshot' }; }],
+  ['removed snapshot', f => { delete f.message.turnChanges; }]
+];
+for (const [name, mutate] of stale) {
+  const f = fixture();
+  mutate(f);
+  const unchanged = f.message.turnChanges;
+  assert.equal(published(f.calls), 0, `${name}: no publication while persistence is pending`);
+  f.release();
+  const result = await f.pending;
+  assert.equal(result.ok, true, `${name}: actual restoration result survives stale UI`);
+  assert.deepEqual(result.restored, ['changed.txt']);
+  assert.equal(published(f.calls), 0, `${name}: removed history must not be published or persisted`);
+  assert.equal(f.message.turnChanges, unchanged, `${name}: do not overwrite a stale message or new snapshot`);
 }
 
-for (const failure of ['gui-sync', 'gui-persist', 'dispatch-emit', 'dispatch-persist']) {
-  const f = fixture(failure.startsWith('gui') ? 'gui' : 'dispatch', failure);
+for (const failure of ['gui-sync', 'gui-persist']) {
+  const f = fixture(failure);
   f.release();
   const result = await f.pending;
   assert.equal(result.ok, false, failure);
@@ -143,7 +117,6 @@ for (const failure of ['gui-sync', 'gui-persist', 'dispatch-emit', 'dispatch-per
   assert.deepEqual(result.conflicts, []);
   assert.deepEqual(result.summary, f.result.summary);
   assert.equal(f.message.turnChanges.files[0].reverted, true);
-  scenarios++;
 }
 assert.equal(handlers.has('turnChanges:prewarmScheduler'), false, 'review no longer registers a workspace prewarm IPC');
-console.log(`turn-changes-ipc-revert: ${scenarios} deferred persistence, stale history/snapshot and publication failure scenarios passed`);
+console.log('turn-changes-ipc-revert: GUI deferred persistence and rejection of legacy dispatch review passed');

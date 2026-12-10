@@ -40,7 +40,7 @@ Linux 当前发布矩阵生成 x64 的 AppImage 和 deb。开发态默认关闭�
 
 [`prepare-release-update-feed.mjs`](../../scripts/prepare-release-update-feed.mjs) 在独立目录读取各构建的元数据，验证包型、架构、版本、SHA-512 和必要的 blockmap。macOS 合成一份同时列出 Intel 与 Apple Silicon ZIP 的 `latest-mac.yml`，发布时使用这份合成文件。
 
-Beta 标签使用 `vX.Y.Z-beta.N`，在 GitHub 发布时勾选「Set as a pre-release」。Beta 和正式版都附上表中的平台更新元数据。
+Beta 标签使用 `vX.Y.Z-beta.N`，在 GitHub 发布时勾选「Set as a pre-release」。Beta 和正式版都附上表中的桌面更新元数据。联合发布的同一个 Release 也提供 Android APK 与签名的 `android-update.jws`，供[手机更新器](muster-mobile-app.md#android-直装更新)读取。
 
 ### Windows 发布签名
 

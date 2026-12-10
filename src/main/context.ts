@@ -61,6 +61,8 @@ export interface AppContext {
   awareness: import('./awareness/store').RuntimeAwarenessStore;
   eventRouter?: import('./awareness/eventRouter').EventRouter;
   resumeWait?: import('./resumeWait/service').ResumeWaitService;
+  /** Exact read-only files granted for an admitted external CLI scheduler turn. */
+  cliInstructionReadAllowed?: (workspaceId: string, path: string) => boolean;
   workerDelivery?: import('./tasks/workerDelivery').WorkerDeliveryService;
   /** Host-owned desktop task identity; not model-provided. Desktop actions remain unavailable until attached. */
   desktopEpochs?: { currentBinding(owner: string): { epoch: string; anchor: string; generation: number } | null;

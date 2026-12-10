@@ -10,6 +10,7 @@ import { isSchedulerInvocation, runAsAgentWorkspace, runAsSchedulerTool } from '
 import { getEventRegistry } from '../../awareness/eventRegistry';
 import { dispatchRuntimeFacts } from '../../awareness/dispatch';
 import { matchesEvent } from '../../awareness/eventRouter';
+import type { EventEnvelope, EventLog } from '../../awareness/eventLog';
 import {
   applyEventReview,
   authorizeEventEmit,
@@ -23,7 +24,8 @@ import {
   projectCustomEventFact,
   type EventRegistration
 } from '../../../shared/runtimeEvents';
-import { isCustomEventKind } from '../../../shared/runtimeFacts';
+import { isCustomEventKind, RUNTIME_FACT_KINDS } from '../../../shared/runtimeFacts';
+import { controlRootFor } from '../../workspacePaths';
 import {
   lastActivityAt,
   judgePipelineWorker,
@@ -33,6 +35,8 @@ import {
 } from '../../../shared/pipelineStatus';
 import {
   isOrchestratorSessionId,
+  isRuntimeFactKind,
+  matchFact,
   normalizeFactQuery,
   normalizeShareText,
   parseOrchestratorWorkspaceId,
@@ -43,7 +47,9 @@ import {
 } from '../../../shared/runtimeFacts';
 import {
   FACT_SUBSCRIBE_MAX_PER_SESSION,
-  normalizeSubscribeQuery
+  isSuppressedFactKind,
+  normalizeSubscribeQuery,
+  type FactSubscription
 } from '../../../shared/runtimeFactsSubscribe';
 import {
   projectSessionFacts,
@@ -87,18 +93,57 @@ function eventRoot(ctx: AppContext, args?: Record<string, unknown>): string {
   return resolveActorControlRoot(ctx, args);
 }
 
-export function assertApprovedSubscribeKinds(ctx: AppContext, args: Record<string, unknown> | undefined): void {
-  const query = normalizeSubscribeQuery(args);
+function matchesRetainedFact(ctx: AppContext, log: EventLog, subscription: FactSubscription, event: EventEnvelope): boolean {
+  const { query, subscriberSessionId, startCursor, createdAt } = subscription;
+  const workspaceId = query.workspaceId ?? requireAwarenessSession(ctx, subscriberSessionId).workspaceId;
+  if (event.source !== 'fact' || !isRuntimeFactKind(event.type) || isSuppressedFactKind(event.type) ||
+      !workspaceId || event.workspaceId !== workspaceId || event.scope === subscriberSessionId ||
+      (startCursor === undefined ? event.receivedAt <= createdAt : event.sequence <= startCursor)) return false;
+  if (query.sessionId && query.sessionId !== event.scope) return false;
+  if ((query.kinds?.length || isCustomEventKind(event.type)) && !query.kinds?.includes(event.type)) return false;
+  if (!query.path && !query.q) return true;
+  const details = log.factDetails(event.id);
+  return !!details && matchFact({
+    ...details, id: event.id, kind: event.type, ts: event.receivedAt, source: 'event', workspaceId, sessionId: event.scope
+  }, query);
+}
+
+function normalizeSubscribeInWorkspace(ctx: AppContext, args: Record<string, unknown> | undefined, workspaceId: string | undefined) {
+  const scopedRegistry = () => {
+    const workspace = ctx.workspaces.list().find(item => item.id === workspaceId);
+    if (!workspace) throw new Error('Event subscription workspace is unavailable');
+    return { registry: getEventRegistry(), root: controlRootFor(workspace) };
+  };
+  const available = () => {
+    const { registry, root } = scopedRegistry();
+    const custom = registry.list(root, 'approved')
+      .filter(entry => !entry.workspaceId || entry.workspaceId === workspaceId);
+    return [...RUNTIME_FACT_KINDS, ...custom.slice(0, 20).map(entry => customEventKind(entry.id))].join(', ') +
+      (custom.length > 20 ? ', …' : '');
+  };
+  let query: ReturnType<typeof normalizeSubscribeQuery>;
+  try {
+    query = normalizeSubscribeQuery(args);
+  } catch (error) {
+    throw new Error(`${error instanceof Error ? error.message : String(error)}。可用种类：${available()}`);
+  }
   const custom = (query.kinds ?? []).filter(isCustomEventKind);
-  if (!custom.length) return;
-  const root = eventRoot(ctx, args);
-  const registry = getEventRegistry();
-  for (const kind of custom) {
-    const id = parseEventIdFromKind(kind);
-    if (!registry.isApprovedKind(root, id)) {
-      throw new Error(t('事件未批准，不能订阅：{{id}}', { id }));
+  if (custom.length) {
+    const { registry, root } = scopedRegistry();
+    for (const kind of custom) {
+      const id = parseEventIdFromKind(kind);
+      const entry = registry.getApproved(root, id);
+      if (!entry || entry.workspaceId && entry.workspaceId !== workspaceId) {
+        throw new Error(`${t('事件未批准，不能订阅：{{id}}', { id })}。可用种类：${available()}`);
+      }
     }
   }
+  return query;
+}
+
+export function assertApprovedSubscribeKinds(ctx: AppContext, args: Record<string, unknown> | undefined): void {
+  const workspaceId = typeof args?.workspaceId === 'string' ? args.workspaceId : requireAwarenessSession(ctx, awarenessActorId(ctx, args)).workspaceId;
+  normalizeSubscribeInWorkspace(ctx, args, workspaceId);
 }
 
 function notifyEventPending(ctx: AppContext, entry: EventRegistration, sessionName: string): void {
@@ -224,7 +269,9 @@ export const awarenessHost = {
       const pathPattern = typeof args.path === 'string' ? args.path.trim() : undefined;
       const types = args.types === undefined ? [] : args.types;
       if (!Array.isArray(types) || types.length > 20 || types.some(x => typeof x !== 'string' || !x.trim() || x.length > 100)) throw new Error('types must be an array of up to 20 nonempty strings');
-      if (source === 'fact' && types.length) assertApprovedSubscribeKinds(ctx, { ...args, workspaceId: session.workspaceId, kinds: types });
+      const normalizedTypes = source === 'fact' && types.length
+        ? normalizeSubscribeInWorkspace(ctx, { kinds: types }, session.workspaceId).kinds ?? []
+        : types as string[];
       let scope = typeof args.scope === 'string' ? args.scope.trim() : '';
       if (args.projectId !== undefined) {
         if (source !== 'gitlab' || typeof args.projectId !== 'number' || !Number.isSafeInteger(args.projectId) || args.projectId < 1) throw new Error('projectId must be a positive GitLab project ID');
@@ -232,6 +279,7 @@ export const awarenessHost = {
         scope = String(args.projectId);
       }
       if (scope.length > 300) throw new Error('scope is too long');
+      if (source === 'fact' && scope === subject) throw new Error(t('事实订阅排除自己发射的事件，请指定其他会话作为来源'));
       const mode = args.mode === undefined ? 'instant' : args.mode;
       if (mode !== 'instant' && mode !== 'digest') throw new Error('mode must be instant or digest');
       const rateLimit = args.rateLimit === undefined ? 20 : args.rateLimit;
@@ -240,27 +288,32 @@ export const awarenessHost = {
       if (expiresAt !== null && (typeof expiresAt !== 'number' || !Number.isSafeInteger(expiresAt) || expiresAt <= Date.now())) throw new Error('expiresAt must be a future timestamp');
       if (!session.workspaceId) throw new Error('subscriber workspace is unavailable');
       if (log.subscriptions(subject).length + store.listSubscriptions(subject).length >= FACT_SUBSCRIBE_MAX_PER_SESSION) throw new Error('Subscription limit reached');
-      const subscription = log.subscribe({ subject, workspaceId: session.workspaceId, source, types: types as string[], scope, mode, ...(pathPattern ? { pathPattern } : {}),
+      const subscription = log.subscribe({ subject, workspaceId: session.workspaceId, source, types: normalizedTypes, scope, mode, ...(pathPattern ? { pathPattern } : {}),
         createdAt: Date.now(), expiresAt, rateLimit });
-      return { ok: true, subscription, subscriptions: log.subscriptions(subject) };
+      return { ok: true, subscription, ...(source === 'fact' ? { selfDelivery: 'excluded' } : {}), subscriptions: log.subscriptions(subject) };
     }
-    const query = normalizeSubscribeQuery(args);
+    const queryWorkspaceId = typeof args?.workspaceId === 'string' ? args.workspaceId.trim() : '';
+    const query = normalizeSubscribeInWorkspace(ctx, args, session.workspaceId);
+    if (query.sessionId === subject) throw new Error(t('事实订阅排除自己发射的事件，请指定其他会话作为来源'));
+    if (queryWorkspaceId && queryWorkspaceId !== session.workspaceId && query.kinds?.some(isCustomEventKind)) {
+      normalizeSubscribeInWorkspace(ctx, { kinds: query.kinds }, queryWorkspaceId);
+    }
     if (!query.workspaceId) {
       const workspaceId = session.workspaceId?.trim();
       if (!workspaceId) throw new Error('subscriber workspace is unavailable');
       query.workspaceId = workspaceId;
     }
-    assertApprovedSubscribeKinds(ctx, { ...args, workspaceId: session.workspaceId });
     if (store.listSubscriptions(subject).length + (ctx.eventRouter?.log.subscriptions(subject).length ?? 0) >= FACT_SUBSCRIBE_MAX_PER_SESSION) {
       throw new Error(t('本会话订阅数已达上限（{{max}}）', { max: FACT_SUBSCRIBE_MAX_PER_SESSION }));
     }
-    const added = store.addSubscription({ subscriberSessionId: subject, query });
+    const added = store.addSubscription({ subscriberSessionId: subject, query, startCursor: ctx.eventRouter?.log.latestCursor() });
     if ('ok' in added && added.ok === false) {
       throw new Error(t('本会话订阅数已达上限（{{max}}）', { max: FACT_SUBSCRIBE_MAX_PER_SESSION }));
     }
     return {
       ok: true,
       subscription: added,
+      selfDelivery: 'excluded',
       subscriptions: store.listSubscriptions(subject)
     };
   },
@@ -292,19 +345,25 @@ export const awarenessHost = {
     const subject = typeof args?.subject === 'string' && args.subject.trim() ? args.subject.trim() : actorId;
     if (subject !== actorId && !isSchedulerInvocation()) throw new Error('Cannot inspect another session subscription');
     const subscriptions = log.subscriptions(subject);
-    const subId = typeof args?.subscriptionId === 'string' ? args.subscriptionId : '';
+    const subId = typeof args?.subscriptionId === 'string' ? args.subscriptionId.trim() : '';
     if (!subId) return { subscriptions: [...requireAwareness(ctx).listSubscriptions(subject), ...subscriptions] };
     const sub = subscriptions.find(s => s.id === subId);
-    if (!sub || sub.expiresAt !== null && sub.expiresAt <= Date.now()) throw new Error('Subscription unavailable');
-    const after = args?.after === undefined ? sub.startCursor : args.after;
-    if (typeof after !== 'number' || !Number.isSafeInteger(after) || after < sub.startCursor) throw new Error('Invalid cursor');
+    const factSub = ctx.awareness?.listSubscriptions(subject).find(item => item.id === subId);
+    if ((!sub && !factSub) || sub && sub.expiresAt !== null && sub.expiresAt <= Date.now()) {
+      throw new Error(t('订阅不存在、已过期或当前会话不可访问。请用 events.list 刷新自己的订阅 ID'));
+    }
+    const startCursor = sub?.startCursor ?? factSub?.startCursor ?? 0;
+    const after = args?.after ?? startCursor;
+    if (typeof after !== 'number' || !Number.isSafeInteger(after) || after < startCursor) {
+      throw new Error(t('after 必须是从 {{start}} 起的整数游标，请使用 events.list 返回的 nextCursor', { start: startCursor }));
+    }
     const since = args?.since, until = args?.until;
     if ((since !== undefined && typeof since !== 'number') || (until !== undefined && typeof until !== 'number')) throw new Error('Invalid time window');
-    const rows = log.list({ after, source: sub.source, limit: 100, ...(since === undefined ? {} : { since }), ...(until === undefined ? {} : { until }) });
+    const rows = log.list({ after, source: sub?.source ?? 'fact', limit: 100, ...(since === undefined ? {} : { since }), ...(until === undefined ? {} : { until }) });
     const events: typeof rows = [];
     let cursor = after;
     for (const event of rows) {
-      if (matchesEvent(sub, event, log)) {
+      if (sub ? matchesEvent(sub, event, log) : !!factSub && matchesRetainedFact(ctx, log, factSub, event)) {
         if (JSON.stringify([...events, event]).length > 7000) {
           if (!events.length) throw new Error('Event metadata exceeds response budget');
           break;
@@ -315,8 +374,9 @@ export const awarenessHost = {
     }
     const claimsAfter = args?.claimsAfter === undefined ? 0 : args.claimsAfter;
     if (typeof claimsAfter !== 'number' || !Number.isSafeInteger(claimsAfter) || claimsAfter < 0) throw new Error('Invalid claims cursor');
-    const claims = isSchedulerInvocation() && sub.subject.startsWith('system:intent:') ? log.launchClaims(sub.id, claimsAfter) : [];
+    const claims = isSchedulerInvocation() && sub?.subject.startsWith('system:intent:') ? log.launchClaims(sub.id, claimsAfter) : [];
     return { events, nextCursor: rows.length && (cursor < rows[rows.length - 1]!.sequence || rows.length === 100) ? cursor : null,
+      ...(factSub || sub?.source === 'fact' ? { selfDelivery: 'excluded' } : {}),
       ...(claims.length ? { launchClaims: claims.slice(0, 20), claimsNext: claims.length > 20 ? claims[19]!.sequence : null } : {}) };
   },
 
@@ -348,8 +408,17 @@ export const awarenessHost = {
     const subject = typeof args?.subject === 'string' && args.subject.trim() ? args.subject.trim() : actorId;
     if (subject !== actorId && !isSchedulerInvocation()) throw new Error('Cannot inspect another session subscription');
     const id = typeof args?.id === 'string' ? args.id : '';
+    if (/^event:[a-z][a-z0-9-]{0,47}:\d+:[a-z0-9]+$/.test(id)) {
+      throw new Error(t('events.read 需要 events.list 的事件 id 或 events.emit 的 retainedEventId'));
+    }
     const event = log.get(id);
-    const authorized = event && log.subscriptions(subject).some(sub => (!sub.expiresAt || sub.expiresAt > Date.now()) && matchesEvent(sub, event, log));
+    if (event?.source === 'fact' && event.scope === subject && subject === actorId) {
+      throw new Error(t('事实订阅排除自己发射的事件，请通过其他会话的订阅读取'));
+    }
+    const authorized = event && (
+      log.subscriptions(subject).some(sub => (!sub.expiresAt || sub.expiresAt > Date.now()) && matchesEvent(sub, event, log)) ||
+      ctx.awareness?.listSubscriptions(subject).some(sub => matchesRetainedFact(ctx, log, sub, event))
+    );
     if (!event || !authorized) throw new Error('Event is unavailable or not authorized');
     const offset = args?.offset === undefined ? 0 : args.offset;
     const length = args?.length === undefined ? 4000 : args.length;
@@ -476,6 +545,54 @@ export const awarenessHost = {
     return { ok: true, event: next };
   },
 
+  'events.retire': async (ctx: AppContext, args?: Record<string, unknown>) => {
+    const actorId = awarenessActorId(ctx, args);
+    const session = requireAwarenessSession(ctx, actorId);
+    const workspaceId = session.workspaceId;
+    if (!workspaceId) throw new Error('Event workspace is unavailable');
+    const id = normalizeEventId(args?.id);
+    if (!id.ok) throw new Error(t('需要合法事件 id（events.retire）'));
+    const root = eventRoot(ctx, { ...args, workspaceId });
+    const registry = getEventRegistry();
+    const scheduler = isSchedulerInvocation();
+    if (args?.purgeRetained !== undefined && typeof args.purgeRetained !== 'boolean') throw new Error('purgeRetained must be a boolean');
+    const purge = args?.purgeRetained === true;
+    const readAuthorized = (entry: EventRegistration | undefined) => {
+      if (!entry || entry.workspaceId && entry.workspaceId !== workspaceId) throw new Error(t('事件不存在：{{id}}', { id: id.id }));
+      const ownProposal = entry.proposerSessionId === actorId &&
+        (entry.status === 'pending' || entry.status === 'retired' && entry.retiredBy === actorId);
+      if (!scheduler && (!ownProposal || purge)) {
+        throw new Error(t('Worker 只能撤回本人待审事件；已批准事件请由调度退役'));
+      }
+      return entry;
+    };
+    const original = readAuthorized(registry.get(root, id.id));
+    if (purge) {
+      if (!ctx.eventRouter || !ctx.ui?.confirm) throw new Error(t('清理留存事实需要事件日志和人工确认'));
+      const confirmed = await ctx.ui.confirm(
+        t('清理自定义事件留存事实'),
+        t('退役事件 {{id}} 并清理该工作区已发射的事实和载荷，已经投递的邮件仍保留。', { id: id.id }),
+        { dangerous: true, confirmLabel: t('清理'), cancelLabel: t('取消') }
+      );
+      if (!isConfirmed(confirmed)) throw new Error(t('未确认清理自定义事件事实'));
+    }
+    return registry.registerSerialized(root, id.id, existing => {
+      if (requireAwarenessSession(ctx, actorId).workspaceId !== workspaceId || eventRoot(ctx, { ...args, workspaceId }) !== root) {
+        throw new Error('Event workspace changed during review');
+      }
+      const entry = readAuthorized(existing);
+      if (entry.createdAt !== original.createdAt || entry.proposerSessionId !== original.proposerSessionId) {
+        throw new Error(t('事件注册已变化，请重新检查'));
+      }
+      const store = requireAwareness(ctx);
+      const event = registry.retire(root, entry, actorId);
+      const kind = customEventKind(event.id);
+      const retainedEventsRemoved = purge ? ctx.eventRouter!.log.purgeCustomFacts(workspaceId, kind) : 0;
+      const observedFactsRemoved = purge ? store.purgeCustomFacts(workspaceId, kind) : 0;
+      return { ok: true, event, retainedEventsRemoved, observedFactsRemoved };
+    });
+  },
+
   'events.emit': async (ctx: AppContext, args?: Record<string, unknown>) => {
     const actorId = awarenessActorId(ctx, args);
     if (!actorId) throw new Error(t('events.emit 需要会话身份（登记发射方）'));
@@ -484,6 +601,7 @@ export const awarenessHost = {
     const root = eventRoot(ctx, args);
     const registry = getEventRegistry();
     const existing = registry.get(root, idRes.id);
+    if (existing?.status === 'retired') throw new Error(t('事件已退役，不能发射：{{id}}', { id: idRes.id }));
     const auth = authorizeEventEmit(existing, actorId);
     if (!auth.ok) {
       if (auth.code === 'missing') throw new Error(t('事件不存在：{{id}}', { id: idRes.id }));
@@ -519,7 +637,8 @@ export const awarenessHost = {
     });
     requireAwareness(ctx).recordFact(fact);
     const delivered = await dispatchRuntimeFacts(ctx, [fact]);
-    return { ok: true, fact, delivered: delivered.delivered };
+    return { ok: true, fact, delivered: delivered.delivered, retainedEventId: delivered.retainedEventIds?.get(fact.id) ?? null,
+      selfDelivery: 'excluded' };
   }
 };
 

@@ -61,9 +61,11 @@
 - **`done` 只属于模型（或 LLM 兜底），且盖过工具链 hook active**：Cursor 每条 shell / `preToolUse` 都会报 `active`；若 active 盖过 done，Worker 刚 `POST phase=done` 就会被 `afterShellExecution` 打回「工作中」。hook 的 idle **不覆盖** 已完成（否则 Claude Stop 会把看板「已完成」打回空闲）。新一轮用户提问（`user-prompt-submit` / `gui-turn-start`）或显式启动新的任务回合（`clearDonePhase`）才清掉 `done`。
 - **用户手动标记（source=user）最高权威**：普通模型/LLM 状态信号不能覆盖用户完成标记。用户可右键取消；实际新回合会撤销完成标记并保留验收账本。
 - 输出启发式保留：750ms 内恢复输出进入 working；无执行事实且 working 静默满 30s 降为 quiet。明确 idle/stop 才判空闲。GUI 宿主回合与 `shell-start/end` 在途工具不按 5 分钟过期；无 id 的旧 shell hook 使用配对计数，Stop 清空执行事实。重启清执行事实，并用 runtimeStartedAt 重新计算无信号宽限。
-- 新回合清掉所有旧 `done`，以及非 `user` 来源的旧 `idle` / `needs_you`。工具噪声保留 `done`。activity、phase、lifecycle 一次性发布，连续同 lifecycle 的信号也广播。
+- 用户开启新回合时清掉所有旧 `done`，以及非 `user` 来源的旧 `idle` / `needs_you`。人工输入提前解除模型的 `needs_you` 时一并清理旧胶囊和验收延后标记。GUI 宿主收信提醒只更新时间和执行状态，保留看板阶段和胶囊。activity、phase、lifecycle 一次性发布，连续同 lifecycle 的信号也广播。
 
 ---
+
+GUI 会话的事实日志写入故障优先显示为「需要你」列的错误，卡片显示存储原因与处理建议。有写入故障的会话暂停待验收。故障解除后按原状态信号重新推导运行、审批和验收状态。详见 [GUI 事件写入故障](runtime-status.md#gui-会话事件写入故障)。
 
 ## 3. 模型上报（第二档）
 
@@ -114,7 +116,7 @@ HTTP 上报示例
 1. 会话仍在跑、未 exited。
 2. **前两路失效**：超过宽限（90s）没有任何 hook activity，且没有 `source=model` 的 `done|needs_you`；或 hook/model 信号已过期（普通信号 5min，泛化 active 与生命周期/看板共用 30s）。已收到明确的 idle 信号时直接使用宿主判定，直到新活动到来。有在途执行事实、新鲜 hook active 或 model `done|needs_you` 则不准调。未恢复 PTY 不启动、不读屏。
 3. **内容变了**：pty 尾部文本 hash ≠ 上次评估 hash；不变直接跳过。
-4. **节流**：每会话最少间隔 45s、全局同时只 1 个 in-flight；失败冷却加倍且**不写 lastHash**（冷却后可对同一屏重试）。无 API key / baseUrl 则整档停用。
+4. **节流**：每会话最少间隔 45s、全局同时只 1 个 in-flight；失败冷却加倍且**不写 lastHash**（冷却后可对同一屏重试）。无 API key / baseUrl，或没有可用的文本模型（空串 / `default` / `undefined` 等占位名）则整档停用、不出网。输出上限 8 tokens 的字段按端点选：官方 `max_completion_tokens`、兼容端点 `max_tokens`；兼容端点若以 `unsupported_parameter`(`max_tokens`) 拒收，则切一次 `max_completion_tokens` 重试（只切一次，401 与超时不被掩盖）。
 
 请求开始即节流；结果返回后重验会话对象、分类代次、activity/phase 引用、最近输出时刻和当前屏幕 hash。新输入、信号变化、重启、退出、移除、换屏会丢弃旧结果；旧失败也不污染新代次冷却。
 

@@ -100,10 +100,15 @@ try {
 
   const list = path.join(tmp, 'changed.txt');
   fs.writeFileSync(list, 'test/unit/confirm-dialog.spec.tsx');
-  const dryRun = await execute(process.execPath, [path.join(root, 'test/run.mjs'), '--changed-files', list, '--list'], { cwd: root, env: process.env, timeoutMs: 15_000 });
-  assert.equal(dryRun.code, 0, dryRun.out);
-  assert.match(dryRun.out, /unit:.*files/);
-  assert.doesNotMatch(dryRun.out, /Vitest 组件单测|RUN v|passed/);
+  for (const [ci, cap] of [['false', 55], ['true', 90]]) {
+    const dryRun = await execute(process.execPath, [path.join(root, 'test/run.mjs'), '--changed-files', list, '--list'], {
+      cwd: root, env: { ...process.env, GITHUB_ACTIONS: ci, TEST_BUDGET_MS: '', TEST_DEADLINE: '' }, timeoutMs: 15_000
+    });
+    assert.equal(dryRun.code, 0, dryRun.out);
+    assert.match(dryRun.out, /unit:.*files/);
+    assert.doesNotMatch(dryRun.out, /Vitest 组件单测|RUN v|passed/);
+    assert.match(dryRun.out, new RegExp(`budget=${cap}s`));
+  }
   fs.writeFileSync(list, Array.from({ length: 7 }, (_, i) => `test/unit/changed-${i}.spec.tsx`).join('\n'));
   for (const [ci, cap] of [['false', 90], ['true', 420]]) {
     const broadList = await execute(process.execPath, [path.join(root, 'test/run.mjs'), '--changed-files', list, '--list'], {
@@ -203,13 +208,16 @@ try {
   fs.mkdirSync(fixtureTests, { recursive: true });
   fs.copyFileSync(path.join(root, 'test/run.mjs'), path.join(fixtureTests, 'run.mjs'));
   fs.cpSync(path.join(root, 'test/helpers'), path.join(fixtureTests, 'helpers'), { recursive: true });
+  fs.mkdirSync(path.join(runnerRoot, 'scripts'));
+  fs.copyFileSync(path.join(root, 'scripts/ci-test-scope.mjs'), path.join(runnerRoot, 'scripts/ci-test-scope.mjs'));
   fs.writeFileSync(path.join(fixtureTests, 'synthetic-failure.mjs'),
     "console.log('x'.repeat(512 * 1024) + '\\nfixture-final-diagnostic'); process.exitCode = 1;");
   const noisyFailure = await execute(process.execPath, [path.join(fixtureTests, 'run.mjs'), 'synthetic-failure'], {
     cwd: runnerRoot, env: { ...process.env, NODE_PATH: moduleRoot, TEST_LEASE_TOKEN: '', TEST_DEADLINE: '', TEST_BUDGET_MS: '' }, timeoutMs: 15_000
   });
   assert.equal(noisyFailure.code, 1);
-  assert.ok(noisyFailure.out.includes('fixture-final-diagnostic'), 'the last buffered failure diagnostic reaches the CI pipe');
+  assert.ok(noisyFailure.out.includes('fixture-final-diagnostic'),
+    `the last buffered failure diagnostic reaches the CI pipe\n${noisyFailure.out.slice(-2000)}`);
   assert.ok(noisyFailure.out.includes('1/1 failed'), 'the suite summary reaches the CI pipe');
 
   const fixtureUnit = path.join(fixtureTests, 'unit');

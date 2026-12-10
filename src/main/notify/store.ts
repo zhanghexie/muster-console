@@ -56,6 +56,10 @@ export class NotifyStore {
   ) {}
 
   push(input: NotifyPushInput): WorkspaceNotifyItem {
+    return this.pushWithReceipt(input).item;
+  }
+
+  pushWithReceipt(input: NotifyPushInput): { item: WorkspaceNotifyItem; updated: boolean } {
     const now = input.ts ?? Date.now();
     const updateKey = input.updateKey?.trim() || undefined;
     const { update: _updateFlag, toast = false, ...rest } = input;
@@ -82,7 +86,7 @@ export class NotifyStore {
         list.unshift(item);
         this.byWorkspace.set(input.workspaceId, list);
         this.emit(item, toast);
-        return item;
+        return { item, updated: true };
       }
     }
 
@@ -97,7 +101,7 @@ export class NotifyStore {
     const lastAt = this.recentKeys.get(key);
     if (lastAt != null && now - lastAt < DEDUP_WINDOW_MS) {
       const existing = this.findRecentByKey(input.workspaceId, key, lastAt);
-      if (existing) return existing;
+      if (existing) return { item: existing, updated: false };
     }
 
     const item: WorkspaceNotifyItem = {
@@ -121,7 +125,7 @@ export class NotifyStore {
     this.recentKeys.set(key, now);
 
     this.emit(item, toast);
-    return item;
+    return { item, updated: false };
   }
 
   /** `toast` 时弹桌面系统通知（点击回跳工作区/会话） */

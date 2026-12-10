@@ -13,6 +13,8 @@ AI 新草稿仅类型和标题必填，其余已知细节按需填写。为兼�
 ## 数据流与边界
 
 - `feedback.history`、`feedback.propose`、`feedback.assess` 经 `shared/toolDiscovery.ts`、`shared/hostTools/meta.ts`、`capabilities/catalog/feedback.ts` 和 `capabilities/hosts/feedback.ts` 进入 `feedback/service.ts`；宿主绑定真实会话身份，历史快照不能由其他会话复用，来源只留在本地，不拼入 Issue。
+- 读完历史后再次请求同一 `checkId` 得到 `exhausted:true`。本会话启动新读取会替换旧快照，最近被替换的 ID 会得到明确重读提示。已读完的有效快照仍可用于提案或查重。
+- `feedback.propose` 返回草稿 `id` 和 `revision`。`feedback.withdraw` 用两者撤回本会话独占、仍待审核的草稿。人工编辑或正在人工审核的条目交由用户处理。作者身份仅用于本地权限判断。
 - 草稿和状态存于应用 `userData/feedback/queue.json`。同 userData 的 Electron 单实例和同步原子写使本实例的多个 AI 共用队列；不同 userData（包括开发沙箱）不共享本地队列。磁盘损坏时报告错误，不覆盖原文件。
 - 仅本机主窗口可通过 `feedback:*` IPC 审核或打开 GitHub 提交页。`FeedbackCenter.tsx` 展示待发内容，内部 Issue 标记不显示给用户。修改草稿、历史或目标变化、审核过期及应用重启都会使原审核失效。
 - 反馈审核的内容卡使用 `mp-panel-fly` 保持实底滑入滑出，后方独立的 `mp-scrim` 磨砂遮罩负责淡化。退场立即释放命中，面板保留到过渡结束。

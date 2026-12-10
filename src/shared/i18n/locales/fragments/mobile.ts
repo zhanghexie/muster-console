@@ -5,6 +5,19 @@
  * （取消/清空/工作中/待命等）在别的 fragment，这里不重复。
  */
 export const frag: Record<string, string> = {
+  '完整问题可在桌面工作台查看。': 'Open the desktop workbench to view the full question.',
+  '交互部件可在桌面工作台查看。': 'Open the desktop workbench to use this widget.',
+  '邮件详情可在桌面工作台查看。': 'Open the desktop workbench to view the email.',
+  '部分会话内容可在桌面工作台查看。': 'Open the desktop workbench to view the rest of this message.',
+  '已排队': 'Queued',
+  '发送未受理，请稍后重试': 'Message not accepted. Try again shortly.',
+  '回复达到长度限制': 'The reply reached the length limit.',
+  '此轮仅返回了思考过程': 'The model only returned its reasoning for this turn.',
+  '无法处理附件，请重新发送': 'Could not process the attachments. Please resend.',
+  '此会话不支持从手机切换模型': 'Use the desktop workbench to change the model for this session.',
+  '请输入消息或添加附件，正文最多 16,000 个字符。': 'Enter a message or attach a file. Message text is limited to 16,000 characters.',
+  '附件缺失或超过本机接收上限，请重新添加后发送。': 'Attachments are missing or exceed the host’s limits. Add them again before sending.',
+  '此终端会话仅接收文本消息，请在桌面端添加附件。': 'This terminal session accepts text messages. Add attachments on the desktop.',
   '调度 Agent': 'Dispatcher Agent',
   '返回': 'Back',
   '更多操作': 'More actions',

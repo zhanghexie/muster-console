@@ -159,6 +159,7 @@ export const POLICY_FLOOR: readonly { match: PolicyMatch; why: string }[] = [
   { match: { kind: 'merge_blocked' }, why: '合入被主仓脏文件挡住' },
   { match: { kind: 'dim_gate_red' }, why: '交付被维度门挡下' },
   { match: { kind: 'worker_route_blocked' }, why: 'Worker 路由交付状态不确定，需重新派活或换档' },
+  { match: { kind: 'session_event_write_failed' }, why: '宿主存储故障需要处理' },
   { match: { kind: 'workflow', trigger: ['ask', 'failed', 'interrupted'] }, why: '工作流等你答复或失败/中断' }
 ];
 
@@ -374,7 +375,7 @@ export function parseSubscriptionPolicy(raw: unknown): PolicyParseResult {
         let id = typeof r.id === 'string' ? r.id.trim().slice(0, POLICY_ID_MAX) : '';
         if (!id) id = `rule-${i + 1}`;
         if (id.startsWith(BUILTIN_ID_PREFIX)) {
-          warnings.push(`${where}.id「${id}」使用了保留前缀 builtin.，已改名`);
+          warnings.push(`${where}.id「${id}」使用了保留前缀 builtin.，请改用 user.${id.slice(BUILTIN_ID_PREFIX.length)}`);
           id = `user.${id.slice(BUILTIN_ID_PREFIX.length)}`;
         }
         let uniq = id;

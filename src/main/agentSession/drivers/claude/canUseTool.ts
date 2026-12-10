@@ -1,4 +1,5 @@
 import type { CanUseTool, PermissionResult } from '@anthropic-ai/claude-agent-sdk';
+import { HUMAN_RESPONSE_MAX_MS, HUMAN_RESPONSE_TIMEOUT_MESSAGE } from '../../../../shared/humanInteraction';
 import type { GuiToolPermissionClass } from '../../../../shared/guiWorkerPolicy';
 import type { NativeApprovalChoice } from '../../../../shared/nativeSessionConfig';
 import type { WorkspaceExecutionContext } from '../../../../shared/workspaceExecutionContext';
@@ -54,7 +55,8 @@ export function createClaudeCanUseTool(ctx: ClaudeCanUseToolContext): CanUseTool
     }
     const controller = new AbortController();
     const abort = () => controller.abort();
-    const timer = setTimeout(abort, ctx.timeoutMs ?? CLAUDE_APPROVAL_TIMEOUT_MS);
+    const timeoutMs = Math.min(ctx.timeoutMs ?? CLAUDE_APPROVAL_TIMEOUT_MS, HUMAN_RESPONSE_MAX_MS);
+    const timer = setTimeout(() => controller.abort(HUMAN_RESPONSE_TIMEOUT_MESSAGE), timeoutMs);
     timer.unref?.();
     options.signal.addEventListener('abort', abort, { once: true });
     try {
@@ -62,8 +64,9 @@ export function createClaudeCanUseTool(ctx: ClaudeCanUseToolContext): CanUseTool
       const outcome = await Promise.race([ctx.requestApproval({
         toolCallId: options.toolUseID, toolName: options.displayName ?? toolName, input: policy.updatedInput,
         reason: [options.title, options.decisionReason, policy.ruleReason].filter(Boolean).join('\n'),
-        nativeChoices: choices, nativeSource: 'Claude Code'
+        nativeChoices: choices, nativeSource: 'Claude Code', timeoutMs
       }, controller.signal), cancelled]);
+      if (outcome?.timedOut || controller.signal.reason === HUMAN_RESPONSE_TIMEOUT_MESSAGE) return deny(HUMAN_RESPONSE_TIMEOUT_MESSAGE);
       if (!outcome || !isCurrent() || controller.signal.aborted || JSON.stringify(evaluate()) !== JSON.stringify(policy)) return deny('Tool request cancelled.');
       if (outcome.nativeChoiceId !== 'allow' && !(outcome.nativeChoiceId === 'updatedPermissions' && suggestions?.length)) {
         return deny(outcome.reason ?? 'User denied the tool request.');

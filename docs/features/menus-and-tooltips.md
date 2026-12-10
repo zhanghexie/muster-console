@@ -55,7 +55,7 @@
 |------|------|
 | 顶栏扩展动作（ChromeBar） | 直接按钮 + 溢出 ⋯ 菜单 + 扩展子菜单（▸）；按钮 title 拼接「（首次运行需确认）（有子菜单）」 |
 | 顶栏工作区下拉（ChromeBar） | 工作区列表（当前徽标）/ 打开工作区… / 工作区设置… / Dev 沙箱项 |
-| 调度并排对话 | 圆点悬浮展开状态色条，顶栏漏斗打开可多选的状态筛选与类型编辑弹层。色条和弹层复用 mp-pop，Esc 先关闭当前层 |
+| 调度并排对话 | 圆点悬浮展开状态色条，右下角漏斗向左打开可多选的状态筛选与类型编辑弹层。色条和弹层复用 mp-pop，Esc 先关闭当前层 |
 | 全局看板 | 漏斗弹层分组多选工作区和面板，保留当前工作区与全选快捷动作。和调度并排筛选共用 `FilterCheckbox`、状态圆点及浮层材质 |
 | Composer + 面板 | 添加图片 / 引用文件 / 命令（/技能）；/ 斜杠命令面板（本地命令 + skills） |
 | GitPanel 排序菜单 | 名称 / 最近修改 / 未提交变动 |
@@ -65,6 +65,8 @@
 | CustomSelect / QuickOpen | 新增下拉统一复用 CustomSelect（可定制原生 picker + 主题回退）/ 快速打开 |
 
 新建任务与会话模型选择器共用 `ModelPickerLayout` 分列和参数控件，搜索框聚焦只强调底部分隔线。会话弹层在工作台内 portal 到 `.h-strip`，用视口边缘做避让，坐标换算到胶片，随虚拟屏移动并沿用 `mp-pop` 退场。没有虚拟屏祖先的独立表面使用 body portal。窗口、输入条尺寸及滚动变化仍会触发重新定位，保活会话失去交互时隐藏并关闭。模型目录仅在用户手动刷新时重读（启动初始化除外）。
+
+工作会话与调度跨 Harness 切换时使用 `AppConfirmDialog`。确认框打开后焦点在「取消」，焦点与指针交互由确认框接管。取消或按 Esc 会把焦点还给选择器，保留所选 Harness、模型及参数。点「继续切换」才提交已选配置。
 
 属于虚拟屏的临时浮层按触发器实际所在的 DOM 页观察 `data-h-peek`。会话、文件、Git、标签页、收藏、聊天链接等共用菜单及子菜单、扩展导航菜单、常用入口菜单和划词浮条在窗口内做边缘避让，然后使用条带内坐标。悬停切页和点击露条切页都让这些浮层随条带移动，退场完成后卸载。点同页空白或按 Esc 沿用菜单自身的关闭逻辑。划词浮条兼容 DOM、终端和 iframe 选区，切屏退场时保留选区。调度聊天中的触发器归左页。原生及回退 `CustomSelect` 和会话详情在来源页退到露条时关闭。全局看板使用窗口级菜单。Electron 回归验证菜单尚可见时的横向位移与条带一致，覆盖悬停和点击切页。
 
@@ -105,7 +107,7 @@ React 18 尚未识别富内容 select 的 DOM 嵌套：公共组件只通过 DOM
 
 ## 边界
 
-- 全局 Tooltip 测量锚点和实际提示尺寸，优先上方居中，上方空间不足则下方；上下都放不下才选左右侧（优先向窗口内部，必要时翻到另一侧），最后平移回视口 8px 安全边距。提示与锚点间距 6px；宽度最多 360px 且不超过视口宽度减 16px，窄窗口长文换行后再判方向。所有接管的 title 共用此规则，无需逐按钮指定坐标；`test/unit/tooltip-placement.spec.tsx` 守工具栏同排避让、键盘聚焦、四边与多行几何。此策略减少横向工具栏遮挡，不识别正文重要性，空间不足时仍可能覆盖内容。
+- 全局 Tooltip 测量锚点和实际提示尺寸，通常优先上方居中，然后尝试下方与左右侧。竖排控件可设 `data-tooltip-side`，优先从侧面提示，腾出上下相邻按钮。侧面优先朝向窗口内部，必要时翻到另一侧。提示与锚点间距 6px，视口留 8px 安全边距，宽度最多 360px。窄窗口长文换行后再判方向。`test/unit/tooltip-placement.spec.tsx` 覆盖横排和竖排按钮避让、键盘聚焦、四边与多行几何。
 - Electron 不弹默认右键菜单，未处理区域右键无任何反应（非 bug）。
 - Tooltip 测量使用 `offsetWidth/offsetHeight`，不使用受 mp-pop scale 影响的提示 `getBoundingClientRect`；否则入场/退场反转结束后真实尺寸变大，会吞掉锚点间距和边缘留白。Chromium 定向夹具 `test/fixtures/tooltip-placement.tsx` 与 `tooltip-placement-scenario.mjs` 使用生产组件/样式、真实悬停，覆盖深浅主题、780/320px、上下翻转与长文边界；通过 ui-verification 的 `capture-component.mjs --fixture test/fixtures/tooltip-placement.tsx --scenario test/fixtures/tooltip-placement-scenario.mjs --target main --styles base,dialogs --out .tmp/tooltip-placement/captures --themes dark,light --widths 780,320 --height 600` 复验。
 - `window.confirm/alert/prompt` 全仓未使用，确认统一走 AppConfirmDialog。

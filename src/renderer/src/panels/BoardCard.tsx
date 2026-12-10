@@ -45,6 +45,7 @@ export interface BoardCardProps {
   liveLabel?: string;
   liveKind?: LiveStatusKind;
   liveSummary?: string;
+  failureTitle?: string;
   branch?: string;
   branchTitle?: string;
   /** 遗留 worktree 徽标（P3.5 归档清理） */
@@ -169,7 +170,7 @@ function BoardCardBase(props: BoardCardProps): React.JSX.Element {
   const showLiveLabel = liveLabel && liveLabel !== statusLabel && liveLabel !== t('空闲') && liveLabel !== t('已完成') && !(reviewable && liveLabel === t('等验收'));
   const rowCapsule = showLiveLabel ? liveLabel : showStatus ? statusLabel : '';
   const needsHint = needsUnread === true ? t('未读') : needsUnread === false ? t('已读') : '';
-  const tooltipDetail = [showStatus ? statusLabel : '', needsHint, liveSummary].filter(Boolean).join(' · ');
+  const tooltipDetail = [props.failureTitle ?? (showStatus ? statusLabel : ''), needsHint, liveSummary].filter(Boolean).join(' · ');
   const needsClass =
     needsUnread === true ? ' is-needs-unread' : needsUnread === false ? ' is-needs-read' : '';
   return (
@@ -224,7 +225,12 @@ function BoardCardBase(props: BoardCardProps): React.JSX.Element {
             {gateRedLabel}
           </span>
       </div> : null}
-      {reviewSessionId ? (
+      {props.failureTitle ? (
+        <div className="board-card-summary board-card-failure">
+          <strong>{props.failureTitle}</strong>
+          {liveSummary && <span>{liveSummary}</span>}
+        </div>
+      ) : reviewSessionId ? (
         <div className={`board-card-review${reviewDeferred ? ' is-deferred' : ''}`}>
           {reviewItem && reviewItem !== name ? (
             <div className="board-card-review-row">

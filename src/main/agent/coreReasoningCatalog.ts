@@ -1,9 +1,13 @@
 import fs from 'node:fs/promises';
+import { readFileSync, statSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
-import { writeJsonAtomic } from '../atomicJson';
+import { writeJsonAtomic, writeJsonAtomicSync } from '../atomicJson';
 import { MODEL_INPUT_MODALITIES, normalizeModelCatalogEndpoint, normalizePiBaseUrl, piProviderPresetId,
   type ModelInputModality, type PublishedModelInputSpecification } from '../../shared/piCatalog';
 import type { LlmProviderConfig } from '../../shared/types';
+import { isReasoningEffort, parseProviderReasoningEffort, type ProviderModelCatalogRequest,
+  type ProviderReasoningEffort } from '../../shared/providerModelCatalog';
 import seed from './coreReasoningSeed';
 import { catalogHttpsUrl as httpsUrl, isCatalogRecord as isRecord, parsePiReasoningShard,
   type PiReasoningModel, type PiReasoningShard } from './piReasoningCatalog';
@@ -12,6 +16,8 @@ export const CORE_REASONING_CATALOG_URL = 'https://muster-model-catalog.pages.de
 export const CORE_EXPANDED_CATALOG_URL = 'https://muster-model-catalog.pages.dev/reasoning-v2.json';
 const catalogSizeLimit = 1024 * 1024;
 const refreshInterval = 4 * 60 * 60 * 1000;
+const providerEffortLimit = 256;
+export { isReasoningEffort };
 
 interface ReasoningEndpoint {
   readonly providerId: string;
@@ -23,7 +29,7 @@ interface ReasoningEndpoint {
 export interface PublishedCoreReasoningBinding extends ReasoningEndpoint {
   readonly protocol: 'openai-completions' | 'openai-responses';
   readonly reasoning: {
-    readonly format: 'deepseek' | 'qwen' | 'openai' | 'openai-chat' | 'siliconflow' | 'zai';
+    readonly format: 'deepseek' | 'qwen' | 'openai' | 'openai-chat' | 'siliconflow' | 'zai' | 'provider-effort';
     readonly effort: readonly string[];
     readonly defaultEffort?: string;
     readonly canDisable: boolean;
@@ -54,6 +60,34 @@ export interface CoreReasoningCatalog {
   readonly local?: readonly PublishedCoreReasoningBinding[];
   readonly publishedPi?: Readonly<Record<string, PiReasoningShard>>;
   readonly capabilities?: readonly PublishedModelInputSpecification[];
+  readonly providerEfforts?: ReadonlyMap<string, ProviderReasoningEffort>;
+}
+
+export interface ProviderReasoningTarget extends ProviderModelCatalogRequest {
+  api: 'openai-completions';
+  modelId: string;
+}
+
+export function providerReasoningBaseUrl(baseUrl: string): string | undefined {
+  const url = URL.parse(baseUrl.trim());
+  if (url && ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash) {
+    return normalizePiBaseUrl(url.href);
+  }
+}
+
+function providerEffortKey(provider: ProviderModelCatalogRequest, modelId: string): string | undefined {
+  if ((provider.api ?? 'openai-completions') !== 'openai-completions' || !/^\S{1,512}$/.test(modelId)) return;
+  const base = providerReasoningBaseUrl(provider.baseUrl);
+  if (!base) return;
+  return createHash('sha256').update(JSON.stringify([provider.id, base, 'openai-completions', provider.apiKey?.trim() ?? '', modelId])).digest('hex');
+}
+
+export function findProviderReasoning(catalog: CoreReasoningCatalog | undefined, target: ProviderReasoningTarget): PublishedCoreReasoningBinding | undefined {
+  const key = providerEffortKey(target, target.modelId);
+  const metadata = key && catalog?.providerEfforts?.get(key);
+  if (!metadata) return;
+  return { providerId: target.id, baseUrl: target.baseUrl, protocol: 'openai-completions', modelId: target.modelId,
+    reasoning: { format: 'provider-effort', effort: metadata.levels, defaultEffort: metadata.defaultLevel, canDisable: false } };
 }
 
 interface ExpandedReasoningCatalog {
@@ -95,10 +129,6 @@ export function reasoningBudgetValues(budget?: WireReasoning['budget']): number[
   if (!budget) return [];
   const { min, max } = budget;
   return [...new Set([min, Math.floor((min + max) / 2), max])];
-}
-
-export function isReasoningEffort(value: unknown): value is string {
-  return typeof value === 'string' && /^[a-z][a-z0-9_-]{0,127}$/.test(value);
 }
 
 function parseExpandedReasoning(value: Record<string, unknown>, protocol: string): WireReasoning | undefined {
@@ -192,17 +222,24 @@ export const bundledCoreReasoningCatalog = parseCoreReasoningCatalog(seed);
 
 export function coreReasoningMatchesEndpoint(binding: Omit<ReasoningEndpoint, 'providerId'>, baseUrl: string, protocol: string, modelId: string): boolean {
   if (binding.protocol !== protocol || binding.modelId !== modelId) return false;
+  if (protocol === 'openai-completions') {
+    const endpoint = providerReasoningBaseUrl(baseUrl);
+    return !!endpoint && endpoint === providerReasoningBaseUrl(binding.baseUrl);
+  }
   const url = httpsUrl(baseUrl.trim()) ?? localOllamaUrl(baseUrl.trim());
   if (!url) return false;
-  const normalize = protocol === 'openai-completions' || protocol === 'openai-responses'
+  const normalize = protocol === 'openai-responses'
     ? normalizePiBaseUrl : (input: string) => input.replace(/\/+$/, '');
   return normalize(binding.baseUrl) === normalize(url.href);
 }
 
 export function findCoreReasoning(catalog: CoreReasoningCatalog | undefined,
   provider: Pick<LlmProviderConfig, 'id' | 'baseUrl'>, protocol: string, modelId: string): PublishedCoreReasoningBinding | undefined {
-  if (!catalog) return;
-  return findPublishedReasoning(catalog.models, provider, protocol, modelId);
+  const current = catalog ?? bundledCoreReasoningCatalog;
+  const entry = findPublishedReasoning(current.models, provider, protocol, modelId);
+  if (entry || current.revision.localeCompare(bundledCoreReasoningCatalog.revision, undefined, { numeric: true }) >= 0) return entry;
+  // An older publication can add coverage without masking a new bundled entry.
+  return findPublishedReasoning(bundledCoreReasoningCatalog.models, provider, protocol, modelId);
 }
 
 export function findPublishedReasoning(entries: readonly CatalogEntry[] | undefined,
@@ -225,7 +262,7 @@ function responseEtag(value: unknown): string | undefined {
   return typeof value === 'string' && value.length <= 256 && /^(?:W\/)?"[\x21\x23-\x7e]*"$/.test(value) ? value : undefined;
 }
 
-async function readCatalogBody(response: Response, maxSize = catalogSizeLimit): Promise<unknown> {
+export async function readCatalogText(response: Response, maxSize: number): Promise<string> {
   if (!response.body) throw new Error('Empty reasoning catalog response');
   const reader = response.body.getReader();
   const chunks: Buffer[] = [];
@@ -238,10 +275,30 @@ async function readCatalogBody(response: Response, maxSize = catalogSizeLimit): 
       if (size > maxSize) throw new Error('Reasoning catalog exceeds size limit');
       chunks.push(Buffer.from(value));
     }
-    return JSON.parse(Buffer.concat(chunks, size).toString('utf8'));
+    return Buffer.concat(chunks, size).toString('utf8');
   } finally {
     void reader.cancel().catch(() => {});
   }
+}
+
+export async function readCatalogBody(response: Response, maxSize = catalogSizeLimit): Promise<unknown> {
+  return JSON.parse(await readCatalogText(response, maxSize));
+}
+
+function readProviderEfforts(file: string): Map<string, ProviderReasoningEffort> {
+  const entries = new Map<string, ProviderReasoningEffort>();
+  try {
+    if (statSync(file).size > 2 * catalogSizeLimit) throw new Error('Cached provider effort data exceeds size limit');
+    const raw: unknown = JSON.parse(readFileSync(file, 'utf8'));
+    if (isRecord(raw)) for (const [key, value] of Object.entries(raw).slice(-providerEffortLimit)) {
+      if (!/^[a-f0-9]{64}$/.test(key) || !isRecord(value)) continue;
+      const effort = parseProviderReasoningEffort(value.levels, value.defaultLevel);
+      if (effort) entries.set(key, effort);
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') console.warn('[provider reasoning] cached capabilities unavailable');
+  }
+  return entries;
 }
 
 interface PiReasoningSources {
@@ -277,6 +334,7 @@ export class CoreReasoningCatalogStore {
   private loaded: Promise<void> | undefined;
   private pi: Readonly<Record<string, PiReasoningShard>> | undefined;
   private readonly piEtags = new Map<string, string>();
+  private readonly piModified = new Map<string, number>();
   private readonly piPending = new Map<string, Promise<void>>();
   private readonly piChecked = new Map<string, number>();
   private expanded?: ExpandedReasoningCatalog;
@@ -285,17 +343,44 @@ export class CoreReasoningCatalogStore {
   private expandedLoaded = false;
   private readonly local = new Map<string, PublishedCoreReasoningBinding>();
   private readonly localChecked = new Map<string, number>();
+  private providerEfforts: ReadonlyMap<string, ProviderReasoningEffort>;
+  private readonly providerEffortFile: string;
   version = 0;
 
-  constructor(private readonly file: string, private readonly onChange: () => void, private readonly request = fetch) {}
+  constructor(private readonly file: string, private readonly onChange: () => void, private readonly request = fetch) {
+    this.providerEffortFile = path.join(path.dirname(file), 'provider-reasoning-effort-v1.json');
+    this.providerEfforts = readProviderEfforts(this.providerEffortFile);
+  }
 
   get snapshot(): CoreReasoningCatalog {
-    if (!this.pi && !this.expanded && !this.local.size) return this.catalog;
+    if (!this.pi && !this.expanded && !this.local.size && !this.providerEfforts.size) return this.catalog;
     return { ...this.catalog, pi: this.pi, extra: this.expanded?.models, publishedPi: this.expanded?.pi,
-      capabilities: this.expanded?.capabilities, local: [...this.local.values()] };
+      capabilities: this.expanded?.capabilities, local: [...this.local.values()],
+      ...(this.providerEfforts.size ? { providerEfforts: this.providerEfforts } : {}) };
   }
 
   private changed(): void { this.version++; this.onChange(); }
+
+  /** Remember only the native enum, scoped to the account and actual model endpoint. */
+  rememberProviderEfforts(provider: ProviderModelCatalogRequest, models: readonly { id: string; reasoningEffort?: ProviderReasoningEffort }[]): void {
+    const next = new Map(this.providerEfforts);
+    let changed = false;
+    for (const model of models) {
+      if (!model.reasoningEffort) continue;
+      const key = providerEffortKey(provider, model.id);
+      if (!key) continue;
+      const effort = parseProviderReasoningEffort(model.reasoningEffort.levels, model.reasoningEffort.defaultLevel);
+      if (!effort || JSON.stringify(effort) === JSON.stringify(next.get(key))) continue;
+      next.delete(key);
+      next.set(key, effort);
+      changed = true;
+    }
+    if (!changed) return;
+    const recent = new Map([...next].slice(-providerEffortLimit));
+    writeJsonAtomicSync(this.providerEffortFile, Object.fromEntries(recent), 0);
+    this.providerEfforts = recent;
+    this.changed();
+  }
 
   private publish(catalog: CoreReasoningCatalog, etag?: string): void {
     const changed = JSON.stringify(catalog.models) !== JSON.stringify(this.catalog.models);
@@ -352,7 +437,8 @@ export class CoreReasoningCatalogStore {
     return this.pending;
   }
 
-  private publishPi(provider: string, shard: PiReasoningShard, etag?: string): void {
+  private publishPi(provider: string, shard: PiReasoningShard, modified: number, etag?: string): void {
+    this.piModified.set(provider, modified);
     if (etag) this.piEtags.set(provider, etag);
     else this.piEtags.delete(provider);
     if (JSON.stringify(this.pi?.[provider]) === JSON.stringify(shard)) return;
@@ -372,7 +458,7 @@ export class CoreReasoningCatalogStore {
           const cached: unknown = JSON.parse(await fs.readFile(file, { encoding: 'utf8', signal }));
           signal.throwIfAborted();
           if (!isRecord(cached) || typeof cached.modified !== 'number') throw new Error('Invalid cached Pi reasoning catalog');
-          if (cached.modified > generatedAt) this.publishPi(provider, parsePiReasoningShard(cached.models, provider), responseEtag(cached.etag));
+          if (cached.modified > generatedAt) this.publishPi(provider, parsePiReasoningShard(cached.models, provider), cached.modified, responseEtag(cached.etag));
         } catch (error) {
           if (!signal.aborted && (error as NodeJS.ErrnoException).code !== 'ENOENT') {
             console.warn('[pi reasoning catalog] cached snapshot unavailable:', provider, (error as Error).message);
@@ -389,13 +475,13 @@ export class CoreReasoningCatalogStore {
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const modified = Date.parse(response.headers.get('last-modified') ?? '');
       // As in Pi, an older (or undated) remote shard cannot replace the bundled model data.
-      if (!(modified > generatedAt)) return;
+      if (!(modified > generatedAt) || modified < (this.piModified.get(provider) ?? 0)) return;
       const models = parsePiReasoningShard(await readCatalogBody(response), provider);
       const etag = responseEtag(response.headers.get('etag'));
       signal.throwIfAborted();
       try { await writeJsonAtomic(file, { models, etag, modified }, () => !signal.aborted, 0); }
       catch (error) { console.warn('[pi reasoning catalog] cannot save snapshot:', provider, (error as Error).message); }
-      if (!signal.aborted) this.publishPi(provider, models, etag);
+      if (!signal.aborted) this.publishPi(provider, models, modified, etag);
     };
     const operation = run().catch(error => {
       if (!signal.aborted) console.warn('[pi reasoning catalog] refresh failed:', provider, (error as Error).message);

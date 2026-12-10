@@ -24,7 +24,11 @@ assert.ok(def, '应有 sessions.delete');
 assert.equal(def.dangerous, true);
 assert.equal(def.confirmAction, '删除');
 assert.deepEqual(def.parameters.required, ['sessionIds']);
-assert.match(def.description, /one direct human confirmation/);
+// 批 10 把「一次直接人工确认」细化为「对 exact batch 的一次人工确认」：
+// 确认粒度是整批（任一目标不合法就排除整批），不能退化成逐个目标确认/放行。
+assert.match(def.description, /one human confirmation/);
+assert.match(def.description, /for the exact batch/);
+assert.match(def.description, /rejects the batch/);
 assert.match(def.description, /archived targets and their descendants/);
 assert.equal(WORKER_TOOL_ALLOWLIST.includes('sessions.delete'), false);
 assert.equal(isWorkerAllowedTool('sessions.delete'), false);

@@ -297,9 +297,16 @@ async function reset() {
   assert.equal(getToolDef('sessions.create').parameters.properties.statusVocabulary, undefined);
 
   assert.match(setDef.description, /必须用户行动时，报「需要你」并说清等什么/);
-  assert.match(setDef.parameters.properties.reason.description, /one focused question with attempts\/blocker\/evidence/);
+  // 事实依据：sessionsOps.ts 的 reason 描述“one focused question (attempts/blocker/evidence)”;
+  // 括号列举只是排版变体，三要素一个都不能少。
+  const reasonHint = setDef.parameters.properties.reason.description;
+  assert.match(reasonHint, /one focused question/);
+  const escalationHint = reasonHint.slice(reasonHint.indexOf('one focused question'));
+  for (const field of ['attempts', 'blocker', 'evidence']) {
+    assert.ok(escalationHint.includes(field), `升级提问要素缺 ${field}：${reasonHint}`);
+  }
   assert.match(setDef.description, /Budget: 3 attention notifications per session/);
-  assert.match(setDef.description, /If refused, do not retry/);
+  assert.match(setDef.description, /If refused, don't retry/);
   assert.doesNotMatch(askDef.description, /Budget: 3|one focused question/, '普通消息不强制用户升级工作流');
   console.log('ok: 工具描述纪律四要素');
 }
@@ -329,7 +336,7 @@ async function reset() {
   assert.ok(status.description.includes(SESSION_PHASE_GUIDANCE));
   assert.ok(buildDefaultDispatcherAppendBody().includes(SESSION_PHASE_GUIDANCE));
   assert.match(status.description, new RegExp('Budget: ' + ESCALATE_BUDGET_LIMIT));
-  assert.match(status.description, /do not retry/);
+  assert.match(status.description, /don't retry/);
   assert.match(status.parameters.properties.reason.description, /Required for needs_you within 60s/);
   console.log('ok: registered status schema retains escalation guidance');
 }

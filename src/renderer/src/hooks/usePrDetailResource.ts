@@ -12,6 +12,7 @@ export function usePrDetailResource(active: boolean, scope: PrRepoScope, number:
   const [detail, setDetail] = useState<PrDetail>();
   const [loading, setLoading] = useState(false);
   const [readFailed, setReadFailed] = useState(false);
+  const [authFailed, setAuthFailed] = useState(false);
   const [error, setError] = useState('');
   const [installUrl, setInstallUrl] = useState<string>();
   const [pageBusy, setPageBusy] = useState(false);
@@ -33,6 +34,7 @@ export function usePrDetailResource(active: boolean, scope: PrRepoScope, number:
     let alive = true;
     setLoading(true);
     setError('');
+    setAuthFailed(false);
     setInstallUrl(undefined);
     void (async () => {
       try {
@@ -40,6 +42,7 @@ export function usePrDetailResource(active: boolean, scope: PrRepoScope, number:
         if (!alive || !activeRef.current) return;
         if (!result.ok) {
           setError(result.message);
+          setAuthFailed(result.kind === 'auth');
           setInstallUrl(result.installUrl);
           setReadFailed(true);
           if (result.kind !== 'network' && result.kind !== 'rateLimit' && result.kind !== 'failed') setDetail(undefined);
@@ -66,11 +69,12 @@ export function usePrDetailResource(active: boolean, scope: PrRepoScope, number:
     const current = () => activeRef.current && generation === detailGeneration.current;
     setPageBusy(true);
     setError('');
+    setAuthFailed(false);
     try {
       if (kind === 'files') {
         const result = await window.api.pr.files(scope, version, detail.filesPage + 1);
         if (!current()) return;
-        if (!result.ok) setError(result.message);
+        if (!result.ok) { setError(result.message); setAuthFailed(result.kind === 'auth'); }
         else {
           extendedAtRefresh.current = refresh;
           setDetail(pr => pr?.headSha === version.headSha && pr.baseSha === version.baseSha ? {
@@ -81,7 +85,7 @@ export function usePrDetailResource(active: boolean, scope: PrRepoScope, number:
       } else if (detail.threadCursor) {
         const result = await window.api.pr.threads(scope, version, detail.threadCursor);
         if (!current()) return;
-        if (!result.ok) setError(result.message);
+        if (!result.ok) { setError(result.message); setAuthFailed(result.kind === 'auth'); }
         else {
           extendedAtRefresh.current = refresh;
           setDetail(pr => pr?.headSha === version.headSha && pr.baseSha === version.baseSha ? { ...pr, ...result.value,
@@ -93,6 +97,6 @@ export function usePrDetailResource(active: boolean, scope: PrRepoScope, number:
   };
 
 
-  return { detail, setDetail, loading, readFailed, error, setError, installUrl, setInstallUrl,
+  return { detail, setDetail, loading, readFailed, authFailed, error, setError, installUrl, setInstallUrl,
     pageBusy, setRefresh, activeRef, paginate };
 }

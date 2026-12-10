@@ -16,9 +16,11 @@
 - `src/renderer/src/workspaceIcons.ts`：静态导入 36 张 WebP，统一解析已知 ID、上传 URL 与旧数据。带内置前缀但 ID 无效时显示开发图标，避免把协议串绘成文字；不把任意路径当作内置资源。
 - `components/CreateWorkspaceModal.tsx` → `AvatarPicker.tsx`：新建与编辑均传本地图标预设、当前 ID 和 `allowEmoji=false`。保存字段仍为 avatar，上传仍使用原文件入口；折叠沿用 usePresence/acc。
 - `panels/AgentFloat.tsx`：左栏工作区堆叠及调度面板标题使用同一解析器。
+- `panels/SchedulerOverview.tsx`：[台前调度](scheduler-stage-manager.md)缩略图名称左侧沿用工作区列表的头像值、图片解析及 14px 图案规格。
 - `panels/SchedulerReplyBubble.tsx`：左栏未读调度回复气泡复用工作区身份位置；全局看板不再渲染调度入口。
 - `mobile/pages/WorkspaceListPage.tsx`：手机列表读取同一元数据及静态资源。
 - `components/ChatMessageView.tsx` / `shared/userAvatar.ts`：调度注入的工作区图标解析为 `workspaceBuiltinAvatarUrl`，使用透明 symbol 头像槽。
+- [原生手机 App](muster-mobile-app.md) 的联系人、最近对话和会话身份从配对宿主获取已保存的工作区图标。内置资源随 App 安装，未知的内置 ID 与桌面一致回退到开发图标，自定义图片缩略图经过同一宿主的加密连接更新。
 - `avatarAccent.ts`：内置 ID 先解析成图片再走原 32px 画布取色，保持「跟随头像」主题色合同；失败仍按既有逻辑回落。
 - `styles/float.css`、`styles/left.css`：停靠列表的 14px 头像图案与会话图标居中对齐，按钮命中区为 24px。内联浮层用 32px 的独立头像按钮，图片在边框内四周留 2px。历史 emoji 分别使用 `--font-control` 和 `--font-ui`。展开和折叠共用各自布局的尺寸。
 

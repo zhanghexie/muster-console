@@ -32,7 +32,7 @@
 
 `ExtensionSourceLayout` 解析全局/项目源码目录；`discover` 异步读取包内容、按包快照的同一套算法捕获文件字节、目录和执行位，校验清单并核对声明入口（`surface.entry`、`domain.entry`、`commandEntry`、`agent.systemPrompt`/`skills`/`mcp`）存在，计算整包指纹。`ExtensionPackageCatalog` 扫描源码根、登记指纹与实例绑定并持久化 `registry.json`；`syncGlobal()`/`syncProject(controlRoot)` 在启动、安装与刷新时核对，`queueGlobalSync`/`queueProjectSync` 做防抖刷新。catalog 只记录指纹与绑定，不复制源码。
 
-创作链统一为：`ExtensionDraftStore` 在宿主私有草稿区编辑 → `ExtensionAuthoringServices` 校验整包清单、声明入口和代码语法 → `publishExtensionPackageDirectory` 原子替换目标源码目录并保留 `data/`、`cache/`、`.git/` → `catalog.syncGlobal` / `syncProject` 登记并通知管理页。`host.extensions.run` 提供 inspect、list、bindProject、create、write、removeFile 和 submit。
+创作由 `ExtensionDraftStore` 编辑草稿，`ExtensionAuthoringServices` 校验整包清单、声明入口和代码语法。全局包发布或更新须经桌面用户确认准确指纹。`publishExtensionPackageDirectory` 原子替换目标源码目录并保留 `data/`、`cache/`、`.git/`，`catalog.syncGlobal` / `syncProject` 登记并通知管理页。`host.extensions.run` 提供 inspect、list、bindProject、create、write、removeFile、discardDraft、submit 和 uninstall。清单读取和生命周期合同见[扩展创作接口](extension-authoring.md#草稿发布和运行)。
 
 发布前核对草稿归属、候选内容与安装指纹，新建要求目标不存在。同一目标串行发布。替换使用同卷暂存与不覆盖的重命名。搬移私有项或激活失败会回滚，回滚本身失败时错误包含保留的恢复目录。运行仍由工作区启用状态和当前包指纹约束。
 
@@ -102,7 +102,7 @@ DomainRuntime 入口本来就拥有本机权限，可自行启动进程；新增
 
 扩展宿主 LLM 调用可接收内部 AbortSignal，传入实际 fetch 并覆盖响应体读取；外部取消返回 AbortError，60 秒请求超时返回 TimeoutError，两者不会混报。取消后释放同实例的并发名额，已取消请求不再把迟到正文记为成功。扩展自绘 prompt/select/multiSelect/menu 同样从调用 scope 传入宿主 signal，详见 notification-system 的通用对话框合同。
 
-发布回归见 `test/extensions-unified-publish.mjs` 和 `test/extensions-syntax.mjs`。覆盖有效草稿直接发布、错误包禁止安装、归属与基线变更时拒绝覆盖。
+发布回归见 `test/extensions-unified-publish.mjs` 和 `test/extensions-syntax.mjs`。覆盖全局确认与拒绝、项目包发布、无效清单及缺失入口的定位、草稿归属与确认后基线变化、大量扩展的有界分页。卸载取消、停用、误用与回收站失败路径见 `test/extensions-management.mjs`。
 
 ## 扩展发起项目任务
 

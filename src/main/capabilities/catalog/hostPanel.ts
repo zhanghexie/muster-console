@@ -15,7 +15,7 @@ const openCommon = { workspaceId, focus: { type: 'boolean' }, placement };
 const openFields = {
   path: text, fileRef, line: { type: 'integer', minimum: 1 }, repoPath: text, filePath: text,
   staged: { type: 'boolean' }, untracked: { type: 'boolean' }, messageId: text,
-  owner: { type: 'object', additionalProperties: false, properties: { kind: { enum: ['gui', 'dispatch'] }, id: text }, required: ['kind', 'id'] },
+  owner: { type: 'object', additionalProperties: false, properties: { kind: { enum: ['gui'] }, id: text }, required: ['kind', 'id'] },
   browserId: text, sessionId: text, sel: text, nodeId: text
 };
 type OpenField = keyof typeof openFields;

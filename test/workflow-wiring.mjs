@@ -53,6 +53,9 @@ const { workflowDelegateTaskId } = require(path.join(root, 'src/shared/workflow.
 const { parseWorkflowGraphSnapshot, validateWorkflowGraph } = require(path.join(root, 'src/shared/workflowGraph.ts'));
 const { workerRouteReceipt, mintWorkerReference } = require(path.join(root, 'src/main/tasks/workerRouting.ts'));
 const { resolveSessionTarget } = require(path.join(root, 'src/main/sessions/targets.ts'));
+const { runAsAgentWorkspace, runAsSchedulerTool } = require(path.join(root, 'src/main/agent/agentScope.ts'));
+const { workflowHost } = require(path.join(root, 'src/main/capabilities/hosts/workflow.ts'));
+const { bindWorkflowRuntime } = require(path.join(root, 'src/main/workflow/runtimeRef.ts'));
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function until(test, label) {
   for (let i = 0; i < 500; i++) { if (test()) return; await delay(10); }
@@ -76,7 +79,11 @@ function setup() {
   }, pty: { isRunning: () => false, write: () => true, getBufferTail: () => "" },
     agentSessions: { observeTurnOutcome: () => ({ status: 'running' }), abort: async () => {}, isBusy: () => false },
     extensions: { setActionTrust: (key, fingerprint) => config.extensionTrust.ws = { [key]: fingerprint } },
-    ui: { confirm: async () => { state.confirms++; return { confirmed: true }; }, notify() {} }, getWindow: () => null };
+    ui: { confirm: async () => { state.confirms++; return { confirmed: true }; },
+      async confirmWithReceipt(...args) {
+        const decision = await this.confirm(...args);
+        return { decision, ...(decision.confirmed ? { approvalId: 'fixture-approval' } : {}) };
+      }, notify() {} }, getWindow: () => null };
   state.ctx = ctx;
   const item = createWorkflowRuntime(ctx, { enqueueWorkflow() {}, addTap: () => () => {} });
   active.push(item); return item.runtime;
@@ -151,6 +158,58 @@ try {
   assert.ok(state.ctx.config.get().extensionTrust.ws);
   assert.equal(state.confirms, 2);
   await active.pop().dispose();
+
+  const schedulerStart = setup();
+  bindWorkflowRuntime(schedulerStart);
+  const startFromTool = signal => runAsAgentWorkspace('ws', () => runAsSchedulerTool(() =>
+    workflowHost['workflow.start'](state.ctx, { name: 'probe' }, { signal })));
+  try {
+    const originalFingerprint = schedulerStart.definitionDetails('ws', 'probe').definition.fingerprint;
+    const realReceipt = state.ctx.ui.confirmWithReceipt;
+    state.ctx.ui.confirmWithReceipt = async () => ({ decision: { confirmed: true } });
+    await assert.rejects(startFromTool(), /未确认/);
+    assert.deepEqual(state.ctx.config.get().extensionTrust, {});
+    assert.equal(state.delegateInputs.length, 0, 'consent without a confirmation request receipt cannot launch');
+    state.ctx.ui.confirmWithReceipt = realReceipt;
+    let release, confirmation;
+    state.ctx.ui.confirm = (...args) => { confirmation = args; return new Promise(resolve => { release = resolve; }); };
+    const controller = new AbortController();
+    const stopped = startFromTool(controller.signal);
+    await until(() => release, 'scheduler start requests trust');
+    assert.match(confirmation[0], /首次运行/);
+    assert.ok(confirmation[1].includes(originalFingerprint));
+    assert.equal(state.delegateInputs.length, 0);
+    controller.abort();
+    assert.equal(confirmation[2].signal.aborted, true);
+    release({ confirmed: true });
+    await assert.rejects(stopped, /aborted/i);
+    assert.deepEqual(state.ctx.config.get().extensionTrust, {});
+    assert.equal(state.delegateInputs.length, 0);
+
+    state.ctx.ui.confirm = async () => ({ confirmed: true });
+    const run = await startFromTool();
+    assert.ok(run.runId);
+    assert.deepEqual(run.authorization, { source: 'user-confirmed', fingerprint: originalFingerprint, approvalId: 'fixture-approval' });
+    assert.deepEqual(readRunRecord(dir, run.runId).authorization, run.authorization);
+    const reuse = await startFromTool();
+    assert.deepEqual(reuse.authorization, { source: 'existing-trust', fingerprint: originalFingerprint });
+    assert.equal(state.ctx.config.get().extensionTrust.ws['workflow:probe'], originalFingerprint);
+
+    fs.writeFileSync(graphFile, JSON.stringify({ ...definition, name: 'new definition' }));
+    const changedFingerprint = schedulerStart.definitionDetails('ws', 'probe').definition.fingerprint;
+    state.ctx.ui.confirm = async (title, detail) => {
+      assert.match(title, /已修改/);
+      assert.ok(detail.includes(changedFingerprint));
+      fs.writeFileSync(graphFile, JSON.stringify({ ...definition, name: 'edited while awaiting approval' }));
+      return { confirmed: true };
+    };
+    await assert.rejects(startFromTool(), /定义已变化/);
+    assert.equal(state.ctx.config.get().extensionTrust.ws['workflow:probe'], originalFingerprint);
+  } finally {
+    bindWorkflowRuntime(null);
+    fs.writeFileSync(graphFile, JSON.stringify(definition));
+    await active.pop().dispose();
+  }
   const changed = setup();
   state.ctx.ui.confirm = async () => {
     fs.writeFileSync(graphFile, JSON.stringify({ ...definition, name: 'changed during review' }));

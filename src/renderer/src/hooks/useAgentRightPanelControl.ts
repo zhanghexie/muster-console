@@ -89,7 +89,7 @@ export function useAgentRightPanelCommands(options: {
   splitBody: MutableRefObject<HTMLDivElement | null>; navigation: ExtensionNavigationSnapshot; split: ReturnType<typeof useRightWorkspaceSplit>;
 }): void {
   const current = useRef(options); current.current = options;
-  useEffect(() => registerAgentRightOpen((requestedWorkspace, content, focus) => {
+  useEffect(() => registerAgentRightOpen((requestedWorkspace, content, focus, origin = 'agent') => {
     const { modelRef, panelReadRef, dispatch, sessionsRef, runtimesRef, requestScopeRef, trackAgentOpen } = current.current;
     const currentModel = modelRef.current;
     if (!panelReadRef.current.ready || panelReadRef.current.configWorkspaceId !== currentModel.workspaceId ||
@@ -106,8 +106,7 @@ export function useAgentRightPanelCommands(options: {
       if (!Object.hasOwn(UTILITY_TITLES, content.sel)) return Promise.reject(new Error('Utility is not available'));
       content = { kind: 'utility', sel: content.sel, title: UTILITY_TITLES[content.sel] };
     } else if (content.kind === 'review') {
-      if (!content.owner || !['gui', 'dispatch'].includes(content.owner.kind) || !content.owner.id ||
-          (content.owner.kind === 'dispatch' && content.owner.id !== requestedWorkspace)) return Promise.reject(new Error('Invalid review owner'));
+      if (content.owner?.kind !== 'gui' || !content.owner.id) return Promise.reject(new Error('Invalid review owner'));
     } else if (content.kind === 'git' || content.kind === 'diff') {
       if (!content.repoPath) return Promise.reject(new Error('Agent Git open requires a repository path'));
       if (content.kind === 'diff' && (!content.filePath || typeof content.staged !== 'boolean')) return Promise.reject(new Error('Agent diff open requires a file path and stage'));
@@ -155,7 +154,7 @@ export function useAgentRightPanelCommands(options: {
     const pending = trackAgentOpen({ key, ...(changedReview ? { expected: JSON.stringify(content) } : {}),
       scope: requestScopeRef.current, focus, existing: !!existing });
     if (existing && !changedReview) dispatch({ type: 'select', id: existing.id });
-    else dispatch({ type: 'openOwned', workspaceId: requestedWorkspace, sessionId: currentModel.sessionId, content, focus, origin: 'agent' });
+    else dispatch({ type: 'openOwned', workspaceId: requestedWorkspace, sessionId: currentModel.sessionId, content, focus, origin });
     return pending;
   }), []);
   const applyLayout = (owner: string, change: RightPanelLayoutChange): void => {

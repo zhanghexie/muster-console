@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
-import { createSharedCompiler } from './helpers/shared-compile.mjs';
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'usage-activity-'));
+import { createFixtureDirectory, createSharedCompiler } from './helpers/shared-compile.mjs';
+const root = process.cwd();
+const tmp = createFixtureDirectory(root, 'usage-activity-');
 try {
-  const compile = createSharedCompiler(process.cwd(), tmp);
+  const compile = createSharedCompiler(root, tmp);
   const { UsageStatsService } = await import(pathToFileURL(compile('main/usage/service.ts')).href);
   const { mergeUsageDays, emptyUsageDay, usageDayKey } = await import(pathToFileURL(compile('shared/usageStats.ts')).href);
   let days = {}, failures = [];
@@ -56,22 +56,19 @@ try {
   assert.equal(capped.getToolFailures(today, today).length, 1000);
   assert.ok(!JSON.stringify(failures).includes('expired'));
   // 真实 usage IPC 装配：不再依赖退役任务管理器，范围数据统一下发。
-  const electronDir = path.join(tmp, 'node_modules', 'electron');
-  fs.mkdirSync(electronDir, { recursive: true });
-  fs.writeFileSync(path.join(electronDir, 'package.json'), JSON.stringify({ type: 'module', main: 'index.js' }));
-  fs.writeFileSync(path.join(electronDir, 'index.js'), 'export const ipcMain = { handle: (name, fn) => globalThis.__usageHandlers.set(name, fn) };');
-  globalThis.__usageHandlers = new Map();
+  const handlers = new Map();
+  const { ipcMain } = createRequire(import.meta.url)(path.join(tmp, 'node_modules', 'electron'));
+  ipcMain.handle = (name, fn) => handlers.set(name, fn);
   const { registerUsageIpc } = await import(pathToFileURL(compile('main/ipc/usage.ts')).href);
   registerUsageIpc({ usage: restored, tasks: new Proxy({}, { get() { throw Error('不得查询无头任务'); } }) });
   const event = { sender: { id: 1, isDestroyed: () => false, send() {} } };
-  const payload = await globalThis.__usageHandlers.get('usage:summary')(event, { fromKey: today, toKey: today });
+  const payload = await handlers.get('usage:summary')(event, { fromKey: today, toKey: today });
   assert.equal(payload.toolFailures.length, 2);
   assert.equal(Object.keys(payload.rangeTotal.activeSessions).length, 1);
   assert.deepEqual(payload.headlessRuns, []);
-  const emptyPayload = await globalThis.__usageHandlers.get('usage:summary')(event, { fromKey: '2000-01-01', toKey: '2000-01-01' });
+  const emptyPayload = await handlers.get('usage:summary')(event, { fromKey: '2000-01-01', toKey: '2000-01-01' });
   assert.equal(emptyPayload.toolFailures.length, 0);
   assert.equal(Object.keys(emptyPayload.rangeTotal.activeSessions).length, 0);
-  delete globalThis.__usageHandlers;
   // 提取并执行真实入口回调，外部 IO 用小边界模拟。
   const ts = createRequire(import.meta.url)('typescript');
   function findNode(file, predicate) {

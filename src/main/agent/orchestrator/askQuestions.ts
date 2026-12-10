@@ -7,7 +7,9 @@
 import { randomUUID } from 'node:crypto';
 import { isSchedulerBackgroundMessage } from '../../../shared/schedulerForeground';
 import { t } from '../../../shared/i18n';
-import type { CursorAskQuestionMapped } from '../../../shared/cursorAskQuestion';
+import { HUMAN_RESPONSE_TIMEOUT_MESSAGE } from '../../../shared/humanInteraction';
+import { humanResponseDeadline, scheduleHumanResponseDeadline } from '../../agentSession/humanResponseDeadline';
+import type { GuiUserQuestionRequest } from '../../agentSession/types';
 import {
   attachAskQuestionCard,
   buildAskQuestionCard,
@@ -25,23 +27,29 @@ import type { OrchestratorHost } from './internal';
  */
 export function requestUserQuestion(
   o: OrchestratorHost,
-  mapped: CursorAskQuestionMapped,
-  workspaceId?: string
+  mapped: GuiUserQuestionRequest,
+  workspaceId?: string,
+  signal?: AbortSignal
 ): Promise<OrchestratorAskOutcome> {
   const wsId = workspaceId?.trim() || o.ctx.resolveBubbleWorkspaceId();
   const bucket = o.ensureBucket(wsId);
   const assistant = bucket.streamingAssistant ?? findAskQuestionAnchor(bucket.display);
-  if (!assistant) {
+  if (!assistant || signal?.aborted) {
     return Promise.resolve({ kind: 'aborted' });
   }
   abortPendingAsk(o, wsId);
   return new Promise<OrchestratorAskOutcome>((resolve) => {
     const questionId = randomUUID();
+    const since = Date.now();
+    const deadlineAt = humanResponseDeadline(mapped.timeoutMs, since);
     const card = buildAskQuestionCard(
       questionId,
       mapped,
       assistant.parts?.length ?? assistant.toolCalls?.length ?? 0
     );
+    card.deadlineAt = deadlineAt;
+    if (mapped.approval) card.approval = true;
+    if (mapped.localOnly) card.localOnly = true;
     if (!assistant.userQuestion && !assistant.plan &&
         isSchedulerBackgroundMessage(assistant, bucket.display[bucket.display.lastIndexOf(assistant) - 1])) {
       // A previously hidden reply (including legacy mailbox replies) can now
@@ -49,7 +57,14 @@ export function requestUserQuestion(
       bucket.questionVisibilityRevision = (bucket.questionVisibilityRevision ?? 0) + 1;
     }
     attachAskQuestionCard(assistant, card);
-    o.pendingAsks.set(wsId, { questionId, since: Date.now(), resolve });
+    const settle = (outcome: OrchestratorAskOutcome) => {
+      if (o.pendingAsks.get(wsId)?.questionId === questionId) resolvePendingAsk(o, wsId, outcome);
+    };
+    const cancel = () => settle({ kind: signal?.reason === HUMAN_RESPONSE_TIMEOUT_MESSAGE ? 'timedOut' : 'aborted' });
+    const stopTimer = scheduleHumanResponseDeadline(deadlineAt, () => settle({ kind: 'timedOut' }));
+    signal?.addEventListener('abort', cancel, { once: true });
+    o.pendingAsks.set(wsId, { questionId, since, deadlineAt, localOnly: mapped.localOnly, resolve,
+      dispose() { stopTimer(); signal?.removeEventListener('abort', cancel); } });
     o.emit('agent:message', { ...assistant, workspaceId: wsId });
     o.persistBucket(wsId);
     o.ctx.ui.setBubble(t('等你回答'), 'confirm', wsId);
@@ -62,11 +77,16 @@ export function respondUserQuestion(
   workspaceId: string,
   questionId: string,
   action: 'answer' | 'abort',
-  answers?: Array<{ id: string; selected: string[]; custom?: string }>
+  answers?: Array<{ id: string; selected: string[]; custom?: string }>,
+  local = false
 ): boolean {
   const wsId = workspaceId?.trim() || o.workspaceId;
   const pending = o.pendingAsks.get(wsId);
-  if (!pending || pending.questionId !== questionId) return false;
+  if (!pending || pending.questionId !== questionId || (pending.localOnly && !local)) return false;
+  if (Date.now() >= pending.deadlineAt) {
+    resolvePendingAsk(o, wsId, { kind: 'timedOut' });
+    return false;
+  }
   const outcome: OrchestratorAskOutcome =
     action === 'abort'
       ? { kind: 'aborted' }
@@ -75,7 +95,7 @@ export function respondUserQuestion(
           answers: (answers ?? []).map((a) => ({
             id: String(a.id),
             selected: Array.isArray(a.selected) ? a.selected.map(String) : [],
-            ...(a.custom ? { custom: String(a.custom) } : {})
+            ...(typeof a.custom === 'string' ? { custom: a.custom } : {})
           }))
         };
   return resolvePendingAsk(o, wsId, outcome);
@@ -96,8 +116,11 @@ export function abortPendingAsk(o: OrchestratorHost, wsId: string, reason?: 'sup
 function resolvePendingAsk(o: OrchestratorHost, wsId: string, outcome: OrchestratorAskOutcome): boolean {
   const pending = o.pendingAsks.get(wsId);
   if (!pending) return false;
+  if (Date.now() >= pending.deadlineAt) outcome = { kind: 'timedOut' };
   o.pendingAsks.delete(wsId);
+  pending.dispose();
   const bucket = o.buckets.get(wsId);
+  pending.resolve(outcome);
   const assistant = bucket?.display.find(message => message.userQuestion?.questionId === pending.questionId);
   if (assistant) {
     settleAskQuestionCard(assistant, pending.questionId, outcome);
@@ -107,6 +130,5 @@ function resolvePendingAsk(o: OrchestratorHost, wsId: string, outcome: Orchestra
     o.ctx.ui.setBubble(t('处理中…'), 'thinking', wsId);
   }
   o.persistBucket(wsId);
-  pending.resolve(outcome);
   return true;
 }

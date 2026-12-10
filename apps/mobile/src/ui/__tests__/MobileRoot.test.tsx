@@ -1,0 +1,920 @@
+/// <reference types="jest" />
+
+import { act, fireEvent, render, renderAsync, screen, waitFor, within } from '@testing-library/react-native';
+import * as SecureStore from 'expo-secure-store';
+import { AccessibilityInfo, Alert, Animated, Appearance, DeviceEventEmitter, Dimensions, FlatList, Image, Keyboard, KeyboardAvoidingView, Modal, Platform, Text } from 'react-native';
+import { MOBILE_WORKSPACE_AVATAR_PREFIX, type MobileConversation, type MobileMessage } from '@muster/mobile-protocol';
+import type { MobileDevice, MobileModel, MobileOpenThread, MobileThreadRef } from '../../model';
+import { mobileWorkspaceIconSource } from '../../workspaceIcons';
+import { MobileRoot } from '../MobileRoot';
+
+jest.mock('@expo/vector-icons/Ionicons', () => () => null);
+jest.mock('expo-status-bar', () => ({ StatusBar: ({ style }: { style: string }) => {
+  const { View } = require('react-native');
+  return <View testID="system-status-bar" accessibilityValue={{ text: style }} />;
+} }));
+let mockSystemAppearance: 'light' | 'dark';
+jest.mock('react-native/Libraries/Utilities/useColorScheme', () => ({ __esModule: true, default: () => mockSystemAppearance }));
+jest.mock('react-native-safe-area-context', () => {
+  const safeArea = jest.requireActual('react-native-safe-area-context/jest/mock').default;
+  const metrics = safeArea.initialWindowMetrics;
+  return { ...safeArea, initialWindowMetrics: { ...metrics, insets: { ...metrics.insets, top: 24 } } };
+});
+jest.mock('expo-camera', () => ({
+  CameraView: (props: object) => {
+    const React = jest.requireActual('react');
+    const { View } = jest.requireActual('react-native');
+    return React.createElement(View, { ...props, testID: 'test-camera' });
+  },
+  useCameraPermissions: () => [{ granted: true, canAskAgain: true }, jest.fn()],
+}));
+// MobileMotion and ThreadInteractions cover the native layout gate. In this
+// suite the test renderer has no real viewport, so signal its ready frame.
+jest.mock('../Thread', () => {
+  const React = jest.requireActual<typeof import('react')>('react');
+  const { ThreadScreen } = jest.requireActual<typeof import('../Thread')>('../Thread');
+  return { ThreadScreen: (props: Parameters<typeof ThreadScreen>[0]) => {
+    const reported = React.useRef(false);
+    React.useLayoutEffect(() => {
+      if (!reported.current && (!props.thread.loading || props.thread.data)) {
+        reported.current = true;
+        props.onInitialViewportReady?.();
+      }
+    }, [props.onInitialViewportReady, props.thread.data, props.thread.loading]);
+    return <ThreadScreen {...props} onInitialViewportReady={undefined} />;
+  } };
+});
+
+// Native frames belong to MobileMotion.test. Settle them synchronously here so
+// the functional screen tests do not depend on the host runner's frame clock.
+beforeEach(() => {
+  mockSystemAppearance = 'light';
+  jest.spyOn(Animated, 'timing').mockImplementation((_value, _config) => ({
+    start: (complete) => complete?.({ finished: true }), stop: () => {}, reset: () => {},
+  }));
+});
+
+afterEach(() => jest.restoreAllMocks());
+
+const updatedAt = Date.UTC(2026, 11, 2, 7);
+const work: MobileConversation = { target: { kind: 'worker', id: 'shared' }, title: '排查连接', workspaceId: 'p', workspaceName: '产品', phase: 'needs_you', updatedAt };
+const recent: MobileConversation = { target: { kind: 'agent', id: 'p' }, title: '产品调度', workspaceId: 'p', workspaceName: '产品', phase: 'idle', updatedAt, preview: '发布准备好了。' };
+const hosts: MobileDevice[] = [
+  { id: 'desk', name: '工作电脑', platform: 'darwin', state: 'online', agents: [recent, { ...recent, target: { kind: 'agent', id: 'new' }, title: '从未对话', updatedAt: 0, preview: undefined }], conversations: [work] },
+  { id: 'remote', name: '家里电脑', platform: 'win32', state: 'offline', agents: [{ ...recent, title: '个人调度', preview: '草稿可以继续。' }], conversations: [{ ...work, title: '已归档会话', archived: true, phase: 'done' }] },
+];
+
+function makeModel(overrides: Partial<MobileModel> = {}) {
+  const devices = overrides.devices ?? hosts;
+  const drafts = new Map<string, string>();
+  const threadKey = ({ hostId, kind, id }: MobileThreadRef) => JSON.stringify([hostId, kind, id]);
+  return {
+    ready: true, refreshing: false, devices,
+    recent: devices.flatMap(device => device.agents.filter(agent => !!agent.preview && agent.updatedAt > 0)
+      .map(agent => ({ hostId: device.id, ...agent.target }))),
+    refresh: jest.fn(async () => {}), pair: jest.fn(async () => {}), removeHost: jest.fn(async () => {}),
+    removeRecent: jest.fn(async () => {}),
+    retryHost: jest.fn(async () => {}), openThread: jest.fn(async () => {}), closeThread: jest.fn(),
+    loadOlder: jest.fn(async () => {}), send: jest.fn(async () => {}), approve: jest.fn(async () => {}), answer: jest.fn(async () => {}),
+    draftText: ref => drafts.get(threadKey(ref)),
+    rememberDraftText: (ref, text) => { drafts.set(threadKey(ref), text); },
+    ...overrides,
+  } satisfies MobileModel;
+}
+
+function opened(hostId: string, kind: 'agent' | 'worker' = 'worker', messages: MobileMessage[] = []): MobileOpenThread {
+  const conversation = kind === 'agent' ? recent : work;
+  const ref: MobileThreadRef = { ...conversation.target, hostId };
+  return { ref, hostName: hostId === 'desk' ? '工作电脑' : '家里电脑', loading: false,
+    data: { ...conversation, type: 'thread', messages, canSend: true } };
+}
+
+test('a confirmed send is followed by live processing and clears when the desktop reply finishes', async () => {
+  const thread = opened('desk', 'agent');
+  const model = makeModel({ thread });
+  const view = render(<MobileRoot model={model} />);
+  expect(screen.queryByText('处理中…')).toBeNull();
+  fireEvent.changeText(screen.getByTestId('composer-input'), '请检查构建');
+  await act(async () => fireEvent.press(screen.getByTestId('send-message')));
+  expect(model.send).toHaveBeenCalledWith(thread.ref, '请检查构建');
+  expect(screen.queryByText('处理中…')).toBeNull();
+
+  view.rerender(<MobileRoot model={{ ...model, thread: { ...thread, delivery: 'sent' } }} />);
+  expect(screen.getByText('已发出')).toBeOnTheScreen();
+
+  const messages: MobileMessage[] = [{ id: 'user', role: 'user', text: '请检查构建', createdAt: updatedAt }];
+  function show(next: MobileOpenThread = thread) {
+    view.rerender(<MobileRoot model={{ ...model, thread: { ...next, data: { ...thread.data!, messages: [...messages] } } }} />);
+  }
+  show({ ...thread, turnState: 'processing' });
+  expect(within(screen.getByTestId('composer-dock')).getByText('处理中…')).toBeOnTheScreen();
+  expect(screen.queryByText('已发出')).toBeNull();
+  messages.push({ id: 'reply', role: 'assistant', text: '构建通过。', createdAt: updatedAt + 1 });
+  show({ ...thread, turnState: 'processing' });
+  expect(screen.getByText('处理中…')).toBeOnTheScreen();
+  show({ ...thread, turnState: 'idle' });
+  expect(screen.queryByText('处理中…')).toBeNull();
+  expect(screen.getByText('构建通过。')).toBeOnTheScreen();
+});
+
+test('waiting, failure, manual stop and a lost connection replace the processing indicator', () => {
+  const thread = { ...opened('desk'), turnState: 'processing' as const };
+  const model = makeModel({ thread });
+  const view = render(<MobileRoot model={model} />);
+  expect(screen.getByText('处理中…')).toBeOnTheScreen();
+
+  const waiting = opened('desk', 'worker', [{
+    id: 'ask', role: 'assistant', text: '', createdAt: updatedAt,
+    question: { id: 'permission', text: '可以继续吗？', status: 'pending', options: [{ label: '继续', value: 'yes' }] },
+  }]);
+  view.rerender(<MobileRoot model={{ ...model, thread: { ...waiting, turnState: 'waiting' } }} />);
+  expect(screen.queryByText('处理中…')).toBeNull();
+  expect(within(screen.getByTestId('composer-dock')).getByTestId('question-submit-permission')).toBeOnTheScreen();
+  view.rerender(<MobileRoot model={{ ...model, thread: { ...waiting, turnState: 'processing' } }} />);
+  expect(screen.queryByText('处理中…')).toBeNull();
+
+  view.rerender(<MobileRoot model={{ ...model, thread }} />);
+  expect(screen.getByText('处理中…')).toBeOnTheScreen();
+  const settled = opened('desk', 'worker', [
+    { id: 'failed', role: 'assistant', text: '', createdAt: updatedAt,
+      parts: [{ kind: 'notice', tone: 'error', text: '桌面模型请求失败。' }] },
+    { id: 'stopped', role: 'assistant', text: '已停止', createdAt: updatedAt + 1,
+      parts: [{ kind: 'thinking', text: '内部思考' }, { kind: 'notice', tone: 'info', text: '已停止', outcome: 'stopped' }] },
+  ]);
+  view.rerender(<MobileRoot model={{ ...model, thread: { ...settled, turnState: 'idle' } }} />);
+  expect(screen.queryByText('处理中…')).toBeNull();
+  expect(screen.getByText('桌面模型请求失败。')).toBeOnTheScreen();
+  expect(screen.getByText('已停止')).toBeOnTheScreen();
+
+  view.rerender(<MobileRoot model={{ ...model, thread }} />);
+  const offline: MobileDevice = { ...hosts[0]!, state: 'offline' };
+  view.rerender(<MobileRoot model={{ ...model, devices: [offline], thread }} />);
+  expect(screen.queryByText('处理中…', { includeHiddenElements: true })).toBeNull();
+  expect(screen.getByText('设备离线。恢复连接后可以发送和审批。')).toBeOnTheScreen();
+});
+
+test('switching to the same session ID on another host never carries over activity or infers it from the board', () => {
+  const thread = { ...opened('desk'), turnState: 'processing' as const };
+  const devices = [hosts[0]!, { ...hosts[1]!, state: 'online' as const }];
+  const model = makeModel({ thread, devices });
+  const view = render(<MobileRoot model={model} />);
+  expect(screen.getByText('处理中…')).toBeOnTheScreen();
+  const cached = opened('remote');
+  view.rerender(<MobileRoot model={{ ...model, thread: { ...cached, data: { ...cached.data!, phase: 'working' } } }} />);
+  expect(screen.queryByText('处理中…', { includeHiddenElements: true })).toBeNull();
+  view.rerender(<MobileRoot model={model} />);
+  expect(screen.getByText('处理中…')).toBeOnTheScreen();
+});
+
+test('without live fields an older desktop still shows its receipt, notices and question', () => {
+  const legacy = opened('desk', 'worker', [
+    { id: 'failure', role: 'assistant', text: '', createdAt: updatedAt,
+      parts: [{ kind: 'notice', tone: 'error', text: '桌面请求失败。' }] },
+    { id: 'stop', role: 'assistant', text: '已停止', createdAt: updatedAt + 1,
+      parts: [{ kind: 'notice', tone: 'info', text: '已停止' }] },
+  ]);
+  const data = { ...legacy.data!, phase: 'working' as const };
+  const thread: MobileOpenThread = { ...legacy, data, delivery: 'sent' };
+  const model = makeModel({ thread });
+  const view = render(<MobileRoot model={model} />);
+  expect(screen.queryByText('处理中…')).toBeNull();
+  expect(screen.getByText('已发出')).toBeOnTheScreen();
+  expect(screen.getByText('桌面请求失败。')).toBeOnTheScreen();
+  expect(screen.getByText('已停止')).toBeOnTheScreen();
+
+  const ask: MobileMessage = { id: 'legacy-question', role: 'assistant', text: '', createdAt: updatedAt + 2,
+    question: { id: 'legacy-ask', text: '是否继续？', status: 'pending', options: [{ label: '继续', value: 'yes' }] } };
+  view.rerender(<MobileRoot model={{ ...model, thread: { ...thread, data: { ...data, messages: [...data.messages, ask] } } }} />);
+  expect(screen.getByTestId('question-submit-legacy-ask')).toBeOnTheScreen();
+  expect(screen.queryByText('处理中…')).toBeNull();
+});
+
+test('recent conversations are schedulers, workspaces are grouped by device, and board filters all conversations', () => {
+  const model = makeModel();
+  render(<MobileRoot model={model} />);
+  expect(screen.getByTestId('nav-recent')).toBeSelected();
+  expect(screen.getByTestId('recent-feed')).toHaveProp('overScrollMode', 'never');
+  expect(screen.getByTestId('recent-desk-p')).toBeOnTheScreen();
+  expect(screen.queryByText('从未对话')).toBeNull();
+  expect(screen.queryByText('排查连接')).toBeNull();
+
+  fireEvent.press(screen.getByTestId('nav-contacts'));
+  expect(screen.getByRole('tab', { name: '工作区' })).toBeSelected();
+  expect(screen.getByTestId('contacts-feed')).toHaveProp('overScrollMode', 'never');
+  expect(screen.getByText('从未对话')).toBeOnTheScreen();
+  expect(screen.getByText('离线')).toBeOnTheScreen();
+  fireEvent.press(screen.getByTestId('contact-remote-p'));
+  expect(model.openThread).toHaveBeenCalledWith({ hostId: 'remote', kind: 'agent', id: 'p' });
+
+  fireEvent.press(screen.getByTestId('nav-board'));
+  expect(screen.getByTestId('board-feed')).toHaveProp('overScrollMode', 'never');
+  expect(screen.getByText('排查连接')).toBeOnTheScreen();
+  expect(screen.getByTestId('board-agent-desk-p')).toBeOnTheScreen();
+  expect(screen.getByTestId('board-agent-remote-p')).toBeOnTheScreen();
+  expect(screen.queryByText('从未对话')).toBeNull();
+  fireEvent.press(screen.getByTestId('board-agent-remote-p'));
+  expect(model.openThread).toHaveBeenLastCalledWith({ hostId: 'remote', kind: 'agent', id: 'p' }, { fromBoard: true });
+  expect(screen.getByText('已归档会话')).toBeOnTheScreen();
+  fireEvent.press(screen.getByTestId('board-filter-archived'));
+  expect(screen.queryByText('排查连接')).toBeNull();
+  fireEvent.press(screen.getByTestId('worker-remote-shared'));
+  expect(model.openThread).toHaveBeenLastCalledWith({ hostId: 'remote', kind: 'worker', id: 'shared' }, { fromBoard: true });
+});
+
+test('recent and board message previews flatten line breaks and truncate after one line', () => {
+  const preview = '  第一行\n\n第二行\t第三行  ';
+  const model = makeModel({ devices: [{ ...hosts[0], agents: [{ ...recent, preview }] }] });
+  render(<MobileRoot model={model} />);
+  expect(within(screen.getByTestId('recent-desk-p')).getByText('第一行 第二行 第三行')).toHaveProp('numberOfLines', 1);
+  fireEvent.press(screen.getByTestId('nav-board'));
+  expect(within(screen.getByTestId('board-agent-desk-p')).getByText('第一行 第二行 第三行')).toHaveProp('numberOfLines', 1);
+});
+
+test('board combines device, workspace and status filters without merging equal workspace IDs across hosts', () => {
+  const model = makeModel({ devices: [{
+    ...hosts[0], conversations: [work, { ...work, target: { kind: 'worker', id: 'elsewhere' }, workspaceId: 'elsewhere',
+      workspaceName: '另一个工作区', title: '另一个工作区的会话' }],
+  }, hosts[1]] });
+  render(<MobileRoot model={model} />);
+  fireEvent.press(screen.getByTestId('nav-board'));
+  fireEvent.press(screen.getByTestId('board-scope-open'));
+  const remoteProduct = screen.getByRole('checkbox', { name: '产品，家里电脑' });
+  expect(remoteProduct).not.toBeChecked();
+  fireEvent.press(remoteProduct);
+  expect(screen.getByRole('checkbox', { name: '产品，家里电脑' })).toBeChecked();
+  fireEvent.press(screen.getByTestId('board-scope-close'));
+  expect(screen.queryByTestId('board-agent-desk-p')).toBeNull();
+  expect(screen.getByTestId('board-agent-remote-p')).toBeOnTheScreen();
+
+  fireEvent.press(screen.getByTestId('board-scope-open'));
+  fireEvent.press(screen.getByLabelText('工作电脑'));
+  expect(screen.queryByRole('checkbox', { name: '产品，家里电脑' })).toBeNull();
+  fireEvent.press(screen.getByRole('checkbox', { name: '产品，工作电脑' }));
+  fireEvent.press(screen.getByTestId('board-scope-close'));
+  expect(screen.getByTestId('board-agent-desk-p')).toBeOnTheScreen();
+  expect(screen.queryByTestId('board-agent-remote-p')).toBeNull();
+  expect(screen.queryByTestId('worker-desk-elsewhere')).toBeNull();
+
+  fireEvent.press(screen.getByTestId('board-filter-needs_you'));
+  expect(screen.queryByTestId('board-agent-desk-p')).toBeNull();
+  expect(screen.getByTestId('worker-desk-shared')).toBeOnTheScreen();
+  fireEvent.press(screen.getByTestId('board-scope-open'));
+  fireEvent.press(screen.getByTestId('board-scope-reset'));
+  expect(screen.getByLabelText('工作电脑')).not.toBeChecked();
+  expect(screen.getByRole('checkbox', { name: '产品，工作电脑' })).not.toBeChecked();
+  fireEvent.press(screen.getByTestId('board-scope-close'));
+  expect(screen.getByTestId('board-filter-needs_you')).toBeSelected();
+  expect(screen.getByTestId('worker-desk-elsewhere')).toBeOnTheScreen();
+});
+
+test('board clears workspace and device choices removed by a full device refresh', () => {
+  const model = makeModel();
+  const view = render(<MobileRoot model={model} />);
+  fireEvent.press(screen.getByTestId('nav-board'));
+  fireEvent.press(screen.getByTestId('board-scope-open'));
+  fireEvent.press(screen.getByLabelText('工作电脑'));
+  fireEvent.press(screen.getByRole('checkbox', { name: '产品，工作电脑' }));
+  fireEvent.press(screen.getByTestId('board-scope-close'));
+  view.rerender(<MobileRoot model={{ ...model, devices: [hosts[1]] }} />);
+  expect(screen.getByTestId('board-agent-remote-p')).toBeOnTheScreen();
+  view.rerender(<MobileRoot model={model} />);
+  expect(screen.getByTestId('board-agent-remote-p')).toBeOnTheScreen();
+  expect(screen.getByTestId('board-agent-desk-p')).toBeOnTheScreen();
+  fireEvent.press(screen.getByTestId('board-scope-open'));
+  expect(screen.getByLabelText('工作电脑')).not.toBeChecked();
+  expect(screen.getByRole('checkbox', { name: '产品，工作电脑' })).not.toBeChecked();
+});
+
+test('the Settings entry persists explicit appearance and resumes live system appearance', async () => {
+  const preferences = new Map<string, string>();
+  const setNative = jest.spyOn(Appearance, 'setColorScheme').mockImplementation(() => {});
+  jest.spyOn(SecureStore, 'getItemAsync').mockImplementation(async key => preferences.get(key) ?? null);
+  const save = jest.spyOn(SecureStore, 'setItemAsync').mockImplementation(async (key, value) => { preferences.set(key, value); });
+  const model = makeModel();
+  const app = <MobileRoot model={model} additionalSettings={<Text>应用更新</Text>} />;
+  const first = await renderAsync(app);
+  fireEvent.press(screen.getByRole('button', { name: '设置' }));
+  expect(screen.getByRole('header', { name: '设置' })).toBeOnTheScreen();
+  expect(screen.getByText('应用更新')).toBeOnTheScreen();
+  expect(screen.getByRole('radio', { name: '跟随系统' })).toBeChecked();
+  await act(async () => fireEvent.press(screen.getByRole('radio', { name: '深色' })));
+  expect(screen.getByRole('radio', { name: '深色' })).toBeChecked();
+  expect(screen.getByTestId('mobile-settings')).toHaveStyle({ backgroundColor: '#141414' });
+  expect(screen.getAllByTestId('system-status-bar').every(bar => bar.props.accessibilityValue.text === 'light')).toBe(true);
+  expect(setNative).toHaveBeenLastCalledWith('dark');
+  expect(save).toHaveBeenLastCalledWith('muster.mobile.appearance.v1', 'dark');
+  await first.unmountAsync();
+
+  const restored = await renderAsync(<MobileRoot model={model} />);
+  fireEvent.press(screen.getByTestId('open-settings'));
+  expect(screen.getByRole('radio', { name: '深色' })).toBeChecked();
+  await act(async () => fireEvent.press(screen.getByRole('radio', { name: '浅色' })));
+  expect(screen.getByRole('radio', { name: '浅色' })).toBeChecked();
+  expect(setNative).toHaveBeenLastCalledWith('light');
+  await act(async () => fireEvent.press(screen.getByRole('radio', { name: '跟随系统' })));
+  expect(setNative).toHaveBeenLastCalledWith('unspecified');
+  expect(screen.getByTestId('mobile-settings')).toHaveStyle({ backgroundColor: '#F6F6F6' });
+  mockSystemAppearance = 'dark';
+  await restored.rerenderAsync(<MobileRoot model={model} />);
+  expect(screen.getByTestId('mobile-settings')).toHaveStyle({ backgroundColor: '#141414' });
+  fireEvent.press(screen.getByTestId('detail-back'));
+  expect(screen.queryByTestId('mobile-settings')).toBeNull();
+  expect(screen.getByTestId('nav-recent')).toBeSelected();
+});
+
+test('an appearance write failure leaves the current theme selected', async () => {
+  jest.spyOn(SecureStore, 'getItemAsync').mockResolvedValue(null);
+  jest.spyOn(SecureStore, 'setItemAsync').mockRejectedValue(new Error('Unavailable'));
+  await renderAsync(<MobileRoot model={makeModel()} />);
+  fireEvent.press(screen.getByTestId('open-settings'));
+  await act(async () => fireEvent.press(screen.getByRole('radio', { name: '深色' })));
+  expect(screen.getByText('外观未能保存，请重试。')).toBeOnTheScreen();
+  expect(screen.getByRole('radio', { name: '跟随系统' })).toBeChecked();
+  expect(screen.getByRole('radio', { name: '深色' })).toBeEnabled();
+});
+
+test('removing a recent item is immediate and leaves the same target in Contacts and Board', async () => {
+  const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+  const removeRecent = jest.fn<Promise<void>, [MobileThreadRef]>()
+    .mockRejectedValueOnce(new Error('本机写入失败')).mockResolvedValue(undefined);
+  const model = makeModel({ removeRecent });
+  const view = render(<MobileRoot model={model} />);
+  const openCloseAction = () => {
+    expect(screen.queryByTestId('recent-close')).toBeNull();
+    fireEvent(screen.getByTestId('recent-desk-p'), 'longPress');
+    return act(async () => fireEvent.press(screen.getByTestId('recent-close')));
+  };
+  await openCloseAction();
+  expect(model.openThread).not.toHaveBeenCalled();
+  expect(removeRecent).toHaveBeenCalledTimes(1);
+  expect(removeRecent).toHaveBeenLastCalledWith({ hostId: 'desk', kind: 'agent', id: 'p' });
+  expect(alert).toHaveBeenCalledTimes(1);
+  expect(alert).toHaveBeenCalledWith('无法从最近对话移除', '本机写入失败');
+  expect(screen.getByTestId('recent-desk-p')).toBeOnTheScreen();
+
+  alert.mockClear();
+  await openCloseAction();
+  expect(removeRecent).toHaveBeenCalledTimes(2);
+  expect(alert).not.toHaveBeenCalled();
+  view.rerender(<MobileRoot model={{ ...model, recent: model.recent.filter(ref => ref.hostId !== 'desk') }} />);
+  expect(screen.queryByTestId('recent-desk-p')).toBeNull();
+  expect(screen.getByTestId('recent-remote-p')).toBeOnTheScreen();
+
+  fireEvent.press(screen.getByTestId('nav-contacts'));
+  fireEvent.press(screen.getByTestId('contact-desk-p'));
+  expect(model.openThread).toHaveBeenCalledWith({ hostId: 'desk', kind: 'agent', id: 'p' });
+  fireEvent.press(screen.getByTestId('nav-board'));
+  expect(screen.getByTestId('board-agent-desk-p')).toBeOnTheScreen();
+});
+
+test('primary tabs have their own headings and contacts show built-in and host workspace avatars', async () => {
+  const builtin = 'builtin-workspace:development';
+  const customId = 'custom-avatar';
+  const customUri = 'file:///mock-cache/workspace-avatar.png';
+  const loadWorkspaceAvatar = jest.fn(async () => customUri);
+  const model = makeModel({ loadWorkspaceAvatar, devices: [{ ...hosts[0], agents: [
+    { ...recent, icon: builtin },
+    { ...recent, target: { kind: 'agent', id: 'design' }, workspaceId: 'design', title: '设计调度',
+      icon: `${MOBILE_WORKSPACE_AVATAR_PREFIX}${customId}`, updatedAt: 0, preview: undefined },
+  ] }] });
+  render(<MobileRoot model={model} />);
+  expect(screen.getByRole('header', { name: '最近对话' })).toBeOnTheScreen();
+  expect(screen.queryByText(/^Muster$/i)).toBeNull();
+
+  fireEvent.press(screen.getByTestId('nav-contacts'));
+  expect(screen.getByRole('header', { name: '工作区' })).toBeOnTheScreen();
+  expect(screen.queryByText(/^Muster$/i)).toBeNull();
+  const bundled = within(screen.getByTestId('contact-desk-p')).getByTestId('workspace-avatar', { includeHiddenElements: true });
+  expect(bundled).toHaveProp('source', mobileWorkspaceIconSource(builtin));
+  const custom = await within(screen.getByTestId('contact-desk-design')).findByTestId('workspace-avatar', { includeHiddenElements: true });
+  expect(custom).toHaveProp('source', { uri: customUri });
+  expect(loadWorkspaceAvatar).toHaveBeenCalledTimes(1);
+  expect(loadWorkspaceAvatar).toHaveBeenCalledWith('desk', 'design', customId);
+
+  fireEvent.press(screen.getByTestId('nav-board'));
+  expect(screen.getByRole('header', { name: '全局看板' })).toBeOnTheScreen();
+  expect(screen.queryByText(/^Muster$/i)).toBeNull();
+});
+
+test('board separates scheduler and worker IDs on the same device', () => {
+  const model = makeModel({ devices: [{
+    ...hosts[0],
+    agents: [{ ...recent, target: { kind: 'agent', id: work.target.id }, title: '同 ID 调度' }]
+  }] });
+  render(<MobileRoot model={model} />);
+  fireEvent.press(screen.getByTestId('nav-board'));
+  fireEvent.press(screen.getByTestId('worker-desk-shared'));
+  expect(model.openThread).toHaveBeenLastCalledWith({ hostId: 'desk', kind: 'worker', id: 'shared' }, { fromBoard: true });
+  fireEvent.press(screen.getByTestId('board-agent-desk-shared'));
+  expect(model.openThread).toHaveBeenLastCalledWith({ hostId: 'desk', kind: 'agent', id: 'shared' }, { fromBoard: true });
+});
+
+test('idle board entries are still reachable under working and have no separate filter', () => {
+  const idle = { ...work, title: '空闲的工作会话', phase: 'idle' as const };
+  render(<MobileRoot model={makeModel({ devices: [{ ...hosts[0], agents: [], conversations: [idle] }] })} />);
+  fireEvent.press(screen.getByTestId('nav-board'));
+  expect(screen.queryByTestId('board-filter-idle')).toBeNull();
+  expect(screen.queryByRole('header', { name: '待处理' })).toBeNull();
+  expect(screen.getByLabelText('空闲的工作会话，空闲，工作电脑')).toBeOnTheScreen();
+  fireEvent.press(screen.getByTestId('board-filter-working'));
+  expect(screen.getByTestId('worker-desk-shared')).toBeOnTheScreen();
+  fireEvent.press(screen.getByTestId('board-filter-needs_you'));
+  expect(screen.queryByTestId('worker-desk-shared')).toBeNull();
+});
+
+test('identical host names remain distinguishable in contacts, on the board, and while replying', () => {
+  const devices = hosts.map(host => ({ ...host, name: 'Muster-PC' }));
+  const model = makeModel({ devices });
+  const view = render(<MobileRoot model={model} />);
+  fireEvent.press(screen.getByTestId('nav-contacts'));
+  expect(screen.getByLabelText('设备设置，Muster-PC · DESK，在线')).toBeOnTheScreen();
+  expect(screen.getByLabelText('设备设置，Muster-PC · REMOTE，离线')).toBeOnTheScreen();
+  fireEvent.press(screen.getByTestId('nav-board'));
+  expect(screen.getByLabelText('排查连接，需要你，Muster-PC · DESK')).toBeOnTheScreen();
+  fireEvent.press(screen.getByTestId('nav-recent'));
+  view.rerender(<MobileRoot model={makeModel({ devices, thread: opened('desk') })} />);
+  expect(screen.getByText('Muster-PC · DESK · 产品')).toBeOnTheScreen();
+});
+
+test('the narrow large-text recent list gives the title room and preserves the device suffix', () => {
+  const measuredWindow = Dimensions.get('window');
+  const measuredScreen = Dimensions.get('screen');
+  jest.spyOn(Dimensions, 'get').mockImplementation(dimension => dimension === 'window'
+    ? { ...measuredWindow, width: 320, fontScale: 1.6 } : measuredScreen);
+  const devices = hosts.map(host => ({ ...host, name: 'Muster-PC' }));
+  render(<MobileRoot model={makeModel({ devices })} />);
+  const offline = within(screen.getByTestId('recent-remote-p'));
+  expect(offline.getByText('个人调度')).toHaveProp('numberOfLines', 2);
+  expect(offline.getByText('Muster-PC · REMOTE')).toHaveProp('ellipsizeMode', 'middle');
+  expect(offline.getByText(/ · 离线$/)).toBeOnTheScreen();
+});
+
+test('opening an invitation populates the contacts pairing sheet and asks for a tap', async () => {
+  const model = makeModel();
+  const url = 'muster-mobile://pair?prefilled-fixture';
+  render(<MobileRoot model={model} incomingInvite={{ url, sequence: 1 }} />);
+  expect(screen.getByTestId('pair-paste-input')).toHaveDisplayValue(url);
+  expect(model.pair).not.toHaveBeenCalled();
+  await act(async () => fireEvent.press(screen.getByTestId('pair-submit')));
+  expect(model.pair).toHaveBeenCalledWith(url);
+  expect(screen.getByTestId('nav-contacts')).toBeSelected();
+});
+
+test('a pairing link opens over the active conversation and Android Back restores its draft', () => {
+  const model = makeModel({ thread: opened('desk') });
+  const view = render(<MobileRoot model={model} />);
+  fireEvent.changeText(screen.getByTestId('composer-input'), '先保留这条草稿');
+  const url = 'muster-mobile://pair?new-device';
+  view.rerender(<MobileRoot model={model} incomingInvite={{ url, sequence: 1 }} />);
+  expect(screen.queryByTestId('composer-input')).toBeNull();
+  expect(screen.getByTestId('pair-paste-input')).toHaveDisplayValue(url);
+  expect(model.pair).not.toHaveBeenCalled();
+
+  fireEvent(screen.UNSAFE_getByType(Modal), 'requestClose');
+  expect(screen.queryByTestId('pair-submit')).toBeNull();
+  expect(screen.getByTestId('composer-input')).toHaveDisplayValue('先保留这条草稿');
+  expect(model.closeThread).not.toHaveBeenCalled();
+});
+
+test('failed manual pairing keeps the invite and successful retry returns to contacts', async () => {
+  const pair = jest.fn<Promise<void>, [string]>().mockRejectedValueOnce(new Error('配对码已过期')).mockResolvedValueOnce(undefined);
+  render(<MobileRoot model={makeModel({ devices: [], pair })} />);
+  fireEvent.press(screen.getByTestId('add-first-device'));
+  const input = screen.getByTestId('pair-paste-input');
+  const invite = 'muster-mobile://pair/example';
+  fireEvent.changeText(input, invite);
+  await act(async () => fireEvent.press(screen.getByTestId('pair-submit')));
+  expect(screen.getByText('配对码已过期')).toBeOnTheScreen();
+  expect(input).toHaveProp('value', invite);
+  await act(async () => fireEvent.press(screen.getByTestId('pair-submit')));
+  expect(pair).toHaveBeenCalledTimes(2);
+  expect(pair).toHaveBeenLastCalledWith(invite);
+  expect(screen.queryByTestId('pair-paste-input')).toBeNull();
+  expect(screen.getByTestId('nav-contacts')).toBeSelected();
+});
+
+test('contacts after pairing exposes the Android lock-screen connection controls and their live state', async () => {
+  const disconnected = { available: true, running: false };
+  const unpaired = makeModel({ devices: [] });
+  const view = render(<MobileRoot model={unpaired} androidConnection={disconnected} />);
+  fireEvent.press(screen.getByTestId('add-first-device'));
+  fireEvent.changeText(screen.getByTestId('pair-paste-input'), 'muster-mobile://pair/example');
+  await act(async () => fireEvent.press(screen.getByTestId('pair-submit')));
+  expect(screen.getByTestId('nav-contacts')).toBeSelected();
+  expect(screen.queryByTestId('contact-lock-screen-settings')).toBeNull();
+
+  const paired = makeModel();
+  view.rerender(<MobileRoot model={paired} androidConnection={disconnected} />);
+  fireEvent.press(screen.getByRole('button', { name: '锁屏保持连接，未开启' }));
+  const settings = within(screen.getByTestId('mobile-settings'));
+  expect(settings.getByRole('button', { name: '开启锁屏连接' })).toBeEnabled();
+  expect(settings.getAllByRole('header').map(header => header.props.children)).toEqual(['设置', '锁屏保持连接', '外观']);
+
+  view.rerender(<MobileRoot model={paired} androidConnection={{ available: true, running: true }} />);
+  expect(settings.getByRole('button', { name: '停止保持连接' })).toBeEnabled();
+  fireEvent.press(screen.getByTestId('detail-back'));
+  expect(screen.getByTestId('nav-contacts')).toBeSelected();
+  expect(screen.getByRole('button', { name: '锁屏保持连接，已开启' })).toBeEnabled();
+
+  view.rerender(<MobileRoot model={paired} />);
+  expect(screen.queryByTestId('contact-lock-screen-settings')).toBeNull();
+});
+
+test('phone camera hands the QR payload to the same pairing path', async () => {
+  const model = makeModel({ devices: [] });
+  render(<MobileRoot model={model} />);
+  fireEvent.press(screen.getByTestId('nav-contacts'));
+  fireEvent.press(screen.getByTestId('add-device'));
+  await act(async () => fireEvent.press(screen.getByTestId('pair-camera')));
+  await act(async () => fireEvent(screen.getByTestId('test-camera'), 'barcodeScanned', { data: 'muster-mobile://pair/qr' }));
+  expect(model.pair).toHaveBeenCalledTimes(1);
+  expect(model.pair).toHaveBeenCalledWith('muster-mobile://pair/qr');
+  expect(screen.queryByTestId('test-camera')).toBeNull();
+});
+
+test.each([
+  ['android', 'height', 24],
+  ['ios', 'padding', 0],
+] as const)('keeps pairing actions and the thread composer above the %s keyboard', (os, behavior, offset) => {
+  const platform = jest.replaceProperty(Platform, 'OS', os);
+  try {
+    const view = render(<MobileRoot model={makeModel({ devices: [] })} />);
+    fireEvent.press(screen.getByTestId('add-first-device'));
+    expect(screen.UNSAFE_getByType(KeyboardAvoidingView).props.behavior).toBe(behavior);
+    expect(screen.UNSAFE_getByType(KeyboardAvoidingView).props.keyboardVerticalOffset).toBe(offset);
+    expect(screen.getByTestId('pair-submit')).toBeOnTheScreen();
+
+    view.rerender(<MobileRoot model={makeModel({ thread: opened('desk') })} />);
+    if (os === 'android') {
+      expect(screen.getByTestId('android-keyboard-area')).toBeOnTheScreen();
+      expect(screen.UNSAFE_queryByType(KeyboardAvoidingView)).toBeNull();
+    } else {
+      expect(screen.UNSAFE_getByType(KeyboardAvoidingView).props.behavior).toBe(behavior);
+      // The thread is inside the top safe area, but keyboard frames use screen coordinates.
+      expect(screen.UNSAFE_getByType(KeyboardAvoidingView).props.keyboardVerticalOffset).toBe(24);
+    }
+    expect(screen.getByTestId('composer-input')).toBeOnTheScreen();
+    expect(screen.getByTestId('send-message')).toBeOnTheScreen();
+  } finally {
+    platform.restore();
+  }
+});
+
+test('Android thread avoids a visible keyboard and restores the full height when it hides', () => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'android');
+  try {
+    render(<MobileRoot model={makeModel({ thread: opened('desk') })} />);
+    const area = screen.getByTestId('android-keyboard-area');
+    fireEvent(area, 'layout', { nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 760 } } });
+    act(() => DeviceEventEmitter.emit('keyboardDidShow', {
+      duration: 0, easing: 'keyboard',
+      endCoordinates: { screenX: 0, screenY: 520, width: 390, height: 264 },
+    }));
+    expect(area).toHaveStyle({ paddingBottom: 264 });
+
+    act(() => DeviceEventEmitter.emit('keyboardDidHide', {
+      duration: 0, easing: 'keyboard',
+      endCoordinates: { screenX: 0, screenY: 760, width: 390, height: 0 },
+    }));
+    expect(area).toHaveStyle({ paddingBottom: 0 });
+    expect(screen.getByTestId('composer-input')).toBeOnTheScreen();
+  } finally {
+    platform.restore();
+  }
+});
+
+test.each([false, true])('jumping to the latest message respects scroll position, focus and reduced motion %s', async (reducedMotion) => {
+  jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(reducedMotion);
+  jest.spyOn(FlatList.prototype, 'getNativeScrollRef').mockReturnValue(null);
+  const scrollToOffset = jest.spyOn(FlatList.prototype, 'scrollToOffset').mockImplementation(() => {});
+  const dismissKeyboard = jest.spyOn(Keyboard, 'dismiss');
+  const thread = opened('desk', 'worker', [{ id: 'latest', role: 'assistant', text: '最新进度', createdAt: updatedAt }]);
+  const model = makeModel({ thread: { ...thread, data: { ...thread.data!, olderThan: 1 } } });
+  await renderAsync(<MobileRoot model={model} />);
+  const feed = screen.getByTestId('thread-feed');
+  expect(feed).toHaveProp('overScrollMode', 'never');
+  expect(feed).toHaveProp('bounces', false);
+  const scroll = (y: number, viewportHeight = 400, contentHeight = 1_000) => fireEvent.scroll(feed, { nativeEvent: {
+    contentOffset: { x: 0, y }, layoutMeasurement: { width: 390, height: viewportHeight },
+    contentSize: { width: 390, height: contentHeight },
+  } });
+  const resize = (height: number) => fireEvent(feed, 'layout', { nativeEvent: { layout: { x: 0, y: 0, width: 390, height } } });
+
+  // A native layout event can report the start of an unmeasured feed before
+  // it follows to the end. Only an actual drag should leave follow mode.
+  scroll(0);
+  expect(screen.queryByLabelText('返回最新消息')).toBeNull();
+  scroll(600);
+  expect(screen.queryByLabelText('返回最新消息')).toBeNull();
+  scrollToOffset.mockClear();
+  resize(300);
+  expect(scrollToOffset).toHaveBeenLastCalledWith({ animated: false, offset: 700 });
+
+  fireEvent(feed, 'scrollBeginDrag');
+  scroll(0, 300);
+  fireEvent(feed, 'scrollEndDrag', { nativeEvent: {} });
+  expect(screen.getByRole('button', { name: '返回最新消息' })).toBeOnTheScreen();
+  scrollToOffset.mockClear();
+  await act(async () => fireEvent.press(screen.getByTestId('load-older')));
+  expect(model.loadOlder).toHaveBeenCalledWith(thread.ref);
+  expect(feed.props.maintainVisibleContentPosition).toEqual({ minIndexForVisible: 1 });
+  fireEvent(feed, 'contentSizeChange', 390, 1_500);
+  resize(400);
+  expect(scrollToOffset).not.toHaveBeenCalled();
+
+  const composer = screen.getByTestId('composer-input');
+  fireEvent(composer, 'focus');
+  fireEvent.changeText(composer, '保留正在编辑的消息');
+  fireEvent.press(screen.getByTestId('thread-jump-latest'));
+  expect(scrollToOffset).toHaveBeenLastCalledWith({ animated: !reducedMotion, offset: 1_100 });
+  expect(dismissKeyboard).not.toHaveBeenCalled();
+  expect(composer).toHaveDisplayValue('保留正在编辑的消息');
+  expect(screen.queryByTestId('thread-jump-latest')).toBeNull();
+  if (!reducedMotion) {
+    scroll(700, 400, 1_500);
+    expect(screen.queryByTestId('thread-jump-latest')).toBeNull();
+  }
+  scroll(1_100, 400, 1_500);
+  fireEvent(feed, 'contentSizeChange', 390, 1_525);
+  expect(scrollToOffset).toHaveBeenLastCalledWith({ animated: false, offset: 1_125 });
+});
+
+test('opening an unmeasured feed scrolls to the native end and bounds alignment retries', () => {
+  jest.useFakeTimers();
+  try {
+    const nativeEnd = jest.fn();
+    const nativeScroll = { scrollToEnd: nativeEnd } as unknown as ReturnType<FlatList['getNativeScrollRef']>;
+    jest.spyOn(FlatList.prototype, 'getNativeScrollRef').mockReturnValue(nativeScroll);
+    const approximatedEnd = jest.spyOn(FlatList.prototype, 'scrollToEnd').mockImplementation(() => {});
+    const exactOffset = jest.spyOn(FlatList.prototype, 'scrollToOffset').mockImplementation(() => {});
+    const thread = opened('desk', 'worker', [
+      { id: 'short', role: 'user', text: '检查历史', createdAt: updatedAt - 5 },
+      { id: 'long', role: 'assistant', text: '第一段\n\n第二段\n\n最后一行', createdAt: updatedAt },
+    ]);
+    render(<MobileRoot model={makeModel({ thread })} />);
+    const feed = screen.getByTestId('thread-feed');
+    const layout = (height: number) => fireEvent(feed, 'layout', { nativeEvent: { layout: { x: 0, y: 0, width: 390, height } } });
+    const scroll = (offset: number, viewportHeight: number) => fireEvent.scroll(feed, { nativeEvent: {
+      contentOffset: { x: 0, y: offset }, layoutMeasurement: { width: 390, height: viewportHeight },
+      contentSize: { width: 390, height: 1_450 },
+    } });
+
+    layout(400);
+    fireEvent(feed, 'contentSizeChange', 390, 1_450);
+    expect(nativeEnd).toHaveBeenCalledTimes(1);
+    expect(nativeEnd).toHaveBeenLastCalledWith({ animated: false });
+    expect(approximatedEnd).not.toHaveBeenCalled();
+    expect(exactOffset).not.toHaveBeenCalled();
+
+    // The last line can be only a few pixels out of view. That still needs
+    // alignment even though the user-facing Latest button should stay hidden.
+    scroll(1_042, 400);
+    act(() => { jest.advanceTimersByTime(200); });
+    expect(nativeEnd).toHaveBeenCalledTimes(3);
+    expect(screen.queryByTestId('thread-jump-latest')).toBeNull();
+
+    layout(380);
+    scroll(1_070, 380);
+    act(() => { jest.advanceTimersByTime(200); });
+    expect(nativeEnd).toHaveBeenCalledTimes(4);
+  } finally { jest.useRealTimers(); }
+});
+
+test('drafts are scoped to the host and failed sends preserve the pending text for retry', async () => {
+  const send = jest.fn<Promise<void>, [MobileThreadRef, string]>().mockRejectedValueOnce(new Error('连接中断'));
+  const first = opened('desk');
+  const second = opened('remote');
+  const model = makeModel({ send, devices: hosts.map((host) => ({ ...host, state: 'online' })) });
+  const view = render(<MobileRoot model={{ ...model, thread: first }} />);
+  fireEvent.changeText(screen.getByTestId('composer-input'), '第一台的草稿');
+  view.rerender(<MobileRoot model={{ ...model, thread: second }} />);
+  expect(screen.getByTestId('composer-input')).toHaveProp('value', '');
+  fireEvent.changeText(screen.getByTestId('composer-input'), '第二台的草稿');
+  view.rerender(<MobileRoot model={{ ...model, thread: first }} />);
+  expect(screen.getByTestId('composer-input')).toHaveProp('value', '第一台的草稿');
+  await act(async () => fireEvent.press(screen.getByTestId('send-message')));
+  expect(screen.getByText('连接中断')).toBeOnTheScreen();
+  expect(screen.getByTestId('composer-input')).toHaveProp('value', '第一台的草稿');
+  send.mockImplementationOnce(async (ref) => {
+    model.rememberDraftText(ref, '');
+    view.rerender(<MobileRoot model={{ ...model, thread: first }} />);
+  });
+  await act(async () => fireEvent.press(screen.getByTestId('send-message')));
+  expect(send).toHaveBeenLastCalledWith(first.ref, '第一台的草稿');
+  expect(screen.getByTestId('composer-input')).toHaveProp('value', '');
+  view.rerender(<MobileRoot model={{ ...model, thread: second }} />);
+  expect(screen.getByTestId('composer-input')).toHaveProp('value', '第二台的草稿');
+});
+
+test('saved drafts arrive without remounting the input and an unavailable thread clears its previous draft from view', () => {
+  const thread = opened('desk');
+  const model = makeModel({ thread });
+  const view = render(<MobileRoot model={model} />);
+  expect(screen.getByTestId('composer-input')).toHaveDisplayValue('');
+  view.rerender(<MobileRoot model={{ ...model, draftText: () => '手机上保存的内容' }} />);
+  expect(screen.getByTestId('composer-input')).toHaveDisplayValue('手机上保存的内容');
+  fireEvent.changeText(screen.getByTestId('composer-input'), '当前键盘输入');
+  view.rerender(<MobileRoot model={{ ...model, draftText: () => '稍后到达的旧草稿' }} />);
+  expect(screen.getByTestId('composer-input')).toHaveDisplayValue('当前键盘输入');
+  view.rerender(<MobileRoot model={{ ...model, thread: { ...thread, data: undefined, draftDenied: true }, draftText: () => undefined }} />);
+  expect(screen.getByTestId('composer-input')).toHaveDisplayValue('');
+});
+
+test('a restored draft can be sent without editing it again', async () => {
+  const thread = opened('desk');
+  const savedDraft = '之前输入的文字';
+  let restored: string | undefined;
+  const send = jest.fn<Promise<void>, [MobileThreadRef, string]>();
+  const model = makeModel({ thread, send, draftText: () => restored });
+  const view = render(<MobileRoot model={model} />);
+  expect(screen.getByTestId('send-message')).toBeDisabled();
+  restored = savedDraft;
+  view.rerender(<MobileRoot model={{ ...model }} />);
+  send.mockImplementationOnce(async () => {
+    restored = undefined;
+    view.rerender(<MobileRoot model={{ ...model }} />);
+  });
+  await act(async () => fireEvent.press(screen.getByTestId('send-message')));
+  expect(send).toHaveBeenCalledWith(thread.ref, savedDraft);
+  expect(screen.getByTestId('composer-input')).toHaveDisplayValue('');
+});
+
+test('approvals identify the execution host and structured questions send selected values', async () => {
+  const thread = opened('desk', 'worker', [
+    { id: 'msg-approval', role: 'assistant', text: '在电脑运行检查。', createdAt: updatedAt,
+      approval: { id: 'a', title: '运行测试', detail: 'npm test', canApprove: true, canDeny: true, deadlineAt: Date.now() + 900_000 } },
+    { id: 'msg-question', role: 'assistant', text: '', createdAt: updatedAt,
+      question: { id: 'q', text: '请确认目标', items: [
+        { id: 'target', text: '目标', options: [{ label: '预发布', value: 'stage' }] },
+        { id: 'note', text: '说明', textInput: {} },
+      ] } },
+  ]);
+  const model = makeModel({ thread });
+  render(<MobileRoot model={model} />);
+  expect(within(screen.getByTestId('composer-dock')).getByTestId('request-countdown-a')).toBeOnTheScreen();
+  expect(within(screen.getByTestId('composer-dock')).getByTestId('approval-allow-a')).toBeOnTheScreen();
+  expect(within(screen.getByTestId('thread-feed')).queryByTestId('approval-allow-a')).toBeNull();
+  expect(screen.getByText('执行设备 · 工作电脑')).toBeOnTheScreen();
+  await act(async () => fireEvent.press(screen.getByTestId('approval-allow-a')));
+  expect(model.approve).toHaveBeenCalledWith(thread.ref, 'a', true);
+  expect(screen.queryByTestId('approval-allow-a')).toBeNull();
+  fireEvent.press(screen.getByTestId('question-option-q-target-stage'));
+  fireEvent.press(screen.getByTestId('request-summary-q'));
+  expect(screen.getByTestId('request-summary-q')).toBeCollapsed();
+  fireEvent.press(screen.getByTestId('request-summary-q'));
+  expect(screen.getByTestId('question-option-q-target-stage')).toBeChecked();
+  fireEvent.changeText(screen.getByTestId('question-input-q-note'), '回归后发布');
+  await act(async () => fireEvent.press(screen.getByTestId('question-submit-q')));
+  await waitFor(() => expect(model.answer).toHaveBeenCalledWith(thread.ref, 'q', [
+    { id: 'target', selected: ['stage'] },
+    { id: 'note', selected: [], custom: '回归后发布' },
+  ]));
+});
+
+test('question cards accept custom and explicit empty answers and cancel only the selected question', async () => {
+  const thread = opened('desk', 'agent', [
+    { id: 'respond', role: 'assistant', text: '', createdAt: updatedAt,
+      question: { id: 'respond', text: '确认环境', status: 'pending', canAbort: true, items: [
+        { id: 'environment', text: '环境', options: [{ label: '预发布', value: 'stage' }] },
+        { id: 'note', text: '备注可留空', textInput: { defaultValue: '可修改的预填内容', allowEmpty: true } },
+      ] } },
+    { id: 'cancel', role: 'assistant', text: '', createdAt: updatedAt,
+      question: { id: 'cancel', text: '额外问题', status: 'pending', canAbort: true, items: [
+        { id: 'note', text: '补充备注', textInput: {} },
+      ] } },
+  ]);
+  const model = makeModel({ thread });
+  render(<MobileRoot model={model} />);
+  const radio = screen.getByTestId('question-option-respond-environment-stage');
+  const submit = screen.getByTestId('question-submit-respond');
+  expect(submit).toBeDisabled();
+  fireEvent.press(radio);
+  expect(submit).toBeEnabled();
+  fireEvent.press(radio);
+  expect(submit).toBeDisabled();
+  fireEvent.changeText(screen.getByTestId('question-input-respond-environment'), '  本地预演  ');
+  fireEvent.changeText(screen.getByTestId('question-input-respond-note'), '');
+  await act(async () => fireEvent.press(submit));
+  expect(model.answer).toHaveBeenNthCalledWith(1, thread.ref, 'respond', [
+    { id: 'environment', selected: [], custom: '本地预演' },
+    { id: 'note', selected: [], custom: '' },
+  ]);
+  expect(screen.getByText('空文本')).toBeOnTheScreen();
+  await act(async () => fireEvent.press(screen.getByTestId('question-abort-cancel')));
+  expect(model.answer).toHaveBeenNthCalledWith(2, thread.ref, 'cancel', { abort: true });
+  expect(screen.getByText('提问已取消')).toBeOnTheScreen();
+  expect(screen.queryByTestId('question-submit-cancel')).toBeNull();
+  expect(screen.getByText('已回答')).toBeOnTheScreen();
+});
+
+test('the transcript hides internal parts and preserves rich prose, questions and photos in order', async () => {
+  const imageId = 'report-photo';
+  const imageSource = `muster-mobile-image:${imageId}`;
+  const imageUri = 'file:///mock-cache/photo.png';
+  const loadImage = jest.fn(async () => imageUri);
+  const thread = opened('desk', 'worker', [{
+    id: 'internal', role: 'assistant', createdAt: updatedAt - 1, text: '后台执行摘要',
+    parts: [
+      { kind: 'tool', id: 'background', name: '后台命令', status: 'ok', input: 'git status' },
+      { kind: 'thinking', text: '后台推理' },
+      { kind: 'notice', tone: 'info', text: '此轮仅返回了思考过程' },
+    ],
+  }, {
+    id: 'rich-report', role: 'assistant', createdAt: updatedAt, text: '压缩的文本预览',
+    images: [{ id: imageId, name: '核对截图', source: imageSource, mimeType: 'image/png' }],
+    parts: [
+      { kind: 'text', text: '| 设备 | 状态 |\n| --- | --- |\n| 工作用机 | **正常** |' },
+      { kind: 'tool', id: 'check', name: '连接检查', status: 'ok', output: '已收到设备应答' },
+      { kind: 'thinking', text: '连接排查内部推理' },
+      { kind: 'question', question: { id: 'verify', text: '选择下一步', items: [
+        { id: 'scope', text: '核对哪一台？', options: [{ label: '工作用机', value: 'desk' }] },
+      ] } },
+      { kind: 'text', text: `\`\`\`mermaid\nflowchart LR\n  A[发出请求] --> B[收到应答]\n\`\`\`\n\n![核对截图](${imageSource})\n\n请核对这张截图。` },
+    ],
+  }]);
+  const model = makeModel({ thread, loadImage });
+  render(<MobileRoot model={model} />);
+  const photo = await screen.findByTestId(`message-image-${imageId}`);
+  await waitFor(() => expect(within(photo).UNSAFE_getByType(Image).props.source).toEqual({ uri: imageUri }));
+  expect(loadImage).toHaveBeenCalledWith(thread.ref, 'rich-report', imageId);
+  expect(screen.queryByText('压缩的文本预览')).toBeNull();
+  expect(screen.queryByText('后台执行摘要')).toBeNull();
+  expect(screen.queryByText('此轮仅返回了思考过程')).toBeNull();
+  expect(screen.queryByTestId('transcript-thinking')).toBeNull();
+  expect(screen.queryByTestId('transcript-tool-check')).toBeNull();
+  expect(screen.queryByTestId('transcript-tool-background')).toBeNull();
+
+  const submit = screen.getByTestId('question-submit-verify');
+  expect(within(screen.getByTestId('composer-dock')).getByTestId('question-submit-verify')).toBe(submit);
+  const ordered = [screen.getByTestId('markdown-table'),
+    screen.getByTestId('markdown-mermaid'), photo, screen.getByText('请核对这张截图。')];
+  type OrderedNode = (typeof ordered)[number];
+  const renderedOrder = screen.UNSAFE_root.findAll((node: OrderedNode) => ordered.includes(node)).map((node: OrderedNode) => ordered.indexOf(node));
+  expect(renderedOrder).toEqual([0, 1, 2, 3]);
+
+  expect(screen.queryByText('已收到设备应答')).toBeNull();
+
+  expect(submit).toBeDisabled();
+  fireEvent.press(screen.getByTestId('question-option-verify-scope-desk'));
+  await act(async () => fireEvent.press(submit));
+  expect(model.answer).toHaveBeenCalledWith(thread.ref, 'verify', [{ id: 'scope', selected: ['desk'] }]);
+  expect(screen.getByText('已回答')).toBeOnTheScreen();
+  expect(screen.queryByTestId('question-submit-verify')).toBeNull();
+  const settledOrder = [screen.getByTestId('markdown-table'), screen.getByText('已回答'), screen.getByTestId('markdown-mermaid')];
+  expect(screen.UNSAFE_root.findAll((node: OrderedNode) => settledOrder.includes(node))
+    .map((node: OrderedNode) => settledOrder.indexOf(node))).toEqual([0, 1, 2]);
+});
+
+test('an expired question and approval stay in the transcript with their original content', () => {
+  const thread = opened('desk', 'worker', [
+    { id: 'q-expired', role: 'assistant', text: '', createdAt: updatedAt,
+      question: { id: 'expired-question', text: '选哪个项目？', status: 'timedOut' } },
+    { id: 'a-expired', role: 'assistant', text: '', createdAt: updatedAt,
+      approval: { id: 'expired-approval', title: '运行检查', detail: 'npm test', state: 'timedOut' } },
+  ]);
+  render(<MobileRoot model={makeModel({ thread })} />);
+  const transcript = within(screen.getByTestId('thread-feed'));
+  expect(transcript.getByText('未回答 · 已超时')).toBeOnTheScreen();
+  expect(transcript.getByText('选哪个项目？')).toBeOnTheScreen();
+  expect(transcript.getByText('未处理 · 已超时')).toBeOnTheScreen();
+  expect(transcript.getByText('npm test')).toBeOnTheScreen();
+  expect(screen.queryByTestId('composer-pending-requests')).toBeNull();
+});
+
+test('raw terminal records stay on the host while the mobile composer remains usable', () => {
+  const thread = opened('desk', 'worker', [{ id: 'terminal:shared', role: 'system', createdAt: updatedAt, text: 'echo internal-command' }]);
+  render(<MobileRoot model={makeModel({ thread })} />);
+  expect(screen.queryByText('echo internal-command')).toBeNull();
+  expect(screen.getByText('终端输出在电脑上查看')).toBeOnTheScreen();
+  expect(screen.getByTestId('composer-input')).toHaveProp('editable', true);
+});
+
+test('a cached conversation remains readable while offline with send and approvals disabled', () => {
+  const thread = opened('remote', 'worker', [{ id: 'cached', role: 'assistant', text: '等待连接恢复。', createdAt: updatedAt,
+    approval: { id: 'offline-approval', title: '执行回归', detail: 'npm test' } }]);
+  const model = makeModel({ thread });
+  render(<MobileRoot model={model} />);
+  expect(screen.getByText('等待连接恢复。')).toBeOnTheScreen();
+  expect(screen.getByTestId('composer-input')).toHaveProp('editable', false);
+  expect(screen.getByTestId('send-message')).toBeDisabled();
+  expect(screen.getByTestId('approval-allow-offline-approval')).toBeDisabled();
+  fireEvent.press(screen.getByTestId('approval-allow-offline-approval'));
+  expect(model.approve).not.toHaveBeenCalled();
+});
+
+test('offline transcript shows one actionable connection banner when an error is available', () => {
+  const thread = opened('remote', 'worker', [{ id: 'cached', role: 'assistant', text: '本机保存的消息', createdAt: updatedAt }]);
+  render(<MobileRoot model={makeModel({ thread: { ...thread, error: '电脑未响应。' } })} />);
+  expect(screen.getByText('电脑未响应。')).toBeOnTheScreen();
+  expect(screen.queryByText('设备离线。恢复连接后可以发送和审批。')).toBeNull();
+  expect(screen.getByText('本机保存的消息')).toBeOnTheScreen();
+});
+
+test('cached messages stay readable while the host reconnects and the thread refreshes', () => {
+  const thread = opened('desk', 'worker', [{ id: 'previous', role: 'assistant', text: '上次加载的消息', createdAt: updatedAt }]);
+  render(<MobileRoot model={makeModel({ thread: { ...thread, loading: true }, devices: [{ ...hosts[0], state: 'connecting' }] })} />);
+  expect(screen.getByText('正在重新连接电脑。')).toBeOnTheScreen();
+  expect(screen.getByText('上次加载的消息')).toBeOnTheScreen();
+  expect(screen.queryByText('正在加载对话')).toBeNull();
+  expect(screen.getByTestId('send-message')).toBeDisabled();
+});

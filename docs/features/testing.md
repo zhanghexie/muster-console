@@ -36,6 +36,7 @@ npm run test:audit                # 全仓扫描、CSS/架构/打包静态守卫
 node test/i18n-coverage.mjs --audit # 扩展扫描主进程/共享层中文，需人工区分用途
 npm run test:unit -- confirm-dialog # 指定组件 spec
 node test/run.mjs codex-driver    # 按文件名过滤离线专项
+npm run build                     # 干净检出先生成全量夹具所需的 Electron 产物
 npm run test:full -- --full       # 显式类型检查 + 全部离线测试 + 组件全套
 ```
 
@@ -47,7 +48,7 @@ npm run test:full -- --full       # 显式类型检查 + 全部离线测试 + �
 - i18n 日常守卫核对全仓 `t()` 字面量和重复键，按 TypeScript 语法树检查渲染层裸中文、JSX 文本/属性及已登记的数据驱动文案；只遮盖翻译调用、正则与已验证的数据键。主进程和共享层的原文字面量由显式 `node test/i18n-coverage.mjs --audit` 检查；该扫描同时包含模型协议和持久数据，需要结合实际展示路径判断。日常门禁不会证明所有主进程错误都已翻译，已知用户可见错误通过对应字典与 IPC/组件回归核对。共享模块渲染安全守卫区分类型与运行时导入，也检查 Node 内置模块和真实 `process` 引用。
 - 真实 Git 进程测试与 Chromium 测试仍不进默认抽样（但被直接修改时会跑，见「无论档位」条）；长耗时集成专项可能吃满日常 55s 预算，预算耗尽按既有语义记 failed 而非静默跳过，完整验证用 `test:integration` / `test:visual` / `test:audit` 显式执行。专项数量和入口在输出中可见，`--list` 可查看每档实际清单与并入明细。
 - 组件日常档保留确认框与 presence 冒烟，优先直接修改的 spec，再按源码文件名/读文件补边挑选有限相关 spec。它是抽样验证，不等同于 Vitest 模块图的完整相关集合。完整组件覆盖通过 `test:unit` 或强制全量执行。
-- 文档改动只执行渲染层 Effect 边界守卫。`test/run.mjs --changed-files <清单>` 读取一行一个相对路径，供手动暂存区门禁和定向验证使用。
+- 纯文档和手机、信令专属改动只执行渲染层 Effect 边界守卫。混合改动仍按桌面文件选取，手机单测可从 `apps/mobile` 显式运行。`test/run.mjs --changed-files <清单>` 读取一行一个相对路径，供手动暂存区门禁和定向验证使用。
 - `test/helpers/runScope.mjs` 让 AI 的 `--all` 和未过滤的 Vitest 请求降级日常档。现已识别 `CODEX_THREAD_ID` / `CODEX_SESSION_ID`，以及 Cursor、Claude、MetaAgent、Gemini、OpenCode 标记。`--full` / `TEST_FULL=1` 能显式执行完整覆盖，并使用全量预算。
 - `test/design-lint.mjs` 用 PostCSS 按完整值检查圆角；当前分屏短标记只允许指定的隐藏态和对应焦点态，工作区短竖线只允许在切区按钮持有 `aria-current="true"` 的行上显示。内置日报检查读取 `resources/extensions/daily-report/ui/panel.html` 发布源码，不读取工作区安装副本。
 
@@ -70,7 +71,7 @@ npm run test:full -- --full       # 显式类型检查 + 全部离线测试 + �
 - `test/helpers/resources.mjs`：离线进程与 Vitest **默认 2**，`TEST_JOBS=1` 可串行，任何正整数覆盖最多取 4；异常值回落 2。类型检查最多 2，Playwright 仍为 1。
 - 离线与 Vitest 分阶段执行；显式 Git 门禁中的类型检查与测试也分阶段执行，不叠加各自的进程池。
 - `test/helpers/lease.mjs`：同一 checkout 只允许一条测试/类型检查命令；重复命令快速失败并提示占用 PID，不再额外起一组 Worker。子阶段通过令牌复用父锁；正常退出释放，死进程锁可回收。不同 checkout 各自独立。
-- 日常内部预算 **55 秒**，显式全量 **一小时**，离线专项、单独组件测试和 E2E 入口 **175 秒**。一次改动直接修改超过 6 个组件 spec 时，本地日常预算为 **90 秒**，CI 离线阶段为 **420 秒**，CI 组件批次各为 **175 秒**。`TEST_BUDGET_MS` 只能缩短对应预算。2026-10-28 全量包含 654 个离线文件、667 个进程及组件全套，三分钟只完成六个进程，经用户同意将全量预算调整为一小时。2026-11-30 的 Beta CI 在 `jobs=4` 下，Windows 和 macOS 离线阶段均耗时 199 秒，因此给这类 CI 离线批次分配 420 秒。
+- 本地日常内部预算 **55 秒**，GitHub Actions 日常离线与组件测试共用 **90 秒**。显式全量 **一小时**，离线专项、单独组件测试和 E2E 入口 **175 秒**。一次改动直接修改超过 6 个组件 spec 时，本地日常预算为 **90 秒**，CI 离线阶段为 **420 秒**，CI 组件批次各为 **175 秒**。`TEST_BUDGET_MS` 只能缩短对应预算。2026-10-28 全量包含 654 个离线文件、667 个进程及组件全套，三分钟只完成六个进程，经用户同意将全量预算调整为一小时。2026-11-30 的 Beta CI 在 `jobs=4` 下，Windows 和 macOS 离线阶段均耗时 199 秒，因此给这类 CI 离线批次分配 420 秒。
 - `scripts/test-full.mjs` 让类型检查、完整离线测试和组件全套共用同一个截止时刻，并实时转发子阶段输出；`scripts/test-e2e.mjs` 让构建和 Electron E2E 共用截止时刻。Vitest/Playwright 配置内也设看门狗：全量内的 Vitest 继承全量截止时刻，单独调用仍受专项上限约束。`test/helpers/execute.mjs` 超时终止测试进程树（Windows `taskkill /T /F`），返回非零并明确输出“验证未完成”；未执行项不能算绿。
 - 显式全量中单个离线测试另有五分钟上限；超时只终止该测试进程树并记失败，继续执行余下测试，不能消耗整个全量预算。`turn-changes` 夹具在删除临时目录前释放文件监听，`test-policy` 以子进程退出断言守住该回归。
 - 上轮离线耗时缓存仍在 `.tmp/test-timings.json`，只用于慢文件优先；文件分片仍用 `// @test-shards N` + `TEST_SHARD` + `helpers/shard.mjs`，各分片受同一个并发/时间上限。
@@ -78,9 +79,14 @@ npm run test:full -- --full       # 显式类型检查 + 全部离线测试 + �
 ### 离线夹具清理
 
 - 用 `test/helpers/temporary-fixture.mjs` 创建独占目录，以 `await using` 和 `fixture.defer` 按逆序清理。默认落系统临时目录；编译产物需要沿目录树解析真实依赖时，可传入当前检出的 `workspaceRoot`，落其 `.tmp`。先停止接收新任务并等在途写入、监听和进程退出，再关 SQLite，最后删除目录。
+- 编译进夹具的 `src/main` 图谱必须留在仓内：用 `createSharedCompiler` 的测试走 `createFixtureDirectory(root, '<name>-')`（`test/helpers/shared-compile.mjs`，落 `<仓库>/.tmp/`）。裸包 import 只由 ESM 沿**父目录链**解析 `node_modules`，产物写到 `os.tmpdir()` 就脱离了仓库目录链，`main/browser` 图谱里的 `playwright-core` 之类会以 `Cannot find package … imported from /var/folders/…` 假红（2026-12 一次 14 个离线测试因此集体失败）。不要用 `NODE_PATH` 或把仅测试需要的包升为产品依赖；隔离 worktree 没有自己的 `node_modules`（在主仓根）时需自备依赖或软链，解析不会回溯到主仓。helper 在进程退出时兜底删除，覆盖断言失败与产品侧延迟写入重建目录的情况；所有夹具共用一个 exit handler。
+- **按真实导出面生成桩**用 `test/helpers/ts-exports.mjs` 的 `collectExports(file)`（`test/ts-exports.mjs` 覆盖）。它按 TypeScript AST 读顶层声明与 export 语句，返回 `{ name, kind }`；`export * from './x'` 递归展开（当前展开分支上防环；菱形共享依赖每个分支都展开），`export type *` 跳过，解析不到的 specifier 直接抛错。为什么不用正则/手写清单：产品新增或改名导出时必须让夹具跟着响亮失败，而不是缺一个名字后到运行期才崩。限制：只处理顶层导出面；`export * as ns` 与 default 记为 binding/`default`，kind（function/class/value/binding/unknown）是启发式，`value`/`unknown` 需要调用方补语义或显式处理。
+- **相对依赖改写/桩**用 `test/helpers/import-stubs.mjs` 的 `rewriteImports`：`realModules` 登记真实源码或已编译产物，`stubModules` 用 `values` 逐名提供 JS 表达式，只给 import 子句里**实际出现**的具名导入生成 `export const name = …`。用 AST 而非正则，是因为源码增删具名导入时正则会静默失配（桩不生效或加载真实重模块）。限制：不支持 namespace import 与 default import（两者显式抛错，要求改用具名导入或登记真实模块）；未登记的相对依赖直接报错；`values` 缺名即报错，没有隐式 no-op。
+- **electron 桩**用 `test/helpers/electron-stub.mjs` 的 `writeElectronStub(packageDir, options)`：扫描 esbuild 产物里的 `from "electron"` 具名导入，生成临时 electron 包。导出名单来自产物而非手写，源码新增 electron 导入时桩自动跟上；语义按名字登记 `behaviours`，未登记的名字退化为宽松代理并在 stderr 提示，同时由返回值 `unknown` 暴露。限制：只识别 ESM 具名导入/再导出（`import * as`、default 不覆盖）；调用方必须接收返回值并断言 `unknown.length === 0`，新导出要么登记语义，要么显式给空对象表示当前路径不该调用它。
 - 邮箱用 `test/helpers/mailbox-fixture.mjs` 显式接管 `attachMailboxWakes`，退出时取消订阅并等 `drain()`，之后才能调用同一测试模块的 `resetMessageStoreChainsForTest`。事件路由用 `shutdown()`，Git 文件监听用 `shutdown()` 等关闭；调度日志适配器要显式 `close()`。只测落盘的调度桩应按真实协议结束唤醒准入，而不是留下一个没有回执的 Promise。
 - 临时目录删除前验证真实路径；异步有界重试允许 Windows 短暂占用恢复，耗尽重试仍报错，不把 `EPERM` 算成功。断言和清理同时失败时保留两者。`node test/run.mjs temporary-fixture.mjs` 覆盖真实 SQLite/WAL 与 watcher、Windows 持锁释放、持续错误以及目录被链接替换。
 - 真实 PTY 用 `test/helpers/owned-pty-fixture.mjs` 接生产进程 owner，确认退出和输出线程关闭后才删夹具；子进程出口和 `AttachConsole failed` 一并检查。Git 身份验证用临时真实仓库和 linked worktree：夹具只写自己的 Git 配置，避免逐项启动 Git；钩子篡改 ref 的逆例仍执行真实钩子。CLI 参数测试固定测试二进制，分别检查 Windows `cmd.exe` 包装参数与原生 argv，不挑机器上碰巧安装的 CLI。
+- 复用 `test/gui-host-lifecycle.mjs` 前置段的生成式 probe（`turn-changes-host-resilience.mjs`、`gui-desktop-retry-stop.mjs`）一律经 `test/helpers/lifecycle-probe.mjs` 的 `lifecyclePrelude(root)` 拼装：它把 `root` 钉到真实检出，并把前置段**全部** `./helpers/*` 相对导入改写成绝对 file URL。生成物落在 `.tmp/<name>/`，自己手写导入改写只会复刻一部分 helper，运行期报 `ERR_MODULE_NOT_FOUND`。
 - `task-worktree-worker-guard.mjs` 的多仓深层快照单独分片；其余真实子模块、钩子和身份变更场景分布在另外三个分片。夹具禁用无关的自动维护，子模块先提交到源仓再创建 linked worktree，不重复拆建。该文件自 2026-11-29 起改为手动专项（见下文「发布前全量瘦身」）：guard 与 `worktreeTaskWorker` 源码变更时手动 `node test/task-worktree-worker-guard.mjs`，不进 `test:full`。
 
 ### 为什么移出默认档
@@ -170,7 +176,7 @@ npm run test:full -- --full       # 显式类型检查 + 全部离线测试 + �
 
 前两次 jobs=4 运行出现的失败都与本轮删改无关（第一次 7 个、第二次 1 个），已逐项修掉；第三次（rebase 到 818ed1b 后）0 失败。明细：
 
-- `desktop-inventory-electron`、`desktop-metadata-electron`、`codex-ask-question`、`board-workspace-heading-visual`：首次运行缺 `out/` 构建；`npm run build` 后单独重跑全部通过。其中 `board-workspace-heading-visual` 另修了宿主 `ELECTRON_RUN_AS_NODE=1` 会让 Playwright 启动 Electron 报 "bad option: --remote-debugging-port" 的环境问题（启动前剔除该变量）。
+- `desktop-inventory-electron`、`desktop-metadata-electron`、`codex-ask-question`、`board-workspace-heading-visual`：首次运行缺 `out/` 构建；`npm run build` 后单独重跑全部通过。其中 `board-workspace-heading-visual` 曾修宿主 `ELECTRON_RUN_AS_NODE=1` 让 Playwright 启动 Electron 报 "bad option: --remote-debugging-port" 的环境问题；该变量现由 `test/helpers/e2eEnvironment.mjs` 统一剔除，无需在各 spec 里单独处理（见下「Electron E2E」）。
 - `extensions-domain-source-layout`：用例用 `path.join('C:', ...)` 拼期望值，属**驱动器相对路径**，在 C 盘检出上解析成 `<cwd>\Users\...` 与产品结果不符（E 盘检出碰巧通过）。改为固定根路径后通过。
 - `gui-recall-delivery`：`host.send()` 后固定 `sleep(35)` 等正文，jobs=4 下不够（消息还没组装完就断言）。已改为 8s 有界轮询（断言不变，失守仍超时红），单独连跑 3 次通过；第二次全量仍是它单点红，其余全绿。
 - `awareness-scheduler-identity`：第一次运行红在末尾 `fs.rmSync(tmp)` 的 Windows `EPERM`（基线日志同一文件同样红）。原因是 `metaAgent/messageStore` 的模块级邮箱连接缓存仍持有句柄；改为 teardown 前调用已有的 `resetMessageStoreChainsForTest()` 后通过。
@@ -241,6 +247,7 @@ npm run hooks:uninstall           # 仅卸载指向 scripts/githooks 的本地�
 ## Electron E2E（test/e2e/）
 
 - `playwright.config.ts`：`workers: 1`（所有 spec 共享 `.dev-sandbox`）、`retries: 1`、trace `retain-on-failure`。每次命令把产物写到独立的 `test-results/run-<UUID>/`（Git 忽略）。`test/helpers/e2e-artifacts.ts` 根据命令退出状态清理本次默认目录。整轮通过即清理，失败、中断或超时则保留产物。自动清理遇到占用或权限问题会打印路径和错误。
+- **启动环境**：子进程 env 一律由 `test/helpers/e2eEnvironment.mjs` 产生（`scripts/test-e2e.mjs` 使用），它注入 `TEST_DEADLINE` / `NODE_ENV_ELECTRON_VITE` 并**剔除宿主泄漏的 `ELECTRON_RUN_AS_NODE`**——带该变量的 shell 里启动 Electron 会退化成 Node，拒绝 Playwright 的 `--inspect=0 --remote-debugging-port=0`（退出码 9，报 `Process failed to launch!`）。`playwright.config.ts` 顶部同样 `delete process.env.ELECTRON_RUN_AS_NODE`，覆盖直跑 `npx playwright test`。回归用例 `test/e2e-environment.mjs`（契约 + 调用点 grep 守卫）。
 - 验收截图用 `npm run test:e2e -- test/e2e/<文件>.spec.ts --output .tmp/ui-captures/<验收名>`。显式指定的目录会保留，直跑 `npx playwright test` 也支持该参数。为每次验收指定独立路径，Playwright 会在下次使用同一输出路径时清空它。Playwright 交互 UI 会保留结果供浏览。
 - 启动夹具 `test/e2e/fixtures/electron.ts`（worker 级、auto）：
   1. 先跑 `scripts/reset-dev-sandbox.mjs` 还原沙箱基准；
@@ -274,7 +281,19 @@ PR 和 `main` 推送自动运行质量检查。工作分支通过 PR 触发质�
 
 Actions 结果用于确认对应 runner 已执行，GPU、真实用户桌面、硬件驱动和系统输入法仍需在发布记录中单独标记。
 
-CI 的日常测试以 PR 基线或推送前的提交与检出的 HEAD 做差异选取。超过 6 个组件 spec 直接改动时，GitHub Actions 为离线阶段分配 420 秒，再按每批最多 64 个 spec 的顺序运行已选中的组件测试，每批 175 秒。任一批失败或超时会使检查失败。首推、手动运行或基线不可用时使用有界冒烟。本地日常测试继续按工作区改动取样，显式传入的 `--changed-files` 按清单执行。直接改动的视觉测试会并入日常测试，所以质量检查在 `npm ci` 之后、`npm test` 之前安装当前 Playwright 版本对应的 Chromium Headless Shell。Linux 安装浏览器所需的系统依赖，并在 Xvfb 下运行测试以提供 Electron 夹具所需的显示服务。
+PR 和 `main` 推送先由 `scripts/ci-test-scope.mjs` 比对 PR 合并基线或推送前的提交与检出的 HEAD，再按下表启动检查。删除会计入原路径，改名会计入两条路径。只有说明文档改动时，工作流只运行轻量的范围判断。
+
+| 变更 | 触发的检查 |
+| --- | --- |
+| 桌面源码、根依赖、桌面构建或测试 | Windows、macOS、Linux 的有界测试、类型检查和构建 |
+| `apps/mobile/` 的代码、依赖、测试或资产 | 手机 Jest、类型检查和 Android 工具回归。Jest 使用 React Native 测试环境的 `fetch` |
+| `apps/mobile-signaling/` 的代码、依赖或测试 | 信令单测和类型检查 |
+| 共享 Markdown 代码、工作区图标或 `build/icon.png` | 桌面和手机 |
+| `packages/mobile-protocol/` 或共用 CI 范围配置 | 桌面、手机和信令 |
+
+首推或基线不可用时，CI 启动三组检查，桌面使用有界冒烟。手动运行的 `Run quality checks only` 会检查三组，手动桌面打包和发布沿用桌面质量门禁。手机 CI 只安装 `apps/mobile` 的依赖。Jest 在转换共享协议时也从这个目录解析 Babel 运行时。Android 工具回归使用 JDK 17，覆盖更新、启动图标和真机验收脚本夹具。系统手势、安装和连接体验仍由真机验收覆盖。
+
+选中桌面后，日常测试继续用同一基线按依赖取样，离线阶段和组件测试共用 90 秒。超过 6 个组件 spec 直接改动时，GitHub Actions 为离线阶段分配 420 秒，再按每批最多 64 个 spec 的顺序运行已选中的组件测试，每批 175 秒。任一批失败或超时会使检查失败。直接改动的视觉测试会并入日常测试，所以质量检查在 `npm ci` 之后、`npm test` 之前安装当前 Playwright 版本对应的 Chromium Headless Shell。Linux 安装浏览器所需的系统依赖，并在 Xvfb 下运行测试以提供 Electron 夹具所需的显示服务。
 
 质量检查、打包、冒烟、清单和 PR 审查草稿均通过 `setup-node` 配置 Node.js 24。工作流引用的 checkout、setup-node 和工件 Actions 也声明 Node.js 24 运行时。打包应用启动时使用 Electron 自带的运行时。`test/packaging-file-filters.mjs` 检查 CI 的 Node.js 版本、Actions 兼容版本，以及浏览器安装步骤的顺序和平台条件。
 

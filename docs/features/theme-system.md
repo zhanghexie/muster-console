@@ -152,7 +152,7 @@ Agent 工具（Catalog，调度 Agent 专用；Worker/扩展白名单不含）�
 | `themes.create` | 从默认深色复制新建（必传 name） |
 | `themes.update` | 增量改 name/appearance/colors/terminal；校验闸门同 UI |
 | `themes.activate` | 切换主题；`scope:'workspace'` 只改指定/当前工作区，`followGlobal:true` 清除覆盖 |
-| `themes.remove` | 删除自定义主题并级联清理引用（dangerous：用户确认门） |
+| `themes.remove` | 调度调用时打开共用危险操作确认框，确认后复核主题内容再删除并清理引用。拒绝确认、取消调用或期间主题被修改时保留主题 |
 
 ## 5. 已知边界
 

@@ -1,4 +1,5 @@
 export const frag: Record<string, string> = {
+  '运行版本已不受信任': 'The run version is no longer trusted.',
   '查看阻塞节点': 'View blocked node',
   '处理下列失败节点后，此节点会重新判断依赖。': 'This node will recheck its dependencies after you resolve the failed nodes below.',
   '查看失败节点 {{name}}': 'View failed node {{name}}',

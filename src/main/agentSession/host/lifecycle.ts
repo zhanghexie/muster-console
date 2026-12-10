@@ -14,7 +14,7 @@ import { ModeController } from '../../agent/providers/modeExtension';
 import type { HostCore, SessionEntry } from './internal';
 import { initialGuiWorkerMode } from './internal';
 import { applyInjectQueueChange, cancelStreamingPersist, persistEntry, push } from './base';
-import { rejectSubagentApprovalsFor, resolveUserQuestionInternal } from './approvals';
+import { rejectSubagentApprovalsFor, resolveApprovalInternal, resolveUserQuestionInternal } from './approvals';
 import { disposeNodeReplSession } from '../tools/nodeRepl';
 import { skillTurnBook } from '../../agent/skillInject';
 import { endWorkspaceContext } from './workspaceContext';
@@ -23,6 +23,10 @@ import {getMemoryService,resolveMemoryWorkspaceRoot} from '../../memory/runtime'
 import { retireConnection, retirePendingConnection, retirementBarrier, drainRetirements, assertMaterializationReady, retireSessionWriter, hasMaterializationRetirement } from './retirement';
 import { GuiSessionDataCleanupError } from '../cleanupError';
 import { guiReplyLine } from '../../../shared/boardReplyPreview';
+import { workerRecentActivity } from '../../mobileRemote/recentActivity';
+import { assertGuiSessionAvailable } from '../sessionAvailability';
+import { assertTaskWorktreeOperationIdle } from '../../git/worktreeTaskOperation';
+import { cancelConsumerEventWriteFlush, clearEventWriteDeadline, eventWriteBlockMessage, pendingEventWriteFlush } from './eventWriteFault';
 
 const shutdowns = new WeakMap<HostCore, Promise<void>>();
 
@@ -36,6 +40,15 @@ export function open(host: HostCore, session: SessionMeta): void {
   host.openedSessionIds.add(session.id);
   host.ctx.sessions.setQueuedInjects?.(session.id,0);
   host.ctx.sessions.applyActivitySignal(session.id,'idle','gui-open');
+}
+
+/** Desktop actions may start from a visible history page before its lifecycle is registered. */
+export function openForUserAction(host: HostCore, sessionId: string): void {
+  const session = host.ctx.sessions.get(sessionId);
+  assertGuiSessionAvailable(session);
+  if (!isChatRuntimeId(session.runtime ?? '')) throw new Error(t('请选择一个 GUI 聊天会话'));
+  assertTaskWorktreeOperationIdle(host.ctx.config, sessionId);
+  open(host, session);
 }
 
 /** Explicit execution boundary. Never expose a half-restored entry. */
@@ -57,13 +70,15 @@ export function materializeForExecution(host:HostCore,sessionId:string):SessionE
   host.store.retain(session.id);
   const snapshot = host.store.loadSnapshot(session.id);
   if (snapshot.messages.length) {
-    host.ctx.sessions.setBoardReplyPreview?.(session.id, guiReplyLine(snapshot.messages));
+    host.ctx.sessions.setBoardReplyPreview?.(session.id, guiReplyLine(snapshot.messages),
+      workerRecentActivity(snapshot.messages, session.runtime));
   }
   let pendingFork: ReturnType<typeof host.store.loadPendingFork> = null;
   let forkPendingError: string | undefined;
   let forkResumeGuard = false;
   try {
     pendingFork = host.store.loadPendingFork(session.id);
+    if (session.guiHarnessHandoff && pendingFork?.state === 'delivered') pendingFork = null;
     if (pendingFork?.state === 'clearing') {
       forkPendingError = '上次清空会话未确认完成，已停止续写；请检查本地历史并重新清空';
     }
@@ -237,14 +252,14 @@ export async function close(
     return;
   }
   entry.closed = true;
+  clearEventWriteDeadline(entry);
   entry.workerSwitchAbort?.abort();
   entry.queue = [];
   applyInjectQueueChange(host, entry);
   cancelStreamingPersist(host, sessionId);
   const wasBusy = entry.busy;
   if (entry.activeApproval) {
-    entry.activeApproval.resolve({ approved: false, reason: t('会话已关闭') });
-    entry.activeApproval = null;
+    resolveApprovalInternal(host, entry, entry.activeApproval.approvalId, { approved: false, reason: t('会话已关闭') }, true);
   }
   if (entry.activeUserQuestion) {
     resolveUserQuestionInternal(host, entry, entry.activeUserQuestion.questionId, { kind: 'aborted' });
@@ -260,6 +275,20 @@ export async function close(
   // Register the in-flight connection before removing the entry, so a quick
   // reopen of the same session still waits for its cleanup.
   retirePendingConnection(host, entry, entry.connecting, conn);
+  const write = pendingEventWriteFlush(entry);
+  if (write) {
+    cancelConsumerEventWriteFlush(entry);
+    // Pending edits still belong to this entry until they reach disk. A failed
+    // or timed-out close keeps the entry available to the recovery writer.
+    await write;
+    if (host.entries.get(sessionId) !== entry) {
+      if (!host.entries.has(sessionId)) await close(host, sessionId, opts);
+      return;
+    }
+  }
+  if (entry.deferEventWrite && entry.deferredEventWrite) {
+    throw new Error(eventWriteBlockMessage(host, sessionId) ?? 'GUI session history is still pending. Retry closing once the write completes.');
+  }
   host.entries.delete(sessionId);
   try {
     // A close requested while driver.connect is still pending must not make
@@ -323,6 +352,7 @@ export async function purgeEngine(host: HostCore, sessionId: string, meta?: Sess
   try {
     await driver.purge({
       sessionId,
+      ...(meta.guiHarnessHandoff ? { nativeConversationId: meta.guiHarnessHandoff.id } : {}),
       externalSessionId: meta.externalSessionId,
       runtimeResumeToken: meta.runtimeResumeToken
     });

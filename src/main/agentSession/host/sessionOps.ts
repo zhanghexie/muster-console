@@ -11,6 +11,7 @@ import { attachmentDir, forkAttachments } from '../../attachments/service';
 import type { GuiChatMessage } from '../../../shared/guiWorker';
 import type { GuiSeedMessage } from '../types';
 import { t } from '../../../shared/i18n';
+import { deleteSessionHandover } from '../../handover/paths';
 import {controlRootFor,requireWorkspace} from '../../workspacePaths';
 import { maybeWriteExitSummary } from '../../metaAgent/journalExitSummary';
 import type { HostCore, QueuedItem } from './internal';
@@ -47,22 +48,29 @@ export function forkTranscriptFromSeeds(seeds: GuiSeedMessage[]): string {
  */
 export async function forkSession(
   host: HostCore, sessionId: string, uptoMessageId?: string,
-  opts?: { hidden?: boolean; name?: string; activate?: boolean; messagingOwner?: string }
-): Promise<{ ok: boolean; sessionId?: string; error?: string }> {
+  opts?: { hidden?: boolean; name?: string; activate?: boolean; messagingOwner?: string; nativeOnly?: boolean }
+): Promise<{ ok: boolean; sessionId?: string; error?: string; unsupported?: boolean }> {
   if (!isOpen(host,sessionId)) return {ok:false,error:t('GUI 会话未打开')};
   let entry=host.entries.get(sessionId);
   const src=host.ctx.sessions.get(sessionId);
   if(!src?.runtime)return {ok:false,error:t('GUI 会话未打开')};
   if(opts?.messagingOwner && src.meta?.musterMessagingOwner!==opts.messagingOwner)return {ok:false,error:'Messaging Session ownership changed.'};
-  if(entry&&(entry.forking||entry.clearing||entry.closed||entry.busy||entry.pendingSends))return {ok:false,error:'会话正在执行其他操作，请稍后再试'};
+  if(entry&&(entry.forking||entry.clearing||entry.closed||entry.busy||entry.pendingSends||entry.workerSwitch))return {ok:false,error:t('会话正在执行其他操作，请稍后再试')};
   let unlock:()=>void=()=>{};
   let nativeCreatedToken:string|undefined;
   try {
     const pending=entry?null:host.store.loadPendingFork(sessionId);
     if(entry?.forkPendingError||entry?.forkDeliveryState==='unknown'||pending&&pending.state!=='delivered'&&pending.state!=='pending')throw new Error(entry?.forkPendingError??t('分叉上下文尚未完成，请先发送或检查原生历史'));
-    const page=entry?null:host.store.loadRangeSnapshot(sessionId,undefined,1,uptoMessageId);
-    let cut=entry?(uptoMessageId?entry.messages.findIndex(m=>m.id===uptoMessageId):entry.messages.length-1):page!.before+page!.messages.length-1;
-    const selected=entry?entry.messages[cut]:page!.messages.find(m=>!uptoMessageId||m.id===uptoMessageId);
+    const page=entry?null:host.store.loadRangeSnapshot(sessionId,undefined,opts?.nativeOnly && !uptoMessageId ? 120 : 1,uptoMessageId);
+    const messages=entry?.messages??page!.messages;
+    let index=messages.length-1;
+    if (uptoMessageId) index=messages.findIndex(m=>m.id===uptoMessageId);
+    else if (opts?.nativeOnly) {
+      while (index>=0 && !(messages[index].role==='assistant' && messages[index].finishedAt)) index--;
+      if (index<0) return {ok:false,unsupported:true};
+    }
+    let cut=index+(page?.before??0);
+    const selected=messages[index];
     if(!selected||cut<0)return {ok:false,error:t(uptoMessageId?'fork 点不存在（消息可能已被清空）':'会话还没有消息，直接发消息即可')};
     let native:{status:'forked';token:string;preservesPointIds?:boolean}|undefined;
     const sourceToken=src.runtimeResumeToken;
@@ -107,6 +115,7 @@ export async function forkSession(
       }
     }
     assertCurrent();
+    if(opts?.nativeOnly&&!native)return {ok:false,unsupported:true};
     function* prefix():IterableIterator<GuiChatMessage>{
       let cursor=0;
       while(cursor<=cut){
@@ -136,7 +145,7 @@ export async function forkSession(
           function* messages():IterableIterator<GuiChatMessage>{
             for(const message of prefix()){
               const clone=structuredClone(message);
-              delete clone.turnChanges;delete clone.queued;delete clone.approval;delete clone.plan;delete clone.userQuestion;delete clone.retryHint;delete clone.suggestedReplies;
+              delete clone.turnChanges;delete clone.queued;delete clone.approval;delete clone.plan;delete clone.userQuestion;delete clone.interactionHistory;delete clone.retryHint;delete clone.suggestedReplies;
               delete clone.engineInputRef;
               for(const part of clone.parts)if(part.kind==='text')part.text=remap(part.text);
               if(native?.preservesPointIds){const p=host.store.loadForkPoint(sessionId,message.id);if(p&&p.sessionToken===sourceToken)host.store.saveForkPoint(session.id,message.id,{...p,sessionToken:native.token});}
@@ -217,8 +226,12 @@ async function releaseOwned(host:HostCore,sessionId:string):Promise<void>{
  * 停当前回合、拆连接（含 MCP）、清历史文件与内存、清续聊令牌；entry 保留（下次 send 重连）。
  */
 export async function clear(host: HostCore, sessionId: string): Promise<void> {
+  if (host.ctx.sessions.get(sessionId)?.eventWriteFault?.storage === 'pending') {
+    throw new Error(t('会话仍有记录等待写入，请恢复存储后再清空。'));
+  }
   const entry = materializeForExecution(host,sessionId);
   if (!entry || entry.closed) throw new Error(t('GUI 会话未打开: {{id}}', { id: sessionId }));
+  if (entry.workerSwitch) throw new Error(t('会话正在执行其他操作，请稍后再试'));
   if (entry.forking) throw new Error('会话正在分叉，请稍后再清空');
   if (entry.clearing) throw new Error('会话正在清空，请稍后再试');
   // clearing 标志：abort 后事件泵 finally 的兜底 finishTurn 可能抢在清空动作之前
@@ -278,7 +291,7 @@ export async function clear(host: HostCore, sessionId: string): Promise<void> {
     await host.store.clearDataStrict(sessionId, validateClear);
     validateClear();
     publishModelRequestRecording(host.ctx, sessionId, false);
-    host.ctx.sessions.setBoardReplyPreview?.(sessionId, '');
+    host.ctx.sessions.setBoardReplyPreview?.(sessionId, '', null);
     // GUI /new keeps the host session ID while discarding the old conversation.
     // Clear its reminders before removing the durable clearing marker.
     purgeSessionReminders(sessionId);
@@ -292,6 +305,11 @@ export async function clear(host: HostCore, sessionId: string): Promise<void> {
     const clearedMeta = host.ctx.sessions.get(sessionId);
     if (!clearedMeta || clearedMeta.externalSessionId || clearedMeta.runtimeResumeToken) {
       throw new Error('会话清空期间引擎标识发生变化');
+    }
+    const handoff = metaSnapshot?.guiHarnessHandoff;
+    if (handoff?.hasHistory) {
+      void deleteSessionHandover(app.getPath('userData'), handoff.id).catch(error =>
+        log(host, entry, 'warn', `Harness handoff cleanup failed: ${String(error)}`));
     }
     // clearDataStrict retires the old writer as well as its files. The live
     // execution entry survives /new, so bind it to a new, genuinely empty

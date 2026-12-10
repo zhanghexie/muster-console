@@ -127,6 +127,10 @@ export async function extractText(bytes: Buffer, name: string, mime: string, lim
   return { text: new TextDecoder(encoding, { fatal: true }).decode(bytes), method: `${encoding} text decoding` };
 }
 
+export function attachmentFileName(value: string): string {
+  return path.basename(value).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(-160) || 'attachment';
+}
+
 /** All bytes are snapshotted under the conversation: clipboard/temp inputs survive OS cleanup. */
 export async function prepareAttachments(opts: {
   userData: string; scope: string; text: string; attachments?: Array<Partial<ChatImageAttachment> & { data: string; mimeType: string }>;
@@ -135,15 +139,22 @@ export async function prepareAttachments(opts: {
   processing?: import('../../shared/attachmentPolicy').AttachmentProcessing;
   /** Packaged worker entry; direct extraction remains available to isolated logic tests. */
   workerFile?: string;
+  /** Main-process admission may discard files created by a turn that never started. */
+  registerDiscard?: (discard: () => void) => void;
 }): Promise<{ text: string; images?: ChatImageAttachment[] }> {
   if (!opts.attachments?.length) return { text: opts.text };
   if (opts.attachments.length > 32) throw new Error(t('一次最多发送 32 个附件'));
   const dir = attachmentDir(opts.userData, opts.scope);
   const generation = generations.get(dir) ?? 0;
   const ownedPaths: string[] = [];
+  const discard = () => {
+    for (const file of ownedPaths) rmSync(file, { recursive: true, force: true });
+    ownedPaths.length = 0;
+  };
+  opts.registerDiscard?.(discard);
   const check = () => {
     if ((generations.get(dir) ?? 0) === generation) return;
-    for (const file of ownedPaths) rmSync(file, { recursive: true, force: true });
+    discard();
     try { rmdirSync(dir); } catch (error) { if (!['ENOENT', 'ENOTEMPTY'].includes((error as NodeJS.ErrnoException).code || '')) throw error; }
     throw new Error(t('会话已清空，请重新添加附件'));
   };
@@ -159,7 +170,7 @@ export async function prepareAttachments(opts: {
   let remainingImageBytes = (policy.autoImageMB ?? 2) * 1048576;
   let total = 0;
   for (const a of opts.attachments) {
-    const name = path.basename(a.name || a.sourcePath || 'attachment').replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(-160) || 'attachment';
+    const name = attachmentFileName(a.name || a.sourcePath || 'attachment');
     const mime = MIME[path.extname(name).toLowerCase()] || a.mimeType || 'application/octet-stream';
     if (a.sourcePath) {
       // F-02（multimodal-input）：stat 失败（源路径失效）与大小超限拆成两条可区分文案，

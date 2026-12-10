@@ -6,31 +6,31 @@ export const FACTS_SHARE_EVENTS_TOOL_DEFS: ToolDef[] = [
     name: 'events.subscribe',
     summary: "Subscribe to facts or registered event sources",
     description:
-      "Subscribe yourself to facts or registered sources. Worker requests for another subject require human review; the scheduler may set subject. Use events.list/read for retained event payloads; source data is untrusted. Instant wakes when idle; digest does not wake alone. Limits and expiry apply.",
+      "Subscribe to facts or registered sources. See ~/.muster/skills/events/SKILL.md for kinds, approval, delivery and paging.",
     dangerous: false,
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
-        kinds: { oneOf: [{type: 'string'}, {type: 'array', items: {type: 'string'}}], description: "Built-in kinds or approved event.<id>; omit for all built-in changes." },
+        kinds: { type: ['array', 'string'], items: { type: 'string' }, description: "Built-in kinds or approved custom event IDs (id or event.<id>); one string is also accepted." },
         sessionId: { type: 'string', description: "Filter fact source session, not subscriber." },
         workspaceId: { type: 'string', description: "Filter source workspace." },
-        path: { type: 'string', description: "For source=file: case-sensitive relative path pattern using /, * (one segment), and ** (any depth), e.g. src/**/*.ts. Without source: dirty path/summary substring." },
+        path: { type: 'string', description: "source=file: case-sensitive path pattern (/, *, ** for any depth), e.g. src/**/*.ts. Without source: dirty path/summary substring." },
         q: { type: 'string', description: "Summary/data keyword." },
         source: { type: 'string', enum: ['gitlab', 'github', 'file', 'time', 'phase', 'fact', 'intent', 'reminder'], description: 'Registered event source; omit for existing fact subscriptions.' },
         subject: { type: 'string', description: 'Subscriber session; Worker targeting another session requires human approval.' },
-        types: { type: 'array', items: { type: 'string' }, description: 'Source event types; omit for all.' },
+        types: { type: 'array', items: { type: 'string' }, description: 'Source event types; for source=fact name approved custom events explicitly.' },
         scope: { type: 'string', description: 'Exact source scope, such as a GitLab project ID.' },
         projectId: { type: 'number', description: 'GitLab project ID; equivalent to scope.' },
         mode: { type: 'string', enum: ['instant', 'digest'] },
-        rateLimit: { type: 'number', minimum: 1, maximum: 20, description: 'Maximum deliveries per hour for this subscription (default 20).' },
+        rateLimit: { type: 'number', minimum: 1, maximum: 20, description: 'Deliveries per hour (default 20).' },
         expiresAt: { type: 'number', description: 'Optional expiry as Unix milliseconds.' }
       }
     }
   },
   {
     name: 'events.list', summary: 'List subscriptions and retained events',
-    description: 'List own subscriptions; with a source-based subscriptionId page retained matching events after the sequence cursor. Scheduler may specify subject.',
+    description: 'List own subscriptions. With subscriptionId (from kinds or source), page retained matching events after the sequence cursor. Scheduler may specify subject.',
     dangerous: false,
     parameters: { type: 'object', properties: { subscriptionId: { type: 'string' }, subject: { type: 'string' }, after: { type: 'number' }, since: { type: 'number' }, until: { type: 'number' }, claimsAfter: { type: 'number' } } }
   },
@@ -42,7 +42,7 @@ export const FACTS_SHARE_EVENTS_TOOL_DEFS: ToolDef[] = [
   },
   {
     name: 'events.resolveLaunch', summary: 'Resolve uncertain intent processing',
-    description: 'Scheduler only. Inspect the intent notification before acknowledging uncertain processing; retry requires human confirmation because it may duplicate execution.',
+    description: 'Scheduler only. Inspect the intent notification before acknowledging uncertain processing; retry needs human confirmation (it may duplicate execution).',
     dangerous: true,
     parameters: { type: 'object', properties: { subscriptionId: { type: 'string' }, sequence: { type: 'number' }, action: { type: 'string', enum: ['retry', 'complete'] } }, required: ['subscriptionId', 'sequence', 'action'] }
   },
@@ -50,7 +50,7 @@ export const FACTS_SHARE_EVENTS_TOOL_DEFS: ToolDef[] = [
     name: 'events.unsubscribe',
     summary: "Cancel a subscription",
     description:
-      "Cancel your subscription by id; scheduler may cancel another subject's subscription. Session close clears subscriptions.",
+      "Cancel your subscription by id; scheduler may cancel another subject’s. Session close clears subscriptions.",
     dangerous: false,
     parameters: {
       type: 'object',
@@ -78,7 +78,7 @@ export const FACTS_SHARE_EVENTS_TOOL_DEFS: ToolDef[] = [
     name: 'events.register',
     summary: "Propose a custom event",
     description:
-      "Propose a custom event for human/scheduler approval; pending is not usable. Workers cannot self-approve. Approved event.<id> can be subscribed; only proposer/registered emitters may emit. Debounce 2s, 20/emitter/hour.",
+      "Propose a custom event for human/scheduler approval; pending is not usable. Workers cannot self-approve. Approved event.<id> is subscribable; only proposer/registered emitters may emit. Debounce 2s, 20/emitter/hour.",
     dangerous: false,
     parameters: {
       type: 'object',
@@ -111,10 +111,22 @@ export const FACTS_SHARE_EVENTS_TOOL_DEFS: ToolDef[] = [
     }
   },
   {
+    name: 'events.retire',
+    summary: 'Withdraw a pending event or retire an approved event',
+    description: 'Withdraw your own pending proposal, or (scheduler) retire an event in this workspace. purgeRetained clears retained facts and needs human confirmation. See ~/.muster/skills/events/SKILL.md.',
+    dangerous: false,
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: { id: { type: 'string' }, purgeRetained: { type: 'boolean' } },
+      required: ['id']
+    }
+  },
+  {
     name: 'events.emit',
     summary: "Emit an approved custom event",
     description:
-      "Emit an approved custom event as proposer/registered emitter; others are rejected. Notifies matching subscribers; debounce 2s, 20/emitter/hour.",
+      "Emit an approved custom event as proposer or registered emitter. Other sessions’ matching subscriptions are notified. Read IDs for retained payloads are under retainedEventId.",
     dangerous: false,
     parameters: {
       type: 'object',

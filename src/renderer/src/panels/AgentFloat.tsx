@@ -6,7 +6,7 @@ import { useScheduledTimeout } from '../hooks/useScheduledTimeout';
 import { useScopedState } from '../hooks/useScopedState';
 import { ErrorTip } from '../components/ErrorTip';
 import React, { useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { workspaceAvatarImageSrc, workspaceIconUrl } from '../workspaceIcons';
+import { workspaceAvatarImageSrc, workspaceAvatarValue, workspaceIconUrl } from '../workspaceIcons';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import {
@@ -20,20 +20,24 @@ import {
 import { useWorkspaceSidebarCollapsed } from '../sidebarPreferences';
 import { MailEnvelopeViewport } from '../components/MailEnvelopeViewport';
 import { MemoryCuratorView } from '../components/MemoryCuratorView';
+import { ExpertFriendsPicker, ExpertFriendSheet, useExpertFriends } from './ExpertFriends';
 import { AgentPhone, PhoneIcon } from '../agentApps/AgentPhone';
 import { useAgentPhone } from '../agentApps/useAgentPhone';
-import { useOverlayDismiss } from '../keybindings/KeybindingHost';
+import { useChordLabel, useKeybinding, useOverlayDismiss } from '../keybindings/KeybindingHost';
 import { CreateWorkspaceModal } from '../components/CreateWorkspaceModal';
 import { WorkspaceSaveError } from '../components/WorkspaceRootDependencies';
 import { openWorkspaceDependency } from '../workspaceDependencyNavigation';
 import { MOTION, prefersReducedMotion, usePresence, usePresenceValue } from '../components/motion';
 import { useWorkspaceTransitSwitch } from '../workspaceTransit';
 import { IconChevronDown, IconExpand, IconRefresh, IconShrink } from '../components/icons';
+import { StatusBadge } from '../components/StatusBadge';
+import { SessionStatusIcon } from '../components/StatusIcon';
 import { useWorkspaceReorder } from '../hooks/useWorkspaceReorder';
 import { ContextMenu, type ContextMenuPoint } from '../components/ContextMenu';
 import { AppConfirmDialog } from '../components/AppConfirmDialog';
 import { ChatResetDialog, type ChatResetTarget } from '../components/ChatResetDialog';
 import type {
+  BubbleState,
   WorkspaceInfo,
   WorkspaceRootDependency
 } from '../../../shared/types';
@@ -42,7 +46,7 @@ import {
   agentInsertFromDataTransfer
 } from '../../../shared/fileDropPaths';
 import { appendDraft } from '../composerDrafts';
-import { resolveBubbleLabel } from './workspaceBubbleLabel';
+import { resolveBubbleStatus } from './workspaceBubbleLabel';
 import { maxPanelHeight, panelOriginY } from './agentFloatGeom';
 import { workspaceNeedsYouCount } from '../../../shared/schedulerStatus';
 import {
@@ -60,14 +64,14 @@ import { SchedulerReplyPreviewCard, schedulerReplyUnreadIds, useSchedulerReplySn
 import { useSchedulerReplyRead } from './schedulerReplyRead';
 import { SchedulerConversation, SchedulerIdentity, schedulerMessageRole, useSchedulerActionStyle } from './SchedulerConversation';
 import { SchedulerOverview } from './SchedulerOverview';
-const FALLBACK_AVATAR = '🤖';
 const subscribeEmpty = (): (() => void) => () => undefined;
 
 const PANEL_SIZE_KEY = 'muster.agentPanelSize';
+const OVERVIEW_STAGE_KEY = 'muster.schedulerOverviewStage.v1';
 const PANEL_MIN_W = 360;
 const PANEL_MIN_H = 260;
-/** 与 GUI 会话阅读列（860）+ Composer 壳（884）对齐，拖宽不再铺满视口 */
-const PANEL_MAX_W = 900;
+/** 高于阅读列 920 + 两侧留白，拖宽不再铺满视口 */
+const PANEL_MAX_W = 1060;
 /** 应用持久尺寸时的保守余量（工作区列表 + 间距 + 屏幕内边） */
 const PANEL_APPLY_SAFE_W = 320;
 
@@ -99,33 +103,26 @@ interface Props {
   /** 当前激活右侧虚拟屏时保留面板，但不覆盖文件/Git 区域的磨砂遮罩。 */
   backdropBlur?: boolean;
   onOverviewOpenChange?: (open: boolean) => void;
-}
-
-function isImageAvatar(avatar: string): boolean {
-  return !!workspaceAvatarImageSrc(avatar);
-}
-
-function faceOf(ws?: WorkspaceInfo | null): string {
-  if (ws?.avatar?.trim()) return ws.avatar.trim();
-  return FALLBACK_AVATAR;
+  onShowScheduler?: () => void;
 }
 
 function Face({
-  avatar,
+  avatar: value,
   className,
   title,
   disabled,
   onClick,
   onContextMenu
 }: {
-  avatar: string;
+  avatar?: string;
   className?: string;
   title?: string;
   disabled?: boolean;
   onClick?: (e: React.MouseEvent<HTMLButtonElement>) => void;
   onContextMenu?: (e: React.MouseEvent<HTMLButtonElement>) => void;
 }): React.JSX.Element {
-  const img = isImageAvatar(avatar);
+  const avatar = workspaceAvatarValue(value);
+  const image = workspaceAvatarImageSrc(avatar);
   return (
     <button
       type="button"
@@ -135,12 +132,12 @@ function Face({
       onClick={onClick}
       onContextMenu={onContextMenu}
     >
-      {img ? <img className="agent-avatar-img" src={workspaceAvatarImageSrc(avatar)} alt="" draggable={false} /> : avatar}
+      {image ? <img className="agent-avatar-img" src={image} alt="" draggable={false} /> : avatar}
     </button>
   );
 }
 
-/** 列表旁工作区胶囊：主体切换工作区，右侧保留常驻「对话 / 收起」开合钮。 */
+/** 主体保留工作区名，右侧常驻的对话按钮承载实时状态。 */
 function WorkspaceNotifyBubble({
   ws,
   integratedAvatar,
@@ -162,7 +159,7 @@ function WorkspaceNotifyBubble({
   isActive: boolean;
   panelOpen: boolean;
   /** 调度回合实时状态（ui:bubble；思考中/生成中/执行工具…） */
-  live?: { text: string; status: string };
+  live?: BubbleState;
   /** 仅 Worker needs_you */
   needsCount?: number;
   /** 调度最新 assistant 回复未读；正文预览由行级悬浮卡承载 */
@@ -174,25 +171,19 @@ function WorkspaceNotifyBubble({
   onWorkspaceContextMenu: (e: React.MouseEvent) => void;
 }): React.JSX.Element {
   const { t } = useTranslation();
-  const liveActive = !!live && live.status !== 'idle';
-  const { text: displayText, mode } = resolveBubbleLabel({
-    panelOpen,
-    workspaceName: ws.name,
-    liveText: live?.status === 'error' ? t('操作失败') : live?.text,
-    liveActive
-  });
-  const liveClass =
-    mode === 'live' && live?.status !== 'error' ? 'is-waiting is-live' : '';
+  const [chatHovered, setChatHovered] = useState(false);
+  const chatAction = panelOpen ? t('收起') : t('对话');
+  const status = panelOpen ? undefined : resolveBubbleStatus(live);
+  const visibleStatus = chatHovered ? undefined : status;
   const needs = needsCount && needsCount > 0 ? needsCount : 0;
-  const needsClass = !liveClass && needs > 0 ? ' is-waiting' : '';
 
   return (
     <div className="agent-notify-wrap">
       <ErrorTip message={isActive && live?.status === 'error' ? live.text : null} />
-      <div className={`agent-notify-bubble${liveClass ? ` ${liveClass}` : ''}${needsClass}`}>
+      <div className={`agent-notify-bubble${needs > 0 ? ' is-waiting' : ''}`}>
         {integratedAvatar ? (
           <Face
-            avatar={faceOf(ws)}
+            avatar={ws.avatar}
             title={t('{{name}}\n单击打开/关闭对话 · 右键菜单 · 拖入文件打开面板', { name: ws.name })}
             disabled={switching}
             onClick={(e) => {
@@ -213,7 +204,7 @@ function WorkspaceNotifyBubble({
             else onPick();
           }}
         >
-          <span className="agent-notify-text">{displayText}</span>
+          <span className="agent-notify-text">{ws.name}</span>
           {needs > 0 ? (
             <span className="agent-notify-needs" aria-label={t('需要你 {{n}}', { n: needs })}>
               {needs > 99 ? '99+' : needs}
@@ -222,14 +213,30 @@ function WorkspaceNotifyBubble({
         </button>
         <button
           type="button"
-          className={`agent-notify-chat${panelOpen ? ' is-open' : ''}${replyUnread ? ' has-reply-unread' : ''}`}
+          className={`agent-notify-chat${panelOpen ? ' is-open' : ''}${chatHovered && status ? ' is-status-hovered' : ''}${replyUnread ? ' has-reply-unread' : ''}`}
           disabled={switching}
+          aria-label={visibleStatus ? `${chatAction} · ${visibleStatus.text}` : undefined}
+          aria-expanded={panelOpen}
+          onPointerEnter={event => {
+            if (event.pointerType === 'mouse') {
+              // The visible pill shrinks on hover; retain its original hit area until the mouse leaves.
+              event.currentTarget.style.setProperty('--agent-notify-hover-hit-width', `${event.currentTarget.getBoundingClientRect().width}px`);
+              setChatHovered(true);
+            }
+          }}
+          onPointerLeave={event => {
+            event.currentTarget.style.removeProperty('--agent-notify-hover-hit-width');
+            setChatHovered(false);
+          }}
           onClick={(e) => {
             e.stopPropagation();
             onOpenChat();
           }}
         >
-          <span className="agent-notify-chat-label">{panelOpen ? t('收起') : t('对话')}</span>
+          <StatusBadge className="agent-notify-chat-pill">
+            {visibleStatus && <SessionStatusIcon status={visibleStatus.icon} size={12} />}
+            <span className="session-capsule-label">{visibleStatus?.text ?? chatAction}</span>
+          </StatusBadge>
         </button>
       </div>
     </div>
@@ -260,7 +267,7 @@ function WorkspaceStackItem({
   switching: boolean;
   isActive: boolean;
   isChatting: boolean;
-  live?: { text: string; status: string };
+  live?: BubbleState;
   needsCount?: number;
   replyUnread?: boolean;
   replyText?: string;
@@ -329,7 +336,7 @@ function WorkspaceStackItem({
     >
       {!integratedAvatar ? (
         <Face
-          avatar={faceOf(ws)}
+          avatar={ws.avatar}
           title={t('{{name}}\n单击打开/关闭对话 · 右键菜单 · 拖入文件打开面板', { name: ws.name })}
           disabled={switching}
           onClick={(e) => {
@@ -374,7 +381,8 @@ function AgentFloatInner({
   backdropBlur = true,
   requireWorkspace = true,
   guideNewWorkspace = false,
-  onOverviewOpenChange
+  onOverviewOpenChange,
+  onShowScheduler
 }: Props): React.JSX.Element {
   const {
     bubblesByWs,
@@ -417,6 +425,15 @@ function AgentFloatInner({
   const workspaceSort = useWorkspaceReorder(workspaces, switching, () => setWsCollapsed(false));
   const [overviewRequested, setOverviewRequested] = useScopedState([workspaces.length > 0], false);
   const [overviewSourceId, setOverviewSourceId] = useState<string | null>(null);
+  const [stageManager, setStageManager] = useState(() => {
+    try { return sessionStorage.getItem(OVERVIEW_STAGE_KEY) === 'stage'; }
+    catch { return false; }
+  });
+  const changeOverviewLayout = (stage: boolean): void => {
+    setStageManager(stage);
+    try { sessionStorage.setItem(OVERVIEW_STAGE_KEY, stage ? 'stage' : 'split'); }
+    catch { flashTip(t('台前调度偏好保存失败')); }
+  };
   const overviewOpen = overviewRequested && workspaces.length > 0;
   const { presence: overviewPresence, value: overviewWorkspaces } = usePresenceValue(
     overviewOpen ? workspaceSort.ordered : null
@@ -515,7 +532,8 @@ function AgentFloatInner({
   const memoryTriggerRef = useRef<HTMLButtonElement>(null), memorySheetRef = useRef<HTMLElement>(null);
   const memorySheetOpen = Boolean(shownChatId && memoryOpenByWorkspace[shownChatId] && panelReady);
   const memoryPresence = usePresence(memorySheetOpen);
-  const subsystemMounted = memoryPresence.mounted;
+  const expertView = useExpertFriends(shownChatId, panelReady);
+  const subsystemMounted = memoryPresence.mounted || expertView.sheet.presence.mounted;
   const memoryOpenRef = useRef(memorySheetOpen);
   const [dismissMemoryClick] = useScopedState([panelReady, shownChatId], () => ({ current: false }));
   memoryOpenRef.current = memorySheetOpen;
@@ -530,6 +548,7 @@ function AgentFloatInner({
   const toggleMemorySheet = (): void => {
     if (!shownChatId) return;
     if (memorySheetOpen) { closeMemorySheet(true); return; }
+    expertView.close();
     phone.controller.close();
     setMemoryVisited(previous => ({ ...previous, [shownChatId]: true }));
     setMemoryOpenByWorkspace(previous => ({ ...previous, [shownChatId]: true }));
@@ -537,6 +556,7 @@ function AgentFloatInner({
   useExternalEvent<void>(phone.controller.subscribeOpen, () => {
     if (!phoneWorkspaceId || overviewPresence.mounted) return;
     closeMemorySheet();
+    expertView.close();
     if (!chatWorkspaceIdRef.current) void setChatWorkspaceIdAndLoad(phoneWorkspaceId);
     // Only a new opening may reveal the scheduler. Closing its parent must not reopen it.
   });
@@ -545,7 +565,7 @@ function AgentFloatInner({
     phone.controller.close();
     if (restoreFocus) phoneTriggerRef.current?.focus({ preventScroll: true });
   });
-  const isMemoryInside = (target: EventTarget | null): boolean => target instanceof Node && Boolean(memorySheetRef.current?.contains(target) || memoryTriggerRef.current?.contains(target) || target instanceof Element && target.closest('.agent-phone-toggle,.agent-phone-panel,.agent-ws-overview-btn'));
+  const isMemoryInside = (target: EventTarget | null): boolean => target instanceof Node && Boolean(memorySheetRef.current?.contains(target) || memoryTriggerRef.current?.contains(target) || target instanceof Element && target.closest('.agent-phone-toggle,.agent-phone-panel,.agent-ws-overview-btn,.expert-friends-picker'));
   const consumeMemoryDismiss = (event: Event): void => { event.preventDefault(); event.stopPropagation(); };
   useDomEvent(panelReady ? document : null, 'pointerdown', (event: PointerEvent) => {
     dismissMemoryClick.current = false;
@@ -705,6 +725,31 @@ function AgentFloatInner({
     },
     [setChatWorkspaceId, setChatWorkspaceIdAndLoad, phone.controller]
   );
+  const canToggleScheduler = !switching && !workspaceSort.dragging && workspaces.length > 0;
+  const toggleOverview = (): void => {
+    if (overviewOpen) {
+      closeOverview();
+      return;
+    }
+    if (!overviewPresence.mounted) setOverviewSourceId(shownChatId);
+    phone.controller.close();
+    setResetTarget(null);
+    setOverviewRequested(true);
+  };
+  useKeybinding('scheduler.overview', toggleOverview, canToggleScheduler);
+  useKeybinding('scheduler.toggle', () => {
+    const id = overviewOpen ? activeWorkspaceId : chatWorkspaceIdRef.current ?? activeWorkspaceId;
+    if (!id) return;
+    if (overviewOpen) {
+      closeOverview();
+      onShowScheduler?.();
+      if (chatWorkspaceIdRef.current !== id) void setChatWorkspaceIdAndLoad(id);
+      return;
+    }
+    if (chatWorkspaceIdRef.current !== id) onShowScheduler?.();
+    void handleToggleChat(id);
+  }, canToggleScheduler && !!activeWorkspaceId);
+  const overviewChord = useChordLabel('scheduler.overview');
 
   /** 路径拖入：只打开/切换到目标工作区，已打开则不关 */
   const ensureChatOpen = useCallback(
@@ -889,21 +934,12 @@ function AgentFloatInner({
             type="button"
             className="agent-ws-overview-btn"
             aria-label={t(overviewOpen ? '收起并排对话' : '展开并排对话')}
-            title={t(overviewOpen ? '收起并排对话' : '展开并排对话')}
+            title={[t(overviewOpen ? '收起并排对话' : '展开并排对话'), overviewChord].filter(Boolean).join(' · ')}
             aria-expanded={overviewOpen}
             aria-haspopup="dialog"
             aria-controls={overviewPresence.mounted ? overviewId : undefined}
-            disabled={switching || !!workspaceSort.dragging}
-            onClick={() => {
-              if (overviewOpen) {
-                closeOverview();
-                return;
-              }
-              if (!overviewPresence.mounted) setOverviewSourceId(shownChatId);
-              phone.controller.close();
-              setResetTarget(null);
-              setOverviewRequested(true);
-            }}
+            disabled={!canToggleScheduler}
+            onClick={toggleOverview}
           >
             {overviewOpen ? <IconShrink size={13} /> : <IconExpand size={13} />}
           </button>
@@ -1122,10 +1158,14 @@ function AgentFloatInner({
                       <path d="M6.2 4A3 3 0 0 1 7 7m-4.2 2.3A3 3 0 0 1 6 10m-2.7 6.8A3 3 0 0 0 7 15m1.5 5.3A3 3 0 0 1 9 17m8.8-13A3 3 0 0 0 17 7m4.2 2.3A3 3 0 0 0 18 10m2.7 6.8A3 3 0 0 1 17 15m-1.5 5.3A3 3 0 0 0 15 17" />
                     </svg>
                   </button>
+                  <ExpertFriendsPicker view={expertView} onOpen={() => {
+                    closeMemorySheet();
+                    phone.controller.close();
+                  }} />
                   </div>
                   <SchedulerIdentity workspace={shownWs} />
                   <div className="agent-panel-tools-right">
-                  <button type="button" ref={phoneTriggerRef} className="agent-chat-clear-btn agent-phone-toggle" aria-label={phone.state.open ? t('收起手机应用') : t('打开手机应用')} title={t('调度的手机')} aria-expanded={phone.state.open} disabled={!panelReady} onClick={() => { closeMemorySheet(); if (phone.state.open) phone.controller.close(); else phone.controller.open(); }}><PhoneIcon/></button>
+                  <button type="button" ref={phoneTriggerRef} className="agent-chat-clear-btn agent-phone-toggle" aria-label={phone.state.open ? t('收起手机应用') : t('打开手机应用')} title={t('调度的手机')} aria-expanded={phone.state.open} disabled={!panelReady} onClick={() => { closeMemorySheet(); expertView.close(); if (phone.state.open) phone.controller.close(); else phone.controller.open(); }}><PhoneIcon/></button>
                   <button
                     type="button"
                     className="agent-chat-clear-btn agent-panel-side-right agent-panel-icon-btn"
@@ -1173,6 +1213,7 @@ function AgentFloatInner({
                   disabled={!panelReady || !memorySheetOpen} />
                 </section>
               </div> : null}
+              <ExpertFriendSheet view={expertView} />
               </div>
             </div>
           </aside>
@@ -1187,6 +1228,7 @@ function AgentFloatInner({
       {overviewWorkspaces && overviewPresence.mounted ? (
         <SchedulerOverview id={overviewId} open={overviewOpen} presence={overviewPresence} workspaces={overviewWorkspaces}
           selectedWorkspaceId={chatWorkspaceId ?? activeWorkspaceId}
+          stageManager={stageManager} onStageManagerChange={changeOverviewLayout}
           singleNotes={overviewSourceNotes}
           replies={schedulerReplies} markRead={replyRead.markRead}
           getWorkspaceAnchor={getOverviewAnchor}

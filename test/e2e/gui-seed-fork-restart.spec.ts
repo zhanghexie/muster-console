@@ -202,6 +202,29 @@ test('GUI seed fork first turn, restart, cancellation and clear use the real Pi 
     expect(fs.readFileSync(sourceFile)).toEqual(baseline);
     await win!.getByText('unique-gui-after-clear',{exact:true}).first().waitFor();
     await win!.screenshot({path:testInfo.outputPath('gui-seed-cleared.png')});
+    const composer=win!.locator(`.agent-chat-view[data-session-id="${childId}"] [contenteditable=true][role=textbox]`);
+    await composer.fill('/fork Native check');
+    await composer.press('Enter');
+    await expect(win!.getByText('Fork created with the current working directory',{exact:true})).toBeVisible();
+    const listing=await win!.evaluate(()=>window.api.sessions.list());
+    const nativeFork=listing.sessions.find(session=>session.name==='Native check');
+    expect(nativeFork?.id).toBeTruthy();
+    expect(listing.activeId).toBe(childId);
+    expect(fs.existsSync(path.join(userData,'agent-fork-pending',`${nativeFork!.id}.json`))).toBe(false);
+    await win!.screenshot({path:testInfo.outputPath('gui-native-slash-fork.png')});
+    await win!.evaluate(()=>window.api.themes.activate('light'));
+    await expect(win!.locator('html')).toHaveAttribute('data-theme','light');
+    await app!.evaluate(({BrowserWindow})=>{
+      const window=BrowserWindow.getAllWindows()[0];
+      window.setMinimumSize(0,0);
+      window.setContentSize(500,760);
+    });
+    await expect.poll(()=>win!.evaluate(()=>window.innerWidth)).toBeLessThanOrEqual(520);
+    const sideBySide=win!.getByRole('button',{name:'Open side by side',exact:true});
+    await sideBySide.click({trial:true,timeout:8000});
+    await win!.screenshot({path:testInfo.outputPath('gui-native-slash-fork-light-narrow.png'),animations:'disabled'});
+    await sideBySide.click({timeout:8000});
+    await expect(win!.locator(`.agent-chat-view[data-session-id="${nativeFork!.id}"]`)).toBeVisible();
     await close();
   }catch(error){
     if(app)await win?.screenshot({path:testInfo.outputPath('gui-seed-failure.png')}).catch(()=>{});

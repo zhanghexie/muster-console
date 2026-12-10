@@ -1,11 +1,11 @@
 import {createHash} from 'node:crypto';
-import {isSchedulerInvocation,currentAgentSessionId} from '../agent/agentScope';
+import {isSchedulerInvocation,currentAgentSessionId,currentAgentWorkspaceId} from '../agent/agentScope';
 import {currentMemoryTurn,currentTurnUserText,isCurrentTurnNetworkTainted,isHeadlessTurn} from '../agent/turnScope';
 import {hasExplicitRememberInstruction,looksLikeUserProfileDirective} from './provenance';
 import type {MemoryService} from './service';
 import type {KnowledgeModelCall} from './knowledgePipeline';
 import type {MemoryCorrectionInput,MemoryCuratorCandidate,MemoryCuratorReceipt} from '../../shared/memoryCurator';
-import type {KnowledgeRecord} from '../../shared/knowledge';
+import type {KnowledgeEnvironmentDependency,KnowledgeRecord} from '../../shared/knowledge';
 import {redactCredentialShapes} from './redact';
 import {t} from '../../shared/i18n';
 import {enqueueMemoryCandidate} from './curatorRef';
@@ -17,7 +17,8 @@ export function normalizeMemorySearchKeys(raw:unknown):string[] {
   return [...new Set(raw.map(key=>redactCredentialShapes(key).text.trim()))];
 }
 
-function submitCandidate(svc:MemoryService,root:string,text:string,scope:{repoKey:string;branch?:string}|undefined,explicit:boolean,searchKeys:unknown,environmentKeys?:unknown):MemoryCuratorReceipt & {eventId:string} {
+type SubmissionReceipt = MemoryCuratorReceipt & {eventId:string;environment?:KnowledgeEnvironmentDependency[]};
+function submitCandidate(svc:MemoryService,root:string,text:string,scope:{repoKey:string;branch?:string}|undefined,explicit:boolean,searchKeys:unknown,environmentKeys?:unknown):SubmissionReceipt {
   const turn=currentMemoryTurn();
   if(!turn||isHeadlessTurn())throw new Error('当前调用缺少可追溯的交互轮次，不能写入记忆');
   const original=currentTurnUserText();
@@ -31,16 +32,18 @@ function submitCandidate(svc:MemoryService,root:string,text:string,scope:{repoKe
   const eventId=`${explicit?'remember':'note'}:${turn.eventId}`;
   const id=`${eventId}:${createHash('sha256').update(JSON.stringify([safe,keys,environment])).digest('hex').slice(0,20)}`;
   const namespace=explicit&&looksLikeUserProfileDirective(source)?'profile':isSchedulerInvocation()?'scheduler':'worker';
+  const schedulerWorkspaceId=isSchedulerInvocation()?currentAgentWorkspaceId():undefined;
+  const requesterSessionId=explicit?undefined:schedulerWorkspaceId?`scheduler:${schedulerWorkspaceId}`:currentAgentSessionId()??turn.sessionId;
   const candidate:MemoryCuratorCandidate={id,eventId,namespace,
     origin:isCurrentTurnNetworkTainted()?'untrusted':explicit?'user':isSchedulerInvocation()?'scheduler':'worker',
-    text:safe,searchKeys:keys,environment,sourceText:source,explicit,createdAt:turn.startedAt,
+    text:safe,searchKeys:keys,environment,sourceText:source,explicit,createdAt:turn.startedAt,requesterSessionId,
     repoKey:namespace==='profile'?undefined:scope?.repoKey??root,branch:namespace==='profile'?undefined:scope?.branch,
     evidence:[{id:eventId,source:explicit?'user-explicit':'memory.note',eventTime:turn.startedAt,
       sessionId:turn.sessionId??currentAgentSessionId(),verification:explicit?'user_confirmed':'unverified'}]};
-  return {...enqueueMemoryCandidate(svc,root,candidate),eventId};
+  return {...enqueueMemoryCandidate(svc,root,candidate),eventId,...(environment?{environment}:{})};
 }
 /** Optional, low-frequency producer. Only the dedicated Pi session decides what is retained. */
-export function noteKnowledge(svc:MemoryService,root:string,text:string,scope:{repoKey:string;branch?:string}|undefined,searchKeys:unknown,environmentKeys?:unknown):MemoryCuratorReceipt & {eventId:string} {
+export function noteKnowledge(svc:MemoryService,root:string,text:string,scope:{repoKey:string;branch?:string}|undefined,searchKeys:unknown,environmentKeys?:unknown):SubmissionReceipt {
   return submitCandidate(svc,root,text,scope,false,searchKeys,environmentKeys);
 }
 /** Original-user authority remains host-owned; acceptance is not a completed write. */

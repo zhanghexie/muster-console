@@ -419,12 +419,33 @@ export function assertWorkerRouteCurrent(ctx: AppContext, target: SessionTarget,
 
 export function workerRouteReceipt(state: WorkerRouteState, includeDiagnostics = true): WorkerRouteReceipt {
   const current = state.attempts.at(-1);
-  const lastFailure = state.attempts.slice().reverse().find(attempt => attempt.state === 'failed');
+  const lastFailure = 'tierId' in state.plan.requested && state.phase !== 'idle'
+    ? state.attempts.slice().reverse().find(attempt => attempt.state === 'failed') : undefined;
   const resolved: WorkerRouteCandidate | undefined = current && { tierId: current.tierId, tierName: current.tierName, memberId: current.memberId, config: current.config };
   return { requested: 'tierId' in state.plan.requested ? { tierId: state.plan.requested.tierId } : { exact: true },
     state: state.phase, ...(resolved ? { resolved } : {}), attempt: current?.attempt, reason: state.reason ?? current?.reason ?? lastFailure?.reason,
     nativeConfirmed: current?.nativeConfirmed,
+    ...(state.phase === 'blocked' && current?.providerError ? { providerError: current.providerError } : {}),
+    ...(state.phase === 'blocked' && current?.retryInitialDelivery ? { retryInitialDelivery: current.retryInitialDelivery } : {}),
     ...(includeDiagnostics && state.candidateDiagnostics?.length ? { candidateDiagnostics: state.candidateDiagnostics } : {}) };
+}
+
+/** A child may be launched from compatible parent settings without a tier or an exact reference. */
+export function subagentLaunchReceipt(session: import('../../shared/types').SessionMeta, isChat: boolean) {
+  if (!session.parentSessionId || !session.runtime) return undefined;
+  const cli = session.cliLaunchOptions;
+  return {
+    parentSessionId: session.parentSessionId,
+    resolved: { config: {
+      runtimeId: session.runtime,
+      surface: isChat ? 'gui' as const : 'cli' as const,
+      ...(session.runtime === 'acp' && session.piModeId ? { acpPresetId: session.piModeId } : {}),
+      ...(session.modelOverride ? { model: session.modelOverride } : {}),
+      ...(session.modelParameters ? { modelParameters: session.modelParameters } : {}),
+      ...(session.thinkingLevel ? { thinking: session.thinkingLevel } : {}),
+      ...(cli?.model || cli?.reasoning ? { cliLaunchOptions: { model: cli.model, reasoning: cli.reasoning } } : {})
+    } }
+  };
 }
 
 /** Last-send validation for persisted/queued composer chips. Ordinary input does no catalog IO. */

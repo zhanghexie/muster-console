@@ -14,15 +14,23 @@ GUI 清空会话并开始新对话时，宿主 ID 不变，但会清理旧对话
 
 Core 的每次模型调用在 `harness.calls` 中保留 SDK 的 `stopReason`。最后一次调用以 `length` 结束时，回合收口后在气泡提示已达输出上限；早先工具步骤的正文仍保留。旧记录缺少停止原因时，仅在已结束、末段为推理且最后一次调用的输出 token 全为推理时说明未生成答复正文。
 
+### 会话事件写入故障
+
+桌面对话在活动期间收到写失败反馈时，顶部显示具体存储原因与处理办法，暂停发送、插话和自动压缩。已落盘和仍在内存的转写可浏览和复制，用户可提前中断。短故障补写成功后，尚未中断的回合继续工作。故障会话在旧资源释放后提供「带上下文续作」。只要注册表与续作日志可写，即可在旧日志仍补写时续作。续作被存储拒绝时在同一提示区显示原因与重试指引。磁盘空间不足时可在设置的「其他 → 本机存储」查看可回收清单。
+
+故障退出只撤销当前会话的引擎连接、挂起连接、受管后台任务及 NodeREPL。Codex 和内置 Pi 复用已有 Windows Job 和 macOS/Linux 进程组所有权校验，其他适配器沿用自己的 `close` 协议。退役屏障确认前保持工作区占用。超时或失败会保留受阻状态，提示检查旧进程及诊断。中断保留工作树和未提交文件，续作沿现有会话移交流程。自动检测、停止及重试均在主进程执行。
+
 ### 冷浏览与执行物化
 
 浏览会话与执行会话分开管理：`openedSessionIds` 只表示聊天表面已打开；`entries` 只保存已物化的执行状态。`open` 只登记浏览生命周期和 idle 信号，不调用 `store.retain`、`loadSnapshot` 或 `loadPendingFork`，不创建空消息数组冒充完整历史。浏览正文继续走 `getHistoryRange`；消息总数、模式、用量和最后回复从持久元数据或范围页读取。正常索引路径只读取所需页；索引缺失或失效仍按存储恢复规则重建，不声称所有损坏恢复均为常数开销。 冷范围页使用保位置消毒：剥离过期权限、排队和重试状态并终态化工具，但不删零内容 assistant 壳，保留其 ID 与持久 ordinal；否则页中删行会让后续消息错入前一个绝对槽位。完整执行恢复仍可删除空壳，其新投影以执行同步重新发布。
 
-GUI 全文历史 IPC/preload `agentSession:getHistory` 已删除；主进程 `Host.getHistory` 仅保留显式交接导出等完整读取边界。renderer 的首次挂载、隐藏后重显、丢事件恢复和失败重读统一调用 `agentSession.historyRange`，每次最多 120 条；保留阅读窗口时用 anchor 消息 ID 定位，而非强制跳回尾页。完整缓存 token、forceFull 与 range 失败转 `getHistory` 的兼容路径已删除；失败保留已读内容并显示错误，不自动循环重试。迟到页可按独立 clock 更新未变的元数据，但若较新的 sync 已替换消息域，不再登记旧 ID 或旧 cursor 到 page-map，避免把已删除消息复活。可见页仍按 ID 复用相同消息引用。
+GUI 首次挂载、隐藏后重显、丢事件恢复与失败重读统一调用 `agentSession.historyRange`，每次最多 120 条。保留阅读窗口时按消息 ID 定位，历史索引遇到 SQLite 短暂锁时沿用原请求自动重读一次。失败保留已读内容和分页位置，用户可在对话中点「重新读取历史」恢复原请求。完整历史仍由主进程 `Host.getHistory` 提供给显式交接导出等入口。迟到页按独立时钟更新未变的元数据，较新的 sync 替换消息域后不登记旧 ID 与旧 cursor。可见页按 ID 复用消息引用。
 
 `materializeForExecution` 在真实发送、重试、召回、计划执行、修改历史消息前恢复完整执行 entry，沿用恢复消毒、计划控制器和 pending-fork 投递保护。当前恢复接口同步执行；物化前后核验浏览所有权和 shutdown 状态，失败不发布半成品 entry，writer 的释放登记到宿主退役屏障；释放尚未完成时同步再次物化明确拒绝，释放失败保留诊断阻断。关闭与退出等待同一清理 Promise，不重复释放，也不在清理未完成时报告成功。引擎自身恢复模型上下文，以及物化后的业务消息数组，仍可能处理完整历史；此阶段先保证单纯打开、切换和查看不会承担该成本，不用 lazy Array 隐藏全量读取。
 
-前台 `agentSession:send` 在附件准备完成后再次读取当前会话，并在物化执行 entry 前调用一次 `Host.open`。因此可见但尚未建立执行投影的冷会话可以直接发送，发送入口负责补齐浏览生命周期。后台宿主发送仍沿用显式打开约束；归档、关闭和归档清理中的会话不会被前台发送重新打开。
+发送、失败回合重试、取回已停止消息、计划卡、历史分叉和权限设置的用户 IPC 在原会话上补齐打开登记。重试和计划卡携带消息 ID 核对当前对象。发送以原消息身份有界等待旧 writer 或辅助资源释放，附件准备前后核对会话租约、工作区来源和模型设置。停止、清空、归档或来源变化会取消仍在准备的发送。超时保留草稿，清理失败继续走原诊断屏障。后台调用保留原有会话与投递校验。
+
+显式 `/compact` 可在已支持手动压缩的会话上接回已确认的原生续聊句柄。冷连接要求确实找到相应原生历史，连接完成并重验操作归属后提交一次压缩。新会话提示暂无内容，分叉上下文未完成继续受投递保护。
 
 模式、模型和思考档控制在只有浏览记录时只更新会话配置，已存在执行 entry 则沿原逻辑生效。旧审批、旧问题及迟到事件不得为了应答而物化或复活权限；无活动应答通道继续返回失败。`abort` 对纯浏览会话无事可停；`refresh` 是显式用户状态变更，纯浏览会话执行该操作时可以物化完整 entry 后重置用量；它不属于仅查看历史的有界保证。关闭、归档和退出同时处理浏览记录与执行 entry。归档 `release` 同时启动后台任务与 NodeREPL 清理，回收现有/迟到连接、刷新释放 writer 后等待全部退役；一个 owner 失败仍继续清理其他 owner，并聚合错误，失败屏障阻止再次物化绕过未确认的资源。冷视图的失败恢复与归档共享已有 writer 释放，不重复竞争；归档结束摘除并关闭执行 entry，持久历史和 SessionMeta 保留；归档后发送拒绝，重新打开后才恢复新 entry 与 writer 所有权。并发 close/closeAll 共享归档操作，资源结束前不报告 worktree 可删除。已关闭会话不能被迟到物化复活。冷观察与最近回复逐页查找，显式审计/retention 的完整读取边界单列。
 
@@ -43,6 +51,16 @@ Muse 的 MSP 回合按 `commandId` 和原生 `turnId` 关联，不能仅凭 `ses
 Windows 启动内置 Pi 时，守护程序打开目标进程后、分配 Job 前，通过工作台与 worker 的私有 IPC 执行一次随机身份挑战；worker 仅在创建 SDK 会话前回应。挑战失败、断线或超时会阻止引擎初始化，并保守处理未确认的进程资源；macOS/Linux 不使用该挑战。
 
 架构原则（学自 Cherry、精简实现）：**Host 不知道具体引擎；渲染层主干不按 runtime id 分支**——例外是模式表/preset 菜单/模型目录三处既有分支（新 runtime 若带同类菜单需在渲染层加一处分支；纯对话 runtime 仍是零渲染改动）。内置 GUI runtime 通过共享描述符与主进程 Driver 包接入；新增引擎须在源码中实现并发布。
+
+### 会话内切换 Harness
+
+桌面聊天在现有「模型与参数」选择器中选择已启用的 GUI Harness、模型和参数。更换 Harness 时，确认框提示当前 Harness 的上下文缓存会失效。点「继续切换」才提交本会话的配置，取消或按 Esc 回到选择器并保留所选目标。同一 Harness 内更改模型和参数直接保存。会话 ID、历史、编辑草稿、来源目录和工作树保持连续。宿主需要等当前回合、待确认计划或受保护的交接完成。显式选择会结束已结算 Worker 的自动路由配置。
+
+`agentSession:setModelConfiguration` 校验会话来源和目标 Harness 的目录版本，经 `host/harnessSwitch.ts` 保存快照并等旧连接确认回收，再原子更新会话配置、清除旧引擎恢复标识。旧连接回收或提交失败时保留原会话配置。空聊天只更新原生会话代际。已有历史时使用[交接快照格式](free-canvas-create.md#4-交接)写入 `userData/session-handovers/<代际>/history.md` 和附件，同目录的 `context.txt` 记录文档索引及最多六条近期发言的有界摘录。会话表只记录快照代际及是否有历史。
+
+确认切换时，宿主会为仍有效的冷会话补齐浏览登记，再恢复交接所需的历史。若此前有资源正在回收，先等待已有退役屏障并复核会话状态。用户可以直接从重启后恢复的聊天切换。会话归档或移除后，提示恢复会话或从工作会话列表选择其他会话。
+
+宿主在下一条适用消息进入新引擎时附带交接摘要及文档路径。首条投递回执按代际持久化，后续回合沿用新引擎上下文。宿主文件工具向该会话授予交接目录的只读访问。更换代际、清空历史和删除会话时清理相应快照。
 
 
 ### 注入与压缩记录的范围读取
@@ -150,7 +168,7 @@ src/renderer/src/components/
   AgentComposer.tsx             Composer 编排壳（实现体在同目录 agentComposer/：左侧加号附件面板（图片/@文件/命令；plusMenu）+ 图片多模态）
   MarkdownBody.tsx              非 http(s) 链接一律走 onFileLink；```mermaid 围栏渲成图（懒加载 pele）；CJK 强调兼容见 markdown-cjk-emphasis.md
   MermaidBlock.tsx              mermaid 语法 SVG（pele 引擎：懒加载、同步 render、CSS 变量主题零重渲、流式失败回退源码）；点击弹出可缩放查看器
-src/renderer/src/styles/agent-chat.css  会话壳 + 列宽上限（760px 居中）+ quiet/悬浮条样式
+src/renderer/src/styles/agent-chat.css  会话壳 + 列宽上限（920px 居中）+ quiet/悬浮条样式
 src/renderer/src/styles/chat.css        工具卡可视化（.tool-diff 红绿变量）+ 加号面板样式
 ```
 
@@ -210,7 +228,7 @@ GUI 每次开始回合同步捕获 `WorkspaceExecutionContext`：工作区 ID/�
 - 主进程 → 渲染层（push，`agentSession:event`）：`sync`（全量消息）、`delta`（text/thinking 流式增量，带 **partIndex** 定位）、`busy`、`error`、`context`。与调度 `agent:*` 频道完全分开。
 - **主进程是唯一 writer**：审批、提问卡与消息状态都由 Host 落定；渲染层只展示 + `respondApproval` / `respondUserQuestion` 应答。
 - **parts 消息模型（v2）**：`GuiChatMessage.parts: GuiMessagePart[]`，kind ∈ text/thinking/tool，按事件到达顺序 append（text-delta 尾部非 text part 就新开一段）。v1 扁平历史（text/thinking/tools 字段）在 persist.load 迁移（顺序 thinking→tools→text 保持旧渲染）。纯文本提取用 `guiMessageText()`（计划提取/重试/fork 种子）。**流式 delta**：Host 按 partIndex 推送；渲染层 `applyGuiMessageDelta` 合并——sync 后 assistant 常为 `parts:[]`，首条 delta 须新建片段；超前/kind 漂移的 delta 按「尾部新开一段」落地，绝不静默丢弃（顺序由下次 sync 校正）。
-- **审批/提问卡锚定与终态化（2026-09-05）**：卡带 `anchorPartIndex`（请求到达时的 parts 长度），ChatMessageView 按 range 分段渲染、卡插进 parts 流的真实位置（提问/审批夹在两个工具之间时不再沉到消息底部）。终态化覆盖三条路径：回合 error/流中断收口时 finishTurn 结算悬挂审批（拒绝）与提问（aborted）；重启加载经 `sanitizeRestoredMessages` 消毒（剥离 queued 标记与挂起审批、pending 提问翻 aborted、空壳 assistant 丢弃、**Cursor task 摊进主对话的 token 级思考/正文 flicker 拼回一段正文**——执行物化与冷范围读取分别消毒，范围页保留绝对位置）；作答/解除等待后转写自动贴底重新挂上（回合原地继续流内容不再像「卡住」）。
+- **审批与提问**：输入区展示带截止时间的待处理卡。转写用请求到达时的 `anchorPartIndex` 插入答复、审批决定或超时结果。回合出错、流中断或宿主恢复时结算遗留等待。执行物化和冷范围读取分别消毒，范围页保留绝对位置。恢复还会处理 queued 标记、空壳 assistant 与 Cursor task 的历史碎片。 [会话提问与审批](human-interactions.md)
 - **工具卡收口兜底**：回合结束时把仍在运行的工具卡终态化为 cancelled；恢复历史时也把遗留 running 卡标为 cancelled。回归 `test/gui-tool-sweep.mjs`。
 - **回合中续发**：Host 先按 `getChatCapabilities(runtimeId).steer` 判断当前 GUI 是否声明真实 turn-scoped steer；只有声明支持的用户「立即」才调用 driver 的 `receiveMessage`，并且必须返回 `steered` 才算成功。Harness 自己的 `queued` 不满足用户插话合同，普通后续消息统一进入工作台队列；宿主邮箱仍可按自己的 RuntimeMessage 合同使用原生队列。内置 Pi GUI 的用户插话经 Pi SDK `steer()` 进入当前回合；`idleOnly` 等待空闲后重新确认。外部 Pi、其他引擎按各自能力处理。聊天输入框普通发送传 `steerOnBusy: false`，忙时一律排队；显式「立即」在确认不支持原生插话时返回 `steerUnsupported`，消息尚未入队，由 GUI 兜底弹窗选择邮箱或中断后发送，详见 [send-queue-panel.md](send-queue-panel.md)。兜底选择中断后发送时保留宿主队列，替代消息受理后再摘掉原排队条目，避免中止收口自动派发造成重复。用户点停止是唯一用户 abort 源；连接建立期停止会补停并阻止迟到发送。关闭、释放或清空会等待会话级进程回收屏障；无法确认时明确报错并阻止新的写入者。
 - **网络/传输中止自动续作（2026-09-17）**：Host 对在飞回合的 `error` / `send` reject 走 `planGuiTurnRetry`（`src/main/agent/turnRetry.ts`），按错误文案分类而不是按 runtime 特判。明确标记为投递状态未知的错误优先停止自动重发、保留排队并提示核对引擎历史；分叉上下文另有持久化状态保护。其余命中 `ECONNRESET` / `ECONNREFUSED` / `ETIMEDOUT` / `[aborted]` / `AbortError` 等网络类：符合续作条件时保持 busy、指数退避（缺省 3 次、2s 起步封顶 30s，`AppConfig.guiTurnRetry` 可配）。尚无进度时，只有适配器明确证明消息未提交才重发原文，否则暂停自动重发；已有思考/正文/工具则向引擎注入续作提示（不重放已执行工具）。用户点停止、401/额度等确定性错误不续作。续作等待期不推 `busy:false`，调度看不到假「回合结束」。用尽后 `outcome=network_error` → `onTurnFailed` → 编排事件 `turn_error`（仅 orchestrated 会话），且不 drain 排队。既有回归文件见 `test/turn-retry.mjs`、`test/gui-host-lifecycle.mjs` 和 `test/orchestrator-turn-end.mjs`；本轮未运行。
@@ -230,7 +248,7 @@ GUI 每次开始回合同步捕获 `WorkspaceExecutionContext`：工作区 ID/�
 - **会话历史面板**：右键人工用户消息气泡弹出 `chatSurface/ChatHistoryPanel.tsx`，调度 Agent / GUI Worker / 后台任务子代理共用 `ChatTranscript` 入口，列宽与输入框对齐。列表只列非 queued 且有正文或图片的人工用户消息；宿主通栏、调度/代理注入不建停靠点。气泡复制按钮旁和历史列表内的书签均可切换收藏，顶部「仅看收藏」筛选当前转写的收藏。悬浮预览已加载的提问和该轮 AI 回复的最后一个非空正文片段，点击条目跳到对应回合并保持面板打开。面板外点击、Escape 或 ✕ 关闭。停靠点由 `buildTurnRailStops`（`src/shared/chatTurnRail.ts`；`test/turn-rail.mjs`）派生，兼容调度消息仅有 `content`、没有 `parts` 的形状；气泡入口按当前行判断收藏资格，历史面板挂载时才提取停靠点和回复预览。收藏保存及历史回填见 [chat-transcript.md](chat-transcript.md)。
 - **quiet 观感**（`ChatMessageView` 的 `quiet`，调度面板与 GUI 会话都开）：无角色行；助手正文直接落在面板底色（无气泡）；用户消息保留右侧气泡。操作条在**消息下方文档流内常驻占位**（时间 / 复制 / fork / 有批注时「批注N」），平时仅透明度隐藏、悬停/焦点显形。fork 由 `caps.fork` 门控：GUI 走 `agentSession:fork`，调度面板走 `chat:fork`（见 [chat-surface.md](chat-surface.md)「调度会话 fork」）。样式在 `chat.css` 的 `.chat-msg.chat-quiet`，不绑 `.agent-chat-view`。
 - **小米 MiMo 思考流**：Pi `thinkingFormat: deepseek` 在无 reasoningEffort 时会发 `thinking:disabled`；配置侧对 MiMo 设 `thinkingLevelMap.off=null`，GUI/调度 createAgentSession 与每回合 send 显式 `thinkingLevel=medium`，避免误关默认开启的 `reasoning_content` 流。
-- **列宽上限**：消息列 `.agent-chat-col` 与 Composer 内层宽 760px 居中（`.agent-chat-composer-wrap > .agent-composer`）。输入条悬浮于贯穿全高的会话流底部，底沿渐隐。调度悬浮面板拖宽上限为 900px。用户与调度回复在头像对侧由 `.chat-body` 留出 4% 空间，再由气泡根据可用宽度换行，短消息仍沿各自的头像侧对齐。
+- **列宽上限**：消息列 `.agent-chat-col` 与 Composer 内层宽 920px 居中（`.agent-chat-composer-wrap > .agent-composer`）。输入条悬浮于贯穿全高的会话流底部，底沿渐隐。调度悬浮面板拖宽上限为 1060px。用户与调度回复在头像对侧由 `.chat-body` 留出 4% 空间，再由气泡根据可用宽度换行，短消息仍沿各自的头像侧对齐。
 - **mermaid（pele 引擎，2026-10-24 自 mermaid.js 11.17.2 替换）**：` ```mermaid ` 围栏（`language-mermaid`）走 `MermaidBlock` 渲 SVG；pele 懒加载、同步 render、无临时 DOM（原 mermaid 的串行队列/initialize 均不再需要）；流式半成品解析失败时显示源码虚线框；主题色走 SVG 内联 `var(--pele-*)` + 容器映射（markdown.css，对位原 themeVariables），切主题零重渲、仅字体就绪重渲一次。输出剥标签/滤 `javascript:` 链接/限额（50k 字符、5000 边、4MB SVG），安全回归见 `test/pele-security.mjs`；源码 classDef 的字面填充节点由 `contrastMermaidLabels` 按亮度配对比文字色（浅青开始节点白字不可读问题，深浅主题均成立）。`normalizeMermaidSvg` 继续管根标签尺寸：剥内联 max-width/height、写 viewBox 像素尺寸 + aspect-ratio（历史上 mermaid 百分比宽度致图瘪成一条的同一防线）。图按自然尺寸绘制：超容器宽只缩小、永不放大，容器内水平/垂直居中（2026-10-24 定案，旧的 is-sized 容器拉满列宽+SVG 绝对铺满模式已删——窄长图会被无谓放大）。点击预览弹出全屏查看器（滚轮缩放、拖动平移、Esc 关闭）。文件面板 `.md` 预览同一路径。
   成功图形使用按字体环境、字体就绪阶段、字体族和源码区分的内存缓存，最多 32 条或约 4MB 字符存储。重新挂载时首帧直接显示缓存 SVG，避免固定 160ms 源码占位替换引起滚动偏移。缓存仅接收无 DOM id 的成功图形，以隔离多个实例的片段引用。新源码仍走流式防抖。
 
@@ -269,7 +287,7 @@ GUI 每次开始回合同步捕获 `WorkspaceExecutionContext`：工作区 ID/�
 ## 提问卡
 
 - 已回答卡片通过文字层级区分问答：题干使用次级文字色，答案使用正文色，字号一致、左缘对齐；问答间隔 6px、组间留白 16px，不加 Q/A 标识、缩进或分隔线。
-- Host `requestUserQuestion` → 渲染层 `UserQuestionCard`（**按 anchorPartIndex 插进 parts 流**，2026-09-05 起不再沉在消息底部；作答后转写自动贴底跟随回合续流）。**Pi / Claude / Codex / ACP** 使用提问卡（Claude 进程内 MCP，Codex/ACP 经 stdio MCP + 网关；Cursor 另映射原生问卷和计划请求）。**调度 Agent** 另有 Catalog `askQuestion`（同映射、同卡面，回注走 `chat.respondUserQuestion`，见 [chat-surface.md](chat-surface.md)）。
+- Host `requestUserQuestion` 将问题挂到当前 assistant，交给输入区的 `UserQuestionCard`。答复按原锚点显示。**Pi / Claude / Codex / ACP** 的宿主提问复用卡面，Claude 经进程内 MCP，Codex/ACP 经 stdio MCP 与网关。Cursor 也映射原生问卷和计划请求。调度 Agent 经 `chat.respondUserQuestion` 应答。 [ChatSurface](chat-surface.md)
 - 多题一次只展示一题，底部「上一题 / 下一题」，最后一题才「提交回答」。题干用标题字号加粗，选项放在内凹底上，避免题和答案糊成一块。
 - Pi 问卷按 `status` 类放行（Ask / Plan 也能弹卡）。Cursor ACP 的原生问卷同样显示提问卡。
 

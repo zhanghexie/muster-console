@@ -39,7 +39,10 @@ try {
   assert.deepEqual(schedulerActions, ['workflow.askHuman', 'workflow.cancel', 'workflow.get', 'workflow.list', 'workflow.reply', 'workflow.start', 'workflow.validate']);
   assert.deepEqual(workerActions, ['workflow.readOutput', 'workflow.submitOutput']);
   const validate = WORKFLOW_TOOL_DEFS.find(tool => tool.name === 'workflow.validate');
-  assert.match(validate.description, /statically without executing/);
+  // aa63cfbc 改写文案：仍只做静态校验并报告指纹/信任，不执行节点、不 import 用户代码。
+  assert.match(validate.summary, /^Statically validate a graph workflow definition$/);
+  assert.match(validate.description, /Validate graph\.json statically and report the definition fingerprint and trust state/);
+  assert.doesNotMatch(validate.description, /executes? (?:the )?(?:nodes|graph)|imports user code|calls a model/i);
   assert.doesNotMatch(WORKFLOW_TOOL_DEFS.map(tool => `${tool.summary} ${tool.description}`).join('\n'), /WORKFLOW\.md|run\.mjs|workflow script|wf\.ask/);
   const feature = fs.readFileSync(path.join(root, 'docs/features/workflow-graphs.md'), 'utf8');
   assert.doesNotMatch(feature, /dynamic-workflow\.md|图和脚本|脚本运行继续/);

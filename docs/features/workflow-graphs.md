@@ -25,6 +25,8 @@
 
 启动校验工作区、定义指纹与输入。运行记录持有绑定的定义与输入快照，定义更新影响新的启动请求。发现、人工版本信任、定时和事件触发、运行记录和派活队列统一围绕声明图。图的 `triggers` 由 `main/workflow/store.ts` 转成共同的调度配置。
 
+`validate` 返回当前定义的 `trust` 和 `fingerprint`。`start` 和 `get` 的 `authorization` 回执记录实际授权来源与相同指纹。`user-confirmed` 带本次确认请求的 `approvalId`，`existing-trust` 表示宿主读到了同指纹的既有信任。宿主在 Worker 预检结束后再次核对工作区、定义与信任。`elapsedMs` 从运行记录创建时开始，授权等待发生在创建前。
+
 ## 团队角色与派活
 
 节点的 `roleId` 关联 `roles` 中的角色。Worker 首条任务沿用角色名称和职责，并带结构化 `assignment`，包含 `workflowId`、`runId`、`nodeId`、`attemptId`、`role` 和 `groupId`。角色对象含 `id`、`name` 和 `coordinator`。新运行通过有界摘要提供运行参数和上游引用。完整运行参数及本节点依赖链上已成功产物由 Worker 按需调用 `host.workflow.readOutput` 读取。产物可分页，依赖范围跨多跳。
@@ -100,7 +102,7 @@
 
 `test/workflow-graph.mjs` 验证状态机、协调者次序、定义校验与持久化协议。`test/workflow-graph-integration.mjs` 用隔离工作区执行真实宿主运行时，覆盖六种结构、原生步骤、子流程恢复和有副作用操作的重试。`test/workflow-wiring.mjs` 通过真实派活逻辑和离线模型目录夹具覆盖角色路由、节点覆盖、尝试归属、不可用配置与派活前取消。`workflow-graph-integration.mjs` 另覆盖双 Worker 登记等待后结束、重启续接、同一提交回合结束后汇合交付，以及等待中的失败、取消、预算超时和续接未提交；审批答案保存及节点成功检查点两侧的恢复均验证 condition 后续只执行一次。这些夹具不证明历史长时间挂起事故具有相同根因。`test/workflow-graph-triggers.mjs` 覆盖定时、事件与信任规则。`test/workflow-definition-catalog.mjs` 验证定义拓扑和编辑前后的一致性，`test/workflow-run-details.mjs` 验证审批尝试归属和上游材料选择。运行页、子流程切换、审批和点图配置由组件测试与 `test/e2e/workflow-run-workspace.spec.ts` 覆盖。
 
-`test/e2e/workflow-lifecycle.spec.ts` 使用隔离目录、真实 Electron/preload 和信任弹窗，验证父图在子图授权挂起期间取消后不会执行子图命令，以及撤销信任后的启动恢复中断。固定命令只用于测试执行标记，不依赖外部模型服务。
+`test/workflow-wiring.mjs` 覆盖调度工具首次启动的确认回执、等待时取消、指纹变化和拒绝派活。`test/workflow-lifecycle.mjs` 验证预检期间定义变化或信任撤销会阻止执行。`test/e2e/host-business-confirmations.spec.ts` 从隔离 Electron 的公开调度工具验证原生文件读取图的 `validate → start → get`，覆盖拒绝、实际确认及复用既有信任。`test/e2e/workflow-lifecycle.spec.ts` 验证父图取消子图挂起的确认，以及撤销信任后的启动恢复。固定命令用于测试执行标记。
 
 ## 定义发现和兼容边界
 

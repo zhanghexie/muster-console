@@ -1,4 +1,7 @@
-import { handle, ipcCaller, ownIpcResource } from './handle';
+import { setDispatchHarnessConfiguration } from '../agentSession/harnessPickerCatalog';
+import { handle, ipcCaller, ipcRunContext, ownIpcResource } from './handle';
+import { remoteSchedulerMessage } from '../../shared/humanInteraction';
+import type { ChatMessage } from '../../shared/types';
 import { registerHistorySearchIpc } from './chatSearch';
 import { app, clipboard } from 'electron';
 import { promises as attachmentFs } from 'node:fs';
@@ -206,12 +209,19 @@ export function registerFsIpc(ctx: AppContext, orchestrator: Orchestrator, watch
     )
   );
   registerHistorySearchIpc('chat', id => orchestrator.openHistorySearch(id), id => `dispatch:${id}`);
-  handle('chat:historyRange', (_e, workspaceId?: string, before?: number, limit?: number, targetMessageId?: string) =>
-    orchestrator.getHistoryRange(workspaceId?.trim() || undefined, before, limit, targetMessageId)
-  );
-  handle('chat:state', (_e, workspaceId?: string) => {
+  handle('chat:historyRange', (_e, workspaceId?: string, before?: number, limit?: number, targetMessageId?: string) => {
+    const page = orchestrator.getHistoryRange(workspaceId?.trim() || undefined, before, limit, targetMessageId);
+    return ipcRunContext()?.caller.kind === 'web'
+      ? { ...page, messages: (page.messages as ChatMessage[]).map(remoteSchedulerMessage) } : page;
+  });
+  handle('chat:state', (_e, workspaceId?: string, backgroundTurnId?: string) => {
     const ws = workspaceId?.trim() || orchestrator.activeWorkspaceId;
-    return { busy: orchestrator.isBusy(ws), schedulerBackground: orchestrator.isBackgroundBusy(ws) };
+    const background = orchestrator.backgroundTurn(ws);
+    return {
+      busy: orchestrator.isBusy(ws), schedulerBackground: !!background, schedulerBackgroundTurnId: background?.id,
+      ...(background && background.id === backgroundTurnId && ipcRunContext()?.caller.kind === 'desktop'
+        ? { backgroundMessage: background } : {})
+    };
   });
   handle('chat:sessions:list', (_e, workspaceId?: string) =>
     orchestrator.listSessions(workspaceId?.trim() || undefined)
@@ -249,6 +259,7 @@ export function registerFsIpc(ctx: AppContext, orchestrator: Orchestrator, watch
       await primePiCatalogSnapshot();
       if (modelSwitches.get(wsId) !== request) return { ok: false };
       modelSwitches.delete(wsId);
+      if (options?.harness !== undefined) return setDispatchHarnessConfiguration(orchestrator.ctx, wsId, model, options);
       if (options !== undefined) return orchestrator.setPickerConfiguration(wsId, model, options);
       if (!model) return { ok: false, error: t('模型信息不完整') };
       const result = orchestrator.switchModel(wsId, model);
@@ -282,7 +293,8 @@ export function registerFsIpc(ctx: AppContext, orchestrator: Orchestrator, watch
       const action = args?.action === 'abort' ? 'abort' : 'answer';
       if (!questionId) return { ok: false };
       return {
-        ok: orchestrator.respondUserQuestion(wsId, questionId, action, args?.answers)
+        ok: orchestrator.respondUserQuestion(wsId, questionId, action, args?.answers,
+          ipcRunContext()?.caller.kind === 'desktop' && !!_e.senderFrame && _e.senderFrame === _e.sender.mainFrame)
       };
     }
   );

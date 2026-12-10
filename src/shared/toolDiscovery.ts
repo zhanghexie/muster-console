@@ -24,7 +24,7 @@ export const MCP_RELAY_TOOL_IDS: readonly string[] = ['mcp.search', 'mcp.call'];
 const WORKER_RESIDENT_TOOL_IDS: readonly string[] = [
   'turnChanges.trackFiles',
   'panel.run', 'desktop.run', 'github.run',
-  'feedback.propose', 'feedback.history', 'feedback.assess',
+  'feedback.propose', 'feedback.history', 'feedback.assess', 'feedback.withdraw',
   // Session communication (4)
   'sessions.create', 'terminal.create', 'sessions.message', 'sessions.readMessages', 'waitFor', 'sessions.setArchived',
   ...WORKFLOW_OUTPUT_TOOL_IDS,
@@ -34,9 +34,9 @@ const WORKER_RESIDENT_TOOL_IDS: readonly string[] = [
   'intent',
   // Observation and events (8)
   'sessions.observe', 'sessions.search', 'workers.options', 'workers.context', 'llm.quota', 'attachments.convert',
-  'events.subscribe', 'events.unsubscribe', 'events.list', 'events.read', 'events.register', 'events.emit',
+  'events.subscribe', 'events.unsubscribe', 'events.list', 'events.read', 'events.register', 'events.emit', 'events.retire',
   // Memory
-  'memory.search', 'memory.list', 'memory.get', 'memory.confirm', 'memory.note', 'memory.remember', 'memory.journal', 'memory.journalGet', 'memory.correct', 'memory.correctionStatus',
+  'memory.search', 'memory.list', 'memory.get', 'memory.confirm', 'memory.note', 'memory.candidate', 'memory.remember', 'memory.journal', 'memory.journalGet', 'memory.correct', 'memory.correctionStatus',
   // Smart widgets and suggested replies
   'ui.render', 'ui.inspect', 'ui.suggestReplies', 'ui.reminders',
   // Status share board (1)
@@ -62,9 +62,8 @@ const WORKER_RESIDENT_TOOL_IDS: readonly string[] = [
  * open question #4 (deferred by plan).
  */
 const SCHEDULER_RESIDENT_TOOL_IDS: readonly string[] = [
-  'turnChanges.trackFiles',
   'panel.run', 'desktop.run', 'github.run',
-  'feedback.propose', 'feedback.history', 'feedback.assess',
+  'feedback.propose', 'feedback.history', 'feedback.assess', 'feedback.withdraw',
   // Core session collaboration (5)
   'sessions.create', 'sessions.observe', 'sessions.message', 'sessions.readMessages', 'waitFor', 'sessions.setStatus',
   // Channel questionnaire, acceptance/integration, terminal (5)
@@ -75,10 +74,10 @@ const SCHEDULER_RESIDENT_TOOL_IDS: readonly string[] = [
   'sessions.setArchived', 'sessions.rename', 'sessions.isolate', 'ui.notify',
   // Observation and events remainder (7)
   'sessions.search', 'workers.options', 'llm.quota', 'attachments.convert',
-  'events.subscribe', 'events.unsubscribe', 'events.list', 'events.read', 'events.register', 'events.emit',
+  'events.subscribe', 'events.unsubscribe', 'events.list', 'events.read', 'events.register', 'events.emit', 'events.retire',
   'events.resolveLaunch',
   // Memory
-  'memory.search', 'memory.list', 'memory.get', 'memory.confirm', 'memory.note', 'memory.remember', 'memory.journal', 'memory.journalGet', 'memory.correct', 'memory.correctionStatus',
+  'memory.search', 'memory.list', 'memory.get', 'memory.confirm', 'memory.note', 'memory.candidate', 'memory.remember', 'memory.journal', 'memory.journalGet', 'memory.correct', 'memory.correctionStatus',
   // Smart widgets and suggested replies
   'ui.render', 'ui.inspect', 'ui.suggestReplies', 'ui.reminders',
   // Scheduler policy (2)
@@ -95,7 +94,7 @@ const SCHEDULER_RESIDENT_TOOL_IDS: readonly string[] = [
   'events.review', 'intent',
   // Run entries (actions enumerated in each entry's schema; usage detail lives in the domain skill)
   'browser.run', 'workflow.run', 'runtimes.run', 'automations.run', 'themes.run', 'dispatch.run',
-  'llm.run', 'extensions.run',
+  'llm.run', 'extensions.run', 'experts.run',
   // MCP relay
   ...MCP_RELAY_TOOL_IDS
 ];

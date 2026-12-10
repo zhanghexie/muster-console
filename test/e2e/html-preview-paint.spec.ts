@@ -60,7 +60,8 @@ test('HTML 文件预览首次打开和切回均绘制实际像素', async ({}, i
         const waitForSlide = () => strip.evaluate(async el => {
           await Promise.all(el.getAnimations().map(animation => animation.finished.catch(() => {})));
         });
-        await win.keyboard.press('Control+Shift+Backslash');
+        await win.locator('.app-key-sink').focus();
+        await win.keyboard.press('ArrowLeft');
         await expect(win.locator('.main-view')).toHaveClass(/\bh-terminal\b/);
         await waitForSlide();
         const hit = (await button.boundingBox())!;

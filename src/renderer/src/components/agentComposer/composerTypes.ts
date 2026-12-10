@@ -63,6 +63,7 @@ export interface Props {
   busy: boolean;
   schedulerBackground?: boolean;
   disabled?: boolean;
+  placeholder?: string;
   /** False when a kept-alive conversation cannot receive interaction. */
   interactionActive?: boolean;
   /** 当前回复关联的可选草稿，空输入框内预览，Tab 接受。 */
@@ -196,6 +197,8 @@ export interface Props {
     onModelSwitched?: () => void;
     modelPinned?: boolean;
     modelPickerTarget?: PickerBoundTarget;
+    pickerHarness?: import('../../../../shared/harnessPicker').HarnessPickerIdentity;
+    harnessSwitchBusy?: boolean;
     onModelConfiguration?: (input: Omit<SetModelConfigurationInput, 'sessionId'>) => Promise<SetModelConfigurationResult>;
     onModelChange?: (model: {
       providerId: string;

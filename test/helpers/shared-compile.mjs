@@ -6,6 +6,8 @@
  *
  * 与 emitTree 的差别：面向「单入口 + shared 纯函数」测试，自带 typescript 与
  * 统一编译选项，入口相对 src/ 传路径，返回产物绝对路径。
+ *
+ * 夹具根目录请用 createFixtureDirectory：产物必须留在仓内，否则裸包 import 解析不到。
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -13,6 +15,43 @@ import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const ts = require('typescript');
+
+/**
+ * 夹具根目录（`<仓库根>/.tmp/<prefix><随机后缀>`，.tmp/ 已 gitignore，用完由测试自删）。
+ *
+ * 必须落在仓库内：编译产物里的裸包 import（如 main/browser 图谱的 playwright-core）
+ * 只由 ESM 沿**父目录链**解析 node_modules，放到 os.tmpdir() 就脱离了仓库目录链，
+ * 会以 `Cannot find package 'playwright-core' imported from /var/folders/…` 假红。
+ * 不能靠 NODE_PATH 或把测试专用包升为产品依赖。隔离 worktree 没有自己的 node_modules
+ * （在主仓根）时要自备软链/依赖；解析只沿本树向上，不会去主仓找。
+ */
+export function createFixtureDirectory(root, prefix) {
+  const base = path.join(root, '.tmp');
+  fs.mkdirSync(base, { recursive: true });
+  const directory = fs.mkdtempSync(path.join(base, prefix));
+  // 兜底删除：断言失败时不会走到测试的 finally，而产品侧的延迟写入（如语义索引）
+  // 会在 finally 删除后重建目录；进程退出前再收一次，避免在仓内 .tmp/ 残留。
+  // 所有夹具共用单个 exit handler（每个夹具注册一个会触发 MaxListeners 警告）。
+  pendingFixtureDirectories.add(directory);
+  installFixtureExitHook();
+  return directory;
+}
+
+/** 等待进程退出时兜底删除的夹具目录。 */
+const pendingFixtureDirectories = new Set();
+let fixtureExitHookInstalled = false;
+
+function installFixtureExitHook() {
+  if (fixtureExitHookInstalled) return;
+  fixtureExitHookInstalled = true;
+  process.once('exit', () => {
+    for (const directory of pendingFixtureDirectories) {
+      try { fs.rmSync(directory, { recursive: true, force: true, maxRetries: 8, retryDelay: 20 }); }
+      catch (error) { console.error(`[fixture] cleanup failed: ${directory}`, error); }
+    }
+    pendingFixtureDirectories.clear();
+  });
+}
 
 /** 纯类型 import/export 在运行期没有对应导出，转译前整行删掉（与 emitTree 一致） */
 const TYPE_ONLY = /(?:import|export)\s+type\s+(?:\{[^}]*\}|[\w$]+)\s+from\s+'[^']+';?\r?\n/g;
@@ -67,6 +106,14 @@ module.exports.WebSocketServer = ws.WebSocketServer;
   fs.mkdirSync(ajvDir, { recursive: true });
   fs.writeFileSync(path.join(ajvDir, 'package.json'), JSON.stringify({ name: 'ajv', main: 'index.cjs' }));
   fs.writeFileSync(path.join(ajvDir, 'index.cjs'), `module.exports = require(${JSON.stringify(require.resolve('ajv'))});\n`);
+
+  // Fixtures outside the checkout still use the real parser and archive packages.
+  for (const name of ['jsonc-parser', 'smol-toml', 'yaml', 'fflate', 'zod']) {
+    const directory = path.join(tmpDir, 'node_modules', name);
+    fs.mkdirSync(directory, { recursive: true });
+    fs.writeFileSync(path.join(directory, 'package.json'), JSON.stringify({ exports: './index.mjs' }));
+    fs.writeFileSync(path.join(directory, 'index.mjs'), `export * from ${JSON.stringify(import.meta.resolve(name))};\n`);
+  }
 
   // Extension snapshot publishing uses the same native no-overwrite primitive.
   const koffiDir = path.join(tmpDir, 'node_modules', 'koffi');

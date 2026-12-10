@@ -118,7 +118,7 @@ describe('ChatSurface 打字不带动会话流', () => {
     'GUI surface %s 的技能菜单采用 %s', async (runtime, target) => {
       const mock = currentApiMock();
       mock.override('sessions.list', async () => ({ sessions: [{ id: 'iso-1', name: 'Runtime fixture', runtime, type: 'terminal', cwd: 'E:/isolated', createdAt: 0 }], activeId: 'iso-1' }));
-      mock.override('runtimes.list', async () => [{ id: runtime, integrations: { skillTargets: [{ id: target, kind: 'gui' }] } }]);
+      mock.override('runtimes.list', async () => [{ id: runtime, label: 'Runtime fixture', integrations: { skillTargets: [{ id: target, kind: 'gui' }] } }]);
       mock.override('agent.listSkills', async () => ({ skills: [{ name: 'journal', description: 'Journal' }] }));
       const surface = makeSurface('gui-session');
       render(<StoreProvider><ChatSurfaceView surface={surface} workspaceId="ws-iso" /></StoreProvider>);

@@ -66,6 +66,7 @@ export interface ChatHarnessModelCatalog {
  * 视图读出后喂给 Composer 的 chatStatus prop；动作走 ChatSurface 对应方法。
  */
 export interface ChatStatusInfo {
+  harness?: import('./harnessPicker').HarnessPickerIdentity;
   /** Trusted source scope for delegation references created by the dispatcher composer. */
   workerRoutingScope?: import('./workerRouting').WorkerRoutingScope;
   /** 展示名；空串 = 不显示模型按钮 */
@@ -143,7 +144,7 @@ export interface ChatSurfaceCaps {
   /** 手动压缩上下文（/compact）：Composer 才列命令、才拦截输入 */
   manualCompact?: boolean;
   /** Override the model picker scope when a purpose surface delegates model changes to a workspace. */
-  modelPickerTarget?: { dispatch: { workspaceId: string } } | { sessionId: string };
+  modelPickerTarget?: { dispatch: { workspaceId: string; selectHarness?: true } } | { sessionId: string; selectHarness?: true };
 }
 
 export interface ChatEngineSlashCommand {
@@ -248,6 +249,7 @@ export interface ChatSurfaceSnapshot {
   busy: boolean;
   /** The scheduler is occupied by an autonomous turn while the foreground transcript is idle. */
   schedulerBackground?: boolean;
+  schedulerBackgroundTurnId?: string;
   queuedCount: number;
   /** 排队中消息（自动发送顺序）；统一排队面板「排队自动发送」泳道数据源 */
   queuedItems: ReadonlyArray<ChatQueuedItem>;
@@ -269,6 +271,8 @@ export interface ChatSurfaceSnapshot {
 
 /** 会话动作（视图层接线用；可选 = caps 未声明时视图不得调用） */
 export interface ChatSurfaceActions {
+  /** Desktop-only, on-demand access to the currently running scheduler reply. */
+  readBackgroundTurn?(turnId: string): Promise<ChatMessage | undefined>;
   /** 返回是否受理（false 时 Composer 保留草稿不丢稿） */
   send(text: string, images?: ChatImageAttachment[]): Promise<boolean>;
   /**
@@ -294,6 +298,7 @@ export interface ChatSurfaceActions {
   clear(): Promise<void>;
   /** Load an older history range when the surface has a server-side cursor. */
   loadEarlier?(): Promise<void>;
+  retryHistory?(): void;
   /** Ensure a message is loaded before explicit history/reveal navigation. */
   ensureMessageLoaded?(messageId: string): Promise<boolean>;
   /** Evict page metadata outside the mounted virtual window. */
@@ -302,7 +307,7 @@ export interface ChatSurfaceActions {
   messageIndex?(messageId: string): number | undefined;
   /** 手动压缩上下文（caps.manualCompact 声明时可用）；结果反馈由实现方自行呈现 */
   compact?(instructions?: string): Promise<{ ok: boolean; error?: string }>;
-  retry(): void;
+  retry(messageId?: string): void;
   /**
    * 重新编辑已终止回合的用户消息：从历史移除该轮用户消息与已终止助手回复，
    * 返回原文本与随文图片供填入输入框编辑。
@@ -315,7 +320,7 @@ export interface ChatSurfaceActions {
   }>;
   cancelQueued(messageId: string): void;
   /** revise = 计划卡「提出修改」：feedback 为修改意见，由实现方转发消息通道 */
-  planAction?(action: 'execute' | 'abandon' | 'revise', feedback?: string): void;
+  planAction?(action: 'execute' | 'abandon' | 'revise', feedback?: string, messageId?: string): void;
   setMode?(mode: GuiWorkerMode): void;
   setThinking?(level: string | null): Promise<{ ok: boolean; error?: string }>;
   setModelParameter?(id: string, value: string | null): Promise<{ ok: boolean; error?: string }>;

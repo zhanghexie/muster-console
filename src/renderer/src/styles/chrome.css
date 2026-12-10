@@ -41,7 +41,7 @@
 /* 与系统最小化/最大化/关闭同一行（titleBarOverlay height=36）
  * 顶栏直接画在框上（透明底，透出 .app-shell 框色与工作区染色），与下方页之间不画线 */
 .chrome-bar {
-  height: 36px;
+  height: var(--chrome-bar-h);
   flex-shrink: 0;
   display: flex;
   align-items: stretch;

@@ -29,13 +29,13 @@ beforeEach(() => {
 it('offers model references in a single-root workspace saved without a roots revision', async () => {
   renderTask(<NewTaskDialog open workspace={workspace} runtimes={runtimes} onClose={vi.fn()} onDelegate={vi.fn()} onBlankSession={vi.fn()} />);
   currentApiMock().override('agent.listSkills', async () => ({ skills: [] }));
-  enterTask(screen.getByRole('textbox', { name: '任务' }), '/harness');
-  const option = await screen.findByRole('option', { name: /\/harness/ });
+  enterTask(screen.getByRole('textbox', { name: '任务' }), '@harness');
+  const option = await screen.findByRole('option', { name: /选择 Harness/ });
   const form = screen.getByRole('dialog', { name: '新建任务' });
   expect(form.contains(option)).toBe(false);
   expect(option.closest('.task-composer-flyout')).toBeTruthy();
   fireEvent.keyDown(screen.getByRole('textbox', { name: '任务' }), { key: 'Escape' });
-  expect(screen.queryByRole('option', { name: /\/harness/ })).toBeNull();
+  expect(screen.queryByRole('option', { name: /选择 Harness/ })).toBeNull();
   expect(form.isConnected).toBe(true);
 });
 

@@ -20,9 +20,11 @@ const activityEntry = compile('main/desktop/desktopActivity.ts');
 const turnsEntry = compile('main/desktop/desktopTurns.ts');
 const breakerEntry = compile('shared/compactBreaker.ts');
 const managerEntry = compile('main/runtimeKernel/sessionManager.ts');
+const messagingEntry = compile('main/messaging/sessionAuthority.ts');
+const typesEntry = compile('main/agent/orchestrator/types.ts');
 const boundary = (rel, code) => fs.writeFileSync(path.join(compiled, rel), code);
 boundary('main/agent/providers/piProvider.mjs', 'export const abortPiTurn = () => {}; export const disposePiSessionResources = async () => {}; export const runPiProvider = args => globalThis.__desktopSchedulerProvider(args);');
-boundary('main/agent/providers/modeExtension.mjs', 'export const getModeController = () => undefined;');
+boundary('main/agent/providers/modeExtension.mjs', 'export const getModeController = () => undefined; export class ModeController {}');
 boundary('main/agent/orchestrator/planModes.mjs', 'export const bindModeController = () => {}; export const updatePlanCard = () => {};');
 boundary('main/agent/orchestrator/turnGate.mjs', 'export const releaseTurnGate = () => {}; export const releaseGateTokenOnly = () => {}; export const bindTurnGateToken = () => {};');
 boundary('main/agent/orchestrator/memoryInjection.mjs', 'export const composeReadPathTurnText = async (_ctx, _bucket, _ws, text) => text;');
@@ -30,7 +32,6 @@ boundary('main/agent/schedulerWorkspaceContext.mjs', 'export const captureSchedu
 boundary('main/memory/runtime.mjs', 'export const getMemoryService = () => undefined; export const resolveMemoryWorkspaceRoot = () => undefined;');
 boundary('main/turnChanges/runtime.mjs', 'export const turnChanges = () => ({ begin: (_owner, id) => ({ summary: { id, state: "collecting", files: [], warnings: [] }, ready: Promise.resolve(), finish: async () => ({ id, state: "ready", files: [], warnings: [] }) }) });');
 boundary('main/turnChanges/rootDirs.mjs', 'export const reviewRootDirs = () => [];');
-boundary('main/attachments/service.mjs', 'export const clearAttachments = () => {};');
 
 const sendPipeline = await import(pathToFileURL(sendEntry).href);
 const execution = await import(pathToFileURL(turnEntry).href);
@@ -39,6 +40,8 @@ const scope = await import(pathToFileURL(scopeEntry).href);
 const { DesktopActivity } = await import(pathToFileURL(activityEntry).href);
 const { DesktopTurns } = await import(pathToFileURL(turnsEntry).href);
 const { initialCompactBreakerState } = await import(pathToFileURL(breakerEntry).href);
+const { messagingTurnIdentity } = await import(pathToFileURL(messagingEntry).href);
+const { MAX_AGENT_QUEUE } = await import(pathToFileURL(typesEntry).href);
 
 function deferred() {
   let resolve, reject;
@@ -124,15 +127,48 @@ try {
     await new Promise(resolve => setImmediate(resolve));
   }
 
-  // Acceptance precedes even the first microcompaction await. A message queued
-  // before Stop must retain that exact identity when it is eventually drained.
+  // A human send must render immediately even while idle maintenance is still
+  // pending. Otherwise the composer looks stuck and the message only appears
+  // after Stop aborts the (unrelated) compaction.
+  {
+    const f = fixture(), compact = deferred(), shown = [];
+    f.o.maybeIdleMicrocompact = () => compact.promise;
+    f.o.emit = (channel, value) => { if (channel === 'agent:message' && value.role === 'user') shown.push(value.content); };
+    globalThis.__desktopSchedulerProvider = async () => {};
+    const sending = sendPipeline.send(f.o, 'visible before maintenance', 'ws');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(shown, ['visible before maintenance'], 'human message must be published before idle maintenance settles');
+    assert.ok(f.bucket.display.some(m => m.role === 'user' && m.content === 'visible before maintenance'),
+      'human message must be visible while idle maintenance is pending');
+    compact.resolve();
+    await sending;
+  }
+
+  // Autonomous wakes keep the idle-maintenance gate: only interactive sends skip it.
   {
     const f = fixture(), compact = deferred();
+    let calls = 0;
+    f.o.maybeIdleMicrocompact = () => { calls += 1; return compact.promise; };
+    globalThis.__desktopSchedulerProvider = async () => {};
+    const sending = sendPipeline.send(f.o, 'host wake', 'ws', undefined, { host: true, gateToken: 'slot' });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(calls, 1, 'host wakes must still try idle microcompaction');
+    compact.resolve();
+    await sending;
+  }
+
+  // A host wake may already be compacting when the user sends. Admission must not
+  // await that maintenance: the message shows up immediately as queued. Stop must
+  // not discard it or resend it as a fresh post-Stop turn.
+  {
+    const f = fixture();
     f.bucket.busy = true;
-    f.o.maybeIdleMicrocompact = () => compact.promise;
+    f.o.maybeIdleMicrocompact = () => { throw new Error('human admission must not await maintenance'); };
     const sending = sendPipeline.send(f.o, 'queued before stop', 'ws');
     assert.equal(f.notes.length, 1, 'human acceptance must be recorded synchronously');
-    compact.resolve(); await sending;
+    assert.ok(f.bucket.display.some(m => m.role === 'user' && m.content === 'queued before stop'),
+      'a human message sent during maintenance must be visible as queued');
+    await sending;
     const queued = f.bucket.queue[0];
     assert.equal(queued.id, f.notes[0].id);
     assert.equal(queued.desktopInstructionId, f.notes[0].id);
@@ -142,8 +178,55 @@ try {
     await execution.drainQueue(f.o, f.bucket, 'ws');
     assert.match(rejected, /predates the latest stop/);
     assert.equal(f.begins.at(-1)[4], queued.id);
+    assert.equal(f.bucket.display.filter(m => m.role === 'user' && m.content === 'queued before stop').length, 1,
+      'Stop must not lose a human message that was already accepted while maintenance was running');
   }
 
+  {
+    const f = fixture();
+    f.bucket.busy = true;
+    const question = { deadlineAt: Date.now() + 10_000, dispose() {}, resolve() {} };
+    f.o.pendingAsks.set('ws', question);
+    const identity = messagingTurnIdentity('mobile-queue-fixture');
+    const workbenchRemote = { assistantId: identity.assistantMessageId, signal: new AbortController().signal, settle() {} };
+    const accepted = [], rejected = [];
+    const options = { messageId: identity.userMessageId, workbenchRemote, beforeStart: () => false,
+      onAccepted: queued => accepted.push(queued), onSkipped: error => rejected.push(error) };
+    await sendPipeline.send(f.o, '/clear', 'ws', undefined, options);
+    assert.deepEqual(rejected, [undefined]);
+    assert.deepEqual(f.bucket.queue, []);
+    await sendPipeline.send(f.o, '/clear', 'ws', undefined, { ...options, requireIdle: true, beforeStart: () => true });
+    assert.deepEqual(rejected, [undefined, undefined], 'IM still owns its separate busy policy');
+    const queuedTurns = Array.from({ length: MAX_AGENT_QUEUE }, (_, index) => ({ id: `queued-${index}`, text: 'queued' }));
+    f.bucket.queue = [...queuedTurns];
+    await sendPipeline.send(f.o, '/clear', 'ws', undefined, { ...options, beforeStart: () => true });
+    assert.ok(rejected.at(-1) instanceof Error, 'the shape accepted by mobile must report the full queue');
+    assert.deepEqual(f.bucket.queue, queuedTurns);
+    assert.deepEqual(accepted, []);
+    f.bucket.queue = [];
+    await sendPipeline.send(f.o, '/clear', 'ws', undefined, { ...options, beforeStart: () => true });
+    assert.deepEqual(accepted, [true]);
+    assert.equal(f.o.pendingAsks.get('ws'), question);
+    assert.equal(f.notes.length, 0);
+    assert.equal(f.bucket.display[0].queued, true);
+    f.o.pendingAsks.delete('ws');
+
+    // Restore using the same durable row that the scheduler reads after restart.
+    f.bucket.queue = queueOps.collectRestoredQueue(f.bucket.display);
+    f.bucket.busy = false;
+    const providerCalls = [];
+    globalThis.__desktopSchedulerProvider = async args => {
+      providerCalls.push({ text: args.text, literalText: args.literalText, assistantId: args.assistant.id,
+        desktopTurn: scope.currentSchedulerDesktopExecutionTurn() });
+    };
+    await execution.drainQueue(f.o, f.bucket, 'ws');
+    assert.deepEqual(providerCalls, [{ text: '/clear', literalText: true, assistantId: identity.assistantMessageId, desktopTurn: undefined }],
+      'queued remote text must not become a local slash command or borrow a desktop grant');
+    assert.equal(f.bucket.display[0].queued, undefined);
+    assert.equal(f.begins.length, 0);
+    assert.deepEqual(f.bucket.queue, []);
+    console.log('scheduler mobile queue: authorization, retained question and literal remote dispatch after restore passed');
+  }
   // A genuinely new user instruction can resume; host and automatic retries
   // cannot manufacture an instruction after the stop.
   {

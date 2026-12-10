@@ -12,7 +12,7 @@ GUI Worker 首条输入和调度能力摘要提示用 `mermaid` Markdown 代码�
 
 ## 入口与数据流
 
-1. Worker 和调度均调 `host.ui.render({title,html,mode?,note?,update?})`，用公共组件与原生语义标签组成 HTML 片段，不向模型暴露 sessionId。GUI/PTY 绑定本会话 id；调度从可信 scheduler/workspace 调用作用域取得 `orchestrator:<workspace UUID>`，忽略参数中的目标身份。主进程生成 `userData/agent-sessions/<安全目录名>/ui/<n>-<slug>.<inline|browser>.html`。Worker 目录名保持原样；调度映射为 `orchestrator.<小写 UUID>`，点号命名空间不与 Worker 的字母/数字/下划线/连字符 ID 冲突，映射可逆且不含路径分隔符、盘符或相对段。render、update、inspect、存储列表共用映射，动作回执还原逻辑身份。缺失或非法宿主身份明确报错，不要求模型填写不存在的参数。新建与更新均在返回前执行有界运行时冒烟，原始异常及可得的行号回到 warnings；冒烟超时或不可用也明确告警。返回 `markdown/link/version/receipt/warnings?`，生成成功是 generated，冒烟不冒充用户表面已渲染。title/html 必填；旧 preset/data 及未知字段明确拒绝。
+1. Worker 和调度均调 `host.ui.render({title,html,mode?,note?,update?})`，用公共组件与原生语义标签组成 HTML 片段，不向模型暴露 sessionId。GUI/PTY 绑定本会话 id；调度从可信 scheduler/workspace 调用作用域取得 `orchestrator:<workspace UUID>`，忽略参数中的目标身份。主进程生成 `userData/agent-sessions/<安全目录名>/ui/<n>-<slug>.<inline|browser>.html`。Worker 目录名保持原样；调度映射为 `orchestrator.<小写 UUID>`，点号命名空间不与 Worker 的字母/数字/下划线/连字符 ID 冲突，映射可逆且不含路径分隔符、盘符或相对段。render、update、inspect、存储列表共用映射，动作回执还原逻辑身份。缺失或非法宿主身份明确报错，不要求模型填写不存在的参数。新建与更新均在返回前执行有界运行时冒烟，原始异常及可得的行号回到 warnings；冒烟超时或不可用也明确告警。返回 `markdown/link/version/receipt/presentation/pending/warnings?`。宿主用 HTML 解析器报告常见语法恢复和缺失结束标签，并标出源片段行列。`generated` 和 `mounted` 回执均为 `pending:true`，等待用户表面确认。title/html 必填；旧 preset/data 及未知字段明确拒绝。
 2. Markdown 插件将直接/引用式产物链接提升为独立块，避免 iframe/div/button 埋在段落内。工具结果支持直接对象、宿主 `{ok,result}`、MCP text 和 structuredContent。产物挂在对应 `ui.render` 工具片段之后，位于工具日志折叠体之外，因此折叠工具调用不会隐藏部件；助手正文中的重复链接降为普通文本，避免把部件再次追加到本轮末尾。代码引用/裸路径不抢输出位置。
    browser 模式的链接卡消费当前表面的文字和悬停角色；inline 内容区同时绑定 canvas 的文字与焦点边框，避免主题种子与实际底色错配。
 3. inline 使用 `muster-ext` 只读协议和 `sandbox="allow-scripts"` iframe，在视口预载带内挂载。内容真实高度直接用于 iframe，不做 720px/60vh 截断；普通纵向滚轮传给所属会话，数字输入不会被滚轮改值。横向表格可横滚；专门地图/3D 区只有明确聚焦 `data-ma-wheel="local"` 才接管。
@@ -31,7 +31,7 @@ CLI 的 `host.ui.render` 在生成、冒烟及读取元数据完成后，根据�
 
 卡片动作使用 `uiWidget:session-action` 复用宿主现有网页动作处理：draft 回填所属 CLI 的工作台草稿并展开输入区，供用户编辑后发送；send 仍须用户确认，再经会话信箱投递。聚合页由所属卡片接收动作结果并定向回填一次；单文件 webview 则经 `uiWidget:draft` 按所属 runtime 路由到 CLI 或 GUI 草稿，避免直接写入终端或重复投递。切走聚合页时，仍保活的卡片立即撤销可见回执。切回后以新建的视口观察实例为准，旧实例的迟到回调不会提交回执。
 
-返回值新增 `presentation: {opened,url,tabId?,error?}`，usage 在打开成功时要求模型提示用户去右侧浏览器查看；打开失败时保留产物及 Markdown，warnings/usage 明确报告失败。opened 仅表示宿主已登记/激活页签，实际绘制仍以 receipt 为准。A3 登记 `worker.tool-result.ui-session-page`。内部页面不接受 browser DOM 工具（明确 capability_unsupported），模型通过 `host.ui.inspect` 读取状态；单文件产物页仍支持原浏览器能力。Windows/macOS/Linux 使用同一 Electron/React/IPC 链路，无新增平台命令。
+回执的 `presentation.surface` 说明用户入口。GUI 内联部件用 `conversation`，独立工作视图用 `browser-card`，在回答正文插入返回的 Markdown 后由用户点击卡片打开。CLI 自动聚合页用 `browser-session`，另附 `url` 及可选 `tabId` 或 `error`。`opened` 表示是否已登记页签，失败时保留产物及 Markdown。实际绘制仍以 receipt 为准。A3 登记 `worker.tool-result.ui-session-page`。内部页面不接受 browser DOM 工具（明确 capability_unsupported），模型通过 `host.ui.inspect` 读取状态；单文件产物页仍支持原浏览器能力。Windows/macOS/Linux 使用同一 Electron/React/IPC 链路，无新增平台命令。
 
 ## 可组合创作接口
 
@@ -67,7 +67,7 @@ ma-text 与 ma-badge 支持 tone-bind/tone-expr，计算后仍校验五种合法
 - ma-tree 复用节点结构，以原生 details 展开，保存独立节点的单选 value/null 或多选 ID 数组；不隐含勾选子节点。支持方向键/Home/End、禁用项跳过和展开状态恢复。
 - ma-file 是本地文件导入，不向远端上传：用户选择 UTF-8 txt/md/csv/json/log，校验扩展名/accept、编码、JSON格式及容量，每文件最多64KiB、最多4个/总128KiB。保存 [{name,type,size,text}]，不保存机器绝对路径；默认私有，用户勾选“将已选文件内容提供给模型”才公开，每次重新导入撤回勾选；private 属性强制保持私有。二进制及更大文件明确拒绝。内容随部件状态恢复/删除，文件内容交给模型前仍视为数据。
 
-`host.ui.inspect({link?,pointer?,offset?,limit?})` 只读公开 modelContent。无link按部件分页；有link时以JSON Pointer下钻，返回有界对象/数组条目或字符串段，nextOffset表示下一段；大型子值只返回pointer及requiresInspect，绝不回传privateContent。结果控制在CLI的12000字符序列化边界内，模型回合仍保持8项/12KiB预算。旧自包含产物保留其嵌入的旧运行时，需要这些新功能时重新生成/更新。
+`host.ui.inspect({link?,pointer?,offset?,limit?})` 只读公开 modelContent。无link按部件分页；有link时以JSON Pointer下钻，返回有界对象/数组条目或字符串段，nextOffset表示下一段。等待展示且仍无公开值时，返回 `content.kind=pending`；大型子值只返回pointer及requiresInspect，绝不回传privateContent。结果控制在CLI的12000字符序列化边界内，模型回合仍保持8项/12KiB预算。旧自包含产物保留其嵌入的旧运行时，需要这些新功能时重新生成/更新。
 
 组合示例：[expanded-demo.fragment.html](../prototypes/intelligent-ui/expanded-demo.fragment.html)。
 

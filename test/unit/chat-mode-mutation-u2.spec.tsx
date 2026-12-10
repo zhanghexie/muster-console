@@ -105,20 +105,6 @@ function FlashProbe({ spyRef }: { spyRef: { current: ReturnType<typeof vi.fn> | 
   return null;
 }
 
-async function chipLabel(): Promise<string> {
-  const el = await waitFor(() => {
-    const node = document.querySelector('.agent-mode-chip-label');
-    if (!node?.textContent) throw new Error('mode chip 未渲染');
-    return node;
-  });
-  return nodeLabel(el);
-}
-
-function nodeLabel(el: Element): string {
-  const parent = el.closest('.agent-mode-chip');
-  return (parent?.textContent ?? el.textContent ?? '').trim();
-}
-
 describe('GUI 会话 store：模式切换乱序回滚（U2）', () => {
   beforeEach(() => {
     overrideGuiHistory(currentApiMock(), async () => ({
@@ -545,8 +531,9 @@ describe('GUI 会话 store：模式切换乱序回滚（U2）', () => {
     const { surfaceRef, unmount } = mountHarness(ViewHarness, 'u2-real-chip');
     await waitFor(() => expect(surfaceRef.current!.getSnapshot().messages.length).toBe(1));
 
-    const chip = await screen.findByRole('button', { name: '权限模式' });
-    expect(await chipLabel()).toContain('完全访问');
+    const chip = await screen.findByRole<HTMLButtonElement>('button', { name: '权限模式' });
+    const chipLabel = () => chip.title || chip.textContent;
+    expect(chipLabel()).toContain('完全访问');
     // 打开菜单后先开启「配置权限」开关，档位 menuitemradio 才会渲染，再点「计划」。
     await user.click(chip);
     await user.click(await screen.findByRole('switch', { name: '配置权限' }));
@@ -555,9 +542,7 @@ describe('GUI 会话 store：模式切换乱序回滚（U2）', () => {
     await user.click(item);
     await waitFor(() => expect(surfaceRef.current!.getSnapshot().mode).toBe('plan'));
     // chip 标签乐观显示「计划」
-    await waitFor(async () => {
-      expect(await chipLabel()).toContain('计划');
-    });
+    await waitFor(() => expect(chipLabel()).toContain('计划'));
 
     // 请求失败 ⇒ chip 回落到确认值 auto（自动）
     await act(async () => {
@@ -565,9 +550,7 @@ describe('GUI 会话 store：模式切换乱序回滚（U2）', () => {
       await tick();
     });
     await waitFor(() => expect(surfaceRef.current!.getSnapshot().mode).toBe('auto'));
-    await waitFor(async () => {
-      expect(await chipLabel()).not.toContain('计划');
-    });
+    await waitFor(() => expect(chipLabel()).toContain('完全访问'));
     unmount();
   });
 });

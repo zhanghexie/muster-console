@@ -28,6 +28,12 @@ try {
   const a = await workspace('a', { ...layout, bookmarks: tree, bookmarkDefaultsVersion: 1 });
   const b = await workspace('b', { ...layout, bookmarks: [], bookmarkDefaultsVersion: 1 });
   const missingDefaults = await workspace('fresh', undefined);
+  const legacyBefore = await fs.readFile(a.config, 'utf8');
+  assert.deepEqual((await store.peek(a.root, owner)).bookmarks, tree);
+  assert.deepEqual((await store.peek(missingDefaults.root, owner)).bookmarks, []);
+  assert.equal(await fs.readFile(a.config, 'utf8'), legacyBefore);
+  await assert.rejects(fs.stat(a.bookmarks), { code: 'ENOENT' });
+  await assert.rejects(fs.stat(missingDefaults.bookmarks), { code: 'ENOENT' });
   assert.equal((await store.read(missingDefaults.root, owner)).snapshot.bookmarkDefaultsVersion, 1);
   assert.equal((await read(missingDefaults.bookmarks)).bookmarks.length, 4);
 
@@ -55,6 +61,11 @@ try {
   assert.equal(configAfter.hVirtualScreen, true);
   assert.deepEqual((await reopened.read(b.root, owner)).snapshot.bookmarks, []);
   assert.equal((await read(b.bookmarks)).bookmarkDefaultsVersion, 1);
+  assert.deepEqual((await reopened.peek(a.root, owner)).bookmarks, tree);
+  let peekChecks = 0;
+  await assert.rejects(reopened.peek(a.root, () => {
+    if (++peekChecks === 3) throw new Error('workspace closed during peek');
+  }), /workspace closed/);
 
   const diskBeforeTab = await fs.readFile(a.bookmarks, 'utf8');
   patchWorkspaceFile(a.root, { rightWorkspace: { ...layout, panel: 'files', bookmarks: tree } });

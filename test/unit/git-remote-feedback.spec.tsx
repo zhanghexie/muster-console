@@ -82,6 +82,29 @@ it('推送成功后状态查询失败，回执仍为成功', async () => {
   expect(detailsButton().getAttribute('aria-description')).not.toContain('推送失败');
 });
 
+it('asks which remote to publish without sending until the destination is confirmed', async () => {
+  const mock = currentApiMock();
+  mock.override('git.invokeScoped', async (_scope, method, _path, publication) => method === 'push' && !publication ? {
+    ok: false, publishBranch: { branch: 'topic', remotes: [
+      { name: 'origin', destination: 'origin.example/repo', stamp: 'origin-stamp' },
+      { name: 'fork', destination: 'fork.example/repo', stamp: 'fork-stamp' }
+    ] }
+  } : { ok: true });
+  render(<Page value={{ ...status, branch: 'topic', tracking: null }}/>);
+  fireEvent.click(button('Push'));
+  fireEvent.click(await screen.findByRole('button', { name: '发布分支' }));
+  const dialog = screen.getByRole('dialog', { name: '发布分支' });
+  const action = within(dialog).getByRole('button', { name: '发布分支' });
+  expect((action as HTMLButtonElement).disabled).toBe(true);
+  expect(mock.mockOf('git.invokeScoped')).toHaveBeenCalledTimes(1);
+  fireEvent.click(within(dialog).getByRole('button', { name: '选择远端' }));
+  fireEvent.click(screen.getByRole('option', { name: 'fork' }));
+  expect(dialog.textContent).toContain('fork.example/repo');
+  fireEvent.click(action);
+  await waitFor(() => expect(mock.mockOf('git.invokeScoped')).toHaveBeenLastCalledWith({ workspaceId: 'one', rootsRevision: 0 }, 'push',
+    'E:/remote', { branch: 'topic', remote: 'fork', stamp: 'fork-stamp' }));
+});
+
 it('工具栏分别在推送和拉取按钮显示待推和待拉数量', () => {
   const view = render(<Page/>);
   const push = button('Push');

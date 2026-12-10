@@ -75,6 +75,7 @@ const CHANNEL_OVERRIDES: Record<string, string> = {
   'app.logDir': 'app:log-dir',
   'app.reportRendererError': 'app:report-renderer-error',
   'usage.llmCall': 'usage:llm-call',
+  'usage.harnessQuotas': 'usage:harness-quotas',
   'extensionSurface.openExtension': 'extensionSurface:open',
   'extensionSurface.reloadExtension': 'extensionSurface:reload',
   'extensionSurface.closeExtension': 'extensionSurface:close',

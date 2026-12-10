@@ -14,11 +14,11 @@ HTTP+WebSocket 网关：浏览器打开网页后拿到与桌面壳等价的 `win
 
 ## 关键文件与入口
 
-网关由 Runtime Kernel 的 `host-entrypoints` 域实际启动。退出先停止 HTTP/WS 新请求受理，随后退休会话域，最后回收连接并等待已受理的 HTTP 请求与 WS invoke 完成；关闭 socket 本身不代表宿主调用已结束。`WebAccessServer.stop()` 返回这一完整屏障，关闭失败保留服务引用供重试。浏览器服务与截图清理器和网关共用域 scope，截图清理等待当前 sweep 完成。
+网关由 Runtime Kernel 的 `host-entrypoints` 域实际启动。退出先停止 HTTP、WS 与手机直连的新请求受理，随后退休会话域，最后回收连接并等待已受理的 HTTP、WS 与手机请求完成。`WebAccessServer.stop()` 返回这一完整屏障，关闭失败保留服务引用供重试。浏览器服务与截图清理器和网关共用域 scope，截图清理等待当前 sweep 完成。
 
 | 文件 | 职责 |
 |------|------|
-| `src/main/webAccess/server.ts` | `WebAccessServer`：HTTP 静态服务 `out/renderer` + WS `/ws`（invoke 关联/事件广播/推送帧/send 白名单）+ token 鉴权 + `/media/*` 字节路由 + `/hook/*` 分流；`bindNotifyBus` 接看板翻转推送（T1.2），`pushSubscription` 为离线 Web Push 预留位（只存不发）；凭证变更经「准备新值→原子持久化→发布/撤销」统一入口 `commitCredential`（R2，审计 2026-10-02） |
+| `src/main/webAccess/server.ts` | `WebAccessServer`：HTTP 静态服务 `out/renderer`、WS `/ws`、`/media/*`、`/hook/*` 与手机直连信令 `/mobile/v1/connect`；`bindNotifyBus` 转发看板状态，`pushSubscription` 预留给离线 Web Push；网页凭证通过 `commitCredential` 原子持久化后才发布或撤销 |
 | `src/main/webAccess/credentials.ts` | 凭证存储独立模块（R2）：`web-access.json` 三态读取（缺失/损坏/读取失败）+ tmp+fsync+rename 原子写并返回成功判据；保留未知字段与 pushSubscription；无 electron 依赖，可独立测试 |
 | `src/main/webAccess/hookRoute.ts` | `POST /hook/<hookToken>` 使用独立 token。GitHub PR、评审与 CI 事件要求 HMAC，GitLab 要求 Secret。鉴权后归一并把原载荷与投递 ID 交给事件日志和订阅路由。 |
 | `src/main/webAccess/hookVerify.ts` | `verifyHubSignature256(secret, rawBody, header)`：恒时比较的 GitHub 签名校验纯函数（T3.2） |
@@ -33,7 +33,7 @@ HTTP+WebSocket 网关：浏览器打开网页后拿到与桌面壳等价的 `win
 | `src/shared/randomUuid.ts` | 渲染层 UUID：优先使用原生 `randomUUID`，普通 HTTP 远程页面使用 `getRandomValues` 生成 UUIDv4；无安全随机源时显式失败，不降级为 `Math.random` |
 | `src/shared/wsProtocol.ts` | WS 控制帧（hello/filter/ping/pong）、caps 过滤、send 可靠性与 outbox、token 解析、候选地址、心跳常量——shim 与 server 共用契约 |
 | `src/shared/webApiPacking.ts` | `ARG_PACKERS`：桌面位置参数 → 主进程单对象 payload（steerOnBusy / editQueued / reorderQueued 等字段齐全） |
-| `src/renderer/src/components/settings/RemoteAccessSettings.tsx` | 设置「远程访问」页：「用网址打开」扫码主卡（二维码 + 首选网址 + 提示，其余网址收进「其他网址」折叠）、「安全」区（重新生成 Token）、飞书小节（原 FeishuSettings 内容）、Webhook 折叠 |
+| `src/renderer/src/components/settings/RemoteAccessSettings.tsx` | 远程访问页依次显示原生手机 App 配对、网页连接与密钥重置、Channel 远程输入和 Webhook。网页端可查看网页与 Webhook 设置 |
 | `src/renderer/src/onboarding/ResumeSetupLinks.tsx` | [首次设置](first-run.md)完成页入口跳转至正式的远程访问设置，查看网址、二维码和网关状态 |
 | `src/main/ipc/app.ts` | `webAccess:status`（状态+URL+推荐地址二维码 dataURL+hook 信息）/ `webAccess:rotate`（换 token 踢客户端；落盘失败时 ok=false 保留旧凭证，R2）/ `webAccess:rotateHook`（换 hook token）/ `webAccess:setHookSecret`（设置/清除签名密钥；同判据） |
 | `test/web-access.mjs` | e2e：构建产物 + dev 沙箱拉起真实应用，浏览器视角全链路（需先 `npm run build`，手动跑，已进 run.mjs EXCLUDE） |
@@ -56,6 +56,7 @@ HTTP+WebSocket 网关：浏览器打开网页后拿到与桌面壳等价的 `win
   GET/HEAD /media/preview/<随机地址>/<enc-rel> → 限定源根只读资源，HTML 沙箱无需完整 token/Cookie
   GET/HEAD /media/extension/<面板令牌>/view/<包内路径> → 扩展面板已审核资源；`__sdk__/` 提供该面板的 SDK
   POST /hook/<hookToken>        → webhook 事件接收（独立 token、GitHub PR 类事件必验签、GitLab 必填密钥）
+  POST /mobile/v1/connect       → 原生手机 App 的 WebRTC 信令（独立一次性配对/长期设备凭据，HMAC 校验）
   WS /ws?token=     → 文本帧 JSON：
     C→S {t:'invoke', id, channel, args} → S→C {t:'result', id, ok, result|error}
     C→S {t:'send', channel, args}       → ipcMain.emit（白名单见下）
@@ -74,6 +75,8 @@ HTTP+WebSocket 网关：浏览器打开网页后拿到与桌面壳等价的 `win
 R1，审计 2026-10-02），解码后的类型化分支才执行带鉴权/owner 语义的分派；message 回调带局部
 失败收尾（意外异常记日志并释放该连接，不透传全局）。已被吊销（token 轮换后 close 在途）或已断开
 的连接不再受理任何帧。
+
+原生 App 的局域网信令使用同一个 HTTP 监听器。安装版在首次生成二维码或已有手机配对时自动启用官方公网信令。配对短码包含一条信令地址、配对标识和一次性令牌。信令传输 HMAC 证明，桌面确认后经已认证的 WebRTC DataChannel 下发长期授权。`mobileRemote:` 的配对管理和公网信令配置 IPC 只接收桌面工作台主框架请求，网页 Token、Cookie 和 WS 都不能授权这些操作。配对凭据文件无法读取时，桌面显示原生 App 的错误原因，浏览器网关仍可使用。 [手机 App 扫码配对](muster-mobile-app.md#扫码配对)
 
 HTML `srcDoc` 保留不开放同源的沙箱，无法依赖父页 SameSite Cookie。已鉴权父页通过 `fs:createPreview` 创建最多 64 个、固定 1 小时有效的源根只读地址；子资源只接受 GET/HEAD，每次检查根版本、realpath 与目录身份，离开/编辑/切根由 `fs:releasePreview` 撤销。地址不包含完整网关 Token，也不能调用 IPC；普通 `/media/ws`、`/media/ext` 仍要求原有鉴权。资源范围与边界见 [文件预览](file-preview.md)。
 
@@ -139,14 +142,14 @@ HTML `srcDoc` 保留不开放同源的沙箱，无法依赖父页 SameSite Cooki
   网址/书签不变；文件缺失/损坏时生成新 token 并落盘——旧盘面已不可用，覆盖是唯一安全路径；
   **读取失败（EACCES/EIO 等）则停用远程服务并原样保留盘面**，磁盘/权限故障恢复后重启即回旧
   状态，不意外轮换也不丢字段；启动路径任何必要落盘失败同样停用并在设置页展示原因，不带病运行）。换 token 的唯一
-  途径是设置页「重新生成 Token」（`webAccess:rotate`）。轮换/设置以**原子落盘成功为判据**
+  途径是「设置 → 远程访问 → 用网址打开」卡片里的「重新生成 Token」（`webAccess:rotate`）。轮换/设置以**原子落盘成功为判据**
   （tmp+rename，R2）：写盘失败时 IPC 显式返回失败、内存/磁盘/连接均保持旧状态（旧 token 继续
   生效，不误导「已撤销」）；写盘成功才发布新 token 并**立即吊销全部旧连接**（新 invoke/send
   即刻拒绝，不等异步 close 握手完成；close 4001 通知客户端清 Cookie 重扫码，在途请求的取消
   不属于本合同）。同一 `web-access.json` 还持有 webhook 端点用的 `hookToken`/`hookSecret`（T3.2，
   见 [runtime-status.md](runtime-status.md) 的订阅与投递节），轮换只动自己的字段（hook 轮换
   不改网页 token 与 rotatedAt），未知字段与 pushSubscription 原样保留。
-  设置 →「远程访问」页
+  「设置 → 远程访问 → 用网址打开」位于「Muster 手机 App」下方，
   展示全部可用地址（含 token）与推荐地址二维码，可一键复制（推荐地址=组网/局域网等远程可达地址优先：Tailscale 等 CGNAT 100.64/10 > 私网 > 其他，127.0.0.1 垫底——扫码端是别的设备，回环地址只对工作机自己有效）。
   **客户端 token 来源**（`shared/wsProtocol.resolveWebToken`，**不写 localStorage**——
   轮换后旧 token 粘住会 4001）：`?token=` query > Cookie `ma_web_token`（连接成功后
@@ -171,7 +174,7 @@ HTML `srcDoc` 保留不开放同源的沙箱，无法依赖父页 SameSite Cooki
 
 - **启用与关闭**：默认开启，绑 `0.0.0.0:7950`（占用则动态端口并落盘）；环境变量 `MUSTER_WEB_PORT` 换端口（含 `0`=系统分配）、
   `MUSTER_WEB_HOST` 换绑定（如 `127.0.0.1` 只本机）、`MUSTER_WEB=0` 关闭。
-  连接地址与二维码在 **设置 →「远程访问」** 查看；启动日志也会打印带 token 的 URL。
+  连接地址与二维码在 **「设置 → 远程访问 → 用网址打开」** 查看；启动日志也会打印带 token 的 URL。
 - 网关启动失败（端口占用等）只记日志，不影响桌面使用（设置页会显示原因）。
 - dev 用法：`npm run dev` 照常跑（此时网关下无构建产物，`GET /` 返回引导页），
   浏览器开 `http://<本机IP>:5188/?token=…`（token 从设置页或日志取），shim 自动连

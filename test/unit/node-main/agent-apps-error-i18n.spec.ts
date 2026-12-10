@@ -25,7 +25,8 @@ it('localizes known sync and async IPC errors and preserves unknown diagnostic d
   await expect(handlers.get('agentApps:testConnection')!({}, 'ws', 'mail')).rejects.toThrow('The send result was not confirmed. Check the remote status before deciding whether to resend: 远端原始错误');
   expect(() => handlers.get('agentApps:listLibrary')!({}, 'ws')).toThrow(unknown);
   expect(original.message).toBe('飞书 CLI 超时');
-  expect(localizeAppUserErrorText('人工确认失败')).toBe('Manual confirmation failed.');
+  expect(localizeAppUserErrorText('飞书 CLI 未返回有效 JSON，请检查飞书连接'))
+    .toBe('The Feishu CLI did not return valid JSON. Check the Feishu connection.');
   expect(localizeAppUserErrorText('飞书连接缺少有效的 CLI profile，请在 Channels 中重新接入飞书。'))
     .toBe('This Feishu connection has no valid CLI profile. Reconnect Feishu in Channels.');
   expect(detail.message).toBe('发送结果未确认，请核对远端后再决定是否重发：远端原始错误');

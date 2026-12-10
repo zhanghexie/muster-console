@@ -36,9 +36,10 @@ try {
     assertToolArguments(ask.parameters, { kind: 'choice', questions: [{ question: 'Choose?', options: [{ label: 'A' }] }] }, ask.name);
     for (const args of [
       { kind: 'choice', questions: [] }, { kind: 'choice', questions: [{}] },
-      { kind: 'choice', questions: [{ question: 'Choose?', options: [{}] }] },
-      { kind: 'confirm', title: 'Proceed?', questions: [{ question: 'Unexpected' }] }
+      { kind: 'choice', questions: [{ question: 'Choose?', options: [{}] }] }
     ]) assert.throws(() => assertToolArguments(ask.parameters, args, ask.name), /Invalid parameters/);
+  // Per-kind extra fields are rejected by routeHostAsk at execution, not by a root union.
+  assertToolArguments(ask.parameters, { kind: 'confirm', title: 'Proceed?', questions: [{ question: 'Unexpected' }] }, ask.name);
   }
   assert.equal(get(scheduler, 'host.sessions.restart').dangerous, true);
   assert.equal(get(scheduler, 'host.sessions.review').dangerous, true);
@@ -48,11 +49,14 @@ try {
   assertToolArguments(review.parameters, { sessionId: 'a', decision: 'processed' }, review.name);
   assertToolArguments(review.parameters, { sessionIds: ['a', 'b'], decision: 'processed' }, review.name);
   for (const args of [
-    { sessionIds: ['a'], decision: 'passed' }, { sessionIds: [], decision: 'processed' },
-    { sessionId: 'a', sessionIds: ['a'], decision: 'processed' },
-    { sessionIds: ['a'], decision: 'processed', skipDimensionGate: true },
+    { sessionIds: [], decision: 'processed' },
     { sessionIds: ['a'], decision: 'processed', workspaceId: 'forged' }
   ]) assert.throws(() => assertToolArguments(review.parameters, args, review.name), /Invalid parameters/);
+  // Cross-field review constraints live in the executor (covered by board-execution).
+  for (const args of [
+    { sessionIds: ['a'], decision: 'passed' }, { sessionId: 'a', sessionIds: ['a'], decision: 'processed' },
+    { sessionIds: ['a'], decision: 'processed', skipDimensionGate: true }
+  ]) assertToolArguments(review.parameters, args, review.name);
   assert.deepEqual(get(worker, 'host.llm.run').parameters.properties.action.enum, ['quota']);
   assert.ok(get(scheduler, 'host.llm.run').parameters.properties.action.enum.includes('upsertProvider'));
   const quotaOnly = projectHostDefinitions('scheduler', ['llm.quota'], resolve);
@@ -64,7 +68,7 @@ try {
   assert.deepEqual(Object.keys(get(worker, 'host.sessions.update').parameters.properties).sort(), ['archived', 'name', 'sessionId']);
   const confirmOnly = projectHostDefinitions('scheduler', ['ui.confirm'], resolve);
   assert.deepEqual(get(confirmOnly, 'host.ask').parameters.properties.kind.enum, ['confirm']);
-  assert.equal(get(confirmOnly, 'host.ask').parameters.oneOf.length, 1);
+  assert.equal(get(confirmOnly, 'host.ask').parameters.anyOf, undefined);
   assertToolArguments(get(confirmOnly, 'host.ask').parameters, { kind: 'confirm', title: 'Proceed?' }, 'host.ask');
   assert.throws(() => assertToolArguments(get(confirmOnly, 'host.ask').parameters, { kind: 'text', title: 'Proceed?' }, 'host.ask'), /Invalid parameters/);
   assertToolArguments(get(renameOnly, 'host.sessions.update').parameters, { name: 'name' }, 'host.sessions.update');
