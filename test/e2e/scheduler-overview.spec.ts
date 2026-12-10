@@ -176,7 +176,7 @@ test('调度并排对话居中、横向滚动、独立调整尺寸，并通过�
     const background = win.locator('.scheduler-overview-backdrop');
     const body = win.locator('body');
     const filter = overview.getByRole('button', { name: '按状态筛选' });
-    const arrange = overview.getByRole('button', { name: '整理' });
+    const arrange = overview.getByRole('button', { name: '并排模式' });
     const stage = overview.getByRole('button', { name: '台前调度' });
     const close = overview.getByRole('button', { name: '收起并排对话' });
     const checkDock = async () => {
@@ -218,7 +218,7 @@ test('调度并排对话居中、横向滚动、独立调整尺寸，并通过�
     await expect(background).toHaveCSS('background-color', singleMaterial.backgroundColor);
     await expect(background).toHaveCSS('backdrop-filter', singleMaterial.backdropFilter);
     expect.soft(await chromeCoverage(background), '并排磨砂铺满窗口，顶栏按钮保持命中').toEqual(fullWindow);
-    await expect(body).toHaveCSS('will-change', nativeMaterial === 'vibrancy' ? 'opacity' : 'auto');
+    await expect(body).toHaveCSS('will-change', nativeMaterial === 'solid' ? 'auto' : 'opacity');
     await expect(workArea).toHaveCSS('filter', singleWorkAreaFilter);
     await expect(panels.first()).toHaveCSS('background-color', singleCardBackground);
     await expect.poll(async () => {
@@ -242,6 +242,8 @@ test('调度并排对话居中、横向滚动、独立调整尺寸，并通过�
     const others = workspaces.filter(workspace => workspace.id !== activeWorkspaceId);
 
     await stage.click();
+    await expect(stage).toHaveAttribute('aria-pressed', 'true');
+    await expect(arrange).toHaveAttribute('aria-pressed', 'false');
     await win.mouse.move(8, 50);
     await expect(track).not.toHaveAttribute('data-stage-motion');
     await checkLeftThumbnails(2);
@@ -293,7 +295,7 @@ test('调度并排对话居中、横向滚动、独立调整尺寸，并通过�
     await expect.poll(order).toEqual(beforeStageDrag);
     await expect(thumbnail(others[0].name)).toBeFocused();
     await expect(track).not.toHaveAttribute('data-arranging');
-    await stage.click();
+    await arrange.click();
     await expect(track).not.toHaveAttribute('data-stage-motion');
 
     expect((await win.evaluate(id => window.api.workspaces.close(id), others[1].id)).ok).toBe(true);
@@ -357,7 +359,7 @@ test('调度并排对话居中、横向滚动、独立调整尺寸，并通过�
     await expect(win.getByText('正在保存文件并关闭工作区…', { exact: true })).toBeHidden();
 
     const handle = cards[0].getByRole('button', { name: `调整 ${first.name} 面板大小` });
-    await expect(arrange).toBeDisabled();
+    await expect(arrange).toHaveAttribute('aria-pressed', 'true');
     await expect(overview.getByRole('button', { name: '打开单独对话' })).toHaveCount(0);
     const defaultLeft = (await cards[0].boundingBox())!;
     const defaultRight = (await cards[1].boundingBox())!;
@@ -413,7 +415,7 @@ test('调度并排对话居中、横向滚动、独立调整尺寸，并通过�
     await expect.poll(() => cards[0].boundingBox()).toEqual(defaultLeft);
     await expect.poll(() => cards[1].boundingBox()).toEqual(defaultRight);
     await expect(track).not.toHaveAttribute('data-arranging');
-    await expect(arrange).toBeDisabled();
+    await expect(arrange).toHaveAttribute('aria-pressed', 'true');
 
     const wideGrip = (await handle.boundingBox())!;
     const wideGripX = wideGrip.x + wideGrip.width / 2;
@@ -568,7 +570,7 @@ test('调度并排对话居中、横向滚动、独立调整尺寸，并通过�
     await checkDock();
     await checkLeftThumbnails(1);
     await win.screenshot({ path: info.outputPath('stage-light-narrow-top.png') });
-    await stage.click();
+    await arrange.click();
     await expect(track).not.toHaveAttribute('data-stage-motion');
 
     await win.keyboard.press('Escape');

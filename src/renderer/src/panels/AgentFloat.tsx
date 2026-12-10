@@ -9,6 +9,7 @@ import React, { useCallback, useId, useLayoutEffect, useMemo, useRef, useState }
 import { workspaceAvatarImageSrc, workspaceAvatarValue, workspaceIconUrl } from '../workspaceIcons';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
+import { MAX_OPEN_WORKSPACES } from '../../../shared/workspaceLimits';
 import {
   useChatStore,
   useSessionStore,
@@ -19,17 +20,17 @@ import {
 } from '../store';
 import { useWorkspaceSidebarCollapsed } from '../sidebarPreferences';
 import { MailEnvelopeViewport } from '../components/MailEnvelopeViewport';
-import { MemoryCuratorView } from '../components/MemoryCuratorView';
 import { ExpertFriendsPicker, ExpertFriendSheet, useExpertFriends } from './ExpertFriends';
-import { AgentPhone, PhoneIcon } from '../agentApps/AgentPhone';
+import { AgentPhone } from '../agentApps/AgentPhone';
 import { useAgentPhone } from '../agentApps/useAgentPhone';
 import { useChordLabel, useKeybinding, useOverlayDismiss } from '../keybindings/KeybindingHost';
 import { CreateWorkspaceModal } from '../components/CreateWorkspaceModal';
 import { WorkspaceSaveError } from '../components/WorkspaceRootDependencies';
 import { openWorkspaceDependency } from '../workspaceDependencyNavigation';
 import { MOTION, prefersReducedMotion, usePresence, usePresenceValue } from '../components/motion';
+import { useSchedulerOverviewPresence } from './useSchedulerOverviewPresence';
 import { useWorkspaceTransitSwitch } from '../workspaceTransit';
-import { IconChevronDown, IconExpand, IconRefresh, IconShrink } from '../components/icons';
+import { IconChevronDown, IconExpand, IconShrink } from '../components/icons';
 import { StatusBadge } from '../components/StatusBadge';
 import { SessionStatusIcon } from '../components/StatusIcon';
 import { useWorkspaceReorder } from '../hooks/useWorkspaceReorder';
@@ -53,7 +54,6 @@ import {
   getOrchestratorSurface,
   useOrchestratorSurface
 } from '../chatSurface/orchestratorSurface';
-import { useChatSurfaceSnapshot } from '../chatSurface/ChatSurfaceView';
 import { useMemoryCuratorWorkspaceInventory, useMemoryCuratorSurface } from '../chatSurface/memoryCuratorSurface';
 import { useSessionNotes } from '../chatSurface/useSessionNotes';
 import { subscribeDispatchOpen } from '../chatSurface/chatFindRegistry';
@@ -63,7 +63,9 @@ import { useWorkspaceAccentVersion } from '../useWorkspaceAccents';
 import { SchedulerReplyPreviewCard, schedulerReplyUnreadIds, useSchedulerReplySnapshots } from './SchedulerReplyBubble';
 import { useSchedulerReplyRead } from './schedulerReplyRead';
 import { SchedulerConversation, SchedulerIdentity, schedulerMessageRole, useSchedulerActionStyle } from './SchedulerConversation';
-import { SchedulerOverview } from './SchedulerOverview';
+import { SchedulerOverview, type SchedulerPhoneTarget } from './SchedulerOverview';
+import { SchedulerMemoryButton, SchedulerPanelHeader, SchedulerPhoneButton, SchedulerResetButton } from './SchedulerPanelHeader';
+import { SchedulerMemorySheet } from './SchedulerMemorySheet';
 const subscribeEmpty = (): (() => void) => () => undefined;
 
 const PANEL_SIZE_KEY = 'muster.agentPanelSize';
@@ -413,6 +415,8 @@ function AgentFloatInner({
     [sessions]
   );
   const { t } = useTranslation();
+  const workspaceLimitMessage = workspaces.length >= MAX_OPEN_WORKSPACES
+    ? t('最多同时打开 {{limit}} 个工作区，请先关闭一个工作区', { limit: MAX_OPEN_WORKSPACES }) : undefined;
   const [createOpen, setCreateOpen] = useState(false);
   const guidedCreate = useRef(false);
   /** Web 工作台的零工作区走原有弹窗；桌面由根布局接手。 */
@@ -435,7 +439,8 @@ function AgentFloatInner({
     catch { flashTip(t('台前调度偏好保存失败')); }
   };
   const overviewOpen = overviewRequested && workspaces.length > 0;
-  const { presence: overviewPresence, value: overviewWorkspaces } = usePresenceValue(
+  const { backdrop: overviewPresence, panels: overviewPanels, backdropRef: overviewBackdropRef,
+    value: overviewWorkspaces } = useSchedulerOverviewPresence(
     overviewOpen ? workspaceSort.ordered : null
   );
   const overviewId = useId();
@@ -503,9 +508,21 @@ function AgentFloatInner({
   const panelStage = panelPresence.stage;
   const panelOpen = panelPresence.mounted && shownChatId != null && !overviewPresence.mounted;
   const chatRequested = chatWorkspaceId != null;
-  const phoneWorkspaceId = shownChatId ?? activeWorkspaceId ?? '';
-  const phone = useAgentPhone(phoneWorkspaceId);
+  const [overviewPhone, setOverviewPhone] = useScopedState<SchedulerPhoneTarget | null>([overviewOpen], null);
+  const phoneWorkspaceId = overviewPhone?.workspaceId ?? shownChatId ?? activeWorkspaceId ?? '';
+  const phone = useAgentPhone(phoneWorkspaceId, { automaticOpen: !overviewPresence.mounted || !!overviewPhone });
   const phoneTriggerRef = useRef<HTMLButtonElement>(null);
+  const toggleOverviewPhone = useCallback((target: SchedulerPhoneTarget): void => {
+    if (overviewPhone?.workspaceId !== target.workspaceId) setOverviewPhone(target);
+    else if (phone.state.open) phone.controller.close();
+    else phone.controller.open();
+  }, [overviewPhone?.workspaceId, phone.controller, phone.state.open, setOverviewPhone]);
+  const releaseOverviewPhone = useCallback(() => setOverviewPhone(null), [setOverviewPhone]);
+  useLayoutEffect(() => {
+    if (!overviewPhone) return;
+    phone.controller.open();
+    return () => phone.controller.close();
+  }, [overviewPhone, phone.controller]);
   const [resetTarget, setResetTarget] = useScopedState<ChatResetTarget | null>([chatWorkspaceId], null);
   /** 可交互（非退场）：按钮/拖拽/查找/聚焦只在此态开放 */
   const panelReady = panelOpen && panelStage === 'in';
@@ -538,7 +555,6 @@ function AgentFloatInner({
   const [dismissMemoryClick] = useScopedState([panelReady, shownChatId], () => ({ current: false }));
   memoryOpenRef.current = memorySheetOpen;
   const memorySurface = useMemoryCuratorSurface(shownChatId, Boolean(shownChatId && memoryVisited[shownChatId]));
-  const memorySnap = useChatSurfaceSnapshot(memorySurface);
   useMemoryCuratorWorkspaceInventory(workspaceIds);
   const closeMemorySheet = useCallback((restoreFocus = false): void => {
     if (!shownChatId) return;
@@ -560,10 +576,10 @@ function AgentFloatInner({
     if (!chatWorkspaceIdRef.current) void setChatWorkspaceIdAndLoad(phoneWorkspaceId);
     // Only a new opening may reveal the scheduler. Closing its parent must not reopen it.
   });
-  useOverlayDismiss(panelReady && phone.state.open, () => {
+  useOverlayDismiss((panelReady || overviewOpen && !!overviewPhone) && phone.state.open, () => {
     const restoreFocus = document.activeElement?.closest('.agent-phone-panel');
     phone.controller.close();
-    if (restoreFocus) phoneTriggerRef.current?.focus({ preventScroll: true });
+    if (restoreFocus) (overviewPhone?.trigger ?? phoneTriggerRef).current?.focus({ preventScroll: true });
   });
   const isMemoryInside = (target: EventTarget | null): boolean => target instanceof Node && Boolean(memorySheetRef.current?.contains(target) || memoryTriggerRef.current?.contains(target) || target instanceof Element && target.closest('.agent-phone-toggle,.agent-phone-panel,.agent-ws-overview-btn,.expert-friends-picker'));
   const consumeMemoryDismiss = (event: Event): void => { event.preventDefault(); event.stopPropagation(); };
@@ -948,10 +964,15 @@ function AgentFloatInner({
           type="button"
           className="agent-ws-add-btn"
           aria-label={t('新建工作区')}
-          title={t('新建工作区')}
+          aria-disabled={workspaceLimitMessage ? true : undefined}
+          title={workspaceLimitMessage ?? t('新建工作区')}
           data-setup-target={guideNewWorkspace && !createOpen ? 'workspace' : undefined}
           disabled={switching || !!workspaceSort.dragging}
-          onClick={() => { guidedCreate.current = noWorkspaces && !requireWorkspace; setCreateOpen(true); }}
+          onClick={() => {
+            if (workspaceLimitMessage) { flashTip(workspaceLimitMessage); return; }
+            guidedCreate.current = noWorkspaces && !requireWorkspace;
+            setCreateOpen(true);
+          }}
         >
           +
         </button>
@@ -1134,38 +1155,24 @@ function AgentFloatInner({
               onPointerDown={onPanelResizeStart}
             />
             <div className="agent-panel-body">
-              <div className="agent-header">
-                <div className="agent-panel-title-row">
-                  <div className="agent-panel-side-left agent-panel-main-actions">
-                  <button
-                    type="button"
-                    className="agent-chat-clear-btn agent-panel-icon-btn"
-                    aria-label={t('重置')}
-                    title={t('清空聊天并开始新 Pi 会话')}
-                    disabled={panelBusy || !panelReady}
+              <SchedulerPanelHeader identity={<SchedulerIdentity workspace={shownWs} />} actions={<>
+                  <SchedulerResetButton disabled={panelBusy || !panelReady}
                     onClick={() => {
-                      if (surface && shownChatId) setResetTarget({ workspaceId: shownChatId, purpose: 'dispatch', surface });
-                    }}
-                  >
-                    <IconRefresh size={18}/>
-                  </button>
-                  <button type="button" ref={memoryTriggerRef} className="agent-chat-clear-btn agent-memory-toggle"
-                    aria-label={t(memorySheetOpen ? '收起记忆子系统' : '打开记忆子系统')}
-                    title={t('记忆子系统')} aria-expanded={memorySheetOpen} aria-controls={`agent-memory-sheet-${shownChatId}`}
-                    disabled={!panelReady} onClick={toggleMemorySheet}>
-                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                      <path d="M12 5a3 3 0 0 0-5.8-1 3.5 3.5 0 0 0-3.4 5.3 4 4 0 0 0 .5 7.5 3.5 3.5 0 0 0 5.2 3.5A3 3 0 0 0 12 18V5Zm0 0a3 3 0 0 1 5.8-1 3.5 3.5 0 0 1 3.4 5.3 4 4 0 0 1-.5 7.5 3.5 3.5 0 0 1-5.2 3.5A3 3 0 0 1 12 18" />
-                      <path d="M6.2 4A3 3 0 0 1 7 7m-4.2 2.3A3 3 0 0 1 6 10m-2.7 6.8A3 3 0 0 0 7 15m1.5 5.3A3 3 0 0 1 9 17m8.8-13A3 3 0 0 0 17 7m4.2 2.3A3 3 0 0 0 18 10m2.7 6.8A3 3 0 0 1 17 15m-1.5 5.3A3 3 0 0 0 15 17" />
-                    </svg>
-                  </button>
+                      if (surface) setResetTarget({ workspaceId: shownChatId, purpose: 'dispatch', surface });
+                    }} />
+                  <SchedulerMemoryButton open={memorySheetOpen} disabled={!panelReady}
+                    controls={`agent-memory-sheet-${shownChatId}`} triggerRef={memoryTriggerRef} onClick={toggleMemorySheet} />
                   <ExpertFriendsPicker view={expertView} onOpen={() => {
                     closeMemorySheet();
                     phone.controller.close();
                   }} />
-                  </div>
-                  <SchedulerIdentity workspace={shownWs} />
-                  <div className="agent-panel-tools-right">
-                  <button type="button" ref={phoneTriggerRef} className="agent-chat-clear-btn agent-phone-toggle" aria-label={phone.state.open ? t('收起手机应用') : t('打开手机应用')} title={t('调度的手机')} aria-expanded={phone.state.open} disabled={!panelReady} onClick={() => { closeMemorySheet(); expertView.close(); if (phone.state.open) phone.controller.close(); else phone.controller.open(); }}><PhoneIcon/></button>
+                </>} tools={<>
+                  <SchedulerPhoneButton open={phone.state.open} disabled={!panelReady} triggerRef={phoneTriggerRef} onClick={() => {
+                    closeMemorySheet();
+                    expertView.close();
+                    if (phone.state.open) phone.controller.close();
+                    else phone.controller.open();
+                  }} />
                   <button
                     type="button"
                     className="agent-chat-clear-btn agent-panel-side-right agent-panel-icon-btn"
@@ -1176,9 +1183,7 @@ function AgentFloatInner({
                   >
                     <IconChevronDown size={18}/>
                   </button>
-                  </div>
-                </div>
-              </div>
+                </>} />
               <div className="agent-panel-surfaces">
               <div ref={notesViewRef} data-agent-purpose="dispatch"
                 className="agent-panel-purpose-view agent-panel-dispatch-view"
@@ -1194,25 +1199,12 @@ function AgentFloatInner({
                   findEnabled={panelReady && !subsystemMounted}
                 />
               </div>
-              {memoryVisited[shownChatId] && memorySurface ? <div key={`memory:${shownChatId}`} className="agent-memory-sheet-host"
-                hidden={!memoryPresence.mounted} data-memory-stage={memoryPresence.stage}>
-                <div className="agent-memory-sheet-backdrop mp-scrim" {...memoryPresence.spread} aria-hidden="true" />
-                <section ref={memorySheetRef} id={`agent-memory-sheet-${shownChatId}`} data-agent-purpose="memory"
-                  className="agent-memory-sheet mp-panel" role="dialog" aria-label={t('记忆子系统')} tabIndex={-1}
-                  aria-hidden={!memorySheetOpen} {...memoryPresence.spread} {...(!memorySheetOpen ? { inert: '' as unknown as boolean } : {})}>
-                <header className="agent-memory-sheet-header">
-                  <button type="button" className="agent-chat-clear-btn agent-panel-icon-btn" aria-label={t('重置记忆会话')}
-                    title={t('清空记忆对话，不删除已保存的记忆')} disabled={memorySnap.busy || !panelReady || !memorySheetOpen}
-                    onClick={() => setResetTarget({ workspaceId: shownChatId, purpose: 'memory', surface: memorySurface })}><IconRefresh size={18}/></button>
-                    <h2>{t('记忆子系统')}</h2>
-                  <button type="button" className="agent-chat-clear-btn agent-panel-icon-btn" aria-label={t('关闭记忆子系统')} title={t('收起')}
-                      disabled={!panelReady || !memorySheetOpen} onClick={() => closeMemorySheet(true)}><IconChevronDown size={18}/></button>
-                  </header>
-                <MemoryCuratorView surface={memorySurface} workspaceId={shownChatId} cwd={shownWs?.path}
-                  active={chatLive && memorySheetOpen}
-                  disabled={!panelReady || !memorySheetOpen} />
-                </section>
-              </div> : null}
+              {memoryVisited[shownChatId] && memorySurface ? (
+                <SchedulerMemorySheet key={shownChatId} workspaceId={shownChatId} cwd={shownWs?.path}
+                  id={`agent-memory-sheet-${shownChatId}`} sheetRef={memorySheetRef} surface={memorySurface}
+                  presence={memoryPresence} open={memorySheetOpen} live={chatLive}
+                  onReset={setResetTarget} onClose={() => closeMemorySheet(true)} />
+              ) : null}
               <ExpertFriendSheet view={expertView} />
               </div>
             </div>
@@ -1226,15 +1218,20 @@ function AgentFloatInner({
       {!stackInline && wsStackSlot ? createPortal(wsStack, wsStackSlot) : null}
 
       {overviewWorkspaces && overviewPresence.mounted ? (
-        <SchedulerOverview id={overviewId} open={overviewOpen} presence={overviewPresence} workspaces={overviewWorkspaces}
+        <SchedulerOverview id={overviewId} open={overviewOpen} presence={overviewPanels}
+          backdropStage={overviewPresence.stage} backdropRef={overviewBackdropRef} workspaces={overviewWorkspaces}
           selectedWorkspaceId={chatWorkspaceId ?? activeWorkspaceId}
           stageManager={stageManager} onStageManagerChange={changeOverviewLayout}
           singleNotes={overviewSourceNotes}
           replies={schedulerReplies} markRead={replyRead.markRead}
           getWorkspaceAnchor={getOverviewAnchor}
+          phoneTargetId={overviewPhone?.workspaceId ?? null} phoneOpen={phone.state.open && !!overviewPhone}
+          onTogglePhone={toggleOverviewPhone} onReleasePhone={releaseOverviewPhone}
           onClose={closeOverview} />
       ) : null}
-      {phoneWorkspaceId && <AgentPhone key={phoneWorkspaceId} workspaceId={phoneWorkspaceId} workspaceName={workspaces.find(w => w.id === phoneWorkspaceId)?.name ?? t('调度')} phone={phone} anchor={panelRef} anchorReady={panelReady}/>}
+      {phoneWorkspaceId && <AgentPhone key={phoneWorkspaceId} workspaceId={phoneWorkspaceId}
+        workspaceName={workspaces.find(w => w.id === phoneWorkspaceId)?.name ?? t('调度')} phone={phone}
+        anchor={overviewPhone?.anchor ?? panelRef} anchorReady={overviewPhone ? overviewOpen : panelReady} />}
       <CreateWorkspaceModal
         open={createOpen || showRequiredWorkspace}
         mode="create"

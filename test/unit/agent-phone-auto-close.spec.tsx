@@ -86,3 +86,24 @@ it('关闭自动展示后仍处理既有操作的完成回执', async () => {
   emit({ sequence: 2, phase: 'succeeded' }); await tick();
   expect(result.current.state.open).toBe(false);
 });
+
+it('并排列只在手动打开后跟随自己的操作，各列共享自动跟随设置', async () => {
+  const options = { automaticOpen: false, listenWhileClosed: false };
+  const { result } = renderHook(() => ({ one: useAgentPhone('one', options), two: useAgentPhone('two', options) }));
+  emit({ phase: 'succeeded' });
+  await tick();
+  expect(result.current.one.state.open).toBe(false);
+
+  act(() => {
+    result.current.one.controller.open();
+    result.current.two.controller.open();
+  });
+  emit({ phase: 'succeeded' });
+  await tick();
+  expect(result.current.one.state).toMatchObject({ openedBy: 'user', route: { appId: 'tasks' } });
+  expect(result.current.two.state).toMatchObject({ openedBy: 'user', route: {} });
+
+  act(() => result.current.two.setAuto(false));
+  expect(result.current.one.state.auto).toBe(false);
+  expect(result.current.two.state.auto).toBe(false);
+});

@@ -64,7 +64,7 @@
 | [features/board-free-view.md](features/board-free-view.md) | **全局看板 · 自由视图**：会话画布——平移缩放/节点拖拽对齐吸附/四缘圆点按拖放位置连线/框选打组/卡片按内容撑高；自动布局按实测高度堆叠、间距固定；工作区凸包分区（实时、不持久）；过滤不丢节点位置；拉线空白建会话见下 |
 | [features/free-canvas-create.md](features/free-canvas-create.md) | **自由画布 · 连线建会话联动**：拉线空白菜单（fork / 交接 / 思路便签）、会话专属交接历史文档与任务确认、连线标签和新建任务 |
 | [features/board-status.md](features/board-status.md) | **看板状态**：模型主动报「需要你」或「完成」，普通对话结束由宿主判空闲；列归属、进度胶囊与终端读屏兜底 |
-| [features/scheduler-panel-entry.md](features/scheduler-panel-entry.md) | **调度入口与并排对话**：工作区行打开单窗，栈头展开全部工作区对话，同屏居中或横向滚动；未读回复按工作区显示正文预览；单窗接入手机与记忆子系统 |
+| [features/scheduler-panel-entry.md](features/scheduler-panel-entry.md) | **调度入口与并排对话**：工作区行打开单窗，栈头展开全部工作区对话，同屏居中或横向滚动；未读回复按工作区显示正文预览；单窗和展开视图共用标头、手机与记忆子系统 |
 | [features/scheduler-stage-manager.md](features/scheduler-stage-manager.md) | **台前调度**：中央焦点会话、左列实时缩略图和可打断的布局切换 |
 | [features/runtime-status.md](features/runtime-status.md) | **运行时状态流与事件订阅**：sessions.observe 查询现态，share.set 发布摘要；events 覆盖事实及注册来源，SQLite 保留 72 小时、按订阅位点重放与分页读取，支持邮箱通知和事件任务；自定义事件仍须审核 |
 | [features/evidence.md](features/evidence.md) | **证据归集器**：phase 翻转 pty 切片 + bgTasks 构建/测试摘要 + browser 截图（默认关）按会话落 userData/evidence/；索引 json + 7 天滚动清理；会话详情「证据」页时间线回看（T4.5） |

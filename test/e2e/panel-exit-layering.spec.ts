@@ -55,7 +55,7 @@ test('虚拟屏双页上的顶栏面板保持实底和磨砂，退场后释放�
   const html = win.locator('html');
   await expect(html).toHaveAttribute('data-native-material', /^(vibrancy|mica|solid)$/);
   if (process.platform === 'darwin') await expect(html).toHaveAttribute('data-native-material', 'vibrancy');
-  const backdropRoot = await html.getAttribute('data-native-material') === 'vibrancy' ? 'opacity' : 'auto';
+  const backdropRoot = await html.getAttribute('data-native-material') === 'solid' ? 'auto' : 'opacity';
   const blur = 'blur(16px) saturate(1.2)';
   const body = win.locator('body');
   const underlay = () => body.evaluate(element => {

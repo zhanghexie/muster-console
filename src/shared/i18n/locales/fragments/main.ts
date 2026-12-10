@@ -129,6 +129,7 @@ export const frag: Record<string, string> = {
   '至少保留一个源文件夹': 'Keep at least one source folder',
   '管理根不在源文件夹列表中': 'The management folder is missing from the source folders',
   '管理根已被其他工作区使用，请选择其他文件夹': 'Another workspace uses this management folder. Select another folder',
+  '最多同时打开 {{limit}} 个工作区，请先关闭一个工作区': 'You can have up to {{limit}} workspaces open. Close one first.',
   '源文件夹已变更，请重新打开工作区设置': 'Source folders have changed. Reopen workspace settings',
   '不能直接修改源文件夹路径，请先解除关联再添加': 'Remove the folder association before adding it at a different path',
   '源文件夹已在列表中': 'This source folder is already in the list',

@@ -53,10 +53,11 @@ function requestedSize(drag: ResizeDrag, event: PointerEvent<HTMLButtonElement>)
   return size;
 }
 
-export function SchedulerOverviewResize({ workspaceId, name, active, size, onResize }: {
+export function SchedulerOverviewResize({ workspaceId, name, active, stageManager, size, onResize }: {
   workspaceId: string;
   name: string;
   active: boolean;
+  stageManager: boolean;
   size?: SchedulerOverviewSize;
   onResize: (workspaceId: string, size: SchedulerOverviewSize) => void;
 }): JSX.Element {
@@ -73,7 +74,7 @@ export function SchedulerOverviewResize({ workspaceId, name, active, size, onRes
     if (current.handle.hasPointerCapture(current.pointerId)) current.handle.releasePointerCapture(current.pointerId);
   }, []);
 
-  useLayoutEffect(() => cancelDrag, [active, cancelDrag, size]);
+  useLayoutEffect(() => cancelDrag, [active, cancelDrag, size, stageManager]);
 
   function commit(slot: HTMLElement, start: PixelSize, pending: SchedulerOverviewSize): void {
     previewSize(slot, pending);
@@ -105,7 +106,8 @@ export function SchedulerOverviewResize({ workspaceId, name, active, size, onRes
         const startSize = readSize(slot);
         drag.current = {
           handle, slot, scroller, startSize, pointerId: event.pointerId, x: event.clientX, y: event.clientY,
-          startScroll: scroller.scrollLeft, fitWidth: scroller.clientWidth - track.offsetWidth + startSize.w,
+          startScroll: scroller.scrollLeft,
+          fitWidth: stageManager ? 0 : scroller.clientWidth - track.offsetWidth + startSize.w,
           pending: {}, frame: null
         };
         slot.dataset.resizing = '';

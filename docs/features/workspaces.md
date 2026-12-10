@@ -10,6 +10,8 @@
 
 AppConfig.workspaces 保存逻辑分组，activeWorkspaceId 表示 UI 当前区。会话已有显式 workspaceId 和独立 cwd；变更工作区默认根不修改会话 cwd。普通源根可跨工作区重用，管理根不能共用。离线根保留登记；外部配置结构损坏保留原记录和 rootsError，拒绝访问并反馈，避免整个配置回到首启默认值。
 
+同一宿主最多同时打开 16 个工作区。`WorkspaceService.open()` 在新增登记、恢复已关闭工作区和按需创建推荐目录前校验剩余名额。已打开的工作区仍可切换、编辑和关闭。左栏「＋」在满额时提示先关闭一个工作区，关闭释放一个名额。旧配置若已超过上限，保留已打开的记录，降到 16 以下才能继续新增或恢复。
+
 跨面板编辑请求由当前 Store 的有界待消费通道合并到最新工作区，订阅后消费并清除；创建工作区表单按打开状态与编辑目标身份初始化，关闭或切换目标会使旧请求失效；打开时延迟聚焦名称输入框，关闭前取消待执行的聚焦。
 
 首启不自动创建工作区。`DEFAULT_CONFIG.workspaces = []`、`activeWorkspaceId = ''`，`workspace` 只是推荐 cwd 投影。推荐根由 `src/main/defaultWorkspaceRoot.ts` 的 `defaultWorkspaceRoot()` 解析为用户主目录下的 `Muster`，三平台使用同一目录名，由 `path.join` 解析分隔符。推荐目录在用户选择该路径并提交创建时按需建立。

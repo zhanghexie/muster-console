@@ -8,11 +8,12 @@
  * window.api 走 helpers/api-mock（AGENTS.md 测试规约）。
  */
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { StoreProvider } from '../../src/renderer/src/store';
 import { AgentFloat } from '../../src/renderer/src/panels/AgentFloat';
 import { currentApiMock } from './helpers/api-mock';
 import type { WorkspaceInfo } from '../../src/shared/types';
+import { getTipSnapshot } from '../../src/renderer/src/tips';
 
 class ResizeObserverStub {
   observe(): void {}
@@ -30,14 +31,14 @@ const TWO = [ws('ws-a', 'Alpha'), ws('ws-b', 'Beta')];
 
 beforeEach(() => localStorage.removeItem('muster.workspace-status-read.v1'));
 
-function seedWorkspaces(): void {
+function seedWorkspaces(workspaces = TWO): void {
   const mock = currentApiMock();
   mock.override('workspaces.list', () =>
-    Promise.resolve({ workspaces: TWO, activeWorkspaceId: 'ws-a' })
+    Promise.resolve({ workspaces, activeWorkspaceId: 'ws-a' })
   );
   mock.override('config.get', () =>
     Promise.resolve({
-      workspaces: TWO,
+      workspaces,
       activeWorkspaceId: 'ws-a',
       locale: 'zh-CN'
     })
@@ -62,6 +63,27 @@ function stackFaces(): HTMLElement[] {
 }
 
 describe('AgentFloat 工作区头像交互', () => {
+  it('工作区满额时提示先关闭，腾出名额后恢复创建入口', async () => {
+    const workspaces = [...TWO, ...Array.from({ length: 14 }, (_, index) => ws(`ws-extra-${index}`, `Extra ${index}`))];
+    const activeWorkspaceId = TWO[0].id;
+    seedWorkspaces(workspaces);
+    renderFloat();
+    await screen.findByTitle(/Alpha/);
+    const add = screen.getByRole('button', { name: '新建工作区' });
+    const message = '最多同时打开 16 个工作区，请先关闭一个工作区';
+    expect(add.getAttribute('aria-disabled')).toBe('true');
+    expect(add.title).toBe(message);
+    fireEvent.click(add);
+    expect(getTipSnapshot()?.text).toBe(message);
+    expect(screen.queryByRole('dialog', { name: '新建工作区' })).toBeNull();
+    expect(currentApiMock().mockOf('workspaces.open')).not.toHaveBeenCalled();
+
+    act(() => currentApiMock().emit('workspaces:changed', { workspaces: workspaces.slice(0, 15), activeWorkspaceId }));
+    expect(add.getAttribute('aria-disabled')).toBeNull();
+    fireEvent.click(add);
+    expect(await screen.findByRole('dialog', { name: '新建工作区' })).toBeTruthy();
+  });
+
   it('左键头像展开对话面板，不打开编辑弹窗', async () => {
     seedWorkspaces();
     renderFloat();

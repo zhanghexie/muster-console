@@ -31,27 +31,31 @@ html:is([data-native-material='mica'], [data-native-material='vibrancy']) .app-s
   background: var(--workspace-native-tint, transparent);
 }
 
-/* Keep animated glass scrims' backdrop sampling inside the renderer over Vibrancy.
-   Use body so dialogs portaled beside #root share the same backdrop root.
-   Release the extra compositing layer as soon as the last scrim unmounts. */
-html[data-native-material='vibrancy'] body:has(.backdrop-blur-overlay.mp-scrim) {
+/* Keep backdrop sampling inside Chromium on native frames, including portals
+   beside #root. Release the layer when the last glass scrim unmounts. */
+html:is([data-native-material='mica'], [data-native-material='vibrancy']) body:has(.backdrop-blur-overlay.mp-scrim) {
   will-change: opacity;
+}
+
+/* Match the opaque frame fallback. The shell paints any workspace tint above it. */
+html[data-native-material='mica'] {
+  --glass-scrim-underlay: var(--bg-frame);
 }
 
 /* Give the filter an opaque surface behind the translucent frame while open.
    Fade it with the scrim so the sidebar regains its native material smoothly. */
-html[data-native-material='vibrancy'] body:has(.backdrop-blur-overlay.mp-scrim)::before {
+html:is([data-native-material='mica'], [data-native-material='vibrancy']) body:has(.backdrop-blur-overlay.mp-scrim)::before {
   content: '';
   position: fixed;
   inset: 0;
   z-index: -1;
   pointer-events: none;
-  background: color-mix(in srgb, var(--surface-frame) 25%, black);
+  background: var(--glass-scrim-underlay, color-mix(in srgb, var(--surface-frame) 25%, black));
   opacity: 0;
   transition: opacity var(--dur-exit) var(--ease-exit);
 }
 
-html[data-native-material='vibrancy'] body:has(.backdrop-blur-overlay.mp-scrim[data-mp-stage='in'])::before {
+html:is([data-native-material='mica'], [data-native-material='vibrancy']) body:has(.backdrop-blur-overlay.mp-scrim[data-mp-stage='in'])::before {
   opacity: 1;
   transition: opacity var(--dur-panel) var(--ease-standard);
 }

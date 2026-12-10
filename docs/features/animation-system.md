@@ -123,7 +123,7 @@ transition 改目标值即从**当前插值位置**续走——退场中途重�
 
 退场档：面板类退场 `--dur-exit`，菜单类（`mp-pop`）与视图淡出（`xfade`）退场 `--dur-micro`。
 
-顶栏飞入面板的上层卡片与 `.mp-scrim-layer.backdrop-blur-overlay.mp-scrim` 是同一定位容器内的兄弟层。外壳负责定位与层叠，磨砂遮罩在下层淡入淡出，内容卡片保持实底并仅过渡位移，避免收起时父子透明度叠乘透出工作台文字。macOS Vibrancy 下，临时背景采样边界避免原生窗框上残留上一帧，框色衬底按同一遮罩阶段和 token 淡入淡出，详见 [窗口背景](frame-backdrop.md)。关闭即释放命中，退场期保留 DOM 以支持反向打开。全局看板的遮罩由展开状态驱动，收回到探条和完全关闭均淡出，稳定探条没有遮罩。`test/e2e/panel-exit-layering.spec.ts` 在虚拟屏双页布局检查四个面板的退场和材质分支。
+顶栏飞入面板的上层卡片与 `.mp-scrim-layer.backdrop-blur-overlay.mp-scrim` 是同一定位容器内的兄弟层。外壳负责定位与层叠，磨砂遮罩在下层淡入淡出，内容卡片保持实底并仅过渡位移，避免收起时父子透明度叠乘透出工作台文字。Mica 和 Vibrancy 下，临时背景采样边界始终覆盖在场的磨砂遮罩，框色衬底按同一遮罩阶段和 token 淡入淡出，详见 [窗口背景](frame-backdrop.md)。关闭即释放命中，退场期保留 DOM 以支持反向打开。全局看板的遮罩由展开状态驱动，收回到探条和完全关闭均淡出，稳定探条没有遮罩。`test/e2e/panel-exit-layering.spec.ts` 在虚拟屏双页布局检查四个面板的退场和材质分支。
 
 全局看板状态/自由视图使用 xfade 常驻骨架的 `board-slide` 修饰：保持 opacity=1，以 `--dur-panel` / `--ease-standard` 做双向 translateX 平移，退出层延迟 visibility 收口，隐藏层即时 inert/aria-hidden，父层裁剪。两层不重挂载，连续切换从当前插值反向续走。`test/unit/board-card-layout.spec.tsx` 守状态、保活和样式契约。
 
@@ -161,11 +161,11 @@ CenterPanel 以 selection 为 key 在同一父节点下渲染层列表（当前�
 - 虚拟屏把手、提示、加减号胶囊和长按调节菜单复用 `mp-pop`。菜单以把手为原点，在胶囊大小和完整菜单大小之间双向缩放和淡化，展开与收起共用 `--dur-micro` 和对称曲线 `--ease-loop`。横拖或退出时菜单立即释放命中。胶囊横拖期间独立保留，随分割线移动。轻微动态档缩小伸缩幅度，减少动态效果时即时切换。
 - 视图切换：Files↔Git 侧工具页、设置页签（滚动下放各页，含通知偏好免打扰 acc 手风琴）、对话↔轨迹、文件编辑↔预览（CM 保活）、Git 工作↔历史——均「先出后入」；**工作会话切换**（terminal-wrap/agent-chat-view）叠放保活 + `xfade-instant` 瞬切；Git PR 页签为常驻列表无独立进出场骨架
 - 调度对话浮窗（AgentFloat）：`usePresenceValue(chatWorkspaceId)` 驱动面板与公共磨砂遮罩，退场中再点头像可回弹，开着换区只换内容不重播，见 [sessions-dock.md](sessions-dock.md)
-- 调度并排对话：`usePresenceValue` 驱动整组在场，`mp-scrim` 淡入同单窗的磨砂遮罩。各列在独立尺寸的槽位中用 `mp-panel` 从工作区栏方向飞入，复用单窗缩放原点计算，以 `--dur-stagger` 错峰并封顶三步。拖动只更新槽位布局，每帧至多一次。收起各列同时飞回，退场时冻结会话内容，中途重开沿当前插值继续并跳过错峰。减少动态效果时立即切换，见 [调度面板入口](scheduler-panel-entry.md#并排对话)。
+- 调度并排对话与台前调度：`useSchedulerOverviewPresence` 分别以 `usePresence` 驱动磨砂和前景。实际磨砂淡入完成后，各列用 `mp-panel` 从工作区栏方向飞入，以 `--dur-stagger` 错峰并封顶三步。缩略图边框、标签与控制区跟随前景的在场阶段。收起时磨砂保持覆盖，等前景退完才淡出。退场冻结会话内容，中途重开沿当前透明度恢复，磨砂到位后才显示前景。减少动态效果时即时开合。[调度面板入口](scheduler-panel-entry.md#并排对话)
 - 工作区对话排序：长按标题或缩略图后，原槽位里的活面板以 `transform` 跟随指针，落点线指示目标。松手一次提交 DOM 顺序，按松手前的绘制位置平移补偿，使用 `--dur-panel` 和 `--ease-standard` 落位。取消返回原位，减少动态效果时立即落位。[台前调度](scheduler-stage-manager.md)
 - 图片查看器：用图片地址驱动 `usePresence`，让独立磨砂遮罩淡入淡出。关闭立即隐藏图片和工具条、释放 Esc 与命中，退场中重开沿当前遮罩透明度反转。
 - 调度面板整理：读取各槽位的原始边界，提交默认尺寸后通过 `transform` 把每列绘制回原边界，再以 `--dur-panel` / `--ease-standard` 同步平移与缩放到新布局。逻辑尺寸一次提交，滚动范围由槽位布局确定。整理使用外层槽位，开合继续由内层 `mp-panel` 驱动。再次拖拽接管布局，减少动态效果即时复位。
-- [台前调度](scheduler-stage-manager.md)的模式及焦点切换使用面板外层的 FLIP `transform`，与活内容的等比缩放分层。连点先读取当前绘制矩形，提交新布局并取消旧 `CSSTransition` 后，用平移和两轴缩放让面板从原位置继续。时长和曲线沿用 `--dur-panel` / `--ease-standard`。减少动态效果时直接显示目标。展开视图的进出场继续走 `usePresenceValue` 和 `mp-panel` / `mp-scrim`。
+- [台前调度](scheduler-stage-manager.md)的模式及焦点切换使用槽位外层的 FLIP `transform`，与缩略图的等比缩放分层。连点先读取当前绘制矩形，提交新布局并取消旧 `CSSTransition` 后，用平移和两轴缩放让面板从原位置继续。时长和曲线沿用 `--dur-panel` / `--ease-standard`。减少动态效果时直接显示目标。
 - 调度状态色条和筛选弹层复用 `usePresence` 与 `mp-pop`。色条从当前圆点左侧展开，筛选弹层从右下角控制区左侧展开。动作区退场时立即停用交互，减少动态效果即时切换。
 - 调度应用手机（AgentPhone）：透明外层覆盖调度面板，`usePresence/mp-panel` 向上滑入/向下滑出；App 页使用原型的 WP8 Turnstile Feather，旧磁贴翻出与新内容飞入交错进行。场景层透明、只让子元素旋转/淡出，避免实底新页掩盖旧磁贴；自动展示节奏较快但保留完整可见切换，token 时长/错峰有界，退出页 inert，结束清除3D变换，见 [agent-apps.md](agent-apps.md)。
 - 手机 toast：`ma-toast-in` 为一次性内容入场（仅 opacity keyframes + token 时长），非面板进出场

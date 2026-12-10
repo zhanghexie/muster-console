@@ -11,6 +11,7 @@ import { currentApiMock } from './helpers/api-mock';
 import type { WorkspaceInfo } from '../../src/shared/types';
 import { workspaceIconValue } from '../../src/shared/workspaceIcons';
 import { WORKSPACE_SORT_HOLD_MS } from '../../src/renderer/src/hooks/useWorkspaceReorder';
+import { MOTION } from '../../src/renderer/src/components/motion';
 
 const ALPHA: WorkspaceInfo = { id: 'overview-alpha', name: 'Alpha', path: '/example/alpha', openedAt: 1 };
 const BETA: WorkspaceInfo = { id: 'overview-beta', name: 'Beta', path: '/example/beta', openedAt: 2 };
@@ -62,6 +63,7 @@ function expandedOverview() {
   return {
     dialog,
     button,
+    split: within(dialog).getByRole('button', { name: '并排模式' }),
     thumbnail: (name: string) => within(dialog).getByRole('button', { name: `聚焦 ${name} 面板` }),
     panel: (name: string) => within(dialog).getByRole('region', { name })
   };
@@ -93,7 +95,9 @@ function mockPanelRects(track: HTMLElement): void {
       if (!track.hasAttribute('data-stage-manager')) return new DOMRect(24 + 252 * slots.indexOf(slot), 80, 240, 560);
       if (slot.dataset.stagePanel === 'main') return new DOMRect(150, 80, 620, 560);
       const thumbnails = slots.filter(item => item.dataset.stagePanel === 'thumbnail');
-      return new DOMRect(24, 80 + 124 * thumbnails.indexOf(slot), 105, 95);
+      const index = thumbnails.indexOf(slot);
+      const columns = Number(track.style.getPropertyValue('--scheduler-stage-columns')) || 1;
+      return new DOMRect(24 + 120 * (index % columns), 80 + 124 * Math.floor(index / columns), 105, 95);
     });
   }
 }
@@ -101,6 +105,7 @@ function mockPanelRects(track: HTMLElement): void {
 describe('调度并排对话', () => {
   beforeEach(() => {
     localStorage.removeItem('muster.schedulerOverviewSizes.v1');
+    localStorage.removeItem('muster.schedulerOverviewStageSizes.v1');
     localStorage.removeItem('muster.schedulerOverviewStatuses.v1');
     sessionStorage.removeItem('muster.schedulerOverviewStage.v1');
     sessionStorage.removeItem('muster.schedulerOverviewOrder.v1');
@@ -205,7 +210,40 @@ describe('调度并排对话', () => {
     }
   });
 
-  it('打开台前调度时沿用当前聚焦，等比缩放活面板并通过缩略图切换，草稿与实例保留', async () => {
+  it('多列缩略图可按方向键换序、斜向拖动，保持中央会话和焦点', async () => {
+    const extra = Array.from({ length: 5 }, (_, index) => ({ ...GAMMA, id: `grid-${index}`, name: `Grid ${index}` }));
+    fireEvent.click(await renderWorkbench([ALPHA, BETA, GAMMA, ...extra]));
+    const { button, dialog, panel, thumbnail } = expandedOverview();
+    const track = dialog.querySelector<HTMLElement>('.scheduler-overview-track')!;
+    Object.defineProperties(track.parentElement!, { clientWidth: { value: 1840 }, clientHeight: { value: 1008 } });
+    track.style.padding = '4px 24px 14px';
+    track.style.setProperty('--scheduler-overview-gap', '12px');
+    track.style.setProperty('--scheduler-stage-label-h', '26px');
+    mockPanelRects(track);
+    fireEvent.click(button);
+    expect(track.style.getPropertyValue('--scheduler-stage-columns')).toBe('2');
+    const alpha = panel('Alpha');
+    const beta = thumbnail('Beta');
+    act(() => beta.focus());
+    fireEvent.keyDown(beta, { key: 'ArrowRight', shiftKey: true });
+    expect(panelOrder(track).slice(0, 4)).toEqual([ALPHA.id, GAMMA.id, BETA.id, extra[0].id]);
+    expect(document.activeElement).toBe(beta);
+
+    vi.useFakeTimers();
+    try {
+      pointer(beta, 'pointerdown', 196, 127);
+      act(() => vi.advanceTimersByTime(WORKSPACE_SORT_HOLD_MS));
+      pointer(window, 'pointermove', 76, 251);
+      act(() => vi.advanceTimersByTime(20));
+      expect(track.dataset.schedulerReorderTarget).toBe('grid');
+      pointer(window, 'pointerup', 76, 251);
+      expect(panelOrder(track).slice(0, 4)).toEqual([ALPHA.id, GAMMA.id, extra[0].id, BETA.id]);
+      expect(panel('Alpha')).toBe(alpha);
+      expect(document.activeElement).toBe(beta);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('台前调度等比缩放活面板，换焦后保留会话实例和草稿', async () => {
     const trigger = await renderWorkbench([
       { ...ALPHA, avatar: workspaceIconValue('design') }, { ...BETA, avatar: ' 🧪 ' }
     ]);
@@ -214,7 +252,7 @@ describe('调度并排对话', () => {
     const listIcon = workspaceRow?.querySelector('.agent-float-avatar img');
     expect(listIcon?.getAttribute('src')).toContain('/design.webp');
     fireEvent.click(trigger);
-    const { dialog, button, thumbnail, panel } = expandedOverview();
+    const { button, dialog, split, thumbnail, panel } = expandedOverview();
     const alpha = panel('Alpha');
     const beta = panel('Beta');
     const betaEditor = editor(beta);
@@ -222,9 +260,11 @@ describe('调度并排对话', () => {
     type(betaEditor, '保留当前草稿');
     act(() => betaEditor.focus());
     expect(button.getAttribute('aria-pressed')).toBe('false');
-    expect(button.previousElementSibling).toBe(within(dialog).getByRole('button', { name: '整理' }));
+    expect(button.previousElementSibling).toBe(split);
+    expect(split.getAttribute('aria-pressed')).toBe('true');
     fireEvent.click(button);
     expect(button.getAttribute('aria-pressed')).toBe('true');
+    expect(split.getAttribute('aria-pressed')).toBe('false');
     expect(panel('Beta')).toBe(beta);
     expect(within(dialog).queryByRole('region', { name: 'Alpha' })).toBeNull();
     const alphaView = alpha.parentElement!;
@@ -252,7 +292,7 @@ describe('调度并排对话', () => {
     expect(beta.querySelector('[contenteditable]')).toBe(betaEditor);
     expect(betaEditor.textContent).toBe('保留当前草稿');
     expect(thumbnail('Beta').querySelector('[aria-hidden="true"]')?.textContent).toBe('🧪');
-    fireEvent.click(button);
+    fireEvent.click(split);
     expect(button.getAttribute('aria-pressed')).toBe('false');
     expect(columns()).toEqual([alpha, beta]);
     expect(mock.mockOf('workspaces.switch')).not.toHaveBeenCalled();
@@ -286,7 +326,7 @@ describe('调度并排对话', () => {
     setInteractionPreferences({ motion: 'reduced' });
     try {
       fireEvent.click(await renderWorkbench());
-      const { dialog, button, thumbnail, panel } = expandedOverview();
+      const { dialog, button, split, thumbnail, panel } = expandedOverview();
       const track = dialog.querySelector<HTMLElement>('.scheduler-overview-track')!;
       const geometry = vi.spyOn(panel('Alpha').closest('.scheduler-overview-panel-motion')!, 'getBoundingClientRect');
       fireEvent.click(button);
@@ -294,7 +334,7 @@ describe('调度并排对话', () => {
       expect(panel('Beta')).toBeTruthy();
       expect(geometry).not.toHaveBeenCalled();
       expect(track.hasAttribute('data-stage-motion')).toBe(false);
-      fireEvent.click(button);
+      fireEvent.click(split);
       expect(columns()).toHaveLength(2);
     } finally {
       act(() => setInteractionPreferences({ motion: 'system' }));
@@ -466,6 +506,53 @@ describe('调度并排对话', () => {
     expect(document.activeElement).toBe(trigger);
   });
 
+  it('等待磨砂到位才显示面板，面板退完才撤掉磨砂，反转时继续等待正确的一轮', async () => {
+    const trigger = await renderWorkbench();
+    const entrance = deferredTransition();
+    const reentry = deferredTransition();
+    let transition = entrance;
+    const original = Object.getOwnPropertyDescriptor(Element.prototype, 'getAnimations');
+    Object.defineProperty(Element.prototype, 'getAnimations', { configurable: true,
+      value(this: Element) {
+        return this.matches('.scheduler-overview-backdrop') ? [{ finished: transition.promise }] : [];
+      }
+    });
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(trigger);
+      const root = document.querySelector('.scheduler-overview')!;
+      const backdrop = root.querySelector('.scheduler-overview-backdrop')!;
+      const card = root.querySelector('.scheduler-overview-card')!;
+      expect(backdrop.getAttribute('data-mp-stage')).toBe('in');
+      expect(card.getAttribute('data-mp-stage')).toBe('enter');
+      expect(root.hasAttribute('inert')).toBe(true);
+      await act(async () => entrance.resolve());
+      await act(async () => { fireEvent.click(expandedOverview().button); });
+      expect(root.querySelector('.scheduler-stage-thumbnail')?.getAttribute('data-mp-stage')).toBe('in');
+
+      fireEvent.click(within(expandedOverview().dialog).getByRole('button', { name: '收起并排对话' }));
+      expect(card.getAttribute('data-mp-stage')).toBe('out');
+      expect(root.querySelector('.scheduler-stage-thumbnail')?.getAttribute('data-mp-stage')).toBe('out');
+      expect(backdrop.getAttribute('data-mp-stage')).toBe('in');
+      act(() => vi.advanceTimersByTime(MOTION.exitMs - 1));
+      expect(backdrop.getAttribute('data-mp-stage')).toBe('in');
+      act(() => vi.advanceTimersByTime(81));
+      expect(backdrop.getAttribute('data-mp-stage')).toBe('out');
+
+      transition = reentry;
+      fireEvent.click(trigger);
+      expect(backdrop.getAttribute('data-mp-stage')).toBe('in');
+      expect(card.getAttribute('data-mp-stage')).toBe('enter');
+      await act(async () => reentry.resolve());
+      expect(card.getAttribute('data-mp-stage')).toBe('in');
+      expect(card.isConnected).toBe(true);
+    } finally {
+      vi.useRealTimers();
+      if (original) Object.defineProperty(Element.prototype, 'getAnimations', original);
+      else Reflect.deleteProperty(Element.prototype, 'getAnimations');
+    }
+  });
+
   it('台前调度中 Esc 关闭确认框并保留视图，关闭当前窗口命令仍可收起', async () => {
     const trigger = await renderWorkbench();
     fireEvent.click(trigger);
@@ -594,10 +681,10 @@ describe('调度并排对话', () => {
         alphaSlot.style.getPropertyValue('--scheduler-panel-h')) || 660 }
     });
     const handle = within(alpha).getByRole('button', { name: /调整 Alpha 面板大小/ });
-    const arrange = within(overview).getByRole<HTMLButtonElement>('button', { name: '整理' });
+    const arrange = within(overview).getByRole<HTMLButtonElement>('button', { name: '并排模式' });
     expect(arrange.textContent).toBe('');
     expect(arrange.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
-    expect(arrange.disabled).toBe(true);
+    expect(arrange.getAttribute('aria-pressed')).toBe('true');
     fireEvent.keyDown(handle, { key: 'ArrowRight' });
     fireEvent.keyDown(handle, { key: 'ArrowDown' });
     expect(alphaSlot.offsetWidth).toBeGreaterThan(448);
@@ -608,7 +695,7 @@ describe('调度并排对话', () => {
     expect(alphaSlot.offsetWidth).toBe(448);
     expect(alphaSlot.offsetHeight).toBe(660);
     expect(editor(alpha)).toBe(alphaEditor);
-    expect(arrange.disabled).toBe(true);
+    expect(arrange.getAttribute('aria-pressed')).toBe('true');
   });
 
   it('重新展开时按工作区恢复各自尺寸，只改过宽度的列仍使用默认高度', async () => {
@@ -630,8 +717,56 @@ describe('调度并排对话', () => {
     expect(reopenedAlpha.style.getPropertyValue('--scheduler-panel-w')).toBe('464px');
     expect(reopenedAlpha.style.getPropertyValue('--scheduler-panel-h')).toBe('');
     expect(reopenedBeta.style.getPropertyValue('--scheduler-panel-w')).toBe('');
-    fireEvent.click(within(overview).getByRole('button', { name: '整理' }));
+    fireEvent.click(within(overview).getByRole('button', { name: '并排模式' }));
     expect(localStorage.getItem('muster.schedulerOverviewSizes.v1')).toBeNull();
+  });
+
+  it('每种模式独立记忆尺寸，换焦后的中央面板可调，再按当前模式只复位该模式', async () => {
+    const trigger = await renderWorkbench();
+    fireEvent.click(trigger);
+    const { button: stage, split, thumbnail, panel } = expandedOverview();
+    const alpha = panel('Alpha');
+    const beta = panel('Beta');
+    const slotOf = (card: HTMLElement) => card.closest<HTMLElement>('[data-scheduler-workspace]')!;
+    for (const card of [alpha, beta]) {
+      const slot = slotOf(card);
+      const size = (axis: 'w' | 'h') => parseFloat(slot.style.getPropertyValue(`--scheduler-resize-${axis}`)
+        || slot.style.getPropertyValue(`--scheduler-panel-${axis}`));
+      Object.defineProperties(slot, {
+        offsetWidth: { get: () => size('w') || (slot.dataset.stagePanel === 'main' ? 700 : 448) },
+        offsetHeight: { get: () => size('h') || 660 }
+      });
+    }
+    const grip = (card: HTMLElement, name: string) => within(card).getByRole<HTMLButtonElement>('button', { name: `调整 ${name} 面板大小` });
+    fireEvent.keyDown(grip(alpha, 'Alpha'), { key: 'ArrowRight' });
+    fireEvent.click(stage);
+    expect(slotOf(alpha).offsetWidth).toBe(700);
+    expect(grip(alpha, 'Alpha').disabled).toBe(false);
+    fireEvent.keyDown(grip(alpha, 'Alpha'), { key: 'ArrowLeft' });
+    expect(slotOf(alpha).offsetWidth).toBe(684);
+    fireEvent.click(thumbnail('Beta'));
+    expect(grip(beta, 'Beta').disabled).toBe(false);
+    fireEvent.keyDown(grip(beta, 'Beta'), { key: 'ArrowDown' });
+    expect(slotOf(beta).offsetHeight).toBe(644);
+    fireEvent.click(thumbnail('Alpha'));
+    expect(slotOf(alpha).offsetWidth).toBe(684);
+
+    fireEvent.click(split);
+    expect(slotOf(alpha).offsetWidth).toBe(464);
+    expect(slotOf(beta).offsetHeight).toBe(660);
+    fireEvent.click(stage);
+    expect(slotOf(alpha).offsetWidth).toBe(684);
+    expect(slotOf(beta).style.getPropertyValue('--scheduler-panel-h')).toBe('644px');
+    fireEvent.click(stage);
+    expect(stage.getAttribute('aria-pressed')).toBe('true');
+    expect(slotOf(alpha).offsetWidth).toBe(700);
+    expect(slotOf(beta).style.getPropertyValue('--scheduler-panel-h')).toBe('');
+    expect(localStorage.getItem('muster.schedulerOverviewStageSizes.v1')).toBeNull();
+    fireEvent.click(split);
+    expect(slotOf(alpha).offsetWidth).toBe(464);
+    fireEvent.click(split);
+    expect(split.getAttribute('aria-pressed')).toBe('true');
+    expect(slotOf(alpha).offsetWidth).toBe(448);
   });
 
   it('仅有一个工作区时也能打开并排视图', async () => {
@@ -650,5 +785,48 @@ describe('调度并排对话', () => {
     fireEvent.click(within(confirmation).getByRole('button', { name: '确认重置' }));
     await waitFor(() => expect(clear).toHaveBeenCalledExactlyOnceWith(BETA.id));
     expect(columns()).toHaveLength(2);
+  });
+
+  it('展开标头对齐单窗顺序，记忆和手机使用所选工作区', async () => {
+    const trigger = await renderWorkbench();
+    fireEvent.click(trigger);
+    const { button: stage, dialog, panel, thumbnail } = expandedOverview();
+    const beta = panel('Beta');
+    const header = beta.querySelector('.agent-panel-title-row')!;
+    const labels = (selector: string) => Array.from(header.querySelectorAll(`${selector} button`),
+      button => button.getAttribute('aria-label'));
+    expect(labels('.agent-panel-main-actions')).toEqual(['重置', '打开记忆子系统', '专家朋友']);
+    expect(labels('.agent-panel-tools-right')).toEqual(['更改面板状态（未标记）', '打开手机应用']);
+    expect(header.children[1].querySelector('.agent-panel-title')?.textContent).toBe('Beta');
+
+    const mock = currentApiMock();
+    fireEvent.click(within(beta).getByRole('button', { name: '打开记忆子系统' }));
+    expect(await within(beta).findByRole('dialog', { name: '记忆子系统' })).toBeTruthy();
+    expect(mock.mockOf('memoryCurator.state')).toHaveBeenCalledWith(BETA.id);
+    expect(mock.mockOf('memoryCurator.state')).not.toHaveBeenCalledWith(ALPHA.id);
+    fireEvent.click(within(beta).getByRole('button', { name: '打开手机应用' }));
+    expect(await within(beta).findByRole('region', { name: 'Beta的手机' })).toBeTruthy();
+    expect(mock.mockOf('agentApps.snapshot')).toHaveBeenCalledWith(BETA.id);
+    expect(within(beta).queryByRole('dialog', { name: '记忆子系统' })).toBeNull();
+    const alpha = panel('Alpha');
+    fireEvent.click(within(alpha).getByRole('button', { name: '打开手机应用' }));
+    expect(await within(alpha).findByRole('region', { name: 'Alpha的手机' })).toBeTruthy();
+    expect(mock.mockOf('agentApps.snapshot')).toHaveBeenCalledWith(ALPHA.id);
+    expect(within(beta).getByRole('region', { name: 'Beta的手机' })).toBeTruthy();
+    const alphaMemory = within(alpha).getByRole('button', { name: '打开记忆子系统' });
+    fireEvent.pointerDown(alphaMemory);
+    fireEvent.click(alphaMemory);
+    expect(await within(alpha).findByRole('dialog', { name: '记忆子系统' })).toBeTruthy();
+    expect(within(alpha).queryByRole('region', { name: 'Alpha的手机' })).toBeNull();
+    expect(within(beta).getByRole('region', { name: 'Beta的手机' })).toBeTruthy();
+    expect(screen.getByRole('dialog', { name: '工作区对话' })).toBe(dialog);
+
+    act(() => within(beta).getByRole('button', { name: '收起手机应用' }).focus());
+    fireEvent.click(stage);
+    expect(panel('Beta')).toBe(beta);
+    expect(within(panel('Beta')).getByRole('button', { name: '打开手机应用' })).toBeTruthy();
+    expect(screen.queryByRole('region', { name: 'Beta的手机' })).toBeNull();
+    fireEvent.click(thumbnail('Alpha'));
+    expect(panel('Alpha')).toBeTruthy();
   });
 });
