@@ -28,14 +28,20 @@ if (argv[0] === 'config' && argv.includes('--global')) {
 } else if (argv[0] === 'install' && argv.includes('--global') && argv.includes(name + '@' + state.latest) && [prefix, other].includes(target)) {
   console.log('npm fixture: preparing ' + name + '@' + state.latest);
   setTimeout(() => {
+    const windows = process.platform === 'win32';
+    const modules = path.join(target, ...(windows ? [] : ['lib']), 'node_modules');
+    const runtime = path.join(modules, name);
+    if (state.fail === 'partial') {
+      fs.mkdirSync(path.join(runtime, 'node_modules', 'better-sqlite3'), { recursive: true });
+      console.error("npm warn cleanup   code: 'EPERM'\nnpm error code EINTEGRITY");
+      process.exitCode = 1;
+      return;
+    }
     if (state.fail) {
       console.error('npm error code EACCES\nnpm error syscall mkdir\nnpm error fixture: write permission denied');
       process.exitCode = 1;
       return;
     }
-    const windows = process.platform === 'win32';
-    const modules = path.join(target, ...(windows ? [] : ['lib']), 'node_modules');
-    const runtime = path.join(modules, name);
     const bin = windows ? target : path.join(target, 'bin');
     fs.mkdirSync(runtime, { recursive: true });
     fs.mkdirSync(bin, { recursive: true });
@@ -51,17 +57,24 @@ if (argv[0] === 'config' && argv.includes('--global')) {
 }
 `;
 
-test('Settings runs npm through desktop IPC and reports install, update and failure at the original prefix', async ({}, testInfo) => {
+test('Settings retries a partial npm install and updates at the original prefix through desktop IPC', async ({}, testInfo) => {
+  const inheritedPath = Object.entries(process.env).find(([key]) => key.toLowerCase() === 'path')?.[1] ?? '';
+  const gitBin = inheritedPath.split(path.delimiter).map(dir => dir.replace(/^"(.*)"$/, '$1'))
+    .find(dir => path.isAbsolute(dir) && fs.existsSync(path.join(dir, windows ? 'git.exe' : 'git')));
+  if (!gitBin) throw new Error('Git is required to seed the isolated Electron workspace');
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'settings-npm-tools-'));
   const userData = path.join(cwd, '.dev-sandbox', 'userData');
   const workspace = path.join(cwd, 'workspace');
   const home = path.join(cwd, 'test home');
+  const appData = windows ? path.join(home, 'AppData', 'Roaming') : home;
+  const localAppData = windows ? path.join(home, 'AppData', 'Local') : home;
   const tools = path.join(cwd, 'fake npm');
   const prefix = path.join(cwd, 'Original npm prefix');
   const other = path.join(cwd, 'New npm default');
   const controls = path.join(tools, 'controls.json');
   const calls = path.join(tools, 'calls.jsonl');
-  for (const dir of [userData, workspace, home, tools, binDir(prefix), binDir(other)]) fs.mkdirSync(dir, { recursive: true });
+  const fixtureDirs = [userData, workspace, appData, localAppData, path.join(home, 'Documents'), tools, binDir(prefix), binDir(other)];
+  for (const dir of fixtureDirs) fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(userData, 'config.json'), JSON.stringify({
     locale: 'zh-CN', themeId: 'dark', defaultRuntime: 'acp', activeWorkspaceId: 'npm-settings',
     workspace, workspaces: [{ id: 'npm-settings', name: 'npm tools fixture', path: workspace }],
@@ -69,7 +82,7 @@ test('Settings runs npm through desktop IPC and reports install, update and fail
     webAccess: { enabled: false }, mcp: { enabled: false, servers: [] }
   }));
   fs.writeFileSync(path.join(userData, 'sessions.json'), '[]');
-  const state = (latest: string, fail = false, activePrefix = prefix): void => {
+  const state = (latest: string, fail: boolean | 'partial' = false, activePrefix = prefix): void => {
     fs.writeFileSync(controls, JSON.stringify({ latest, fail }));
     fs.writeFileSync(path.join(tools, 'fixture.json'), JSON.stringify({ prefix: activePrefix,
       other: activePrefix === prefix ? other : prefix, controls, calls, name: npmPackage }));
@@ -79,14 +92,14 @@ test('Settings runs npm through desktop IPC and reports install, update and fail
   fs.writeFileSync(path.join(tools, windows ? 'npm.cmd' : 'npm'), windows
     ? '@echo off\r\n"' + process.execPath + '" "' + script + '" %*\r\n'
     : '#!/bin/sh\nexec ' + shellQuote(process.execPath) + ' ' + shellQuote(script) + ' "$@"\n', { mode: 0o755 });
-  state('1.1.0');
+  state('1.1.0', 'partial');
   const env = { ...process.env, MUSTER_SANDBOX: '1', MUSTER_INSTANCE_ID: path.basename(cwd),
-    HOME: home, USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home } as Record<string, string>;
+    HOME: home, USERPROFILE: home, APPDATA: appData, LOCALAPPDATA: localAppData } as Record<string, string>;
   for (const key of Object.keys(env)) {
     if (key.toLowerCase() === 'path' || /^npm_config_/i.test(key) ||
         ['ELECTRON_RENDERER_URL', 'MUSTER_DEVTOOLS_PORT', 'MUSTER_WEB_PORT', 'MUSTER_NO_SANDBOX'].includes(key)) delete env[key];
   }
-  env.PATH = [tools, binDir(prefix), binDir(other), ...(windows
+  env.PATH = [tools, binDir(prefix), binDir(other), gitBin, ...(windows
     ? [path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32')]
     : ['/usr/bin', '/bin', '/usr/sbin', '/sbin'])].join(path.delimiter);
   if (!windows) env.SHELL = '/bin/false';
@@ -98,6 +111,8 @@ test('Settings runs npm through desktop IPC and reports install, update and fail
     const win = await app.firstWindow();
     const errors: string[] = [];
     win.on('pageerror', error => errors.push(error.message));
+    const ready = await win.evaluate(() => window.api.app.bootWait());
+    expect(ready.ok, ready.ok ? undefined : ready.error).toBe(true);
     await win.locator('.app-shell').waitFor({ timeout: 60_000 });
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setSize(1320, 900));
     await win.getByRole('button', { name: '设置', exact: true }).click();
@@ -115,12 +130,17 @@ test('Settings runs npm through desktop IPC and reports install, update and fail
       }
     };
     const install = section.getByRole('button', { name: '安装', exact: true });
-    await expect(install).toBeEnabled();
+    await expect(install).toBeEnabled({ timeout: 15_000 });
     await expect(section.getByText(prefix, { exact: true })).toBeVisible();
     await capture('install');
     await install.focus();
     await install.press('Enter');
     await expect(section.getByRole('progressbar')).toBeVisible();
+    await expect(section.getByRole('alert')).toContainText('npm 执行失败');
+    await expect(section.getByLabel('npm 执行日志')).toContainText('npm error code EINTEGRITY');
+    await expect(install).toBeEnabled();
+    state('1.1.0');
+    await install.click();
     await expect(section.getByText('安装完成', { exact: true })).toBeVisible();
     await expect(section.getByRole('button', { name: '已是最新版本' })).toBeDisabled();
     await expect(win.getByTestId('confirm-mask')).toHaveCount(0);
@@ -157,11 +177,17 @@ test('Settings runs npm through desktop IPC and reports install, update and fail
     const commands: string[][] = fs.readFileSync(calls, 'utf8').trim().split('\n').map(line => JSON.parse(line));
     const installs = commands.filter(args => args[0] === 'install');
     expect(installs.map(args => [args[args.indexOf('--prefix') + 1], args.find(arg => arg.startsWith(npmPackage + '@'))]))
-      .toEqual(['1.1.0', '1.2.0', '1.3.0'].map(version => [prefix, npmPackage + '@' + version]));
+      .toEqual(['1.1.0', '1.1.0', '1.2.0', '1.3.0'].map(version => [prefix, npmPackage + '@' + version]));
     const caches = commands.filter(args => args[0] === 'view').map(args => args[args.indexOf('--cache') + 1]);
     expect(caches.every(cache => path.basename(cache).startsWith('muster-npm-view-') && !fs.existsSync(cache))).toBe(true);
     expect(new Set(caches).size).toBe(caches.length);
     expect(errors).toEqual([]);
+  } catch (error) {
+    const page = await app?.firstWindow().catch(() => undefined);
+    const section = await page?.getByRole('region', { name: 'npm 安装与更新' }).ariaSnapshot({ timeout: 1_000 }).catch(() => '');
+    if (section) await testInfo.attach('npm settings', { body: section, contentType: 'text/plain' });
+    if (fs.existsSync(calls)) await testInfo.attach('npm fixture calls', { path: calls, contentType: 'text/plain' });
+    throw error;
   } finally {
     if (app) {
       await app.evaluate(({ app }) => app.exit(0)).catch(() => {});

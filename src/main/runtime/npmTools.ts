@@ -67,17 +67,22 @@ function readMetadata(platform: NpmPlatform, root: string, name: string) {
   return { version: metadata.version as string, bins: packageBins(metadata.bin, name), platformPackages };
 }
 
-function readInstalledPackage(platform: NpmPlatform, prefix: string, name: string): InstalledPackage | undefined {
+function readInstalledPackage(platform: NpmPlatform, prefix: string, name: string, defaultPrefix?: string): InstalledPackage | undefined {
   const directory = platform.paths.join(platform.modulesDir(prefix), name);
   const metadata = readMetadata(platform, directory, name);
-  if (!metadata) {
-    if (platform.files.realpath(directory)) throw new NpmToolError('location', directory);
-    return undefined;
-  }
+  const actual = platform.files.realpath(directory);
+  if (!metadata && !actual) return undefined;
   const canonicalPrefix = platform.files.realpath(prefix) ?? prefix;
   const expected = platform.paths.join(platform.modulesDir(canonicalPrefix), name);
-  const actual = platform.files.realpath(directory);
-  return { prefix, directory, ...metadata, linked: !actual || platform.key(actual) !== platform.key(expected) };
+  const linked = !actual || platform.key(actual) !== platform.key(expected);
+  if (!metadata) {
+    // A failed npm install can leave a directory before package.json is written.
+    // Let npm retry at its configured prefix; only npm should change that tree.
+    if (defaultPrefix && platform.key(prefix) === platform.key(defaultPrefix) && !linked &&
+        platform.files.directory(directory)) return undefined;
+    throw new NpmToolError('location', directory);
+  }
+  return { prefix, directory, ...metadata, linked };
 }
 
 function commandName(platform: NpmPlatform, command: string): string {
@@ -134,7 +139,7 @@ export function inspectNpmLocation(platform: NpmPlatform, definition: RuntimeNpm
     ...platform.prefixCandidates].filter((prefix): prefix is string => !!prefix && platform.isAbsolute(prefix));
   const canonical = new Set<string>();
   const installations = platform.unique(candidates).flatMap(prefix => {
-    const installed = readInstalledPackage(platform, prefix, packageName);
+    const installed = readInstalledPackage(platform, prefix, packageName, defaultPrefix);
     if (!installed) return [];
     const key = platform.key(platform.files.realpath(prefix) ?? prefix);
     if (canonical.has(key)) return [];

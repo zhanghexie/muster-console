@@ -33,6 +33,7 @@ function readFile(file: string, limit: number): string | undefined {
 export interface NpmFiles {
   read: typeof readFile;
   realpath(file: string): string | undefined;
+  directory(file: string): boolean;
   executable(file: string): boolean;
 }
 
@@ -59,6 +60,7 @@ export function npmPlatform(platform = process.platform, env = process.env, home
       try { return fs.realpathSync(file); }
       catch (error) { if (!isMissingFile(error)) throw error; return undefined; }
     },
+    directory: file => fs.lstatSync(file, { throwIfNoEntry: false })?.isDirectory() === true,
     executable(file) {
       try {
         if (!fs.statSync(file, { throwIfNoEntry: false })?.isFile()) return false;
@@ -123,9 +125,13 @@ export const npmLogLimit = 24_000;
 
 export function npmErrorCode(error: unknown): RuntimeNpmIssueCode {
   if (error instanceof NpmToolError) return error.code;
-  const detail = String(error);
-  if (/\b(?:EACCES|EPERM|EROFS)\b/i.test(detail)) return 'permission';
-  if (/\b(?:ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTCACHED)\b/i.test(detail)) return 'offline';
+  const detail = error instanceof Error ? error.message : String(error);
+  // npm can emit cleanup warnings while rolling back an unrelated fatal error.
+  const fatalCode = /^npm (?:error|ERR!) code (\S+)/im.exec(detail)?.[1];
+  const fatalLines = detail.match(/^npm (?:error|ERR!) .*/gim);
+  const cause = fatalCode ?? fatalLines?.join('\n') ?? (/^npm warn\b/im.test(detail) ? '' : detail);
+  if (/\b(?:EACCES|EPERM|EROFS)\b/i.test(cause)) return 'permission';
+  if (/\b(?:ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTCACHED)\b/i.test(cause)) return 'offline';
   return 'command';
 }
 

@@ -31,14 +31,18 @@ function fixture(system) {
   const executables = new Set([npm]);
   const readable = new Map();
   const canonical = new Map();
+  const directories = new Set();
   const files = {
     read: file => readable.get(file),
     realpath: file => canonical.get(file) ?? (executables.has(file) ? file : undefined),
+    directory: file => directories.has(file),
     executable: file => executables.has(file)
   };
+  const packageDir = prefix => paths.join(modules(prefix), definition.packageName);
   const install = (prefix, version, registerLauncher = true) => {
-    const directory = paths.join(modules(prefix), definition.packageName);
+    const directory = packageDir(prefix);
     canonical.set(directory, directory);
+    directories.add(directory);
     const target = paths.join(directory, 'cli.js');
     readable.set(paths.join(directory, 'package.json'), JSON.stringify({
       name: definition.packageName, version, bin: { 'fixture-tool': 'cli.js' }
@@ -50,7 +54,8 @@ function fixture(system) {
     }
   };
   const platform = () => npmPlatform(system, pathsEnv, home, files);
-  return { home, platform, global, other, npm, executables, install, launcher, paths, pathsEnv, files, canonical, readable };
+  return { home, platform, global, other, npm, executables, install, launcher, paths, pathsEnv, files, canonical, readable,
+    directories, packageDir };
 }
 
 for (const system of ['win32', 'darwin', 'linux']) test(system + ' discovers the active package and updates its original prefix', async () => {
@@ -123,6 +128,60 @@ for (const system of ['win32', 'darwin', 'linux']) test(system + ' discovers the
   assert.equal(refreshed.status.action, 'current');
   assert.equal(refreshed.operation, undefined, 'fresh detection must clear the stale-plan failure');
   assert.equal(calls.filter(call => call[0] === 'install').length, installCount);
+});
+
+for (const system of ['win32', 'darwin', 'linux']) test(system + ' retries an incomplete install at the same npm prefix', async () => {
+  const f = fixture(system);
+  const residual = f.packageDir(f.global);
+  const output = "npm warn cleanup Failed to remove some directories\n" +
+    "npm warn cleanup   code: 'EPERM', syscall: 'rmdir'\n" +
+    'npm error code EINTEGRITY\nnpm error integrity checksum failed';
+  let attempts = 0;
+  const service = new RuntimeNpmTools({
+    platform: f.platform, getDefinition: () => definition, redact: text => text,
+    run: async (_platform, args, _signal, log) => {
+      if (args[0] === 'config') return 'prefix=' + f.global + '\noffline=false';
+      if (args[0] === 'view') return '{"version":"1.0.0","bin":{"fixture-tool":"cli.js"}}';
+      assert.deepEqual(args, npmInstallArgs(definition.packageName, '1.0.0', f.global));
+      if (++attempts === 1) {
+        f.canonical.set(residual, residual);
+        f.directories.add(residual);
+        log(output);
+        throw new Error(output);
+      }
+      f.install(f.global, '1.0.0');
+      return '';
+    }
+  });
+  const request = { id, action: 'install', version: '1.0.0', prefix: f.global };
+  const failed = await service.apply(request, () => {});
+  assert.equal(failed.operation.issue.code, 'command');
+  assert.equal(failed.operation.output, output);
+  assert.equal(failed.status.action, 'install');
+  assert.equal((await service.read(id)).status.action, 'install');
+  const retried = await service.apply(request, () => {});
+  assert.equal(retried.operation.phase, 'succeeded');
+  assert.equal(retried.status.installedVersion, '1.0.0');
+});
+
+test('retry leaves foreign launchers, linked directories, files and invalid package metadata protected', () => {
+  const f = fixture('win32');
+  const residual = f.packageDir(f.global);
+  const status = () => inspectNpmLocation(f.platform(), definition, f.global);
+  f.canonical.set(residual, residual);
+  assert.throws(status, error => error.code === 'location', 'a regular file at the package path is not a residual directory');
+  f.directories.add(residual);
+  f.canonical.set(residual, f.paths.join(f.home, 'another checkout'));
+  assert.throws(status, error => error.code === 'location', 'a linked scope cannot be adopted');
+  f.canonical.set(residual, residual);
+  const metadata = f.paths.join(residual, 'package.json');
+  f.readable.set(metadata, '{"name":"other","version":"1.0.0"}');
+  assert.throws(status, error => error.code === 'location');
+  f.readable.delete(metadata);
+  f.executables.add(f.launcher(f.global));
+  assert.equal(status().localIssue.code, 'external');
+  f.executables.delete(f.launcher(f.global));
+  assert.throws(() => inspectNpmLocation(f.platform(), definition, f.other), error => error.code === 'location');
 });
 
 test('foreign, linked, ambiguous and off-PATH installs are identified without switching directories', () => {
@@ -247,4 +306,8 @@ test('semantic version ordering blocks downgrades including newer prereleases', 
   }
   assert.equal(npmErrorCode(new Error('npm error code EPERM')), 'permission');
   assert.equal(npmErrorCode(new Error('npm error code EROFS')), 'permission');
+  const cleanupWarning = "npm WARN cleanup Failed to remove some directories\nnpm WARN cleanup   code: 'EPERM'";
+  assert.equal(npmErrorCode(new Error(cleanupWarning)), 'command');
+  assert.equal(npmErrorCode(new Error(cleanupWarning + '\nnpm ERR! code EACCES')), 'permission');
+  assert.equal(npmErrorCode(new Error(cleanupWarning + '\nnpm ERR! code ECONNRESET')), 'offline');
 });
