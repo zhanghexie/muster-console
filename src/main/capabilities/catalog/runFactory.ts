@@ -303,7 +303,7 @@ export const RUN_TOOL_DOMAIN_SPECS: readonly RunToolDomainSpec[] = [
     // 低频且跨平台能力不确定：常驻整域 schema 不划算（5 个动作 ~4.6k 字符），
     // 收成域壳后由 desktop/SKILL.md 承载参数细节。
     prefix: 'desktop.',
-    purpose: 'Read displays and windows and control the desktop where the current platform supports it.',
+    purpose: 'Read displays and windows. Control them on supported platforms.',
     skillPath: `${SKILL_ROOT}/desktop/SKILL.md`
   },
   {

@@ -47,7 +47,7 @@ try {
     'runtimes.run': ['list', 'register', 'get', 'update', 'remove', 'restoreBuiltins', 'preflight'],
     'automations.run': ['create', 'update', 'delete', 'list', 'runNow', 'setEnabled'],
     'themes.run': ['list', 'get', 'create', 'update', 'activate', 'remove'],
-    'llm.run': ['listProviders', 'upsertProvider', 'setDefault', 'testConnection'],
+    'llm.run': ['listProviders', 'upsertProvider', 'setDefault', 'testConnection', 'readConfigJson', 'writeConfigJson'],
     'extensions.run': ['inspect', 'list', 'bindProject', 'create', 'write', 'removeFile', 'discardDraft', 'submit', 'uninstall'],
     'dispatch.run': ['delegate', 'get', 'progress', 'ask', 'deliver', 'fail'],
     'desktop.run': ['list', 'look', 'act', 'sequence', 'focus', 'launch'],
@@ -86,8 +86,7 @@ try {
     assert.ok(!TOOL_DEFS.some(def => def.name === `runtimes.${resident}`), `runtimes.${resident} is hidden`);
   }
   assert.ok(verbsOf(byRun('runtimes.run')).includes('register'), 'manifest registration is available through the runtime domain');
-  assert.equal(catalogCount('llm'), 6, '5 originals + llm.run entry');
-  assert.equal(byRun('llm.run').actions.length, 4);
+  assert.equal(catalogCount('llm'), expected['llm.run'].length + 2, 'run actions plus quota and the llm.run entry');
   assert.ok(!verbsOf(byRun('llm.run')).includes('quota'), 'llm.quota stays resident direct-call');
 
   // 生成 ToolDef 形态：{action: enum, params: object}、英文本本、技能路径提示、非危险

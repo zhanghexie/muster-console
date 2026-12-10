@@ -157,7 +157,7 @@ const { buildCatalogAppendix, buildMetaAgentAppendPrompt } = systemPrompt;
   }
   // 总量 ratchet：分域预算管单域，这一条管「每个域各涨一点」。改善总量后请下调该常量。
   // 值即现值（不留免费增长额度）：任一域的描述/参数再涨都会撞上。
-  const TOTAL_RATCHET = 55248;
+  const TOTAL_RATCHET = 55233;
   assert.ok(total <= TOTAL_RATCHET, `scheduler total ${total} exceeds ratchet ${TOTAL_RATCHET}; lower the constant when the catalog shrinks`);
 }
 

@@ -256,9 +256,11 @@ assert.deepEqual(parseDimensionGateConfig('{bad json').disabled, []);
     '至少一句 host.sessions.review 的说明同时覆盖「打回/退回」与「验收/通过」');
   assert.doesNotMatch(body, /\b(?:skip|bypass|force|override)\b[^.]{0,40}\bgates?\b/i,
     '默认 body 不得教跳过/强制/绕过维度门');
-  // 39200908 允许调度用 host.sessions.review 打回或给无需合入的工作记验收；禁区仍是
-  // 「让 prompt 教模型强制验收/绕过红灯」（旧教学段的 force acceptance / decision= 捷径）。
-  assert.doesNotMatch(body, /force acceptance|sessions\.review decision=/);
+  const rejectGuidance = 'Send genuine issues back with host.sessions.review decision=rejected.';
+  const userOverrideGuidance = 'Explain false positives and let the user decide whether to force acceptance.';
+  assert.ok(body.includes(rejectGuidance), 'red gates with genuine issues must be sent back');
+  assert.ok(body.includes(userOverrideGuidance), 'users decide whether to override false positives');
+  assert.doesNotMatch(body.replace(rejectGuidance, '').replace(userOverrideGuidance, ''), /force acceptance|sessions\.review decision=/i);
 }
 
 /* ---------------- 8. 宿主接线（源码守卫；还原即红：删掉接线断言即失败） ---------------- */

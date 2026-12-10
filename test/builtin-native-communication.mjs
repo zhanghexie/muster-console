@@ -255,9 +255,11 @@ try {
       await pause(10);
     }
     assert.deepEqual(receipt, { status: 'accepted', method: 'written' }, 'stdio write is not a processing ACK');
+    await until(() => lines.some(line => line.method === 'notifications/claude/channel' && line.params.meta.message_id === 'mail-1'), 'first Claude mailbox notification');
     assert.equal(lines.filter(line => line.method === 'notifications/claude/channel').length, 1);
     assert.equal((await channel.receiveMessage(input('interrupt', 'priority'))).status, 'unsupported', 'a channel queue cannot impersonate a native interrupt');
     assert.deepEqual(await channel.receiveMessage(input('normal', 'mail-2')), { status: 'accepted', method: 'written' });
+    await until(() => lines.some(line => line.method === 'notifications/claude/channel' && line.params.meta.message_id === 'mail-2'), 'second Claude mailbox notification');
     assert.equal(lines.filter(line => line.method === 'notifications/claude/channel').length, 2);
     assert.equal(lines.at(-1).params.meta.message_id, 'mail-2');
   } finally {

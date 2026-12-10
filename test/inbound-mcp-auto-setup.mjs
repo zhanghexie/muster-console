@@ -97,7 +97,7 @@ try {
     const options = fixture('partial'); assert.equal(ensureInboundMcpSetup(launch, options).ok, true);
     const next = { ...launch, args: [path.join(temporary, 'entry-2.mjs')] };
     const original = fs.renameSync;
-    const blocked = fs.realpathSync(options.files[2].path);
+    const blocked = fs.realpathSync.native(options.files[2].path);
     try {
       fs.renameSync = function (file, target) {
         if (target === blocked) throw Object.assign(new Error('fixture denied'), { code: 'EACCES' });
@@ -116,7 +116,7 @@ try {
   test('ownership write failure remains visible to subsequent read-only status even when config itself matches', () => {
     const options = fixture('ledger-permission'); assert.equal(ensureInboundMcpSetup(launch, options).ok, true); fs.unlinkSync(options.ownershipFile);
     const original = fs.renameSync;
-    const blocked = path.join(fs.realpathSync(path.dirname(options.ownershipFile)), path.basename(options.ownershipFile));
+    const blocked = path.join(fs.realpathSync.native(path.dirname(options.ownershipFile)), path.basename(options.ownershipFile));
     try {
       fs.renameSync = function (file, target) {
         if (target === blocked) throw Object.assign(new Error('fixture denied'), { code: 'EACCES' });
@@ -130,7 +130,7 @@ try {
   test('external edits made during preparation win over the installer and no owned temp files leak', () => {
     const options = fixture('drift'); const file = options.files[0].path; write(file, { user: 'original' });
     const originalOpen = fs.openSync, originalWrite = fs.writeFileSync; let injected = false;
-    const physical = fs.realpathSync(file);
+    const physical = fs.realpathSync.native(file);
     try {
       fs.openSync = function (target, ...args) { const fd = originalOpen.call(this, target, ...args); if (!injected && String(target).startsWith(physical + '.')) { injected = true; originalWrite(file, '{"user":"external edit"}'); } return fd; };
       assert.equal(ensureInboundMcpSetup(launch, options).engines[0].state, 'error');

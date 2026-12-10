@@ -8,11 +8,14 @@ import { gitCommandEnvironment } from './gitEnvironment';
 const exec = promisify(execFile);
 
 /** Git prints canonical paths while Windows callers may use \\?\ or Junction aliases. */
-function physicalKey(value: string): string {
+export function physicalGitPath(value: string): string {
   const real = fs.realpathSync.native(value);
-  const canonical = real.startsWith('\\\\?\\UNC\\') ? `\\\\${real.slice(8)}`
+  return real.startsWith('\\\\?\\UNC\\') ? `\\\\${real.slice(8)}`
     : real.startsWith('\\\\?\\') ? real.slice(4) : real;
-  return pathKey(canonical);
+}
+
+function physicalKey(value: string): string {
+  return pathKey(physicalGitPath(value));
 }
 
 /** Git's gitfile and commondir paths are relative to their containing directories. */

@@ -117,17 +117,19 @@ function git(cwd, args) {
   git(repo, ['worktree', 'add', '-b', 'ao/lost-gitfile', nestedTree]);
   const gitfile = path.join(nestedTree, '.git'), originalGitfile = fs.readFileSync(gitfile);
   const gitDir = originalGitfile.toString('utf8').trim().slice('gitdir: '.length);
+  // Stored task paths and Git's backlink can use different spellings for the same worktree.
+  const legacyTreePath = path.toNamespacedPath(nestedTree);
   for (const marker of ['index.lock', 'HEAD.lock', 'locked']) {
     const lockFile = path.join(gitDir, marker); fs.writeFileSync(lockFile, 'fixture lock');
     const recovered = await afterNeedsYouReported({
-      sessions: { get: () => ({ worktreePath: nestedTree, worktreeBranch: 'ao/lost-gitfile' }) },
+      sessions: { get: () => ({ worktreePath: legacyTreePath, worktreeBranch: 'ao/lost-gitfile' }) },
       agentSessions: { getTurnStartedAt: () => undefined, injectHostNudge: async (_id, text) => nudges.push(text) }
     }, 'legacy-lock', undefined, { sleep: async () => fs.unlinkSync(lockFile) });
     assert.equal(recovered.dirty, false, `legacy ${marker} recovers after retry`);
     assert.deepEqual(nudges, [], 'legacy transient lock is never reinjected');
   }
   fs.unlinkSync(gitfile);
-  assert.equal(git(nestedTree, ['rev-parse', '--show-toplevel']).trim().replaceAll('\\', '/'), repo.replaceAll('\\', '/'), 'the trigger really makes unguarded Git fall through to its parent source repo');
+  assert.equal(fs.realpathSync.native(git(nestedTree, ['rev-parse', '--show-toplevel']).trim()), fs.realpathSync.native(repo), 'the trigger really makes unguarded Git fall through to its parent source repo');
   fs.writeFileSync(path.join(repo, 'source-work.txt'), 'source pending'); git(repo, ['add', 'source-work.txt']);
   const sourceHead = git(repo, ['rev-parse', 'HEAD']), sourceIndex = fs.readFileSync(path.join(repo, '.git', 'index'));
   const legacy = { sessions: { get: () => ({ worktreePath: nestedTree, worktreeBranch: 'ao/lost-gitfile' }) } };

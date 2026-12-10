@@ -401,7 +401,7 @@ UE 类工程的真实形态：主仓 + `Plugins/` 下每插件一个**嵌套独�
 - 默认根由 `defaultProductWorktreesRoot` 解析：Windows 使用 `%LOCALAPPDATA%`，macOS 使用用户的 `Library/Application Support`，Linux 使用 `$XDG_DATA_HOME`（缺省 `~/.local/share`），各自下接 `muster-console/worktrees`。首次新建隔离任务或在设置中打开默认目录时按需创建。
 - 设置 → 通用 → 任务与工作区的 `worktreeStorageRoot` 可改为其他盘的绝对路径，保存后只作用于新建任务；不搬动已有 worktree，不更改运行中的 cwd。新根不得位于源仓内部。
 - 工作区与源仓分组均包含可读名称及路径哈希，避免同名项目冲突；容器内保持嵌套仓的真实相对位置。路径移动后由 Git repair 和明确源仓记录恢复，应用不会强猜新位置。
-- `repoIdentity.ts` 读取真实 gitfile/commondir，再交叉验证 Git 登记、源仓入口及 common dir。物理身份经 `realpathSync.native` 核对，并统一 Windows 扩展路径/UNC 前缀；登记路径、Git 返回路径与 Junction 别名一致时接受，坏 gitfile/backlink 仍拒绝。支持工作区包着仓、`.dev-sandbox/workspaces/demo-*` 嵌套仓、插件仓、extra 仓、linked worktree、separate git dir；不存在主检出的 bare 源仓保留为不支持边界。解析失败保留工作目录，不能继续删父容器。
+- `repoIdentity.ts` 读取真实 gitfile/commondir，再交叉验证 Git 登记、源仓入口及 common dir。旧单仓的 Worker 交付检查也用同一物理路径解析。`realpathSync.native` 解析 Windows 短路径和 Junction 别名，统一扩展路径与 UNC 前缀，随后核对 Git 登记和 backlink。坏 gitfile/backlink 仍拒绝。支持工作区包着仓、`.dev-sandbox/workspaces/demo-*` 嵌套仓、插件仓、extra 仓、linked worktree、separate git dir；不存在主检出的 bare 源仓保留为不支持边界。解析失败保留工作目录，不能继续删父容器。
 - `.worktrees` 已进入共享扫描排除和 Git 发现排除。部分采纳也复用这一身份解析。当前会话、选中仓与文件定位通过 `git:listRepos(force, requestedPaths)` 按需带入已登记 worktree；标记由 Git 身份驱动，旧路径正则仅用于兼容。默认列表不枚举所有并发副本。Git 面板仅在可见且有焦点时每 2.5 秒刷新当前选中的任务仓状态，弥补工程 watcher 不再覆盖隔离目录后的刷新来源；不会监听全部任务副本。
 - Worker 脏检查与兜底提交覆盖全组，按最深子仓到容器的顺序提交；宿主协议源模板不再假设隔离目录名必须为 `.worktrees`。
 - 位置迁移减少主工程递归扫描涉及的目录，不能等同于已量化 CPU 改善。默认 rg 原本就跳隐藏目录；watcher 回调过滤只减少下游处理。Git 摘要缓存、single-flight 和并发上限保留。

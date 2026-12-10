@@ -204,10 +204,19 @@ const { validateToolArguments } = await import(piAiHref);
   // 用仓库真 pi-ai 校验器过一遍全部真实 schema（模拟 pi 引擎对每个注册工具的实际
   // 调用路径：validateToolArguments(tool, toolCall)——枚举/oneOf/coercion 都走真代码）。
   // 参数填充规则：required 键按 property.type 造最小合法值（enum 取首项）。
+  const withBranch = (base, branch) => ({
+    ...base,
+    ...branch,
+    properties: { ...base?.properties, ...branch.properties },
+    required: [...new Set([...(base?.required ?? []), ...(branch.required ?? [])])]
+  });
   const fill = (prop) => {
     if (prop.const !== undefined) return prop.const;
     if (Array.isArray(prop.enum)) return prop.enum[0];
-    if (Array.isArray(prop.oneOf)) return fill({type:prop.type,...prop.oneOf[0]});
+    if (Array.isArray(prop.oneOf)) {
+      const { oneOf, ...base } = prop;
+      return fill(withBranch(base, oneOf[0]));
+    }
     switch (prop.type) {
       case 'boolean':
         return true;
@@ -230,9 +239,7 @@ const { validateToolArguments } = await import(piAiHref);
     for (const key of new Set([...(def.parameters.required ?? []), ...(def.parameters.oneOf?.[0]?.required ?? [])])) {
       const common = def.parameters.properties[key];
       const branch = def.parameters.oneOf?.[0]?.properties?.[key];
-      const prop = branch ? { ...common, ...branch,
-        properties: { ...common?.properties, ...branch.properties },
-        required: [...new Set([...(common?.required ?? []), ...(branch.required ?? [])])] } : common;
+      const prop = branch ? withBranch(common, branch) : common;
       args[key] = prop ? fill(prop) : 'x';
     }
     if (def.name.startsWith('github.') && args.version) {
