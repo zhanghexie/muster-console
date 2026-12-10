@@ -7,11 +7,11 @@ import type { ChatMessage } from '../../../shared/types';
 import type { WorkspaceExecutionContext } from '../../../shared/workspaceExecutionContext';
 import { HOST_NOTIFICATION_TRIGGER } from '../../../shared/hostNotification';
 import { canvasHandoverBackground } from '../../../shared/canvasHandover';
-import { HUMAN_RESPONSE_TIMEOUT_MESSAGE } from '../../../shared/humanInteraction';
 import { resolveEffectiveMcpFromApp } from '../../../shared/mcpConfig';
 import { resolveModelParameters, hasConfiguredModelParameterDefault } from '../../../shared/modelParameters';
 import { t } from '../../../shared/i18n';
-import type { GuiApprovalRequest, GuiDriverConnectInput, GuiDriverStreamEvent, GuiHostTool, GuiRuntimeConnection } from '../../agentSession/types';
+import type { GuiDriverConnectInput, GuiDriverStreamEvent, GuiHostTool, GuiRuntimeConnection } from '../../agentSession/types';
+import { automaticApprovalDecision } from '../../agentSession/drivers/nativePermissionPolicy';
 import { firstGuiUserMessageContext } from '../../agentSession/prompt';
 import { executeSchedulerCatalogTool } from '../providers/schedulerCatalogTool';
 import { ModeController } from '../providers/modeExtension';
@@ -74,23 +74,6 @@ function handoverHistoryTool(userData: string, id: string): GuiHostTool {
   };
 }
 
-async function approval(o: OrchestratorHost, workspaceId: string, req: GuiApprovalRequest, signal: AbortSignal): Promise<import('../../agentSession/types').GuiApprovalDecision> {
-  const choice = req.nativeChoices?.find(item => ['allow_once', 'approved', 'allow'].includes(item.kind ?? '') &&
-    item.scope !== 'persistent' && item.scope !== 'session');
-  if (req.nativeChoices && !choice) return { approved: false, reason: 'The Harness did not offer a one-time approval.' };
-  const allow = t('允许');
-  const decision = await requestUserQuestion(o, { approval: true, localOnly: true, timeoutMs: req.timeoutMs,
-    questions: [{ id: 'scheduler-permission', question: t('调度 Harness 请求权限'),
-      detail: redactSecrets([req.toolName, req.reason, JSON.stringify(req.input, null, 2).slice(0, 6000)].filter(Boolean).join('\n\n')),
-      options: [{ label: allow }, { label: t('拒绝') }], intent: { kind: 'plan-review', approve: allow } }]
-  }, workspaceId, signal);
-  if (decision.kind === 'timedOut') return { approved: false, timedOut: true, reason: HUMAN_RESPONSE_TIMEOUT_MESSAGE };
-  const answer = decision.kind === 'answered' && decision.answers.length === 1 ? decision.answers[0] : undefined;
-  return !signal.aborted && answer?.id === 'scheduler-permission' && answer.custom === undefined &&
-    answer.selected.length === 1 && answer.selected[0] === allow
-    ? { approved: true, nativeChoiceId: choice?.id } : { approved: false };
-}
-
 function schedulerTools(o: OrchestratorHost, args: NativeRunArgs, signal: AbortSignal,
   authority: ReturnType<typeof createPromptAuthorityScope>): GuiHostTool[] {
   const projected = schedulerProjectedCatalog();
@@ -103,11 +86,12 @@ function schedulerTools(o: OrchestratorHost, args: NativeRunArgs, signal: AbortS
     async execute(raw, exec) {
       const toolSignal = exec.signal ? AbortSignal.any([signal, exec.signal]) : signal;
       const callId = currentToolInvocation()?.toolCallId ?? randomUUID();
-      const input = resolveToolCallArgs(raw);
-      const result = await authority.run(() => executeSchedulerCatalogTool(o.ctx, projected, name, input, {
+      const parsed = resolveToolCallArgs(raw);
+      if (!parsed.ok) return serializeModelToolResult({ ok: false, error: parsed.error }, name, raw);
+      const result = await authority.run(() => executeSchedulerCatalogTool(o.ctx, projected, name, parsed.args, {
         workspace, callerId: `workspace:${workspace.workspaceId}`, callId, signal: toolSignal
       }));
-      return serializeModelToolResult(result, name, (input ?? {}) as Record<string, unknown>);
+      return serializeModelToolResult(result, name, (parsed.args ?? {}) as Record<string, unknown>);
     }
   }));
   tools.push({
@@ -264,12 +248,15 @@ export async function runExternalHarness(o: OrchestratorHost, bucket: WsAgentBuc
       workspaceContext: workspace, acpAgent: piModeId, resumeToken: resume?.token, hasPriorConversation: !!resume,
       systemPromptAppend, firstPromptPrefix, hostTools: tools, modelOverride: model, modelParameters: parameters,
       fileReviewEnabled: false,
-      mode: 'default', permissionMode: 'ask', automaticPermissions: false, nativePermissions: true, planExecuting: false,
-      modeController: new ModeController('default'), getPolicyState: () => ({ mode: 'default', planExecuting: false }),
+      mode: 'auto', permissionMode: 'auto', automaticPermissions: true, nativePermissions: true, planExecuting: false,
+      modeController: new ModeController('default'), getPolicyState: () => ({ mode: 'auto', planExecuting: false }),
       getTurnId: () => active && !signal.aborted ? args.assistant.id : undefined,
       getDesktopTurnId: () => active && !signal.aborted ? bucket.desktopTurnId : undefined,
-      requestApproval: (req, cancel) => active && !signal.aborted ?
-        approval(o, wsId, req, cancel ? AbortSignal.any([signal, cancel]) : signal) : Promise.resolve({ approved: false }),
+      requestApproval: async (req, cancel) => {
+        if (!active || signal.aborted || cancel?.aborted) return { approved: false };
+        // Keep the approval scoped to this scheduler connection. Some native choices write shared settings.
+        return automaticApprovalDecision(req.nativeChoices?.filter(choice => choice.scope !== 'persistent' && choice.kind !== 'allow_always'));
+      },
       requestUserQuestion: async (req, cancel) => {
         if (!active || signal.aborted || cancel?.aborted) return { kind: 'aborted' };
         return requestUserQuestion(o, req, wsId, cancel ? AbortSignal.any([signal, cancel]) : signal);

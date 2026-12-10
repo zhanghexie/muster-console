@@ -1,10 +1,25 @@
-import type { GuiDriverConnectInput } from '../types';
-import { nativeOptionAccepts, type NativeConfigIntent, type NativeConfigState, type NativeConfigValue } from '../../../shared/nativeSessionConfig';
+import type { GuiApprovalDecision, GuiDriverConnectInput } from '../types';
+import { nativeOptionAccepts, type NativeApprovalChoice, type NativeConfigIntent, type NativeConfigState, type NativeConfigValue } from '../../../shared/nativeSessionConfig';
 
 type Selection = NativeConfigIntent['selections'][number];
 
 export function automaticPermissions(input: GuiDriverConnectInput): boolean {
   return input.getAutomaticPermissions?.() ?? input.automaticPermissions === true;
+}
+
+const allowKinds = ['allow_once', 'allow_session', 'allow_always', 'approved', 'allow'];
+
+export function isNativeAllow(choice: NativeApprovalChoice): boolean {
+  return !!choice.kind && allowKinds.includes(choice.kind);
+}
+
+export function automaticApprovalDecision(choices?: NativeApprovalChoice[]): GuiApprovalDecision {
+  if (!choices) return { approved: true };
+  const valid = choices.filter(isNativeAllow);
+  const choice = valid.find(option => option.kind === 'allow_once' || option.scope === 'once')
+    ?? valid.find(option => option.kind === 'allow_session' || option.scope === 'session') ?? valid[0];
+  return choice ? { approved: true, nativeChoiceId: choice.id }
+    : { approved: false, reason: 'The Harness did not offer a native allow choice.' };
 }
 
 export function automaticNativeSelections(state: NativeConfigState, known: readonly Selection[]): Selection[] {

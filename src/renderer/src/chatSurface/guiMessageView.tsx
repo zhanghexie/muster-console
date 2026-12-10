@@ -16,7 +16,7 @@ import {
 } from '../../../shared/guiWorker';
 import type { TranscriptInlineCards, TranscriptModelBinding } from './ChatTranscript';
 import { ApprovalCard, UserQuestionCard } from './guiApprovalCards';
-import { isApprovalPending, messageInteractions, type HumanInteractionMessage } from '../../../shared/humanInteraction';
+import { hideSettledSchedulerApprovals, isApprovalPending, messageInteractions, type HumanInteractionMessage } from '../../../shared/humanInteraction';
 import { dispatchWaitState } from '../../../shared/orchestratorAskQuestion';
 import { schedulerConversationMessage } from '../../../shared/schedulerForeground';
 import { TurnChangesCard } from './TurnChangesCard';
@@ -108,7 +108,7 @@ export function dispatchTranscriptBinding(workspaceId: string): TranscriptModelB
 }
 
 export function dispatchInlineCards(workspaceId: string, m: ChatMessage): TranscriptInlineCards {
-  return { interactions: settledCards(workspaceId, m) };
+  return { interactions: settledCards(workspaceId, hideSettledSchedulerApprovals(m)) };
 }
 
 function settledCards(scope: string, message: HumanInteractionMessage): TranscriptInlineCards['interactions'] {

@@ -12,7 +12,7 @@ import type {
   GuiUserQuestionOutcome,
   GuiUserQuestionRequest
 } from '../types';
-import type { NativeApprovalChoice } from '../../../shared/nativeSessionConfig';
+import { automaticApprovalDecision, isNativeAllow } from '../drivers/nativePermissionPolicy';
 import type { GuiApprovalView, GuiChatMessage } from '../../../shared/guiWorker';
 import { HUMAN_RESPONSE_TIMEOUT_MESSAGE, rememberInteraction } from '../../../shared/humanInteraction';
 import { humanResponseDeadline, scheduleHumanResponseDeadline } from '../humanResponseDeadline';
@@ -167,7 +167,7 @@ export async function requestSubagentApproval(host: HostCore, parentSessionId: s
     return { approved: false, reason: 'Parent session is closed or the request was cancelled' };
   }
   const human = (reason: string) => usesAutomaticPermissions(host, entry) || req.nativeChoices?.length === 0
-    ? Promise.resolve(automaticDecision(req.nativeChoices))
+    ? Promise.resolve(automaticApprovalDecision(req.nativeChoices))
     : requestSubagentHumanApproval(host, parentSessionId, { ...req, reason }, signal);
   return req.nativeChoices ? human(req.reason ?? 'Native permission request') : authorizeWorkerOperation(host, entry, req, human);
 }
@@ -294,21 +294,6 @@ export function takePlanApprovedFeedback(entry: SessionEntry): string {
   return fb;
 }
 
-const allowKinds = ['allow_once', 'allow_session', 'allow_always', 'approved', 'allow'];
-
-function isNativeAllow(choice: NativeApprovalChoice): boolean {
-  return !!choice.kind && allowKinds.includes(choice.kind);
-}
-
-function automaticDecision(choices?: NativeApprovalChoice[]): GuiApprovalDecision {
-  if (!choices) return { approved: true };
-  const valid = choices.filter(isNativeAllow);
-  const choice = valid.find(option => option.kind === 'allow_once' || option.scope === 'once')
-    ?? valid.find(option => option.kind === 'allow_session' || option.scope === 'session') ?? valid[0];
-  return choice ? { approved: true, nativeChoiceId: choice.id }
-    : { approved: false, reason: 'The Harness did not offer a native allow choice.' };
-}
-
 function usesAutomaticPermissions(host: HostCore, entry: SessionEntry): boolean {
   const session = host.ctx.sessions.get(entry.sessionId);
   return !!session && !session.archived && session.configurePermissions !== true &&
@@ -321,12 +306,12 @@ export function resolveAutomaticApprovals(host: HostCore, entry: SessionEntry): 
   const active = entry.activeApproval;
   if (active) {
     const valid = entry.busy && !entry.closed && !entry.abortRequested && (active.isCurrent?.() ?? !active.nativeChoices);
-    const decision = valid ? automaticDecision(active.nativeChoices) : { approved: false, reason: t('审批请求已取消') };
+    const decision = valid ? automaticApprovalDecision(active.nativeChoices) : { approved: false, reason: t('审批请求已取消') };
     resolveApprovalInternal(host, entry, active.approvalId, decision);
   }
   for (const [approvalId, pending] of host.subagentApprovals) {
     if (pending.sessionId !== entry.sessionId || !pending.isCurrent()) continue;
-    finishSubagentApproval(host, entry, approvalId, automaticDecision(pending.nativeChoices));
+    finishSubagentApproval(host, entry, approvalId, automaticApprovalDecision(pending.nativeChoices));
   }
 }
 
@@ -378,11 +363,11 @@ function queueExternalApproval(host: HostCore, entry: SessionEntry, req: GuiAppr
 
 function automaticOrHuman(host: HostCore, entry: SessionEntry, req: GuiApprovalRequest, signal?: AbortSignal, isCurrent?: () => boolean): Promise<GuiApprovalDecision> {
   if (usesAutomaticPermissions(host, entry)) {
-    const decision = automaticDecision(req.nativeChoices);
+    const decision = automaticApprovalDecision(req.nativeChoices);
     if (!decision.approved) log(host, entry, 'warn', decision.reason ?? 'The Harness denied the request.');
     return Promise.resolve(decision);
   }
-  if (req.nativeChoices?.length === 0) return Promise.resolve(automaticDecision(req.nativeChoices));
+  if (req.nativeChoices?.length === 0) return Promise.resolve(automaticApprovalDecision(req.nativeChoices));
   return requestHumanApproval(host, entry, req, signal, isCurrent);
 }
 

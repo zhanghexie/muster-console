@@ -97,7 +97,7 @@ pi 落地（边界事实）: agent-session.js:754 把数组 \n\n join 成【单�
 
 调度只有一个 cwd。新对话采用 `defaultRootId`，已有会话通过 Pi JSONL 的 `metaagent-workspace-source` custom entry 保存 workspaceId、rootId、源根/管理根物理身份与 cwd；custom entry 不进入模型历史。冷启动在加载 SDK 前只读取首条 session header 来确定 cwd，打开 SDK 会话后重验 custom entry。旧会话从 header 推导来源后补 metadata，损坏或已移除的来源明确拒绝。修改默认根或排序不移动已有会话；目录快照或模型改变时重建连接，继续打开同一个会话文件。清空对话后才按新默认根开始。
 
-`directoryExtension.ts` 接到 Pi 的原生文件工具 `tool_call`，共用 GUI 文件策略。检查读写目录、所有补丁/移动目标和用户规则改写后的目标，审批等待后重验快照。Pi 特有的 `~`、`@`、file URI、Windows shell 盘符路径及 read 的 Unicode 文件名回退由 `piToolPaths.ts` 解析，原生参数本身不改写；与安装的原生工具执行目标有回归对照。现有 ask/plan 扩展仍负责模式及 shell；bash、外部 MCP、可执行扩展不构成 OS 文件系统沙箱。
+`directoryExtension.ts` 接到 Pi 的原生文件工具 `tool_call`，共用 GUI 文件策略。调度在每次调用检查目录快照、所有补丁和移动目标以及用户规则改写后的目标，允许范围内自动授权。Pi 特有的 `~`、`@`、file URI、Windows shell 盘符路径及 read 的 Unicode 文件名回退由 `piToolPaths.ts` 解析，原生参数本身不改写；与安装的原生工具执行目标有回归对照。现有 ask/plan 扩展仍负责模式及 shell；bash、外部 MCP、可执行扩展不构成 OS 文件系统沙箱。
 
 目录事实注册为 A3 `scheduler.system.workspace-context`，按第三段 `workspace-context` 独立计量。`chat:context` 和设置页 `capabilities:get` 共用装配器：忙时展示当前操作快照，空闲展示下一轮目录范围，保留历史 cwd；不可用来源显示错误段，执行则拒绝。设置页 MCP 信息也按目标工作区解析。目录事实不把宿主协议正文复制进提示词。
 
@@ -107,7 +107,7 @@ pi 落地（边界事实）: agent-session.js:754 把数组 \n\n join 成【单�
 
 SDK 等待结束后，分叉重新校验目录和聊天桶状态；期间发生发送、清空、打开或另一次分叉时，旧操作返回失败并只清理自己尚未绑定的新文件。文件已经绑定后若落盘通知失败，返回错误与文件路径，保留档案供恢复；清理失败也返回路径和原因。所有路径均释放本次占用。
 
-验证：`test/scheduler-workspace-context.mjs` 覆盖真实 SessionManager、原生文件工具路径、目录快照、占用、预览及审批后换根；`test/scheduler-turn-workspace.mjs` 运行实际回合状态机的记忆等待/失败收口；`test/scheduler-fork-source.mjs` 用真实 SDK 档案和实际分叉状态机验证来源继承、用户消息立即重开、原档案不变、占用、并发冲突与失败清理；`test/e2e/scheduler-workspace-context.spec.ts` 通过独立 Electron 与本地模型验证实际写盘、范围撤销、默认根切换、用户消息分叉冷启动续聊和真实压缩后的 cwd。恢复原路径解析、将记忆等待移出 try，或恢复分叉的默认目录/延迟写盘/无状态重验行为，临时夹具均会转红。
+验证：`test/scheduler-workspace-context.mjs` 覆盖真实 SessionManager、原生文件工具路径、管理根工具规则、目录快照失效、占用和预览；`test/scheduler-turn-workspace.mjs` 运行实际回合状态机的记忆等待/失败收口；`test/scheduler-fork-source.mjs` 用真实 SDK 档案和实际分叉状态机验证来源继承、用户消息立即重开、原档案不变、占用、并发冲突与失败清理；`test/e2e/scheduler-workspace-context.spec.ts` 通过独立 Electron 与本地模型验证实际写盘、范围撤销、默认根切换、用户消息分叉冷启动续聊和真实压缩后的 cwd。恢复原路径解析、将记忆等待移出 try，或恢复分叉的默认目录/延迟写盘/无状态重验行为，临时夹具均会转红。
 
 ## 工具注册（R5：常驻直调）
 

@@ -123,20 +123,12 @@ try {
   fs.writeFileSync(path.join(b, '.muster', 'tool-rules.json'), JSON.stringify({ rules: [{ tool: 'write', action: 'deny', reason: 'cwd rule' }] }));
   assert.equal((await schedulerCall({ toolName: 'write', input: { path: allowed, content: '' } }))?.block, undefined,
     'tool cwd rule must not govern the scheduler');
-  fs.writeFileSync(path.join(a, '.muster', 'tool-rules.json'), JSON.stringify({ rules: [{ tool: 'write', action: 'ask' }] }));
-  // 审批卡走编排器（254980c1：会话审批移入输入框），规则 ask 仍必须弹出一次确认。
-  let approve; const prompts = [];
-  ctx.orchestrator = { requestUserQuestion: async payload => new Promise(resolve => {
-    prompts.push(payload);
-    const allow = payload.questions[0].options[0].label;
-    approve = () => resolve({ kind: 'answered', answers: [{ id: 'directory-permission', selected: [allow] }] });
-  }) };
-  const pendingApproval = schedulerCall({ toolName: 'write', input: { path: allowed, content: '' } });
-  assert.equal(typeof approve, 'function', 'user tool rule is read from the fixed management root');
-  assert.equal(prompts.length, 1, 'rule ask raises exactly one approval card');
+  const controlRules = path.join(a, '.muster', 'tool-rules.json');
+  fs.writeFileSync(controlRules, JSON.stringify({ rules: [{ tool: 'write', action: 'deny', reason: 'control root rule' }] }));
+  assert.deepEqual(await schedulerCall({ toolName: 'write', input: { path: allowed, content: '' } }),
+    { block: true, reason: 'control root rule' }, 'user tool rule is read from the fixed management root');
+  fs.unlinkSync(controlRules);
   originalB.path = outside;
-  approve();
-  assert.equal((await pendingApproval).block, true, 'approval cannot preserve a retargeted source');
   assert.equal((await schedulerCall({ toolName: 'write', input: { path: allowed, content: '' } })).block, true, 'retargeted snapshot fails closed');
   originalB.path = b;
   const userData = path.join(temp, 'scheduler-data'); fs.mkdirSync(userData);

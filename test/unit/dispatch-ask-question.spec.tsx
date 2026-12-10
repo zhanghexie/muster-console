@@ -138,6 +138,32 @@ describe('调度 askQuestion 提问卡', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it.each(['answered', 'aborted', 'timedOut'] as const)('调度审批 %s 后不进入转写，已回答的问题仍可回看', status => {
+    const binding = dispatchTranscriptBinding('ws-1');
+    const approval: ChatUserQuestionView = { questionId: 'approval', approval: true, localOnly: true,
+      status: 'pending', questions: [{ id: 'scheduler-permission', question: '调度 Harness 请求权限', options: [{ label: '允许' }] }] };
+    const history: ChatMessage['interactionHistory'] = [
+      { kind: 'question', card: { ...approval, questionId: 'older-approval', status: 'answered' } },
+      { kind: 'question', card: { ...pending, status: 'answered', answers: [{ id: 'arch', selected: ['B'] }] } }
+    ];
+    const view = (card: ChatUserQuestionView) => {
+      const message = { ...assistant, userQuestion: card, interactionHistory: history };
+      return <>
+        <ComposerInteractions messages={[message]} scope="ws-1" scheduler />
+        <div data-testid="transcript">{binding.getInlineCards?.(message).interactions?.map((item, index) =>
+          <React.Fragment key={index}>{item.node}</React.Fragment>)}</div>
+      </>;
+    };
+    const { rerender } = render(view(approval));
+    const transcript = within(screen.getByTestId('transcript'));
+    expect(screen.getByRole('button', { name: '允许' })).toBeTruthy();
+    rerender(view({ ...approval, status, answers: [{ id: 'scheduler-permission', selected: ['允许'] }] }));
+    expect(screen.queryByRole('button', { name: '允许' })).toBeNull();
+    expect(transcript.queryAllByText('调度 Harness 请求权限')).toHaveLength(0);
+    expect(transcript.queryByText('允许')).toBeNull();
+    expect(transcript.getByText('B')).toBeTruthy();
+  });
+
   it('pending 卡渲染题干与选项；提交走 chat.respondUserQuestion', async () => {
     const user = userEvent.setup();
     const { container } = render(<DispatchUserQuestionCard workspaceId="ws-1" card={pending} />);

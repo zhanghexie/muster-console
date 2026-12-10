@@ -30,8 +30,22 @@ export function rememberInteraction(message: HumanInteractionMessage, interactio
   message.interactionHistory = [...(message.interactionHistory ?? []), interaction];
 }
 
-/** Native scheduler permissions previously stayed on the local desktop. */
-export function remoteSchedulerMessage<T extends ChatMessage>(message: T): T {
+function isSettledApprovalQuestion(card: ChatUserQuestionView): boolean {
+  return card.approval === true && card.status !== 'pending';
+}
+
+export function hideSettledSchedulerApprovals<T extends ChatMessage>(message: T): T {
+  const { userQuestion, interactionHistory } = message;
+  const visibleQuestion = userQuestion && isSettledApprovalQuestion(userQuestion) ? undefined : userQuestion;
+  const visibleHistory = interactionHistory?.filter(item => item.kind === 'approval'
+    ? isApprovalPending(item.card) : !isSettledApprovalQuestion(item.card));
+  if (visibleQuestion === userQuestion && visibleHistory?.length === interactionHistory?.length) return message;
+  return { ...message, userQuestion: visibleQuestion, interactionHistory: visibleHistory?.length ? visibleHistory : undefined };
+}
+
+/** Local-only questions can advertise a pending request remotely without exposing its details. */
+export function remoteSchedulerMessage<T extends ChatMessage>(source: T): T {
+  const message = hideSettledSchedulerApprovals(source);
   const strip = (card: ChatUserQuestionView): ChatUserQuestionView =>
     card.localOnly ? { ...card, questions: card.questions.map(({ detail: _detail, ...item }) => item) } : card;
   const question = message.userQuestion;
