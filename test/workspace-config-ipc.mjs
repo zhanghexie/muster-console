@@ -151,6 +151,11 @@ const beforeProviderSave = invalidations;
 const llm = { providers: [{ id: 'relay', name: 'Relay', baseUrl: 'https://relay.example.test/v1', apiKey: 'fixture',
   models: [{ id: 'model', reasoning: true }], compat: { supportsDeveloperRole: false } }], activeProviderId: 'relay', activeModelId: 'model' };
 await invokeIpcChannel('config:update', [{ llm }]);
+await assert.rejects(invokeIpcChannel('config:update', [
+  { llm: { ...llm, providers: [] }, frameEffects: false }, null
+]), /模型配置已更新/);
+assert.deepEqual(cfg.llm, llm, 'stale Settings drafts cannot undo a model config edit');
+await invokeIpcChannel('config:update', [{ llm }, structuredClone(llm)]);
 assert.equal(invalidations, beforeProviderSave, 'provider changes must not dispose a running scheduler turn');
 await invokeIpcChannel('config:update', [{ ...structuredClone(cfg), llm: { ...llm, providers: [{ ...llm.providers[0], compat: { supportsDeveloperRole: true } }] } }]);
 assert.equal(invalidations, beforeProviderSave, 'saving the whole settings form with only provider changes also preserves the current turn');

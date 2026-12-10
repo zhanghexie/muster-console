@@ -27,6 +27,14 @@
 
 ## 数据流
 
+### 模型配置 JSON
+
+在「设置 → 模型与输入 → 模型服务商」点击「编辑配置 JSON」，可批量修改 `llm` 的供应商、模型、连接协议、输入能力和默认项。编辑器对语法、字段类型、重复 ID 和默认项引用作校验，应用后进入设置草稿，点击底部「保存」才写入。关闭编辑器会丢弃其中尚未应用的文本。已存 API Key 显示为 `***configured***`，同 ID 的掩码或省略字段保留密钥，用户可输入新密钥或用空字符串清空。设置保存会比较模型配置的基线，发现期间有外部修改便拒绝覆盖。
+
+调度 Agent 可用 `host.llm.run` 的 `readConfigJson`、`writeConfigJson` 编辑同一配置。读取返回脱敏 JSON、版本及可选下一页位置。写入提交完整 JSON 与原版本，版本不匹配或校验失败时配置不变。Agent 可以增删供应商和模型、修改协议和默认项，密钥由设置管理。已有密钥的供应商如需更改 HTTP 来源，在设置中处理。设置和 Agent 均通过 `ConfigManager.update` 落盘并同步 Core。
+
+在「连接配置」可用下拉选择 API 协议。新建自定义供应商、从目录添加 OpenAI，以及通过 JSON 或 Agent 新建且未指定协议时，预填 `openai-responses`。既有配置沿用保存的协议，原有无协议配置保留 Chat Completions 回退。官方目录供应商可选择目录外模型使用的协议，匹配目录路由的模型沿用各自协议。同一个网关若同时供应仅支持 Chat Completions 的模型，可按协议创建独立供应商。 [OpenAI GPT‑6.2 接入说明](https://developers.openai.com/api/docs/guides/latest-model)
+
 ### 服务商模型目录刷新
 
 「模型列表」标题动作区的「刷新目录」读取当前草稿的地址、协议和 API Key，向对应服务商发起只读模型列表请求；未保存的地址/Key 也可以测试，不先写配置。初次进入只读本机缓存，不联网。内置目录提供初始候选和已知模型的能力/价格；成功刷新后，候选 ID 完全以服务商本次完整结果为准，新模型出现、已移除模型不再作为候选，成功空列表也会替换旧目录。刷新不自动添加模型，不移除已配置模型，也不更改默认模型；从目录选择后仍走设置草稿与保存流程。
@@ -58,7 +66,7 @@ UI updateLlm（本地草稿）
 
 GUI Core、调度和设置保存共用 `userData/muster-core`，模型和凭据从工作台配置生成。Pi 同步尊重显式空服务商列表，空旧连接字段不转成 DeepSeek，缺少端点或模型的条目不注册合成模型；明确保存的旧连接仍按其端点和模型同步。同步合并保留已有运行时配置，空列表不会清理既存的 models/auth 条目，删除最后一家后的注册表清理不属于此默认值变更。旧 Pi 目录里的数据由各自的使用方管理，工作台不读取或迁入。测试使用临时 userData，验证配置重新生成到新路径，并校验外部 Pi 文件的哈希。
 
-Pi GUI 与调度连接通过 `agent/llmConnectionIdentity.ts` 对选中服务商的协议、地址、凭据、思考映射、兼容能力以及选中模型配置生成摘要，再决定是否复用连接。显示名称、其他服务商或未选中模型的变化不会触发重建；密钥只参与摘要，不写入连接标识。设置保存和 `llm.upsertProvider` 都在下一轮使用新配置，进行中的回合不会因修改模型配置被主动中断，重建后沿原会话文件或 resume token 续聊。
+Pi GUI 与调度连接通过 `agent/llmConnectionIdentity.ts` 对选中服务商的协议、地址、凭据、思考映射、兼容能力、选中模型配置以及生效的在线目录路由生成摘要，再决定是否复用连接。显示名称、其他服务商或未选中模型的变化不会触发重建；密钥只参与摘要，不写入连接标识。设置保存、`llm.upsertProvider` 和在线目录路由变更都在下一轮使用新配置，进行中的回合不会因修改模型配置被主动中断，重建后沿原会话文件或 resume token 续聊。
 
 连接准备与发送前分别校验配置；若异步准备期间选中配置变化，旧连接会被回收或拒绝发送，并提示重试。加载目录后同步最新全配置，避免覆盖期间对其他服务商的修改。入口为 `host/connection.ts`、`host/turn.ts`、Pi driver `connect` 与 `agent/providers/piProvider.ts`；回归见 `llm-connection-identity.mjs`、`pi-provider-connection-identity.mjs`、`gui-host-lifecycle.mjs` 和 `workspace-config-ipc.mjs`。
 
@@ -99,7 +107,7 @@ pi 目录分支按「id 命中目录 **且** baseUrl 与目录官方端点一致
 
 ## Core 官方端点思考档位目录
 
-Core 使用安装包内置的 Pi 目录及按供应商发布的 Pi 公开分片。分片经 `Last-Modified` 检查后覆盖内置条目。设置里的 40 个 Pi API Key 预设使用这一数据源。OpenCode、OpenCode Go 和 Radius 预填公共地址。Azure OpenAI、Bedrock、Vertex、Cloudflare Workers AI 与 AI Gateway 接受账号端点，匹配官方 URL 形态后沿用模型协议。对 Azure 自定义部署名仍需用实际部署对应的模型身份。 [Pi 公开目录示例](https://pi.dev/api/models/providers/deepseek)
+Core 使用安装包内置的 Pi 目录及按供应商发布的 Pi 公开分片。分片按 `Last-Modified` 与内置版本和已加载快照比较，缓存可跨重启复用。设置和 Core 同时采用同一官方固定端点、当前支持协议的新模型与协议变更，已匹配的模型在后续回合使用新协议。官方 OpenAI 首次配置前也会后台更新，其他已配置供应商随目录周期更新，设置中的「刷新目录」也会更新匹配的官方分片。第三方网关和账号端点沿用各自配置或内置路由。设置里的 40 个 Pi API Key 预设使用这一数据源。OpenCode、OpenCode Go 和 Radius 预填公共地址。Azure OpenAI、Bedrock、Vertex、Cloudflare Workers AI 与 AI Gateway 接受账号端点，匹配官方 URL 形态后沿用模型协议。对 Azure 自定义部署名仍需用实际部署对应的模型身份。 [Pi OpenAI 公开目录](https://pi.dev/api/models/providers/openai?types=chat)。回归 `test/official-model-catalog-routes.mjs` 覆盖目录更新、端点隔离、连接重建标识和实际 SDK 请求
 
 `scripts/build-core-reasoning-catalog.mjs` 从 Pi、Models.dev v2 和目录仓库的 `data/model-capabilities.json` 生成 `reasoning-v2.json`。`models` 提供思考覆盖，`capabilities` 按实际端点、协议和精确模型 ID 提供 `contextWindow`、`input` 和来源。官方核验的字段覆盖同端点的上游数据，未知规格使用本机 SDK 的同端点条目或保底。`input` 可包含 text、image、audio、video、pdf。旧客户端沿用原字段，新客户端随已有请求读取规格；一次客户端升级后，模型数据可继续单独发布。 [线上目录 v2](https://muster-model-catalog.pages.dev/reasoning-v2.json) · [上游许可](https://muster-model-catalog.pages.dev/reasoning-v2-licenses.txt) · [Models.dev schema](https://github.com/anomalyco/models.dev/blob/dev/packages/core/src/schema-v2.ts)
 
@@ -143,10 +151,12 @@ qwen → `enable_thinking`、string-thinking → `thinking:"值"`。
 
 ## Agent 工具面（capabilities）
 
-公开入口 `host.llm.run({action,params})` 按动作校验字段。未知字段在执行及确认前被拒绝，服务商模型、思考映射和探针的子字段也参与验证。Worker 只开放 `quota`。
+公开入口 `host.llm.run({action,params})` 按动作校验字段。未知字段在执行前被拒绝，服务商模型、思考映射和探针的子字段也参与验证。Worker 只开放 `quota`。
 
 | 工具 | 危险 | 说明 |
 |---|---|---|
+| `llm.readConfigJson` | 否 | 分页返回脱敏配置 JSON 和版本 |
+| `llm.writeConfigJson` | 是 | 提交完整 JSON 和读取版本，校验后替换模型配置 |
 | `llm.listProviders` | 否 | 全量服务商列表 + 当前默认；**apiKey 恒为掩码 `***configured***`** |
 | `llm.upsertProvider` | **是** | 按 id 新增/更新；未提供字段保留原值；apiKey 空/掩码=保留原密钥；**不改默认服务商** |
 | `llm.setDefault` | **是** | 切默认服务商/模型（模型必须在该服务商列表内） |
@@ -155,8 +165,7 @@ qwen → `enable_thinking`、string-thinking → `thinking:"值"`。
 
 - 写走 `ctx.config.update`（自动 syncPiConfigFromApp，下一轮检查连接配置）；实现
   `capabilities/hosts/llm.ts`、`hosts/web.ts`；注册 `capabilities/executor.ts`。
-- dangerous 工具经 executor 强制 `ui.confirm`（120s 超时即拒绝）——**headless/定时链路
-  无人值守改不了配置**，这是刻意约束。
+- 配置写入按调度权限开放，写工具保留 `dangerous` 分类。无头提示词任务隐藏整个 `llm` 域。JSON 写入校验读取版本和凭据来源。
 
 ## 服务商实测速查（2026-09-05 官方文档 + 真实端点差分验证）
 
@@ -185,9 +194,7 @@ qwen → `enable_thinking`、string-thinking → `thinking:"值"`。
 
 ## 已知边界
 
-- **apiKey 安全面**：agent 永远读不到明文（读掩码、写保留原值）；改密钥只能用户在设置里改。
-- **提示注入残余风险**：`web.fetch` 抓回的网页内容理论上可诱导 agent 改 baseUrl 等字段；
-  兜底是 dangerous 确认卡（人工过目关键字段）。
+- 配置读取时 `apiKey` 脱敏。JSON 路径沿用现有凭据，用户在设置里更新密钥和带密钥供应商的端点来源。
 - **SSRF 粗防**：`web.fetch` 拒绝回环/私网/链路本地（字面量 + DNS 解析后逐一校验），
   仅 http(s)；不做重定向逐跳复查。
 - **HTML 提取为简化版**：去 script/style/head/标签 + 实体解码 + 空白规整，无 readability
@@ -195,7 +202,7 @@ qwen → `enable_thinking`、string-thinking → `thinking:"值"`。
 - `thinking.thinkingFormat` / `reasoningEffortField` 仅 openai-completions 协议生效；
   anthropic-messages 等协议思考由 pi-ai 各协议原生逻辑处理（thinkingLevelMap 仍生效）。
 - `llm.upsertProvider` 仅在「当前无任何激活服务商」时才自动置激活；其余情况切默认必须显式
-  `llm.setDefault`（二次确认）。
+  `llm.setDefault`。
 
 ## 操作等待反馈
 
@@ -214,10 +221,10 @@ FFmpeg 与 LibreOffice 路径属于本机环境，在模型与输入设置的「
 > 依据 campaign-intent-drafts/D10-D14.md 草案定稿（用户 2026-10-26「不抽查直接定稿」）；歧义点处置：22 项卡片决策＋长尾按草案推荐，明细见专项账本「意图定稿决策」节。
 
 - 为谁/什么场景：全部 LLM 流量的服务商配置中心（多服务商/思考五档→载荷映射/方言/agent llm.* 受控读写工具）+ 设置页 pi 目录驱动添加（42 家 provider 填 Key 即用）。
-- 为什么这样设计：apiKey 安全面（agent 恒读掩码、写保留原值，改密钥只能用户在设置）；写配置走 dangerous ui.confirm 门（headless/定时链路无人值守改不了配置）；normalizeProvider 白名单重建（thinking 曾静默丢失已修，回归守卫）；piConfigSync 同步 Core 私有配置并失效会话；目录模型只写差异字段防钉死目录；协议路径差异（anthropic-messages 保留 /anthropic 前缀等）按实测落配置。
-- 明确不做：不代填/不外泄 apiKey；web.fetch 提示注入残余风险靠 dangerous 确认卡兜底；不做余额查询（quota 只读近窗失败率，剩余额度本地未知）；运行期凭证失败保留原始错误不静默切换服务商。
+- 为什么这样设计：apiKey 读取脱敏；调度配置写入受工具权限和回合范围控制；normalizeProvider 白名单重建（thinking 曾静默丢失已修，回归守卫）；piConfigSync 同步 Core 私有配置并失效会话；目录模型只写差异字段防钉死目录；协议路径差异（anthropic-messages 保留 /anthropic 前缀等）按实测落配置。
+- 明确不做：不代填/不外泄 apiKey；不做余额查询（quota 只读近窗失败率，剩余额度本地未知）；运行期凭证失败保留原始错误不静默切换服务商。
 - 歧义点：目录供应商 Base URL 只读（「填 Key 即用」；企业网关/自建反代场景只能走自定义供应商重建条目）——A=保持只读（目录项保持目录真值，代理场景有自定义出口，thinkingFormat 显式纠正已覆盖探测误判）／B=允许对目录项覆盖 baseUrl（网关场景常见，但产生「目录 id+非目录 base」混合形态，兼容矩阵扩大）。推荐 A。注意：本功能 2026-10-24「Pi 1.4 目录化」改造未验收，此项确认宜在该改造验收后复核。
 
 ## 模型出口的配置写入回执
 
-`llm.upsertProvider` 的模型回执保留服务商标识、端点/协议/启用、密钥配置标记、归一化 thinking/compat/thinkingEffect、modelCount 与 firstModelId、warnings 和默认服务商说明，不再回显整份 models 数组。firstModelId 支持新建时宿主回落到 default 模型后的下一步设默认/探测。`listProviders` 仍为读取完整有效模型声明的唯一入口；程序调用者继续收到完整 provider。回归见 `test/resource-tool-result.mjs`。
+`llm.upsertProvider` 的模型回执保留服务商标识、端点/协议/启用、密钥配置标记、归一化 thinking/compat/thinkingEffect、modelCount 与 firstModelId、warnings 和默认服务商说明，不再回显整份 models 数组。firstModelId 支持新建时宿主回落到 default 模型后的下一步设默认/探测。`listProviders` 可直接读取结构化模型声明，`readConfigJson` 返回可回写的配置文本；程序调用者继续收到完整 provider。回归见 `test/resource-tool-result.mjs`。

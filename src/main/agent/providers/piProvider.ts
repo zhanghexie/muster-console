@@ -1191,7 +1191,7 @@ export async function createForkedPiSession(
     const resolved = resolveLlmConfig(fullCfg, targetModel);
     const pi = await loadPi();
     return { ok: true, ...writeSchedulerForkFile(ctx.config, pi, { context, sessionDir, seeds, title,
-      parentFile: source?.parentFile, model: { api: resolved.provider.api || 'openai-completions',
+      parentFile: source?.parentFile, model: { api: resolved.catalogRoute?.api ?? resolved.provider.api ?? 'openai-completions',
         provider: resolved.provider.id, model: resolved.model.id } }) };
   } catch (e) {
     return { ok: false, error: t('创建会话失败：{{message}}', { message: (e as Error).message }) };

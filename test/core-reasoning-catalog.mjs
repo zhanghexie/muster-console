@@ -157,7 +157,8 @@ try {
     headers: { 'last-modified': modified, etag: '"pi-current"' }
   });
   const piResponses = [shard(supplied, 'Tue, 20 Oct 2026 00:00:00 GMT'), shard(supplied), new Response(null, { status: 304 }),
-    shard({ ...supplied, thinkingLevelMap: { high: ['invalid'] } })];
+    shard({ ...supplied, thinkingLevelMap: { high: ['invalid'] } }),
+    shard({ ...supplied, reasoning: false }, 'Wed, 18 Nov 2026 00:00:00 GMT')];
   const piRequests = [];
   const piFile = path.join(root, 'pi-cache', 'core.json');
   let piChanges = 0;
@@ -190,6 +191,8 @@ try {
     assert.deepEqual(bindingFor(future, restarted.snapshot), futureBinding);
   } finally { console.warn = warn; }
   assert.deepEqual(bindingFor(future, piStore.snapshot), futureBinding, 'invalid responses preserve the last usable shard');
+  await refreshPi();
+  assert.deepEqual(bindingFor(future, piStore.snapshot), futureBinding, 'older network data cannot undo a newer route');
 
   const agentDir = path.join(root, 'pi');
   syncPiConfigFromApp({ providers: [deepseek, openai, qwen, { ...tokenPlan, models: [...tokenPlan.models, ...future.models] }],

@@ -314,13 +314,21 @@ export function SettingsModal({
             : prompt.draft;
         const cfgRest: Partial<AppConfig> = { ...cfg };
         for (const k of INSTANT_KEYS) delete cfgRest[k];
-        await window.api.config.update({
-          ...cfgRest,
-          dispatcherAppendPrompt
-        });
+        const llmChanged = JSON.stringify(cfg.llm) !== JSON.stringify(baseline?.llm);
+        if (!llmChanged) {
+          delete cfgRest.llm;
+          delete cfgRest.openai;
+        }
+        const patch = { ...cfgRest, dispatcherAppendPrompt };
+        const saved = llmChanged
+          ? await window.api.config.update(patch, baseline?.llm ?? null)
+          : await window.api.config.update(patch);
         setLiveThinkingOnly(cfg.liveThinkingOnly !== false);
         setWaitingTipsEnabled(cfg.showWaitingTips !== false);
-        setBaseline(cfg);
+        const next = saved ? { ...cfg, llm: saved.llm, openai: saved.openai } : cfg;
+        setCfg(prev => prev && prev.llm === cfg.llm && prev.openai === cfg.openai
+          ? { ...prev, llm: next.llm, openai: next.openai } : prev);
+        setBaseline(next);
         setPromptBase(prompt);
       }
       if (routingDraft && !await routingDraft.save()) {
@@ -338,7 +346,7 @@ export function SettingsModal({
     } finally {
       setSaving(false);
     }
-  }, [cfg, capView, prompt, configChangeCount, routingDraft, setTab]);
+  }, [cfg, baseline, capView, prompt, configChangeCount, routingDraft, setTab]);
 
   const discard = useCallback((): void => {
     if (baseline) setCfg(baseline);

@@ -200,6 +200,8 @@ try {
   await llmHost['llm.testConnection'](context, { providerId: 'checked' });
   assert.equal(requests.at(-1).body.model, 'fixture-chat', '探针使用这家供应商的模型，即使另一家是全局默认');
   const added = llmHost['llm.upsertProvider'](context, { id: 'draft', baseUrl: origin });
+  assert.equal(added.provider.api, 'openai-responses');
+  assert.equal(llmHost['llm.upsertProvider'](context, { id: 'checked', name: 'Renamed' }).provider.api, 'openai-completions');
   assert.deepEqual(added.provider.models, [], '未设置模型不生成占位配置');
   await llmHost['llm.testConnection'](context, { providerId: 'draft' });
   assert.equal(requests.at(-1).url, '/v1/models');

@@ -334,6 +334,7 @@ export class CoreReasoningCatalogStore {
   private loaded: Promise<void> | undefined;
   private pi: Readonly<Record<string, PiReasoningShard>> | undefined;
   private readonly piEtags = new Map<string, string>();
+  private readonly piModified = new Map<string, number>();
   private readonly piPending = new Map<string, Promise<void>>();
   private readonly piChecked = new Map<string, number>();
   private expanded?: ExpandedReasoningCatalog;
@@ -436,7 +437,8 @@ export class CoreReasoningCatalogStore {
     return this.pending;
   }
 
-  private publishPi(provider: string, shard: PiReasoningShard, etag?: string): void {
+  private publishPi(provider: string, shard: PiReasoningShard, modified: number, etag?: string): void {
+    this.piModified.set(provider, modified);
     if (etag) this.piEtags.set(provider, etag);
     else this.piEtags.delete(provider);
     if (JSON.stringify(this.pi?.[provider]) === JSON.stringify(shard)) return;
@@ -456,7 +458,7 @@ export class CoreReasoningCatalogStore {
           const cached: unknown = JSON.parse(await fs.readFile(file, { encoding: 'utf8', signal }));
           signal.throwIfAborted();
           if (!isRecord(cached) || typeof cached.modified !== 'number') throw new Error('Invalid cached Pi reasoning catalog');
-          if (cached.modified > generatedAt) this.publishPi(provider, parsePiReasoningShard(cached.models, provider), responseEtag(cached.etag));
+          if (cached.modified > generatedAt) this.publishPi(provider, parsePiReasoningShard(cached.models, provider), cached.modified, responseEtag(cached.etag));
         } catch (error) {
           if (!signal.aborted && (error as NodeJS.ErrnoException).code !== 'ENOENT') {
             console.warn('[pi reasoning catalog] cached snapshot unavailable:', provider, (error as Error).message);
@@ -473,13 +475,13 @@ export class CoreReasoningCatalogStore {
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const modified = Date.parse(response.headers.get('last-modified') ?? '');
       // As in Pi, an older (or undated) remote shard cannot replace the bundled model data.
-      if (!(modified > generatedAt)) return;
+      if (!(modified > generatedAt) || modified < (this.piModified.get(provider) ?? 0)) return;
       const models = parsePiReasoningShard(await readCatalogBody(response), provider);
       const etag = responseEtag(response.headers.get('etag'));
       signal.throwIfAborted();
       try { await writeJsonAtomic(file, { models, etag, modified }, () => !signal.aborted, 0); }
       catch (error) { console.warn('[pi reasoning catalog] cannot save snapshot:', provider, (error as Error).message); }
-      if (!signal.aborted) this.publishPi(provider, models, etag);
+      if (!signal.aborted) this.publishPi(provider, models, modified, etag);
     };
     const operation = run().catch(error => {
       if (!signal.aborted) console.warn('[pi reasoning catalog] refresh failed:', provider, (error as Error).message);

@@ -10,6 +10,7 @@ try {
   const { buildHostLlmRun } = await import(pathToFileURL(compile('main/capabilities/catalog/hostLlmRun.ts')));
   const { resolveRunToolCall, executeRunToolCall } = await import(pathToFileURL(compile('main/capabilities/catalog/runFactory.ts')));
   const worker = buildHostLlmRun('worker'), scheduler = buildHostLlmRun('scheduler');
+  const { llmHost } = await import(pathToFileURL(compile('main/capabilities/hosts/llm.ts')));
   assert.throws(() => buildHostLlmRun('unknown'), /Invalid/);
   assert.equal(worker.runName, 'host.llm.run');
   assert.deepEqual(worker.actions.map(action => action.action), ['quota']);
@@ -36,5 +37,66 @@ try {
     checkPermission: () => ({ allowed: false, reason: 'blocked' }), execute: () => { called = true; }
   }), /blocked/);
   assert.equal(called, false);
-  console.log('host llm run: quota action and role-scoped routing passed');
+  const credential = 'fixture-secret-key';
+  let llm = {
+    activeProviderId: 'relay',
+    activeModelId: 'gpt-6.2-sol',
+    providers: [{
+      id: 'relay', name: 'Relay', apiKey: credential, api: 'openai-completions',
+      baseUrl: 'https://relay.example.test/v1',
+      models: [{ id: 'gpt-6.2-sol', reasoning: true }, ...Array.from({ length: 150 }, (_, i) => ({ id: 'fixture-' + i }))]
+    }]
+  };
+  let writes = 0;
+  const ctx = {
+    getWindow: () => undefined,
+    config: {
+      get: () => ({ llm }),
+      update: patch => { writes++; llm = patch.llm; return { llm }; }
+    }
+  };
+  const call = (action, params = {}) => {
+    const { targetTool, args } = resolveRunToolCall(scheduler, { action, params });
+    return llmHost[targetTool](ctx, args);
+  };
+  for (const action of ['readConfigJson', 'writeConfigJson']) {
+    assert.throws(() => resolveRunToolCall(worker, { action, params: {} }), /Unknown action/);
+  }
+  const first = call('readConfigJson');
+  const revision = first.revision;
+  assert.ok(first.nextOffset);
+  assert.throws(() => call('readConfigJson', { offset: first.nextOffset }), /模型配置已更新/);
+  let json = first.json;
+  for (let offset = first.nextOffset; offset !== undefined;) {
+    const page = call('readConfigJson', { offset, revision });
+    assert.ok(JSON.stringify({ ok: true, result: page }).length < 12_000);
+    json += page.json;
+    offset = page.nextOffset;
+  }
+  const next = JSON.parse(json);
+  assert.equal(next.providers[0].models.length, 151);
+  assert.equal(next.providers[0].apiKey, '***configured***');
+  assert.ok(!json.includes(credential));
+  const write = value => call('writeConfigJson', { revision, json: JSON.stringify(value) });
+  assert.throws(() => write({ ...next, activeModelId: 'missing' }), /activeModelId/);
+  assert.throws(() => write({ ...next, providers: [...next.providers, next.providers[0]] }), /ID 重复/);
+  assert.throws(() => write({ ...next, providers: [{ ...next.providers[0], api: 'openai-response' }] }), /providers.0.api/);
+  assert.throws(() => write({ ...next, providers: [{ ...next.providers[0], baseUrl: 'https://other.example.test/v1' }] }), /API Key/);
+  assert.throws(() => write({ ...next, providers: [{ ...next.providers[0], apiKey: 'other-secret' }] }), /API Key/);
+  assert.throws(() => call('writeConfigJson', { revision, json: '{ "apiKey": "sensitive-fragment" @' }),
+    error => /JSON 语法错误/.test(error.message) && !error.message.includes('sensitive-fragment'));
+  assert.equal(writes, 0);
+
+  next.providers.push({ id: 'new-relay', name: 'New relay', baseUrl: 'https://new.example.test/v1', models: [] });
+  next.providers[0].api = 'openai-responses';
+  next.providers[0].models = [{ id: 'gpt-6.2-sol', reasoning: true, attachments: { nativeFiles: true } }];
+  const receipt = write(next);
+  assert.ok(receipt.revision !== revision);
+  assert.equal(llm.providers[0].apiKey, credential);
+  assert.equal(llm.providers[0].api, 'openai-responses');
+  assert.equal(llm.providers[1].api, 'openai-responses', 'new JSON entries default to Responses');
+  assert.deepEqual(llm.providers[0].models, next.providers[0].models);
+  assert.throws(() => write(next), /模型配置已更新/);
+  assert.equal(writes, 1);
+  console.log('host llm run: quota, role routing, paged JSON edits, stale writes and credentials passed');
 } finally { fs.rmSync(temp, { recursive: true, force: true }); }

@@ -108,7 +108,7 @@ module.exports.WebSocketServer = ws.WebSocketServer;
   fs.writeFileSync(path.join(ajvDir, 'index.cjs'), `module.exports = require(${JSON.stringify(require.resolve('ajv'))});\n`);
 
   // Fixtures outside the checkout still use the real parser and archive packages.
-  for (const name of ['jsonc-parser', 'smol-toml', 'yaml', 'fflate']) {
+  for (const name of ['jsonc-parser', 'smol-toml', 'yaml', 'fflate', 'zod']) {
     const directory = path.join(tmpDir, 'node_modules', name);
     fs.mkdirSync(directory, { recursive: true });
     fs.writeFileSync(path.join(directory, 'package.json'), JSON.stringify({ exports: './index.mjs' }));

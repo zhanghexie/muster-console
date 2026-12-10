@@ -26,6 +26,7 @@ import {
   type CursorConfig,
   GUI_THINKING_LEVELS,
   type GuiThinkingLevel,
+  LLM_API_PROTOCOLS,
   type LlmConfig,
   type LlmModality,
   type LlmModelConfig,
@@ -476,14 +477,7 @@ function normalizeProvider(raw: unknown): LlmProviderConfig | null {
   const enabled = p.enabled !== false;
   const api =
     typeof p.api === 'string' &&
-    [
-      'openai-completions',
-      'openai-responses',
-      'anthropic-messages',
-      'google-generative-ai',
-      'mistral-conversations',
-      'azure-openai-responses'
-    ].includes(p.api)
+    (LLM_API_PROTOCOLS as readonly string[]).includes(p.api)
       ? (p.api as import('../shared/types').LlmApiProtocol)
       : undefined;
   let models: LlmModelConfig[] = [];
@@ -599,7 +593,8 @@ export function resolveLlmConfig(
   config: AppConfig,
   target?: { providerId?: string; modelId?: string }
 ): { provider: LlmProviderConfig; model: LlmModelConfig; openai: OpenAIConfig;
-  catalogInput?: Pick<LlmModelConfig, 'contextWindow' | 'multimodal'> } {
+  catalogInput?: Pick<LlmModelConfig, 'contextWindow' | 'multimodal'>;
+  catalogRoute?: ReturnType<typeof getConfiguredModelSyncDefaults>['catalogRoute'] } {
   const llm = config.llm ?? normalizeLlm(undefined, config.openai);
   const targetProviderId = target?.providerId?.trim() || llm.activeProviderId;
   let provider = llm.providers.find((p) => p.id === targetProviderId);
@@ -629,6 +624,7 @@ export function resolveLlmConfig(
     provider,
     model: resolvedModel,
     ...(inferred.catalogInput ? { catalogInput: inferred.catalogInput } : {}),
+    ...(inferred.catalogRoute ? { catalogRoute: inferred.catalogRoute } : {}),
     openai: {
       baseUrl: provider.baseUrl,
       apiKey: provider.apiKey,

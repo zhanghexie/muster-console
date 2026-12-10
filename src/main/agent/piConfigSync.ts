@@ -2,11 +2,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { GUI_THINKING_LEVELS, type GuiThinkingLevel } from '../../shared/thinkingLevels';
 import type { AppConfig, LlmConfig, LlmModelConfig, LlmProviderConfig, OpenAIConfig } from '../../shared/types';
+import { LLM_API_PROTOCOLS } from '../../shared/types';
 import { detectGitBashPath } from '../shell/profiles';
 import { writeTextAtomicSync } from '../atomicJson';
 import { coreReasoningMatchesEndpoint, findCoreReasoning, findProviderReasoning, findPublishedReasoning, localOllamaUrl,
   providerReasoningBaseUrl, type CoreReasoningBinding, type CoreReasoningCatalog, type ProviderReasoningTarget } from './coreReasoningCatalog';
-import { piDefaultThinkingLevel, piThinkingLevels, projectPiReasoningModel, type PiReasoningModel } from './piReasoningCatalog';
+import { piDefaultThinkingLevel, piThinkingLevels, projectPiReasoningModel, type PiReasoningModel, type PiReasoningShard } from './piReasoningCatalog';
 
 export const PROVIDER_ID = 'muster';
 
@@ -15,7 +16,7 @@ export const PROVIDER_ID = 'muster';
 export type { PiCatalogModel, PiCatalogProviderMeta } from '../../shared/piCatalog';
 import type { PiCatalogModel, PiCatalogProviderMeta } from '../../shared/piCatalog';
 import { DEFAULT_CORE_CONTEXT_WINDOW, PI_ACCOUNT_ENDPOINT_EXAMPLES, PI_PUBLIC_BASE_URLS, indexModelInputSpecifications,
-  piAccountEndpoint, piAccountModelBaseUrl, piProviderPresetId, resolveCoreModelInput,
+  normalizeModelCatalogEndpoint, piAccountEndpoint, piAccountModelBaseUrl, piProviderPresetId, resolveCoreModelInput,
   type PublishedModelInputSpecification } from '../../shared/piCatalog';
 
 /** providerId -> modelId -> 默认值 */
@@ -25,6 +26,11 @@ let piCatalog: PiCatalogSnapshot | null = null;
 let piCatalogProviders: PiCatalogProviderMeta[] | null = null;
 let piNative = new Map<string, Map<string, PiReasoningModel>>();
 let piGeneratedAt: number | undefined;
+let livePiCatalog: Readonly<Record<string, PiReasoningShard>> | undefined;
+
+export function setLivePiCatalog(shards: Readonly<Record<string, PiReasoningShard>> | undefined): void {
+  livePiCatalog = shards;
+}
 let publishedModelInput: readonly PublishedModelInputSpecification[] | undefined;
 let publishedModelInputIndex = indexModelInputSpecifications();
 
@@ -130,10 +136,16 @@ export function getPiCatalogForUi(): import('../../shared/piCatalog').PiCatalogV
   const catalog = piCatalog ?? {};
   const metas = piCatalogProviders ?? Object.keys(catalog).map((id) => ({ id, name: id, authMethods: ['apiKey'] }));
   return {
-    providers: metas.map((meta) => ({
-      ...meta,
-      models: Object.entries(catalog[meta.id] ?? {}).map(([id, m]) => ({ id, ...m }))
-    })),
+    providers: metas.map(meta => {
+      const models = new Map(Object.entries(catalog[meta.id] ?? {}).map(([id, m]) => [id, { id, ...m }]));
+      for (const [id, row] of Object.entries(livePiCatalog?.[meta.id] ?? {})) {
+        const bundled = models.get(id);
+        if (!usesLivePiModel(meta, row, bundled)) continue;
+        const { compat: _compat, ...info } = row;
+        models.set(id, { ...bundled, ...info });
+      }
+      return { ...meta, models: [...models.values()] };
+    }),
     ...(publishedModelInput ? { capabilities: publishedModelInput } : {})
   };
 }
@@ -262,12 +274,38 @@ function configuredPiCatalogMeta(id: string) {
   return piCatalogProviders?.find(meta => meta.id === id) ?? piCatalogProviders?.find(meta => meta.id === piProviderPresetId(id));
 }
 
+/** Live rows may change a route only on the catalog's verified fixed endpoint. */
+function usesLivePiModel(meta: PiCatalogProviderMeta | undefined, row: PiReasoningModel, bundled?: PiCatalogModel): boolean {
+  if (!meta?.baseUrl || meta.accountEndpointExample || !meta.authMethods.includes('apiKey') ||
+      !(LLM_API_PROTOCOLS as readonly string[]).includes(row.api) || bundled?.api === row.api) return false;
+  const fixed = normalizeModelCatalogEndpoint(meta.baseUrl, row.api);
+  return !!fixed && fixed === normalizeModelCatalogEndpoint(row.baseUrl, row.api);
+}
+
+function livePiModel(provider: Pick<LlmProviderConfig, 'id' | 'baseUrl'>, modelId: string) {
+  const meta = configuredPiCatalogMeta(provider.id);
+  if (!meta?.baseUrl) return;
+  const row = livePiCatalog?.[meta.id]?.[modelId];
+  if (!row || !usesLivePiModel(meta, row, piCatalog?.[meta.id]?.[modelId])) return;
+  const endpoint = normalizeModelCatalogEndpoint(provider.baseUrl, row.api);
+  if (endpoint && endpoint === normalizeModelCatalogEndpoint(meta.baseUrl, row.api)) return row;
+}
+
+export type LivePiConnection = Omit<PiReasoningModel, 'id' | 'name' | 'cost'>;
+
 export function getConfiguredModelSyncDefaults(provider: LlmProviderConfig, model: LlmModelConfig) {
   const meta = configuredPiCatalogMeta(provider.id);
   const bundled = piCatalog?.[meta?.id ?? piProviderPresetId(provider.id)]?.[model.id];
-  const input = resolveCoreModelInput(provider, model, publishedModelInputIndex.get(model.id), bundled, meta);
+  const live = livePiModel(provider, model.id);
+  const catalogModel = live ? { ...bundled, ...live } : bundled;
+  const input = resolveCoreModelInput(provider, model, publishedModelInputIndex.get(model.id), catalogModel, meta);
+  let catalogRoute: LivePiConnection | undefined;
+  if (live) {
+    const { id: _id, name: _name, cost: _cost, ...connection } = live;
+    catalogRoute = connection;
+  }
   return { ...inferModelSyncDefaults(model.id, { ...model, contextWindow: input.contextWindow, multimodal: input.multimodal },
-    getPiCatalogModel(provider.id, model.id)), catalogInput: input.catalogInput };
+    live ? catalogModel : getPiCatalogModel(provider.id, model.id)), catalogInput: input.catalogInput, catalogRoute };
 }
 
 function verifiedPiCatalogProvider(provider: Pick<LlmProviderConfig, 'id' | 'baseUrl'>): boolean {
@@ -279,6 +317,8 @@ function verifiedPiCatalogProvider(provider: Pick<LlmProviderConfig, 'id' | 'bas
 function configuredPiModelRoute(provider: LlmProviderConfig, modelId: string) {
   const meta = configuredPiCatalogMeta(provider.id);
   const id = meta?.id ?? provider.id;
+  const live = livePiModel(provider, modelId);
+  if (live) return { id, api: live.api, baseUrl: live.baseUrl, compat: live.compat, account: false, live: true };
   const bundled = piNative.get(id)?.get(modelId);
   const account = meta?.accountEndpointExample && piAccountEndpoint(id, provider.baseUrl);
   const fixed = verifiedPiCatalogProvider(provider);
@@ -300,9 +340,17 @@ export function getPiProviderReasoningTarget(provider: LlmProviderConfig, modelI
   if (baseUrl) return { id: provider.id, baseUrl, api, apiKey: provider.apiKey?.trim() ?? '', modelId };
 }
 
+export function piPublicCatalogSource(provider: Pick<LlmProviderConfig, 'id' | 'baseUrl'>) {
+  const meta = configuredPiCatalogMeta(provider.id);
+  if (meta && provider.baseUrl.trim() && verifiedPiCatalogProvider(provider)) {
+    return { providerId: meta.id, generatedAt: piGeneratedAt ?? 0 };
+  }
+}
+
 export async function piReasoningSources(getConfig: () => AppConfig) {
   await primePiCatalogSnapshot();
-  const ids = new Set<string>();
+  // Keep the official OpenAI catalog available to the first provider setup.
+  const ids = new Set<string>(piNative.has('openai') ? ['openai'] : []);
   const local: Array<{ providerId: string; baseUrl: string; modelId: string }> = [];
   for (const provider of extractLlmProviders(getConfig()).providers) {
     if (provider.enabled === false) continue;
@@ -522,7 +570,7 @@ export function syncPiConfigFromApp(
       for (const m of userModels) {
         const entry = resolveEntry(m);
         const route = configuredPiModelRoute(p, entry.id);
-        if (route?.account && catalogMeta?.id === 'cloudflare-ai-gateway') {
+        if (route?.live || (route?.account && catalogMeta?.id === 'cloudflare-ai-gateway')) {
           offCatalog.push({ ...entry, api: route.api, baseUrl: route.baseUrl, compat: route.compat });
         } else if (catalogModels[entry.id]) {
           const bundled = catalogModels[entry.id];

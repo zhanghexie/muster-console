@@ -801,8 +801,8 @@ const api = {
   config: {
     get: (): Promise<AppConfig> => ipcRenderer.invoke('config:get'),
     waitingTips: (): Promise<import('../shared/waitingTips').WaitingTipsResult> => ipcRenderer.invoke('config:waitingTips'),
-    update: (patch: Partial<AppConfig>): Promise<AppConfig> =>
-      ipcRenderer.invoke('config:update', patch),
+    update: (patch: Partial<AppConfig>, expectedLlm?: AppConfig['llm'] | null): Promise<AppConfig> =>
+      expectedLlm === undefined ? ipcRenderer.invoke('config:update', patch) : ipcRenderer.invoke('config:update', patch, expectedLlm),
     testLlm: (provider: {
       baseUrl: string;
       apiKey: string;

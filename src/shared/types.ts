@@ -892,13 +892,14 @@ export interface LlmProviderMediaConfig {
   video?: { submitPath: string; pollPath: string; resultPath?: string; statusPath?: string };
 }
 
-export type LlmApiProtocol =
-  | 'openai-completions'
-  | 'openai-responses'
-  | 'anthropic-messages'
-  | 'google-generative-ai'
-  | 'mistral-conversations'
-  | 'azure-openai-responses';
+export const LLM_API_PROTOCOLS = [
+  'openai-completions', 'openai-responses', 'anthropic-messages',
+  'google-generative-ai', 'mistral-conversations', 'azure-openai-responses'
+] as const;
+
+export type LlmApiProtocol = (typeof LLM_API_PROTOCOLS)[number];
+
+export const NEW_LLM_PROVIDER_API: LlmApiProtocol = 'openai-responses';
 
 /** 思考方言：openai-completions 系「思考控制字段」的格式。缺省由 pi-ai 按服务商自动探测 */
 export const LLM_THINKING_FORMATS = [

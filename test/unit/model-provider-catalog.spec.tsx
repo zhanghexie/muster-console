@@ -8,7 +8,7 @@ import { dismissTip, getTipSnapshot } from '../../src/renderer/src/tips';
  * - 目录不可用（null/undefined）回落静态 preset 菜单。
  */
 import React from 'react';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ModelProviderPane } from '../../src/renderer/src/components/settings/ModelProviderPane';
 import { KeybindingProvider } from '../../src/renderer/src/keybindings/KeybindingHost';
@@ -17,6 +17,43 @@ import type { AppConfig, LlmConfig } from '../../src/shared/types';
 import type { PiCatalogView } from '../../src/shared/piCatalog';
 
 beforeEach(() => dismissTip());
+
+it('validates JSON before applying it to the settings draft and restores focus on cancel', async () => {
+  const { cfg, patches } = makeCfg();
+  renderPane(cfg, patches);
+  const user = userEvent.setup();
+  const trigger = screen.getByRole('button', { name: '编辑配置 JSON' });
+  await user.click(trigger);
+  const dialog = screen.getByRole('dialog', { name: '模型配置 JSON' });
+  const editor = within(dialog).getByRole('textbox', { name: '供应商、模型和默认项' }) as HTMLTextAreaElement;
+  const original = editor.value;
+  expect(original).toContain('***configured***');
+  expect(original).not.toContain('sk-relay');
+  const apply = within(dialog).getByRole('button', { name: '应用到草稿' });
+
+  fireEvent.change(editor, { target: { value: '{' } });
+  expect(within(dialog).queryByRole('alert')).toBeNull();
+  await user.click(apply);
+  expect(within(dialog).getByRole('alert').textContent).toContain('JSON 语法错误');
+  expect(editor.getAttribute('aria-invalid')).toBe('true');
+  expect(patches).toHaveLength(0);
+
+  const next = JSON.parse(original);
+  next.providers[1].api = 'openai-responses';
+  next.activeProviderId = 'my-relay';
+  next.activeModelId = 'relay-model';
+  fireEvent.change(editor, { target: { value: JSON.stringify(next) } });
+  expect(within(dialog).queryByRole('alert')).toBeNull();
+  await user.click(apply);
+  expect(patches[0].llm?.providers[1]).toMatchObject({ api: 'openai-responses', apiKey: 'sk-relay' });
+  expect(patches[0].llm?.activeProviderId).toBe('my-relay');
+
+  await user.click(trigger);
+  const reopened = screen.getByRole('dialog', { name: '模型配置 JSON' });
+  await user.click(within(reopened).getByRole('button', { name: '取消' }));
+  await waitFor(() => expect(document.activeElement).toBe(trigger));
+  expect(patches).toHaveLength(1);
+});
 
 function makeCfg(llm?: Partial<LlmConfig>): { cfg: AppConfig; patches: Array<Partial<AppConfig>> } {
   const patches: Array<Partial<AppConfig>> = [];
@@ -128,7 +165,7 @@ describe('模型服务商 · 连通性探测', () => {
   it('uses Responses for a selected Responses model at its catalog endpoint', async () => {
     const model = { id: 'responses-model', api: 'openai-responses' };
     const provider = {
-      id: 'openai', name: 'OpenAI', baseUrl: 'https://api.openai.com/v1', apiKey: 'fixture', models: [model]
+      id: 'openai', name: 'OpenAI', baseUrl: 'https://api.openai.com/v1', apiKey: 'fixture', api: 'openai-completions' as const, models: [model]
     };
     const view: PiCatalogView = { providers: [{ ...provider, authMethods: ['apiKey'] }] };
     const { cfg, patches } = makeCfg({ providers: [provider], activeProviderId: provider.id, activeModelId: model.id });
@@ -142,6 +179,19 @@ describe('模型服务商 · 连通性探测', () => {
     const request = currentApiMock().mockOf('config.testLlm').mock.calls[0]?.[0];
     expect(request.model).toBe(model.id);
     expect(request.api).toBe('openai-responses');
+  });
+
+  it('starts newly added OpenAI catalog providers on Responses for unlisted models', async () => {
+    const { cfg, patches } = makeCfg();
+    const view: PiCatalogView = { providers: [{
+      id: 'openai', name: 'OpenAI fixture', baseUrl: 'https://api.openai.com/v1',
+      authMethods: ['apiKey'], models: [{ id: 'catalog-model', api: 'openai-responses' }]
+    }] };
+    currentApiMock().override('config.piCatalog', async () => view);
+    renderPane(cfg, patches);
+    const menu = await openAddMenu();
+    await userEvent.click(await within(menu).findByText('OpenAI fixture'));
+    expect(patches.at(-1)?.llm?.providers.at(-1)).toMatchObject({ id: 'openai', api: 'openai-responses' });
   });
 
   it('shows recovery guidance and the provider JSON together, then clears the tip on retry', async () => {
@@ -422,7 +472,12 @@ describe('模型服务商 · pi 目录驱动', () => {
     const menu = await openAddMenu();
     await user.click(within(menu).getByText('添加自定义供应商'));
     expect(screen.getByLabelText('供应商名称').getAttribute('value')).toBe('自定义供应商');
-    expect(draft.llm!.providers.find((provider) => provider.id.startsWith('custom'))!.models).toEqual([]);
+    expect(draft.llm!.providers.find((provider) => provider.id.startsWith('custom'))).toMatchObject({ api: 'openai-responses', models: [] });
+    const apiProtocol = screen.getByRole('button', { name: 'API 协议' });
+    expect(apiProtocol.textContent).toContain('Responses (/v1/responses)');
+    await user.click(apiProtocol);
+    await user.click(screen.getByRole('option', { name: 'Chat Completions (/v1/chat/completions)' }));
+    expect(draft.llm!.providers.find((provider) => provider.id.startsWith('custom'))?.api).toBe('openai-completions');
     expect(screen.getByText('尚未添加模型，请从目录选择或手动添加。')).toBeTruthy();
     await user.click(screen.getByTitle('删除此供应商'));
     const confirmation = await screen.findByRole('dialog', { name: '删除此供应商' });
@@ -539,7 +594,7 @@ describe('模型服务商 · pi 目录驱动', () => {
     expect(within(screen.getByRole('dialog', { name: '从目录添加' })).getByRole('button', { name: /deepseek-flash/ })).toBeTruthy();
   });
 
-  it('目录供应商收成填 Key 即用：无 API 格式/思考面板、URL 只读；自定义供应商保留全部调节', async () => {
+  it('显示目录外模型的协议选择，目录内模型继承目录能力，自定义供应商可选协议', async () => {
     currentApiMock().override('config.piCatalog', () => Promise.resolve(CATALOG));
     const { cfg } = makeCfg();
     const list = renderPane(cfg, []);
@@ -551,7 +606,8 @@ describe('模型服务商 · pi 目录驱动', () => {
     });
     expect(within(ds).queryByText('pi 目录')).toBeNull();
     expect(within(ds).getByText('https://api.deepseek.com')).toBeTruthy(); // URL 只读展示
-    expect(within(ds).queryByText('API 格式')).toBeNull();
+    expect(within(ds).getByRole('button', { name: '目录外模型的 API 协议' })).toBeTruthy();
+    expect(within(ds).getByText('已匹配的模型使用目录协议。')).toBeTruthy();
     expect(within(ds).queryByText('高级 · 思考强度映射')).toBeNull();
     expect(within(ds).getByPlaceholderText('sk-…')).toBeTruthy(); // API Key 仍可填
     // 自定义供应商（点开手风琴）：调节项齐全
@@ -559,7 +615,7 @@ describe('模型服务商 · pi 目录驱动', () => {
     await user.click(within(list).getByRole('button', { name: /My Relay/ }));
     const relay = list.querySelector('.llm-provider[data-provider-id="my-relay"]') as HTMLElement;
     expect(relay.getAttribute('data-catalog')).toBe(null);
-    expect(within(relay).getByText('API 格式')).toBeTruthy();
+    expect(within(relay).getByRole('button', { name: 'API 协议' }).textContent).toContain('Chat Completions');
     expect(within(relay).getByText('高级 · 思考强度映射')).toBeTruthy();
   });
 
@@ -683,7 +739,7 @@ describe('模型服务商 · 目录化接缝（F-02/F-03）', () => {
     expect(ds.getAttribute('data-catalog')).toBe(null);
     expect(within(ds).queryByText('pi 目录')).toBeNull();
     expect(within(ds).getByDisplayValue('https://gw.example.com/v1')).toBeTruthy(); // 可编辑 input 而非只读 span
-    expect(within(ds).getByText('API 格式')).toBeTruthy();
+    expect(within(ds).getByRole('button', { name: 'API 协议' })).toBeTruthy();
     expect(within(ds).getByText('高级 · 思考强度映射')).toBeTruthy();
   });
 });

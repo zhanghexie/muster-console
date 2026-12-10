@@ -7,6 +7,7 @@ import {closeMemoryCurator,refreshMemoryCurators,restoreMemoryCurators} from '..
 import type { Orchestrator } from '../agent/orchestrator';
 import type {
   AppConfig,
+  LlmConfig,
   SandboxInfo,
   UpdateRuntimeArgs,
   RegisterRuntimeManifestArgs,
@@ -15,7 +16,7 @@ import type {
 } from '../../shared/types';
 import { testLlmConnection } from '../agent/openaiClient';
 import { resolveLlmConfig } from '../config';
-import { primePiCatalogSnapshot, getPiCatalogForUi } from '../agent/piConfigSync';
+import { primePiCatalogSnapshot, getPiCatalogForUi, piPublicCatalogSource } from '../agent/piConfigSync';
 import { ProviderModelCatalogStore } from '../agent/providerModelCatalog';
 import type { ProviderModelCatalogRequest, ProviderModelCatalogResult } from '../../shared/providerModelCatalog';
 import { getCatalogInfo } from '../capabilities/catalog';
@@ -110,7 +111,7 @@ export function registerWorkspaceIpc(
   handle('config:waitingTips', () => readWaitingTips(app.getPath('userData'), app.isPackaged
     ? path.join(process.resourcesPath, 'waiting-tips.json')
     : path.resolve(__dirname, '../../resources/waiting-tips.json')));
-  handle('config:update', async (_e, patch: Partial<AppConfig>) => {
+  handle('config:update', async (_e, patch: Partial<AppConfig>, expectedLlm?: LlmConfig | null) => {
     const current = ctx.config.get();
     // Release channel changes go through the updater so pending installers keep their channel.
     const { workerRoutingDefault, workerRoutingByWorkspace, workerRoutingWorkspaceRevisions, updateChannel: _updateChannel, ...ordinaryPatch } = patch;
@@ -137,6 +138,10 @@ export function registerWorkspaceIpc(
     // Persisting them must not dispose a session that is still executing a turn.
     const sessionConfig = (value: AppConfig) => JSON.stringify({ ...value, llm: undefined, openai: undefined });
     const previousSessionConfig = sessionConfig(current);
+    if (patch.llm !== undefined && expectedLlm !== undefined &&
+        JSON.stringify(expectedLlm) !== JSON.stringify(ctx.config.get().llm ?? null)) {
+      throw new Error(t('模型配置已更新。请重新读取后再编辑。'));
+    }
     const next = ctx.config.update(patch);
     if(patch.memoryConsolidation!==undefined)await refreshMemoryCurators(ctx);
     if (['llm', 'openai', 'cursor', 'claude', 'defaultRuntime', 'disabledAcpAgents'].some(key => Object.prototype.hasOwnProperty.call(patch, key))) {
@@ -182,6 +187,11 @@ export function registerWorkspaceIpc(
     try {
       if (!provider || typeof provider.id !== 'string' || typeof provider.baseUrl !== 'string' || typeof provider.apiKey !== 'string'
         || (provider.api !== undefined && typeof provider.api !== 'string')) throw new Error(t('模型目录请求无效'));
+      if (refresh === true) {
+        await primePiCatalogSnapshot();
+        const source = piPublicCatalogSource(provider);
+        if (source) void ctx.coreReasoningCatalog?.refreshPiProvider(source.providerId, source.generatedAt, AbortSignal.timeout(7500));
+      }
       const snapshot = refresh === true ? await providerCatalogs.refresh(provider) : providerCatalogs.read(provider);
       if (refresh === true && snapshot) {
         try { ctx.coreReasoningCatalog?.rememberProviderEfforts(provider, snapshot.models); }
