@@ -2,6 +2,8 @@
 
 这些文章记录公开项目、工具和方案的对比，以及对 Muster Console 的设计启发。实现现状见[文档总索引](../README.md)。
 
+- [DeepSeek Harness Computer Use 迁移可行性（2026-12-10）](deepseek-harness-computer-use-2026-12-10.md) — Windows 驱动真机对照、后台点击路由和跨平台适配边界。
+
 - [Claude Code 斜杠命令与 Muster 接入建议（2026-12-07）](claude-code-slash-commands-2026-12-07.md) — 对照现有会话能力，比较审阅、上下文、分叉、后台任务及旁问命令。
 
 - [跨 Harness 账户额度调研（2026-12-06）](harness-account-quota-2026-12-06.md) — 各套餐、余额与限流来源，开源采集复用、实际计费账号归属和首批验收。

@@ -24,8 +24,8 @@ try {
   const { decideToolCallPermission } = await load('main/agentSession/tools/policy.ts');
   const { desktopTurnGrants } = await load('main/desktop/turnGrant.ts');
 
-  const hostToolIds = ['desktop.act', 'desktop.focus', 'desktop.launch', 'desktop.list', 'desktop.look', 'desktop.run'];
-  const hostClassOf = (id) => (id === 'desktop.act' || id === 'desktop.focus' || id === 'desktop.launch' || id === 'desktop.run' ? 'edit'
+  const hostToolIds = ['desktop.act', 'desktop.sequence', 'desktop.focus', 'desktop.launch', 'desktop.list', 'desktop.look', 'desktop.run'];
+  const hostClassOf = (id) => (['desktop.act', 'desktop.sequence', 'desktop.focus', 'desktop.launch', 'desktop.run'].includes(id) ? 'edit'
     : id === 'desktop.list' || id === 'desktop.look' ? 'read' : 'status');
   const base = (sessionId, engineToolName, input, mode = 'default') => ({
     mode, planExecuting: false, engineToolName, input, cwd: root, sessionId,
@@ -56,6 +56,11 @@ try {
     'the run shell is satisfied by the grant as well');
   assert.equal(decideToolCallPermission(base('grant-none', 'desktop.run', { action: 'act', params: actArgs })).decision, 'prompt',
     'the run shell still asks without a grant');
+  const sequence = { action: 'sequence', params: { windowId: 'w1', requestId: 'sequence-1',
+    steps: [{ action: 'click', target: { label: 'Next' } }] } };
+  assert.equal(decideToolCallPermission(base(session, 'desktop.run', sequence)).decision, 'auto');
+  assert.equal(decideToolCallPermission(base(session, 'desktop.run', sequence, 'plan')).decision, 'deny');
+  assert.equal(decideToolCallPermission(base('grant-none', 'desktop.run', sequence)).decision, 'prompt');
 
   // 5) 新的用户消息撤销授权：回到 prompt。
   desktopTurnGrants.nextUserMessage(session);

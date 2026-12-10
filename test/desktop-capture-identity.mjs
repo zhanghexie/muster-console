@@ -11,8 +11,9 @@ try {
   const compile = createSharedCompiler(process.cwd(), path.join(temp, 'compiled'));
   const load = p => import(pathToFileURL(compile(p)).href);
   const { captureIdentity } = await load('main/desktop/captureIdentity.ts');
-  const { lookDesktopInternal, lookDesktop, controlDesktop, listDesktop, desktopHost } = await load('main/capabilities/hosts/desktop.ts');
+  const { lookDesktopInternal, lookDesktop, controlDesktop, listDesktop, sequenceDesktop, desktopHost } = await load('main/capabilities/hosts/desktop.ts');
   const { desktopSetupIssue } = await load('main/desktop/desktopSetup.ts');
+  const { expandRunToolCall } = await load('main/capabilities/runRouter.ts');
   const { WorkerDesktopEpochRuntime } = await load('main/desktop/workerEpochRuntime.ts');
   const { SchedulerDesktopEpochRuntime } = await load('main/desktop/schedulerEpochRuntime.ts');
   const { runAsAgentSession, runAsAgentWorkspace, runAsSchedulerTool, runAsGuiExecutionTurn } = await load('main/agent/agentScope.ts');
@@ -178,6 +179,39 @@ try {
   await visibleCall('act', { surfaceId: 'display', requestId: 'double', action: 'double_click',
     target: { windowId: 'window', captureId: 'window-capture', x: 1, y: 2 } });
   assert.deepEqual(semanticCalls.at(-1).request.point, { x: 1, y: 2, count: 2, button: undefined });
+  const sequenceArgs = { windowId: 'cua-window:test', requestId: 'sequence-1',
+    steps: Array.from({ length: 8 }, (_, index) => ({ action: 'click', target: { label: 'Step ' + (index + 1) } })) };
+  const runSequence = (args = sequenceArgs, platform = 'windows') => runAsAgentSession('worker', () => runAsGuiExecutionTurn(gui,
+    () => sequenceDesktop(ctx, args, undefined, platform)));
+  assert.equal((await runSequence()).code, 'capability_unsupported');
+  ctx.desktopWindowList = () => assert.fail('sequence uses an existing window selection');
+  ctx.desktopMac = { status: () => ({ permissions: { screenRecording: true, accessibility: true } }) };
+  for (const platform of ['windows', 'macos', 'linux-x11', 'linux-wayland']) {
+    const seq = await runSequence(sequenceArgs, platform);
+    assert.equal(seq.outcome, 'dispatched');
+    const [observe, act] = semanticCalls.slice(-2);
+    assert.equal(observe.kind, 'observe');
+    assert.equal(observe.windowId, sequenceArgs.windowId);
+    assert.equal(observe.lease, lease);
+    assert.deepEqual(act.request, { action: 'sequence', requestId: 'sequence-1', snapshotId: 'snapshot', steps: sequenceArgs.steps });
+  }
+  const expanded = expandRunToolCall('desktop.run', { action: 'sequence', params: sequenceArgs }, { ctx, sessionId: 'worker' });
+  assert.equal(expanded.targetTool, 'desktop.sequence');
+  assert.equal(expanded.args.__actorSessionId, 'worker');
+  assert.equal((await runSequence(expanded.args)).outcome, 'dispatched', 'worker binding must survive handler schema validation');
+  ctx.desktopMac = { status: () => ({ permissions: { screenRecording: true, accessibility: true }, secureInput: true }) };
+  assert.equal((await runSequence(sequenceArgs, 'macos')).code, 'secure_input_active');
+  delete ctx.desktopMac;
+  const observedBeforeInvalid = semanticCalls.length;
+  await assert.rejects(runSequence({ ...sequenceArgs, steps: [] }), /Invalid parameters/);
+  for (const step of [{ action: 'click', target: { label: 'Apply' }, value: '' },
+    { action: 'set_value', target: { label: 'Apply' } },
+    { action: 'click', target: { label: '  ' } },
+    { action: 'click', target: { label: 'Apply' }, expect: { label: 'Saved', state: 'disabled' } }]) {
+    await assert.rejects(runSequence({ ...sequenceArgs, steps: [step] }), /Invalid parameters/);
+  }
+  assert.equal(semanticCalls.length, observedBeforeInvalid);
+  delete ctx.desktopWindowList;
   await visibleCall('act', { surfaceId: 'display', requestId: 'horizontal', action: 'scroll', target: { windowId: 'window', x: 1, y: 2, delta: 120, axis: 'horizontal' } });
   assert.equal(visibleCalls.at(-1).request.axis, 'horizontal');
   delete ctx.desktopControl;

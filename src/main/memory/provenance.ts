@@ -89,7 +89,7 @@ export function isPromotableSessionKind(kind: string | null | undefined): boolea
  * - web.fetch：抓取的外部网页正文；
  * - browser.*：内置浏览器面（页面内容皆外部）；
  * - apps.run：持久应用可能含外部来信/订阅/消息，facade 名保守整体标记；
- * - desktop.list / desktop.look：窗口标题、应用标签和截图来自外部应用；
+ * - desktop.list / desktop.look / desktop.sequence：窗口标题、应用标签、截图和语义观测来自外部应用；
  * - terminal.capture / terminal.getStatus：终端输出（命令产物可能来自网络，方案 §5
  *   原文把「终端输出」列为外部来源，保守全污点）；terminal.open/focus/write/resize
  *   是控制面不是内容面，不打污点；
@@ -100,7 +100,7 @@ const NETWORK_SOURCE_TOOL_PATTERNS: ReadonlyArray<{ prefix: string; exact?: stri
   { prefix: 'web.', exact: ['web.fetch'] },
   { prefix: 'browser.' },
   { prefix: 'github.' },
-  { prefix: 'desktop.', exact: ['desktop.list', 'desktop.look'] },
+  { prefix: 'desktop.', exact: ['desktop.list', 'desktop.look', 'desktop.sequence'] },
   // App queries may return persisted mail/RSS/chat content; the transcript stores
   // only the facade name, so classify conservatively like the browser domain.
   { prefix: 'apps.', exact: ['apps.run'] },

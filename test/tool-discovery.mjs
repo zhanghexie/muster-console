@@ -58,9 +58,9 @@ try {
     assert.equal(getHostToolMeta(id)?.bind, 'actor');
     for (const preset of ['gui-full', 'pty-allowlist', 'acp-subset']) assert.ok(!listHostToolIds(preset).includes(id));
   }
-  for (const id of ['desktop.list', 'desktop.look', 'desktop.act', 'desktop.focus', 'desktop.launch']) {
+  for (const id of ['desktop.list', 'desktop.look', 'desktop.act', 'desktop.sequence', 'desktop.focus', 'desktop.launch']) {
     assert.ok(!worker.includes(id) && !scheduler.includes(id), `${id} is reachable only through desktop.run`);
-    assert.equal(getHostToolMeta(id)?.permissionClass, id === 'desktop.act' || id === 'desktop.focus' || id === 'desktop.launch' ? 'edit' : 'read');
+    assert.equal(getHostToolMeta(id)?.permissionClass, ['desktop.act', 'desktop.sequence', 'desktop.focus', 'desktop.launch'].includes(id) ? 'edit' : 'read');
     assert.equal(getHostToolMeta(id)?.bind, 'actor');
     for (const preset of ['gui-full', 'pty-allowlist', 'acp-subset']) assert.ok(!listHostToolIds(preset).includes(id));
   }

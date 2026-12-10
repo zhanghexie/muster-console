@@ -207,6 +207,7 @@
 
 `research/` 只保存外部项目、工具、模型或方案的调研；目录清单见[调研索引](research/README.md)。
 
+- [DeepSeek Harness Computer Use 迁移可行性（2026-12-10）](research/deepseek-harness-computer-use-2026-12-10.md) — Windows 驱动真机对照、后台点击路由和跨平台适配边界。
 - [Claude Code 斜杠命令与 Muster 接入建议（2026-12-07）](research/claude-code-slash-commands-2026-12-07.md) — 首批宿主入口、临时旁问和已存在的操作边界。
 - [跨 Harness 账户额度调研（2026-12-06）](research/harness-account-quota-2026-12-06.md) — 各家套餐的真实额度来源、开源复用方案、会话计费账号匹配与验收范围。
 - [T3 Code、Orca、CC Switch 的 Harness 模型、配置与额度（2026-12-06）](research/harness-models-config-quota-2026-12-06.md) — 模型发现、Codex 速度设置、订阅额度采集与 Muster 实施顺序。

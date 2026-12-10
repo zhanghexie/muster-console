@@ -22,7 +22,8 @@ function fixture() {
   const calls = [], connections = [];
   const state = { x: 10, noFrame: false, noTree: false, malformed: false, dispatches: 0 };
   const createConnection = () => {
-    const driver = { closed: false, async connect() {}, async close() { driver.closed = true; }, async setValueDelivery() { return 'unavailable'; },
+    const driver = { closed: false, async connect() {}, async close() { driver.closed = true; },
+      async setValueDelivery() { return state.setValueDelivery ?? 'unavailable'; },
       async call(name, args) {
         assert.equal(driver.closed, false);
         calls.push({ name, args, driver });
@@ -31,15 +32,23 @@ function fixture() {
           return { structuredContent: { windows: [{ pid: 42, window_id: 9001, is_on_screen: true,
             title: 'Example\u0000window', app_name: 'Fixture', bounds: { x: state.x, y: 0, width: 160, height: 100 } }] } };
         }
-        if (name === 'get_window_state') return {
+        if (name === 'get_window_state') {
+          const position = state.flow ? state.position : 0;
+          const token = state.flow ? 's0123456' + position : 's01234567';
+          const labels = state.flow ? state.flow[position] : ['Button'];
+          return {
           content: args.include_screenshot && !state.noFrame ? [{ type: 'image', mimeType: 'image/png', data: png }] : [],
-          structuredContent: { pid: args.pid, window_id: args.window_id, elements_complete: true, snapshot_id: 's01234567',
-            ...(!state.noTree ? { elements: [{ element_token: 's01234567:0', label: 'Button', role: 'button' }] } : {}),
+          structuredContent: { pid: args.pid, window_id: args.window_id, elements_complete: !state.incomplete, snapshot_id: token,
+            ...(!state.noTree ? { elements: labels.map((row, i) => ({ element_token: token + ':' + i,
+              ...(typeof row === 'string' ? { label: row, role: 'button' } : row) })) } : {}),
             ...(args.include_screenshot && (state.noFrame ? { screenshot_frame_valid: false, screenshot_error: { code: 'surface_identity_unproven' } } : {
               capture_id: 'cua-private-image', screenshot_width: state.malformed ? 2 : 1, screenshot_height: 1 })) }
-        };
-        assert.equal(name, 'click');
+          };
+        }
+        assert.ok(['click', 'set_value'].includes(name));
         state.dispatches++;
+        if (state.flow) state.position++;
+        state.afterClick?.();
         return { structuredContent: { effect: 'confirmed' } };
       } };
     connections.push(driver);
@@ -95,6 +104,61 @@ try {
     await assert.rejects(() => bridge.act(actor, lease, undefined, windowId, { ...request, snapshotId: moved.snapshotId }), /changed/);
     assert.equal(f.state.dispatches, 1);
     const currentWindow = await choose();
+    const steps = [
+      { action: 'click', target: { label: 'Settings' }, expect: { label: 'Apply' } },
+      { action: 'click', target: { label: 'Apply', role: 'button' }, expect: { label: 'Saved' } }
+    ];
+    const sequence = async (id, plan) => {
+      const first = await bridge.observe(actor, lease, undefined, currentWindow);
+      return bridge.act(actor, lease, undefined, currentWindow,
+        { action: 'sequence', snapshotId: first.snapshotId, requestId: id, steps: plan });
+    };
+    f.state.flow = [['Settings'], ['Apply'], ['Saved']];
+    f.state.position = 0;
+    const start = f.calls.length;
+    const completed = await sequence('sequence-1', steps);
+    assert.equal(completed.outcome, 'dispatched');
+    assert.equal(completed.ok, true);
+    assert.equal(completed.sequence.dispatchedSteps, 2);
+    assert.equal(completed.sequence.verifiedSteps, 2);
+    assert.deepEqual(completed.sequence.observation.controls, [{ label: 'Saved', role: 'button' }]);
+    const flow = f.calls.slice(start).filter(call => ['get_window_state', 'click'].includes(call.name));
+    assert.deepEqual(flow.map(call => call.name), ['get_window_state', 'click', 'get_window_state', 'click', 'get_window_state']);
+    assert.ok(flow.every(call => call.driver === flow[0].driver && call.args.session === flow[0].args.session));
+    assert.deepEqual(flow.filter(call => call.name === 'click').map(call => [call.args.element_token, call.args.delivery_mode]),
+      [['s01234560:0', 'background'], ['s01234561:0', 'background']]);
+    f.state.position = 0;
+    const stopped = await sequence('sequence-2', [{ ...steps[0], expect: { label: 'Never rendered' } }, steps[1]]);
+    assert.deepEqual([stopped.ok, stopped.sequence.dispatchedSteps, stopped.sequence.stoppedAt, stopped.sequence.reason],
+      [false, 1, 1, 'expectation_not_met']);
+    f.state.position = 0;
+    f.state.flow[0] = ['Settings', 'Settings'];
+    const ambiguous = await sequence('sequence-3', steps);
+    assert.equal(ambiguous.sequence.reason, 'target_ambiguous');
+    assert.equal(ambiguous.sequence.dispatchedSteps, 0);
+    f.state.incomplete = true;
+    const incomplete = await sequence('sequence-4', steps);
+    assert.equal(incomplete.sequence.reason, 'tree_incomplete');
+    f.state.incomplete = false;
+    f.state.position = 0;
+    f.state.flow = [[{ label: 'Title', role: 'edit', value: 'Draft', actions: ['set_value'] }], ['Saved']];
+    const setTitle = [{ action: 'set_value', target: { label: 'Title', role: 'edit' }, value: 'Completed', expect: { label: 'Saved' } }];
+    const unavailable = await sequence('sequence-5', setTitle);
+    assert.equal(unavailable.sequence.reason, 'action_unavailable');
+    f.state.setValueDelivery = 'mode-parameter';
+    const set = await sequence('sequence-6', setTitle);
+    assert.equal(set.sequence.verifiedSteps, 1);
+    const change = f.calls.findLast(call => call.name === 'set_value');
+    assert.deepEqual([change.args.value, change.args.delivery_mode], ['Completed', 'background']);
+    const labels = Array.from({ length: 9 }, (_, index) => 'Phase ' + index);
+    f.state.position = 0;
+    f.state.flow = labels.map(label => [label]);
+    const longSequence = await sequence('sequence-8-steps', labels.slice(0, -1).map((label, index) => ({
+      action: 'click', target: { label }, expect: { label: labels[index + 1] }
+    })));
+    assert.deepEqual([longSequence.ok, longSequence.sequence.requestedSteps, longSequence.sequence.verifiedSteps,
+      longSequence.sequence.dispatchedSteps, longSequence.sequence.stoppedAt], [true, 8, 8, 8, null]);
+    delete f.state.flow;
     f.state.noFrame = true;
     await assert.rejects(() => bridge.observe(actor, lease, undefined, currentWindow, undefined, true), { code: 'window_capture_unavailable' });
     const semantic = await bridge.observe(actor, lease, undefined, currentWindow);
@@ -138,6 +202,26 @@ try {
     assert.equal((await bridge.act(actor, lease, undefined, windowId, { ...request, snapshotId: fresh.snapshotId })).outcome, 'dispatched',
       'a proven pre-dispatch pause does not reserve the request ID');
     assert.equal(f.state.dispatches, 1);
+    f.state.flow = [['First'], ['Second'], ['Done']];
+    f.state.position = 0;
+    f.state.afterClick = () => { secureInput = true; };
+    const steps = [
+      { action: 'click', target: { label: 'First' }, expect: { label: 'Second' } },
+      { action: 'click', target: { label: 'Second' }, expect: { label: 'Done' } }
+    ];
+    const applySequence = async plan => {
+      const initial = await bridge.observe(actor, lease, undefined, windowId);
+      return bridge.act(actor, lease, undefined, windowId,
+        { snapshotId: initial.snapshotId, requestId: 'secure-sequence', action: 'sequence', steps: plan });
+    };
+    const stopped = await applySequence(steps);
+    assert.equal(stopped.outcome, 'dispatched');
+    assert.equal(stopped.sequence.dispatchedSteps, 1);
+    assert.equal(stopped.sequence.actionCode, 'secure_input_active');
+    secureInput = false;
+    const replay = await applySequence(steps);
+    assert.deepEqual(replay, stopped, 'the partial receipt survives a fresh snapshot and blocks repeated input');
+    assert.equal(f.state.dispatches, 2);
   } finally { await backend.close(); await composition.close(); }
 
   for (const [env, expectEscape] of [[{ DISPLAY: ':20', XDG_SESSION_TYPE: 'x11' }, true],

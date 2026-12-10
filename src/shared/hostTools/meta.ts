@@ -135,7 +135,7 @@ const OBSERVE: HostToolMeta[] = [
   // 桌面读类保持 read；输入/前台/启动是写操作，run 展开后按真实目标判档。
   def('desktop.list', 'observe', 'read', NO_PRESETS, ACTOR),
   def('desktop.look', 'observe', 'read', NO_PRESETS, ACTOR),
-  ...['desktop.act', 'desktop.focus', 'desktop.launch'].map(id => def(id, 'observe', 'edit', NO_PRESETS, ACTOR)),
+  ...['desktop.act', 'desktop.sequence', 'desktop.focus', 'desktop.launch'].map(id => def(id, 'observe', 'edit', NO_PRESETS, ACTOR)),
   def('sessions.observe', 'observe', 'read', ALL_PRESETS, { argsHint: 'sessionId? workspaceId? workflowRunId? includeArchived? limit? offset?' }),
   def('attachments.convert', 'observe', 'read', ALL_PRESETS, ACTOR),
   def('sessions.search', 'observe', 'read', ALL_PRESETS, {

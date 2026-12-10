@@ -50,7 +50,7 @@ try {
     'llm.run': ['listProviders', 'upsertProvider', 'setDefault', 'testConnection'],
     'extensions.run': ['inspect', 'list', 'bindProject', 'create', 'write', 'removeFile', 'discardDraft', 'submit', 'uninstall'],
     'dispatch.run': ['delegate', 'get', 'progress', 'ask', 'deliver', 'fail'],
-    'desktop.run': ['list', 'look', 'act', 'focus', 'launch'],
+    'desktop.run': ['list', 'look', 'act', 'sequence', 'focus', 'launch'],
     'panel.run': ['list', 'open', 'split', 'focus', 'close'],
     'github.run': ['repository', 'list', 'detail', 'files', 'threads', 'create', 'publish']
   };

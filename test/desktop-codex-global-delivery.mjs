@@ -18,6 +18,7 @@ try {
   const { captureCodexCuaDeliverySlot, captureCodexWin32DeliverySlot } = await import(pathToFileURL(compile('main/agentSession/drivers/codex/desktopDelivery.ts')));
   const { createCodexAppServerClient } = await import(pathToFileURL(compile('main/agentSession/drivers/codex/appServerTransport.ts')));
   const { runAsGuiExecutionTurn } = await import(pathToFileURL(compile('main/agent/agentScope.ts')));
+  const { classifyDesktopActionResult } = await import(pathToFileURL(compile('main/desktop/desktopActionAuthority.ts')));
   const fence = { isQuiescent: () => true, allLegacyRootsEnumerated: () => true, allOutboxesEnumerated: () => true,
     legacyWritersPermanentlyExcluded: () => true, legacyAutomaticContinuationsExcluded: () => true,
     verifyLegacyDelivery: () => true, verifyLegacyResolution: () => true };
@@ -25,7 +26,8 @@ try {
 
   // Real SQLite, actual host gateway and app-server transport. The worker below
   // is a deterministic app-server substitute; it does not call a real model.
-  for (const [scenario, kind] of [['success', 'cua'], ['success-win32', 'win32'], ['early-native-event', 'cua'], ['wrong-arguments', 'cua'],
+  for (const [scenario, kind] of [['success', 'cua'], ['success-sequence', 'cua'], ['sequence-observation-mismatch', 'cua'],
+    ['success-win32', 'win32'], ['early-native-event', 'cua'], ['wrong-arguments', 'cua'],
     ['wrong-result', 'cua'], ['gateway-only', 'cua'], ['model-text', 'cua'], ['cancel', 'cua'],
     ['cancel-inflight', 'cua'], ['gateway-result-mismatch', 'cua']]) {
     const root = path.join(temp, `data-${scenario}`), home = path.join(temp, `home-${scenario}`);
@@ -38,9 +40,11 @@ try {
     barrier = await GlobalDesktopWriteBarrier.activate({ root, legacyRoots: [], legacyOutboxes: [], fence, authority });
     const close = () => { mcp?.close(); vault.close(); barrier.close(); opened.delete(close); };
     opened.add(close);
+    const sequence = scenario.includes('sequence');
     const dispatcher = new GlobalVisibleActionDispatcher(barrier, {
       resolveLogicalOperationId: r => scopedGlobalVisibleRequestId(r.sessionId, r.taskId, r.requestId),
-      classifyResult: (_request, value) => ({ outcome: 'known', value }), deliveryEvidence: vault.verifier.deliveryEvidence
+      classifyResult: (request, value) => sequence ? classifyDesktopActionResult(request, value) : ({ outcome: 'known', value }),
+      deliveryEvidence: vault.verifier.deliveryEvidence
     });
     const globalDelivery = {
       stager: { ...vault.stager, bindOutput(stage, input) { bindings.push(input.binding); vault.stager.bindOutput(stage, input); } },
@@ -48,7 +52,10 @@ try {
       inspectMarker: () => barrier.inspect()
     };
     const actor = { sessionId: 'fixture', taskId: 'task', turnId: desktopTurn, isCurrent: () => !lease.signal.aborted };
-    const effect = kind === 'cua'
+    const effect = sequence ? { ok: true, delivery: 'unknown', effect: 'unverifiable', verification: 'per_step',
+      sequence: { requestedSteps: 8, dispatchedSteps: 8, verifiedSteps: 8, stoppedAt: null,
+        observation: { complete: true, controlsOmitted: 0, controls: [{ label: 'Saved' }] } } }
+      : kind === 'cua'
       ? { ok: true, delivery: 'foreground', effect: 'unverifiable', verification: 'not_performed' }
       : { delivery: 'dispatched', effect: 'unverifiable', verification: 'not_performed', pid: 42 };
     const tool = { id: 'host.probe', label: 'probe', description: 'A simulated, non-desktop action.', permissionClass: 'status',
@@ -59,9 +66,10 @@ try {
         const slotContext = { lease: { owner: 'fixture', turnId: desktopTurn, signal: lease.signal, isCurrent: () => !lease.signal.aborted },
           indicatorEpoch: 1, isIndicatorCurrent: () => true, isTargetCurrent: () => true, onUnknown() {} };
         const slot = kind === 'cua' ? captureCodexCuaDeliverySlot({ actor, hostWindowId: 'window', requestId: args.requestId,
-          fingerprint, action: 'click', targetGeneration: 'generation', isTargetCurrent: () => true, isCurrent: () => true }, slotContext)
+          fingerprint, action: sequence ? 'sequence' : 'click', targetGeneration: 'generation', isTargetCurrent: () => true, isCurrent: () => true }, slotContext)
           : captureCodexWin32DeliverySlot(actor, slotContext);
-        const actionContext = { sessionId: actor.sessionId, taskId: actor.taskId, target: 'window', action: 'cua.click', indicatorEpoch: 1,
+        const actionContext = { sessionId: actor.sessionId, taskId: actor.taskId, target: 'window',
+          action: sequence ? 'cua.sequence' : 'cua.click', indicatorEpoch: 1,
           isCurrent: slot.lease.isCurrent, isIndicatorCurrent: () => true, signal: slot.lease.signal };
         const dispatched = await dispatcher.run(actionContext, args.requestId, fingerprint, async () => { calls++; return effect; });
         assert.equal(dispatched.reply.outcome, 'dispatched');
@@ -76,6 +84,9 @@ try {
         const body = kind === 'cua' ? { outcome: 'dispatched', ...effect, invocationId: dispatched.reply.invocationId }
           : { outcome: 'dispatched', invocationId: dispatched.reply.invocationId, value: effect };
         if (scenario === 'gateway-result-mismatch') body.effect = 'altered';
+        if (scenario === 'sequence-observation-mismatch') {
+          body.sequence = { ...effect.sequence, observation: { ...effect.sequence.observation, controls: [{ label: 'Changed' }] } };
+        }
         return JSON.stringify({ ok: true, result: body });
       }) };
     const host = { sessionId: 'fixture', cwd: temp, hostTools: [tool], getTurnId: () => hostTurn,
@@ -134,7 +145,7 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
     assert.equal(finished, true, scenario);
     gatewayError = JSON.parse(fs.readFileSync(trace, 'utf8')).isError;
     assert.equal(calls, 1, scenario); assert.equal(earlyAcks, 1, scenario);
-    if (scenario === 'success' || scenario === 'success-win32' || scenario === 'early-native-event') {
+    if (['success', 'success-sequence', 'success-win32', 'early-native-event'].includes(scenario)) {
       assert.equal(gatewayError, false);
       assert.equal(engineAcks, 1, 'one actual matching fixture event may acknowledge only once');
       assert.equal(issued, 1);
@@ -148,7 +159,7 @@ readline.createInterface({input:process.stdin}).on('line', async line => {
       assert.equal(engineAcks, scenario === 'cancel-inflight' ? 1 : 0, scenario);
       assert.equal(issued, scenario === 'cancel-inflight' ? 1 : 0, scenario);
       assert.equal(barrier.inspect().phase, 'known', `${scenario}: unconfirmed result must retain the durable marker`);
-      if (scenario === 'gateway-result-mismatch') assert.equal(gatewayError, true);
+      if (['gateway-result-mismatch', 'sequence-observation-mismatch'].includes(scenario)) assert.equal(gatewayError, true);
     }
     close();
   }

@@ -30,9 +30,9 @@ export function buildProjectedGuiTools(ctx: Pick<AppContext, 'sessions'>, input:
       let releaseTool: (() => void) | undefined;
       let desktopDispatched = false;
       // 域壳化后桌面写操作只剩 host.desktop.run；按展开前的 action 判定，直调名保留作历史分支。
-      const desktopMutation = ['host.desktop.act', 'host.desktop.focus', 'host.desktop.launch'].includes(entry.name) ||
+      const desktopMutation = ['host.desktop.act', 'host.desktop.sequence', 'host.desktop.focus', 'host.desktop.launch'].includes(entry.name) ||
         (entry.name === 'host.desktop.run' &&
-          ['act', 'focus', 'launch'].includes(String((raw as { action?: unknown } | null)?.action ?? '')));
+          ['act', 'sequence', 'focus', 'launch'].includes(String((raw as { action?: unknown } | null)?.action ?? '')));
       let desktopStillCurrent: (() => boolean) | undefined;
       try {
         if (exec.sessionId !== input.sessionId || exec.cwd !== input.cwd) throw new Error('Host tool caller changed');
