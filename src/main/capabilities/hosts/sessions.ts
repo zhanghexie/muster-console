@@ -13,6 +13,7 @@ import { captureWorktreeSelectionSources } from '../../git/worktreeSelectionSour
 import { holdPendingSource } from '../../workspaceRootUses';
 import type { GuiWorkerMode, SessionMeta } from '../../../shared/types';
 import { currentAgentSessionId, currentAgentWorkspaceId, isSchedulerInvocation } from '../../agent/agentScope';
+import { currentToolInvocation } from '../../runtimeKernel/toolInvocation';
 import type { integrateSessionWorktree } from '../../git/worktreeIntegrate';
 import { executeSessionUpdate, planSessionUpdate, type SessionUpdateInput } from '../sessionUpdate';
 import { capsuleForSetStatus, normalizeSetStatus } from '../../../shared/setStatus';
@@ -917,7 +918,12 @@ export const sessionsHost = {
         to = parent.id;
       }
       const fromSessionId = from?.id ?? (isSchedulerInvocation() ? `orchestrator:${workspaceId}` : 'host');
+      const displaySink = from && currentAgentSessionId() === from.id
+        ? ctx.agentSessions?.captureDisplayItemSink?.(from.id)
+        : !from && isSchedulerInvocation() && currentToolInvocation()?.sessionId === fromSessionId
+          ? ctx.orchestrator?.captureDisplayItemSink(workspaceId) : undefined;
       const input = { from: fromSessionId, to, kind, text, workspaceId,
+        ...(displaySink ? { displaySink } : {}),
         ...(replyTo ? { replyToHandle: replyTo } : {}),
         ...(typeof args.subject === 'string' ? { subject: args.subject } : {}),
         ...(typeof args.idempotencyKey === 'string' ? { idempotencyKey: args.idempotencyKey } : {}) };

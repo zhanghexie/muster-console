@@ -280,6 +280,7 @@ const api = {
     touchUsed: (id: string) => ipcRenderer.send('sessions:touch-used', id),
     archivedTerminalHistory: forward<[id: string], string>('sessions:archivedTerminalHistory', 1),
     readWorkerDeliveryReport: forward<[sessionId: string, messageId: string], { subject?: string; text: string }>('sessions:readWorkerDeliveryReport', 2),
+    readMailBody: forward<[ref: import('../shared/mailActivity').MailBodyRef], string | null>('sessions:readMailBody', 1),
     deletePreview: forward<[id: string], SessionDeletePreview>('sessions:deletePreview', 1),
     previewArchiveDelete: forward<[id: string, workspaceId: string], SessionDeletePreview>('sessions:previewArchiveDelete', 2),
     archiveAndDelete: forward<[id: string, workspaceId: string, options: SessionDeleteOptions], void>('sessions:archiveAndDelete', 3),

@@ -11,6 +11,7 @@
 - **注册链**：`index.ts` 启动时先挂 3 个早期自救通道（`app:boot:wait`/`app:relaunch`/`app:log-dir`），再按 `ipc.ts` 的 entries 注册表逐域注册（域清单以 `entries` 为准；每域作为一个 Runtime Kernel 服务域 `ipc:<id>` 注册，顺序即中断波及面：任一域注册期 throw，其后所有域不注册）。
 - **通道身份**：`ipcCaller(event)` 提供宿主注入的桌面 sender 身份或 WebSocket 连接身份。需要向调用者推送事件的通道可使用 `sendEvent`，如扩展领域事件。渲染层参数不可指定连接身份或事件目的地。
 - **寄信展示**：`mailPresentation:viewport` 和 `mailPresentation:depart` 限主工作台窗口主帧。上飞请求只释放同一寄件视图下由宿主签发的待寄 ID。寄件地址、正文和权限来自原寄信调用。收件界面收到 `messages:activity` 时，邮件已提交到邮箱。
+- **会话信纸正文**：`sessions:readMailBody` 使用账本工作区、邮件 ID 和寄件人匹配普通信件，返回全文或空结果。读取独立于动画、Agent 读信和已读回执。
 - **第二实例转发**：`app:second-instance` 是主进程锁持有者发给渲染层的 typed event，携带原始 `commandLine` 和 `workingDirectory`。主窗口尚未完成加载时由主进程排队，渲染层对绝对路径直接处理，对相对路径按工作目录解析后复用工作区打开入口。
 
 业务视图通过 `useIpcEvent` 订阅同一个 `IpcEventMap`。`src/shared/ipcEvents.ts` 的 `IPC_EVENT_CHANNELS` 为 Electron preload、Web 客户端和 Web 网关提供共同的频道白名单。类型检查要求名单和事件映射中的频道一致，遗漏或拼错频道会报错。实际订阅、转发和调用者身份仍由运行时处理。频道和启用状态决定订阅生命周期，监听函数读取当前已提交的视图状态，关闭或卸载会退订。

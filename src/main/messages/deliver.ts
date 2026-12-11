@@ -7,6 +7,7 @@ import { isSchedulerInvocation } from '../agent/agentScope';
 import { AGENT_MESSAGE_TEXT_MAX, initialAssignmentStatus, isAgentMessageId, isPendingInitialAssignment, publicMailWakeReceipt,
   type AgentMessageKind, type AgentMessageMeta, type AgentMessageLedger, type MailSendWakeReceipt } from '../../shared/agentMessage';
 import { canonicalMailboxId, projectMailActivity } from '../../shared/mailActivity';
+import type { DisplayItemSink } from '../../shared/displayItems';
 import { recordMailProcessing, mailboxEntries, agentMessagesFilePath, appendAgentMessageToStore, hasAgentMessageInStore, readAgentMessageEntry, readAgentMessageLedger, listAgentMessageWorkspaceIds } from '../metaAgent/messageStore';
 import { storeMailAtDeparture } from './departure';
 import { requestMailboxWake } from './wake';
@@ -28,6 +29,8 @@ export interface DeliverAgentMessageInput {
   interrupt?: true;
   /** Application-owned GUI assignment, stable across creation retries and actor changes. */
   initialAssignment?: true;
+  /** Captured by the originating tool call before the departure animation can defer its write. */
+  displaySink?: DisplayItemSink;
 }
 export interface DeliverAgentMessageResult extends MailSendWakeReceipt {
   messageId: string;
@@ -124,7 +127,13 @@ export async function deliverAgentMessage(ctx: AppContext, input: DeliverAgentMe
     ...(input.interrupt ? { interruption: 'pending' as const } : {}),
     text, ts: Date.now(), receipt: 'stored', subject: input.subject,
     fromName, toName: name
-  }, { replyValidated: !!handle, reuseInitialAssignment: !!input.initialAssignment, resumePaused: !!input.idempotencyKey });
+  }, {
+    replyValidated: !!handle, reuseInitialAssignment: !!input.initialAssignment, resumePaused: !!input.idempotencyKey,
+    ...(input.displaySink && { attachToTranscript: (entry, body) => {
+      const letter = projectMailActivity(wsId, entry, body);
+      return !!letter && input.displaySink!({ kind: 'sent-mail', letter });
+    } })
+  });
   const preview = input.initialAssignment ? undefined : projectMailActivity(wsId,
     { id, from, to, fromName, toName: name, subject: input.subject, ts: Date.now() }, text);
   const entry = await storeMailAtDeparture(ctx, preview, save,

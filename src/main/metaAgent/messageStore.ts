@@ -39,7 +39,8 @@ export const AGENT_MESSAGES_DIR = 'agent-messages';
 const USER_DATA_DIR_KEY = '__musterMessageStoreUserDataDir';
 const writeChains = new Map<string, Promise<unknown>>();
 const mailboxConnections = new Map<string, Opened>();
-const appendListeners = new Set<(workspaceId: string, entry: AgentMessageLedgerEntry, body: string) => void>();
+type AppendListener = (workspaceId: string, entry: AgentMessageLedgerEntry, body: string, inTranscript?: boolean) => void;
+const appendListeners = new Set<AppendListener>();
 const changeListeners = new Set<(workspaceId: string) => void>();
 function globalStore(): Record<string, unknown> { return globalThis as unknown as Record<string, unknown>; }
 export function setAgentMessagesUserDataDir(dir: string): void { globalStore()[USER_DATA_DIR_KEY] = path.resolve(dir); }
@@ -184,7 +185,7 @@ export function readAgentMessageEntry(workspaceId: string, id: string): AgentMes
   }
 }
 function emitChanged(workspaceId: string): void { for (const fn of changeListeners) { try { fn(workspaceId); } catch (error) { console.error('[messageStore] change listener failed', error); } } }
-export function onAgentMessageAppended(fn: (workspaceId: string, entry: AgentMessageLedgerEntry, body: string) => void): () => void { appendListeners.add(fn); return () => { appendListeners.delete(fn); }; }
+export function onAgentMessageAppended(fn: AppendListener): () => void { appendListeners.add(fn); return () => { appendListeners.delete(fn); }; }
 export function onAgentMessagesChanged(fn: (workspaceId: string) => void): () => void { changeListeners.add(fn); return () => { changeListeners.delete(fn); }; }
 function updateEntry(db: DatabaseSync, id: string, update: (entry: AgentMessageLedgerEntry) => AgentMessageLedgerEntry): AgentMessageLedgerEntry | undefined { const row = db.prepare('SELECT entry_json FROM mailbox_message WHERE id=?').get(id) as { entry_json: string } | undefined; if (!row) return undefined; const next = update(decode(row.entry_json)); db.prepare('UPDATE mailbox_message SET entry_json=? WHERE id=?').run(JSON.stringify(next), id); return next; }
 function messageBodyPath(workspaceId: string, messageId: string): string {
@@ -246,7 +247,12 @@ function bodyFor(workspaceId: string, db: DatabaseSync, entry: AgentMessageLedge
   catch (error) { throw new Error(`信件 ${entry.id} 正文读取失败：${error instanceof Error ? error.message : String(error)}`); }
 }
 export class AgentMessageReplyToNotFound extends Error { constructor(replyTo: string) { super(`replyTo 引用的消息不存在：${replyTo}（host.mail.read 可查现有消息 id）`); this.name = 'AgentMessageReplyToNotFound'; } }
-export function appendAgentMessageToStore(_root: string, workspaceId: string, input: AppendAgentMessageInput, options?: { replyValidated?: boolean; reuseInitialAssignment?: boolean; resumePaused?: boolean }): Promise<AgentMessageLedgerEntry> {
+export function appendAgentMessageToStore(_root: string, workspaceId: string, input: AppendAgentMessageInput, options?: {
+  replyValidated?: boolean;
+  reuseInitialAssignment?: boolean;
+  resumePaused?: boolean;
+  attachToTranscript?: (entry: AgentMessageLedgerEntry, body: string) => boolean;
+}): Promise<AgentMessageLedgerEntry> {
   const file = agentMessagesFilePath(workspaceId); return enqueue(file, () => { const opened = openMailbox(workspaceId, true)!; let createdBodyFile: string | undefined; try {
     let body: string | undefined; const result = tx(opened.db, () => { if (input.text.length > AGENT_MESSAGE_TEXT_MAX) throw new Error(`信件正文超过 ${AGENT_MESSAGE_TEXT_MAX} 字符，未保存`);
       const seq = Number((opened.db.prepare("SELECT value FROM mailbox_meta WHERE key='seq'").get() as { value?: string } | undefined)?.value ?? 0);
@@ -281,8 +287,11 @@ export function appendAgentMessageToStore(_root: string, workspaceId: string, in
       opened.db.prepare('INSERT INTO mailbox_message(sequence,id,entry_json,body_path) VALUES(?,?,?,?)').run(entry.sequence ?? next.seq, entry.id, JSON.stringify(entry), storedBody ? path.basename(storedBody.file) : null); opened.db.prepare("UPDATE mailbox_meta SET value=? WHERE key='seq'").run(String(next.seq)); return entry; });
     if (body !== undefined) {
       emitChanged(workspaceId);
+      let inTranscript: boolean | undefined;
+      try { inTranscript = options?.attachToTranscript?.(result, body); }
+      catch (error) { console.warn('[mailbox] sent transcript item failed:', error); }
       for (const fn of appendListeners) {
-        try { fn(workspaceId, result, body); }
+        try { fn(workspaceId, result, body, inTranscript); }
         catch (error) { console.error('[messageStore] append listener failed', error); }
       }
     }

@@ -1,6 +1,8 @@
 import type { ToolCallRecord } from './types';
 import { coerceSourceAgentIdentity, type SourceAgentIdentity } from './subagentCharacters';
 import { isHostNotification } from './hostNotification';
+import { isAgentMessageId } from './agentMessage';
+import type { MailBodyRef } from './mailActivity';
 
 export interface ReadMailPresentation {
   key: string; text: string; subject?: string; offset: number; nextOffset?: number | null;
@@ -8,6 +10,28 @@ export interface ReadMailPresentation {
   hostEvent?: true;
 }
 export const EVENT_NOTIFICATION_SUBJECT_PREFIX = '事件通知：';
+
+/** Existing transcript keys already carry the mailbox, letter ID and page offset. */
+export function readMailBodyRef(page: ReadMailPresentation): MailBodyRef | undefined {
+  const offsetSeparator = page.key.lastIndexOf(':');
+  if (offsetSeparator < 0 || page.key.slice(offsetSeparator + 1) !== String(page.offset)) return undefined;
+  const key = page.key.slice(0, offsetSeparator);
+  const separator = key.lastIndexOf(':');
+  const messageId = key.slice(separator + 1);
+  if (separator <= 0 || !isAgentMessageId(messageId)) return undefined;
+  return { mailboxWorkspaceId: key.slice(0, separator), messageId, from: page.sender.sessionId };
+}
+
+/** One card per letter in a reply, regardless of the pages read in that reply. */
+export function distinctReadMail(pages: readonly ReadMailPresentation[], seen = new Set<string>()): ReadMailPresentation[] {
+  return pages.filter(page => {
+    const ref = readMailBodyRef(page);
+    const key = ref ? `${ref.mailboxWorkspaceId}:${ref.messageId}` : page.key;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
 
 /** Only actual body pages returned by a successful read, never previews or wake notices. */
 export function readMailPresentations(calls: readonly ToolCallRecord[]): ReadMailPresentation[] {

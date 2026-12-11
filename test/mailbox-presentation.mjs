@@ -25,6 +25,7 @@ const load=rel=>import(pathToFileURL(compile(rel)).href);
 const store=await load('main/metaAgent/messageStore.ts');
 const {attachMailboxPresentation}=await load('main/messages/presentation.ts');
 const {deliverAgentMessage}=await load('main/messages/deliver.ts');
+const {readMailBodyForDisplay}=await load('main/messages/read.ts');
 const {setMailDepartureViewport, launchMailDepartures, storeMailAtDeparture}=await load('main/messages/departure.ts');
 const review=await load('shared/boardReview.ts');
 const events=[];let focused=true,visible=true;
@@ -43,6 +44,10 @@ try{
   await store.appendAgentMessageToStore(tmp,'ws',input);
   assert.equal(events.length,1);assert.equal(events[0][0],'messages:activity');
   assert.equal(events[0][1].text,input.text.slice(0,1400));assert.equal(events[0][1].totalChars,input.text.length);
+  const ref = {mailboxWorkspaceId:'ws',messageId:input.id,from:input.from};
+  assert.equal(readMailBodyForDisplay(ref), input.text, 'chat loads the complete immutable body');
+  assert.equal(readMailBodyForDisplay({...ref,from:'other'}), null, 'mismatched sender cannot resolve a letter');
+  assert.equal(readMailBodyForDisplay({...ref,mailboxWorkspaceId:'other'}), null, 'lookup is limited to the indicated mailbox');
   assert.equal(store.readAgentMessageLedger(tmp,'ws').messages[0].read,false,'visual presentation cannot read mail');
   store.readAgentMessageLedger(tmp,'ws');assert.equal(events.length,1,'history does not replay');
   await store.appendAgentMessageToStore(tmp,'ws',input);assert.equal(events.length,1,'idempotent retry does not animate');
@@ -74,12 +79,15 @@ try{
 
   const departures=()=>events.filter(([channel])=>channel==='messages:departure').map(([,payload])=>payload);
   const saved=subject=>store.readAgentMessageLedger(tmp,'ws').messages.find(mail=>mail.subject===subject);
-  const send=(from,subject,key)=>deliverAgentMessage(ctx,{from,to:'b',text:subject,subject,idempotencyKey:key});
+  const send=(from,subject,key,displaySink)=>deliverAgentMessage(ctx,{from,to:'b',text:subject,subject,idempotencyKey:key,displaySink});
+  const attached=[];
+  const attach=item=>{ attached.push(item); return true; };
   setMailDepartureViewport(win,'view-a','a',true);
-  const staged=send('a','pending before launch','same');
-  const retry=send('a','pending before launch','same');
+  const staged=send('a','pending before launch','same',attach);
+  const retry=send('a','pending before launch','same',attach);
   const { requestId, letter: preview }=departures()[0];
   assert.equal(saved('pending before launch'),undefined,'preview is absent from the durable mailbox');
+  assert.deepEqual(attached,[],'preview has no transcript item before commit');
   assert.equal(departures().length,1,'concurrent retries share the pending departure');
   assert.equal(await launchMailDepartures(win,'other-view',[requestId]),false);
   assert.equal(saved('pending before launch'),undefined);
@@ -91,7 +99,13 @@ try{
   const [receipt,retryReceipt]=await Promise.all([staged,retry]);
   assert.equal(receipt.messageId,retryReceipt.messageId);
   assert.equal(receipt.messageId,preview.id);
-  assert.equal(events.filter(([channel,mail])=>channel==='messages:activity'&&mail.id===preview.id).length,1);
+  const activity=events.filter(([channel,mail])=>channel==='messages:activity'&&mail.id===preview.id);
+  assert.equal(activity.length,1);
+  assert.equal(activity[0][1].inTranscript,true);
+  assert.equal(attached.length,1,'idempotent retry does not append a second transcript item');
+  assert.equal(attached[0].kind,'sent-mail');
+  assert.equal(attached[0].letter.id,preview.id);
+  assert.equal(attached[0].letter.text,'pending before launch');
   await send('a','pending before launch','same');assert.equal(departures().length,1,'stored retries have no departure');
 
   const blurred=send('a','send on blur');
@@ -99,9 +113,12 @@ try{
   focused=false;win.emit('blur');await blurred;
   assert.ok(saved('send on blur'));
   const beforeHidden=departures().length;
-  await send('a','while window is unfocused');
+  await send('a','while window is unfocused',undefined,attach);
   assert.equal(departures().length,beforeHidden);
+  assert.equal(attached.at(-1).letter.text,'while window is unfocused','bound transcript output is independent of window focus');
   focused=true;
+  await assert.rejects(send('a','conflicting body','same',attach),/不同内容/);
+  assert.equal(attached.length,2,'failed sends never add a transcript item');
 
   const closed=send('a','send on pane close');
   assert.equal(saved('send on pane close'),undefined);

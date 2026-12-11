@@ -236,7 +236,6 @@ export const en: Record<string, string> = {
   '调度的手机': 'Dispatcher phone',
   '系统快捷键发送失败': 'Failed to send system shortcut',
   '来信': 'Letter',
-  '已读取正文片段 · 第 {{start}}–{{end}} 字符': 'Message excerpt · characters {{start}}–{{end}}',
   '重置记忆会话？': 'Reset memory conversation?',
   '重置调度会话？': 'Reset dispatcher conversation?',
   '重置会清空当前对话并开始新会话，不会删除已保存的记忆。': 'Resetting clears this conversation and starts a new one. Saved memories are kept.',
