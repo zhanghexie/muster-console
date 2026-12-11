@@ -7,10 +7,10 @@ import { foregroundMailWindow, launchMailDepartures, releaseMailDepartures, setM
 
 /** UI only. Publishing never waits for animation or changes any mailbox/read/wake state. */
 export function attachMailboxPresentation(ctx: AppContext): () => void {
-  return onAgentMessageAppended((workspaceId, m, body) => {
+  return onAgentMessageAppended((workspaceId, m, body, inTranscript) => {
     if (m.receipt !== 'stored') return;
     const activity = projectMailActivity(workspaceId, m, body);
-    if (activity) foregroundMailWindow(ctx)?.webContents.send('messages:activity', activity);
+    if (activity) foregroundMailWindow(ctx)?.webContents.send('messages:activity', inTranscript ? { ...activity, inTranscript: true } : activity);
   });
 }
 

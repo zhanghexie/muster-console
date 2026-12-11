@@ -2,12 +2,25 @@ import { normalizeMailboxOffsets } from '../../shared/sessionToolArgs';
 import type { AppContext } from '../context';
 import { isSchedulerInvocation } from '../agent/agentScope';
 import { clipObservationText } from '../../shared/sessionObservation';
-import { readAgentMessageLedger, readAgentMessageBody, markAgentMessagesReadInStore, persistAgentMessageSourceAgentInStore } from '../metaAgent/messageStore';
+import { readAgentMessageEntry, readAgentMessageLedger, readAgentMessageBody, markAgentMessagesReadInStore, persistAgentMessageSourceAgentInStore } from '../metaAgent/messageStore';
 import { canonicalMailboxId, mailboxStores } from './deliver';
 import { receiveMailbox } from './receive';
 import { coerceSourceAgentIdentity } from '../../shared/subagentCharacters';
 import { isHostNotification } from '../../shared/hostNotification';
-import { initialAssignmentStatus, publicMailWakeReceipt } from '../../shared/agentMessage';
+import { initialAssignmentStatus, isAgentMessageId, publicMailWakeReceipt } from '../../shared/agentMessage';
+import type { MailBodyRef } from '../../shared/mailActivity';
+
+/** Resolve a displayed letter by its exact storage and sender identity. Never writes receipts. */
+export function readMailBodyForDisplay(ref: MailBodyRef): string | null {
+  const { mailboxWorkspaceId, messageId, from } = ref ?? {};
+  if (typeof mailboxWorkspaceId !== 'string' || !mailboxWorkspaceId.trim() || mailboxWorkspaceId.length > 512 ||
+      typeof from !== 'string' || !from || from.length > 512 ||
+      typeof messageId !== 'string' || messageId.length > 64 || !isAgentMessageId(messageId)) return null;
+  const entry = readAgentMessageEntry(mailboxWorkspaceId, messageId);
+  if (!entry || canonicalMailboxId(entry.from, mailboxWorkspaceId) !== canonicalMailboxId(from, mailboxWorkspaceId) ||
+      isHostNotification(entry)) return null;
+  return readAgentMessageBody('', mailboxWorkspaceId, entry);
+}
 
 export function mailboxSender(ctx: AppContext, from: string, name?: string) {
   const sender = ctx.sessions.get(from) ?? ctx.sessions.peekEnded?.(from);

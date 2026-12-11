@@ -48,6 +48,13 @@ describe('仅展示记录绑定', () => {
     expect(persistBucket).toHaveBeenCalledTimes(1);
   });
 
+  it('调度后台回合不捕获发信展示锚点', () => {
+    const assistant = { id: 'background', role: 'assistant', parts: [], schedulerBackground: true };
+    const bucket = { busy: true, streamingAssistant: assistant, display: [assistant] };
+    const host = { buckets: new Map([['ws', bucket]]) };
+    expect(Orchestrator.prototype.captureDisplayItemSink.call(host as unknown as Orchestrator, 'ws')).toBeUndefined();
+  });
+
   it('GUI 展示记录随历史恢复，过滤思考后保留对应锚点', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'display-items-test-'));
     try {

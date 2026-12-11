@@ -224,6 +224,8 @@ const api = {
     archivedTerminalHistory: (id: string): Promise<string> => ipcRenderer.invoke('sessions:archivedTerminalHistory', id),
     readWorkerDeliveryReport: (sessionId: string, messageId: string): Promise<{ subject?: string; text: string }> =>
       ipcRenderer.invoke('sessions:readWorkerDeliveryReport', sessionId, messageId),
+    readMailBody: (ref: import('../shared/mailActivity').MailBodyRef): Promise<string | null> =>
+      ipcRenderer.invoke('sessions:readMailBody', ref),
     deletePreview: (id: string): Promise<import('../shared/sessionLifecycle').SessionDeletePreview> => ipcRenderer.invoke('sessions:deletePreview', id),
     previewArchiveDelete: (id: string, workspaceId: string): Promise<import('../shared/sessionLifecycle').SessionDeletePreview> =>
       ipcRenderer.invoke('sessions:previewArchiveDelete', id, workspaceId),

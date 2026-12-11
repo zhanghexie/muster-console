@@ -116,7 +116,7 @@ function projectEvent(bucket: WsAgentBucket, args: NativeRunArgs, event: GuiDriv
       assistant.content += event.delta;
       const parts = assistant.parts ??= [];
       const last = parts.at(-1);
-      if (last?.kind === 'text') last.text += event.delta;
+      if (last?.kind === 'text' && !assistant.displayItems?.some(item => item.kind === 'sent-mail' && item.anchorPartIndex === parts.length)) last.text += event.delta;
       else parts.push({ kind: 'text', text: event.delta });
       emit('agent:token', { messageId: assistant.id, token: event.delta, partIndex: parts.filter(part => part.kind === 'text').length - 1 });
       break;

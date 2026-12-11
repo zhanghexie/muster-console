@@ -433,7 +433,7 @@ export class Orchestrator implements OrchestratorHost {
   captureDisplayItemSink(workspaceId: string): DisplayItemSink | undefined {
     const bucket = this.buckets.get(workspaceId);
     const assistant = bucket?.streamingAssistant;
-    if (!bucket?.busy || !assistant || !bucket.display.includes(assistant)) return undefined;
+    if (!bucket?.busy || !assistant || assistant.schedulerBackground || !bucket.display.includes(assistant)) return undefined;
     const anchorPartIndex = assistant.parts?.length ?? 0;
     return payload => {
       if (this.buckets.get(workspaceId) !== bucket || !bucket.display.includes(assistant)) return false;

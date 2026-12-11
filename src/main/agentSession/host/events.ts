@@ -120,7 +120,8 @@ export function appendDelta(host: HostCore, entry: SessionEntry, kind: 'text' | 
   }
   const parts = assistant.parts;
   const last = parts[parts.length - 1];
-  if (!last || last.kind !== kind) {
+  if (!last || last.kind !== kind || (kind === 'text' &&
+      assistant.displayItems?.some(item => item.kind === 'sent-mail' && item.anchorPartIndex === parts.length))) {
     parts.push({ kind, text: delta });
   } else {
     last.text += delta;
