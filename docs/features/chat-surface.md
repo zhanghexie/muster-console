@@ -45,7 +45,7 @@ AgentFloat / SchedulerOverview（单窗与并排行）            AgentChatView�
   assistant 正文的路径链接化由 `ChatMarkdownBody` 在渲染层做：先渲染原文，候选路径批量
   stat 后只把真实存在的包成链接（语法像但磁盘没有的词不再出死链），见
   [text-entity-recognition.md](text-entity-recognition.md)。
-- `orchestratorSurface` 负责 `agent:*` 事件订阅、消息分桶和 delta 合批，`store.tsx` 保留单窗选择、气泡和通知。并排视图按工作区挂同一适配器实例，用各自的草稿桶和阅读位置，默认划词插入由 store 定向到活动区。详见 [调度面板入口](scheduler-panel-entry.md)。
+- `orchestratorSurface` 负责 `agent:*` 事件订阅、消息分桶和 delta 合批。非快照事件的序号回退和跳号共用 `acceptLiveEvent` 的尾页补读流程。每个工作区同一时间只补读一次，期间记录最高序号，合并前复核工作区代次。`store.tsx` 保留单窗选择、气泡和通知。并排视图按工作区挂同一适配器实例，用各自的草稿桶和阅读位置，默认划词插入由 store 定向到活动区。详见 [调度面板入口](scheduler-panel-entry.md)。
 
 调度和 GUI 的 `AgentComposer` 以 `draftBucket` 为键保留待发附件。调度面板关开和 GUI 会话重挂都恢复同一桶内的图片和读取状态。附件保留在当前渲染进程内存中，应用重启后需重新添加。发送和会话删除的清理规则见 [多模态输入与会话附件](multimodal-input.md)。
 

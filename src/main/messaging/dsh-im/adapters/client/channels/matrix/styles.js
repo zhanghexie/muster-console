@@ -1,3 +1,5 @@
+import { installStyles } from '../../install-styles.js';
+
 export const MATRIX_STYLE_ID = 'muster-channel-matrix-settings';
 
 const CSS = String.raw`
@@ -24,13 +26,5 @@ const CSS = String.raw`
 `;
 
 export function installMatrixStyles() {
-  if (typeof document === 'undefined') return () => {};
-  const existing = document.querySelector(`style[data-plugin-css="${MATRIX_STYLE_ID}"]`);
-  if (existing) return () => {};
-  const style = document.createElement('style');
-  style.dataset.plugin = '@xmanrui/dsh-im';
-  style.dataset.pluginCss = MATRIX_STYLE_ID;
-  style.textContent = CSS;
-  document.head.appendChild(style);
-  return () => style.remove();
+  return installStyles(MATRIX_STYLE_ID, CSS);
 }

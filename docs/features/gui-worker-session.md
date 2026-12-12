@@ -406,7 +406,7 @@ Muster Core connect 用工作台 `resolveLlmConfigWithReload` 解析服务商和
 
 调度面板（AgentFloat，2026-09-05 起）也已接 `onFileLink`：模型自写的相对/绝对路径与 `muster-file:` href 交文件面板闸口打开（相对路径按当前工作区根解析）；调度消息不走 linkify，可点的是模型自己写的 markdown 链接。
 
-**消息图片大图（2026-09-05）**：缩略图点击开 `ImageLightbox`（复用 mermaid 查看器的滚轮缩放/拖动平移/Esc/适应窗口骨架与数学）——此前 `window.open(data:)` 被主进程 setWindowOpenHandler 一律 deny，是死交互。
+**消息图片大图（2026-09-05）**：缩略图点击开 `ImageLightbox`（与 Mermaid 大图共用 `ZoomContent` 做滚轮缩放、拖动平移和适应窗口，外层负责 Esc 关闭）——此前 `window.open(data:)` 被主进程 setWindowOpenHandler 一律 deny，是死交互。
 
 ## 宿主说明随首条引擎输入投递
 

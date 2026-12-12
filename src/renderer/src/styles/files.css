@@ -222,33 +222,6 @@
 
 /* 编辑器区：贴地内容面 L0（design.md §1.1） */
 .file-editor {
-  --fg-primary: var(--canvas-fg-primary);
-  --border-focus: var(--canvas-border-focus);
-  --fg-secondary: var(--canvas-fg-secondary);
-  --fg-muted: var(--canvas-fg-muted);
-  --fg-selected-primary: var(--canvas-fg-selected-primary);
-  --fg-selected-secondary: var(--canvas-fg-selected-secondary);
-  --fg-selected-muted: var(--canvas-fg-selected-muted);
-  --interaction-hover: var(--canvas-interaction-hover);
-  --interaction-selected: var(--canvas-interaction-selected);
-  --interaction-selected-hover: var(--canvas-interaction-selected-hover);
-  --interaction-pressed: var(--canvas-interaction-pressed);
-  --status-neutral-fg: var(--canvas-status-neutral-fg);
-  --status-neutral-bg: var(--canvas-status-neutral-bg);
-  --status-neutral-border: var(--canvas-status-neutral-border);
-  --status-success-fg: var(--canvas-status-success-fg);
-  --status-success-bg: var(--canvas-status-success-bg);
-  --status-success-border: var(--canvas-status-success-border);
-  --status-warning-fg: var(--canvas-status-warning-fg);
-  --status-warning-bg: var(--canvas-status-warning-bg);
-  --status-warning-border: var(--canvas-status-warning-border);
-  --status-danger-fg: var(--canvas-status-danger-fg);
-  --status-danger-bg: var(--canvas-status-danger-bg);
-  --status-danger-border: var(--canvas-status-danger-border);
-  --status-info-fg: var(--canvas-status-info-fg);
-  --status-info-bg: var(--canvas-status-info-bg);
-  --status-info-border: var(--canvas-status-info-border);
-
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -261,33 +234,6 @@
 
 /* 编辑器区 L0，头部 L1，边界靠色差不画线（design.md §10） */
 .file-editor-header {
-  --fg-primary: var(--canvas-fg-primary);
-  --border-focus: var(--canvas-border-focus);
-  --fg-secondary: var(--canvas-fg-secondary);
-  --fg-muted: var(--canvas-fg-muted);
-  --fg-selected-primary: var(--canvas-fg-selected-primary);
-  --fg-selected-secondary: var(--canvas-fg-selected-secondary);
-  --fg-selected-muted: var(--canvas-fg-selected-muted);
-  --interaction-hover: var(--canvas-interaction-hover);
-  --interaction-selected: var(--canvas-interaction-selected);
-  --interaction-selected-hover: var(--canvas-interaction-selected-hover);
-  --interaction-pressed: var(--canvas-interaction-pressed);
-  --status-neutral-fg: var(--canvas-status-neutral-fg);
-  --status-neutral-bg: var(--canvas-status-neutral-bg);
-  --status-neutral-border: var(--canvas-status-neutral-border);
-  --status-success-fg: var(--canvas-status-success-fg);
-  --status-success-bg: var(--canvas-status-success-bg);
-  --status-success-border: var(--canvas-status-success-border);
-  --status-warning-fg: var(--canvas-status-warning-fg);
-  --status-warning-bg: var(--canvas-status-warning-bg);
-  --status-warning-border: var(--canvas-status-warning-border);
-  --status-danger-fg: var(--canvas-status-danger-fg);
-  --status-danger-bg: var(--canvas-status-danger-bg);
-  --status-danger-border: var(--canvas-status-danger-border);
-  --status-info-fg: var(--canvas-status-info-fg);
-  --status-info-bg: var(--canvas-status-info-bg);
-  --status-info-border: var(--canvas-status-info-border);
-
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -304,33 +250,6 @@
 }
 
 .files-panel .file-editor-main {
-  --fg-primary: var(--canvas-fg-primary);
-  --border-focus: var(--canvas-border-focus);
-  --fg-secondary: var(--canvas-fg-secondary);
-  --fg-muted: var(--canvas-fg-muted);
-  --fg-selected-primary: var(--canvas-fg-selected-primary);
-  --fg-selected-secondary: var(--canvas-fg-selected-secondary);
-  --fg-selected-muted: var(--canvas-fg-selected-muted);
-  --interaction-hover: var(--canvas-interaction-hover);
-  --interaction-selected: var(--canvas-interaction-selected);
-  --interaction-selected-hover: var(--canvas-interaction-selected-hover);
-  --interaction-pressed: var(--canvas-interaction-pressed);
-  --status-neutral-fg: var(--canvas-status-neutral-fg);
-  --status-neutral-bg: var(--canvas-status-neutral-bg);
-  --status-neutral-border: var(--canvas-status-neutral-border);
-  --status-success-fg: var(--canvas-status-success-fg);
-  --status-success-bg: var(--canvas-status-success-bg);
-  --status-success-border: var(--canvas-status-success-border);
-  --status-warning-fg: var(--canvas-status-warning-fg);
-  --status-warning-bg: var(--canvas-status-warning-bg);
-  --status-warning-border: var(--canvas-status-warning-border);
-  --status-danger-fg: var(--canvas-status-danger-fg);
-  --status-danger-bg: var(--canvas-status-danger-bg);
-  --status-danger-border: var(--canvas-status-danger-border);
-  --status-info-fg: var(--canvas-status-info-fg);
-  --status-info-bg: var(--canvas-status-info-bg);
-  --status-info-border: var(--canvas-status-info-border);
-
   margin: 0;
   border-radius: 0;
   box-shadow: none;
@@ -340,33 +259,6 @@
 
 /* Markdown 与普通文本预览同聊天正文：不再嵌一整张深色卡。 */
 .files-panel .file-editor-main.is-reading-surface {
-  --fg-primary: var(--canvas-fg-primary);
-  --border-focus: var(--canvas-border-focus);
-  --fg-secondary: var(--canvas-fg-secondary);
-  --fg-muted: var(--canvas-fg-muted);
-  --fg-selected-primary: var(--canvas-fg-selected-primary);
-  --fg-selected-secondary: var(--canvas-fg-selected-secondary);
-  --fg-selected-muted: var(--canvas-fg-selected-muted);
-  --interaction-hover: var(--canvas-interaction-hover);
-  --interaction-selected: var(--canvas-interaction-selected);
-  --interaction-selected-hover: var(--canvas-interaction-selected-hover);
-  --interaction-pressed: var(--canvas-interaction-pressed);
-  --status-neutral-fg: var(--canvas-status-neutral-fg);
-  --status-neutral-bg: var(--canvas-status-neutral-bg);
-  --status-neutral-border: var(--canvas-status-neutral-border);
-  --status-success-fg: var(--canvas-status-success-fg);
-  --status-success-bg: var(--canvas-status-success-bg);
-  --status-success-border: var(--canvas-status-success-border);
-  --status-warning-fg: var(--canvas-status-warning-fg);
-  --status-warning-bg: var(--canvas-status-warning-bg);
-  --status-warning-border: var(--canvas-status-warning-border);
-  --status-danger-fg: var(--canvas-status-danger-fg);
-  --status-danger-bg: var(--canvas-status-danger-bg);
-  --status-danger-border: var(--canvas-status-danger-border);
-  --status-info-fg: var(--canvas-status-info-fg);
-  --status-info-bg: var(--canvas-status-info-bg);
-  --status-info-border: var(--canvas-status-info-border);
-
   margin: 0;
   border-radius: 0;
   box-shadow: none;
@@ -374,33 +266,6 @@
 }
 
 .file-editor-main.is-reading-surface .file-editor-preview-md {
-  --fg-primary: var(--canvas-fg-primary);
-  --border-focus: var(--canvas-border-focus);
-  --fg-secondary: var(--canvas-fg-secondary);
-  --fg-muted: var(--canvas-fg-muted);
-  --fg-selected-primary: var(--canvas-fg-selected-primary);
-  --fg-selected-secondary: var(--canvas-fg-selected-secondary);
-  --fg-selected-muted: var(--canvas-fg-selected-muted);
-  --interaction-hover: var(--canvas-interaction-hover);
-  --interaction-selected: var(--canvas-interaction-selected);
-  --interaction-selected-hover: var(--canvas-interaction-selected-hover);
-  --interaction-pressed: var(--canvas-interaction-pressed);
-  --status-neutral-fg: var(--canvas-status-neutral-fg);
-  --status-neutral-bg: var(--canvas-status-neutral-bg);
-  --status-neutral-border: var(--canvas-status-neutral-border);
-  --status-success-fg: var(--canvas-status-success-fg);
-  --status-success-bg: var(--canvas-status-success-bg);
-  --status-success-border: var(--canvas-status-success-border);
-  --status-warning-fg: var(--canvas-status-warning-fg);
-  --status-warning-bg: var(--canvas-status-warning-bg);
-  --status-warning-border: var(--canvas-status-warning-border);
-  --status-danger-fg: var(--canvas-status-danger-fg);
-  --status-danger-bg: var(--canvas-status-danger-bg);
-  --status-danger-border: var(--canvas-status-danger-border);
-  --status-info-fg: var(--canvas-status-info-fg);
-  --status-info-bg: var(--canvas-status-info-bg);
-  --status-info-border: var(--canvas-status-info-border);
-
   background: var(--surface-canvas);
 }
 
@@ -441,34 +306,6 @@
 /* 编辑↔预览：药丸凹槽分段（格式对齐会话「对话|轨迹」.agent-chat-viewtabs）：
    raised 凹槽底 + pill 圆角，选中片 selected-fill（hover 规则须在选中态之前） */
 .file-editor-mode {
-  --fg-primary: var(--raised-fg-primary);
-  --border-focus: var(--raised-border-focus);
-  --fg-secondary: var(--raised-fg-secondary);
-  --fg-muted: var(--raised-fg-muted);
-  --fg-selected-primary: var(--raised-fg-selected-primary);
-  --fg-selected-secondary: var(--raised-fg-selected-secondary);
-  --fg-selected-muted: var(--raised-fg-selected-muted);
-  --interaction-hover: var(--raised-interaction-hover);
-  --interaction-selected: var(--raised-interaction-selected);
-  --interaction-selected-hover: var(--raised-interaction-selected-hover);
-  --interaction-pressed: var(--raised-interaction-pressed);
-  --status-neutral-fg: var(--raised-status-neutral-fg);
-  --status-neutral-bg: var(--raised-status-neutral-bg);
-  --status-neutral-border: var(--raised-status-neutral-border);
-  --status-success-fg: var(--raised-status-success-fg);
-  --status-success-bg: var(--raised-status-success-bg);
-  --status-success-border: var(--raised-status-success-border);
-  --status-warning-fg: var(--raised-status-warning-fg);
-  --status-warning-bg: var(--raised-status-warning-bg);
-  --status-warning-border: var(--raised-status-warning-border);
-  --status-danger-fg: var(--raised-status-danger-fg);
-  --status-danger-bg: var(--raised-status-danger-bg);
-  --status-danger-border: var(--raised-status-danger-border);
-  --status-info-fg: var(--raised-status-info-fg);
-  --status-info-bg: var(--raised-status-info-bg);
-  --status-info-border: var(--raised-status-info-border);
-
-
   display: inline-flex;
   align-items: stretch;
   gap: 2px;
@@ -547,33 +384,6 @@
 }
 
 .file-editor-preview {
-  --fg-primary: var(--canvas-fg-primary);
-  --border-focus: var(--canvas-border-focus);
-  --fg-secondary: var(--canvas-fg-secondary);
-  --fg-muted: var(--canvas-fg-muted);
-  --fg-selected-primary: var(--canvas-fg-selected-primary);
-  --fg-selected-secondary: var(--canvas-fg-selected-secondary);
-  --fg-selected-muted: var(--canvas-fg-selected-muted);
-  --interaction-hover: var(--canvas-interaction-hover);
-  --interaction-selected: var(--canvas-interaction-selected);
-  --interaction-selected-hover: var(--canvas-interaction-selected-hover);
-  --interaction-pressed: var(--canvas-interaction-pressed);
-  --status-neutral-fg: var(--canvas-status-neutral-fg);
-  --status-neutral-bg: var(--canvas-status-neutral-bg);
-  --status-neutral-border: var(--canvas-status-neutral-border);
-  --status-success-fg: var(--canvas-status-success-fg);
-  --status-success-bg: var(--canvas-status-success-bg);
-  --status-success-border: var(--canvas-status-success-border);
-  --status-warning-fg: var(--canvas-status-warning-fg);
-  --status-warning-bg: var(--canvas-status-warning-bg);
-  --status-warning-border: var(--canvas-status-warning-border);
-  --status-danger-fg: var(--canvas-status-danger-fg);
-  --status-danger-bg: var(--canvas-status-danger-bg);
-  --status-danger-border: var(--canvas-status-danger-border);
-  --status-info-fg: var(--canvas-status-info-fg);
-  --status-info-bg: var(--canvas-status-info-bg);
-  --status-info-border: var(--canvas-status-info-border);
-
   flex: 1;
   min-height: 0;
   min-width: 0;
@@ -736,34 +546,6 @@
 }
 
 .file-editor-folder-list {
-  --fg-primary: var(--raised-fg-primary);
-  --border-focus: var(--raised-border-focus);
-  --fg-secondary: var(--raised-fg-secondary);
-  --fg-muted: var(--raised-fg-muted);
-  --fg-selected-primary: var(--raised-fg-selected-primary);
-  --fg-selected-secondary: var(--raised-fg-selected-secondary);
-  --fg-selected-muted: var(--raised-fg-selected-muted);
-  --interaction-hover: var(--raised-interaction-hover);
-  --interaction-selected: var(--raised-interaction-selected);
-  --interaction-selected-hover: var(--raised-interaction-selected-hover);
-  --interaction-pressed: var(--raised-interaction-pressed);
-  --status-neutral-fg: var(--raised-status-neutral-fg);
-  --status-neutral-bg: var(--raised-status-neutral-bg);
-  --status-neutral-border: var(--raised-status-neutral-border);
-  --status-success-fg: var(--raised-status-success-fg);
-  --status-success-bg: var(--raised-status-success-bg);
-  --status-success-border: var(--raised-status-success-border);
-  --status-warning-fg: var(--raised-status-warning-fg);
-  --status-warning-bg: var(--raised-status-warning-bg);
-  --status-warning-border: var(--raised-status-warning-border);
-  --status-danger-fg: var(--raised-status-danger-fg);
-  --status-danger-bg: var(--raised-status-danger-bg);
-  --status-danger-border: var(--raised-status-danger-border);
-  --status-info-fg: var(--raised-status-info-fg);
-  --status-info-bg: var(--raised-status-info-bg);
-  --status-info-border: var(--raised-status-info-border);
-
-
   list-style: none;
   margin: 0;
   padding: 4px;
@@ -820,33 +602,6 @@
 }
 
 .file-editor-cm {
-  --fg-primary: var(--canvas-fg-primary);
-  --border-focus: var(--canvas-border-focus);
-  --fg-secondary: var(--canvas-fg-secondary);
-  --fg-muted: var(--canvas-fg-muted);
-  --fg-selected-primary: var(--canvas-fg-selected-primary);
-  --fg-selected-secondary: var(--canvas-fg-selected-secondary);
-  --fg-selected-muted: var(--canvas-fg-selected-muted);
-  --interaction-hover: var(--canvas-interaction-hover);
-  --interaction-selected: var(--canvas-interaction-selected);
-  --interaction-selected-hover: var(--canvas-interaction-selected-hover);
-  --interaction-pressed: var(--canvas-interaction-pressed);
-  --status-neutral-fg: var(--canvas-status-neutral-fg);
-  --status-neutral-bg: var(--canvas-status-neutral-bg);
-  --status-neutral-border: var(--canvas-status-neutral-border);
-  --status-success-fg: var(--canvas-status-success-fg);
-  --status-success-bg: var(--canvas-status-success-bg);
-  --status-success-border: var(--canvas-status-success-border);
-  --status-warning-fg: var(--canvas-status-warning-fg);
-  --status-warning-bg: var(--canvas-status-warning-bg);
-  --status-warning-border: var(--canvas-status-warning-border);
-  --status-danger-fg: var(--canvas-status-danger-fg);
-  --status-danger-bg: var(--canvas-status-danger-bg);
-  --status-danger-border: var(--canvas-status-danger-border);
-  --status-info-fg: var(--canvas-status-info-fg);
-  --status-info-bg: var(--canvas-status-info-bg);
-  --status-info-border: var(--canvas-status-info-border);
-
   flex: 1;
   min-height: 0;
   overflow: hidden;
@@ -854,33 +609,6 @@
 }
 
 .file-editor-cm .cm-editor {
-  --fg-primary: var(--canvas-fg-primary);
-  --border-focus: var(--canvas-border-focus);
-  --fg-secondary: var(--canvas-fg-secondary);
-  --fg-muted: var(--canvas-fg-muted);
-  --fg-selected-primary: var(--canvas-fg-selected-primary);
-  --fg-selected-secondary: var(--canvas-fg-selected-secondary);
-  --fg-selected-muted: var(--canvas-fg-selected-muted);
-  --interaction-hover: var(--canvas-interaction-hover);
-  --interaction-selected: var(--canvas-interaction-selected);
-  --interaction-selected-hover: var(--canvas-interaction-selected-hover);
-  --interaction-pressed: var(--canvas-interaction-pressed);
-  --status-neutral-fg: var(--canvas-status-neutral-fg);
-  --status-neutral-bg: var(--canvas-status-neutral-bg);
-  --status-neutral-border: var(--canvas-status-neutral-border);
-  --status-success-fg: var(--canvas-status-success-fg);
-  --status-success-bg: var(--canvas-status-success-bg);
-  --status-success-border: var(--canvas-status-success-border);
-  --status-warning-fg: var(--canvas-status-warning-fg);
-  --status-warning-bg: var(--canvas-status-warning-bg);
-  --status-warning-border: var(--canvas-status-warning-border);
-  --status-danger-fg: var(--canvas-status-danger-fg);
-  --status-danger-bg: var(--canvas-status-danger-bg);
-  --status-danger-border: var(--canvas-status-danger-border);
-  --status-info-fg: var(--canvas-status-info-fg);
-  --status-info-bg: var(--canvas-status-info-bg);
-  --status-info-border: var(--canvas-status-info-border);
-
   height: 100%;
   background: var(--surface-canvas);
 }
@@ -928,33 +656,6 @@
 
 /* 媒体预览：stage 贴地 L0（design.md §10） */
 .file-media {
-  --fg-primary: var(--canvas-fg-primary);
-  --border-focus: var(--canvas-border-focus);
-  --fg-secondary: var(--canvas-fg-secondary);
-  --fg-muted: var(--canvas-fg-muted);
-  --fg-selected-primary: var(--canvas-fg-selected-primary);
-  --fg-selected-secondary: var(--canvas-fg-selected-secondary);
-  --fg-selected-muted: var(--canvas-fg-selected-muted);
-  --interaction-hover: var(--canvas-interaction-hover);
-  --interaction-selected: var(--canvas-interaction-selected);
-  --interaction-selected-hover: var(--canvas-interaction-selected-hover);
-  --interaction-pressed: var(--canvas-interaction-pressed);
-  --status-neutral-fg: var(--canvas-status-neutral-fg);
-  --status-neutral-bg: var(--canvas-status-neutral-bg);
-  --status-neutral-border: var(--canvas-status-neutral-border);
-  --status-success-fg: var(--canvas-status-success-fg);
-  --status-success-bg: var(--canvas-status-success-bg);
-  --status-success-border: var(--canvas-status-success-border);
-  --status-warning-fg: var(--canvas-status-warning-fg);
-  --status-warning-bg: var(--canvas-status-warning-bg);
-  --status-warning-border: var(--canvas-status-warning-border);
-  --status-danger-fg: var(--canvas-status-danger-fg);
-  --status-danger-bg: var(--canvas-status-danger-bg);
-  --status-danger-border: var(--canvas-status-danger-border);
-  --status-info-fg: var(--canvas-status-info-fg);
-  --status-info-bg: var(--canvas-status-info-bg);
-  --status-info-border: var(--canvas-status-info-border);
-
   flex: 1;
   min-height: 0;
   display: flex;
@@ -1002,33 +703,6 @@
 }
 
 .file-media-pdf {
-  --fg-primary: var(--canvas-fg-primary);
-  --border-focus: var(--canvas-border-focus);
-  --fg-secondary: var(--canvas-fg-secondary);
-  --fg-muted: var(--canvas-fg-muted);
-  --fg-selected-primary: var(--canvas-fg-selected-primary);
-  --fg-selected-secondary: var(--canvas-fg-selected-secondary);
-  --fg-selected-muted: var(--canvas-fg-selected-muted);
-  --interaction-hover: var(--canvas-interaction-hover);
-  --interaction-selected: var(--canvas-interaction-selected);
-  --interaction-selected-hover: var(--canvas-interaction-selected-hover);
-  --interaction-pressed: var(--canvas-interaction-pressed);
-  --status-neutral-fg: var(--canvas-status-neutral-fg);
-  --status-neutral-bg: var(--canvas-status-neutral-bg);
-  --status-neutral-border: var(--canvas-status-neutral-border);
-  --status-success-fg: var(--canvas-status-success-fg);
-  --status-success-bg: var(--canvas-status-success-bg);
-  --status-success-border: var(--canvas-status-success-border);
-  --status-warning-fg: var(--canvas-status-warning-fg);
-  --status-warning-bg: var(--canvas-status-warning-bg);
-  --status-warning-border: var(--canvas-status-warning-border);
-  --status-danger-fg: var(--canvas-status-danger-fg);
-  --status-danger-bg: var(--canvas-status-danger-bg);
-  --status-danger-border: var(--canvas-status-danger-border);
-  --status-info-fg: var(--canvas-status-info-fg);
-  --status-info-bg: var(--canvas-status-info-bg);
-  --status-info-border: var(--canvas-status-info-border);
-
   flex: 1;
   min-height: 0;
   width: 100%;
@@ -1083,32 +757,6 @@
 
 .quick-open {
   --mp-fly-gap: var(--quick-open-gap);
-  --fg-primary: var(--overlay-fg-primary);
-  --border-focus: var(--overlay-border-focus);
-  --fg-secondary: var(--overlay-fg-secondary);
-  --fg-muted: var(--overlay-fg-muted);
-  --fg-selected-primary: var(--overlay-fg-selected-primary);
-  --fg-selected-secondary: var(--overlay-fg-selected-secondary);
-  --fg-selected-muted: var(--overlay-fg-selected-muted);
-  --interaction-hover: var(--overlay-interaction-hover);
-  --interaction-selected: var(--overlay-interaction-selected);
-  --interaction-selected-hover: var(--overlay-interaction-selected-hover);
-  --interaction-pressed: var(--overlay-interaction-pressed);
-  --status-neutral-fg: var(--overlay-status-neutral-fg);
-  --status-neutral-bg: var(--overlay-status-neutral-bg);
-  --status-neutral-border: var(--overlay-status-neutral-border);
-  --status-success-fg: var(--overlay-status-success-fg);
-  --status-success-bg: var(--overlay-status-success-bg);
-  --status-success-border: var(--overlay-status-success-border);
-  --status-warning-fg: var(--overlay-status-warning-fg);
-  --status-warning-bg: var(--overlay-status-warning-bg);
-  --status-warning-border: var(--overlay-status-warning-border);
-  --status-danger-fg: var(--overlay-status-danger-fg);
-  --status-danger-bg: var(--overlay-status-danger-bg);
-  --status-danger-border: var(--overlay-status-danger-border);
-  --status-info-fg: var(--overlay-status-info-fg);
-  --status-info-bg: var(--overlay-status-info-bg);
-  --status-info-border: var(--overlay-status-info-border);
 
 
   width: min(640px, calc(100vw - 48px));
@@ -1124,34 +772,6 @@
 
 /* 输入凹槽：比所在浮层暗一档，hairline 边（design.md §1.1/§9） */
 .quick-open-input {
-  --fg-primary: var(--input-fg-primary);
-  --border-focus: var(--input-border-focus);
-  --fg-secondary: var(--input-fg-secondary);
-  --fg-muted: var(--input-fg-muted);
-  --fg-selected-primary: var(--input-fg-selected-primary);
-  --fg-selected-secondary: var(--input-fg-selected-secondary);
-  --fg-selected-muted: var(--input-fg-selected-muted);
-  --interaction-hover: var(--input-interaction-hover);
-  --interaction-selected: var(--input-interaction-selected);
-  --interaction-selected-hover: var(--input-interaction-selected-hover);
-  --interaction-pressed: var(--input-interaction-pressed);
-  --status-neutral-fg: var(--input-status-neutral-fg);
-  --status-neutral-bg: var(--input-status-neutral-bg);
-  --status-neutral-border: var(--input-status-neutral-border);
-  --status-success-fg: var(--input-status-success-fg);
-  --status-success-bg: var(--input-status-success-bg);
-  --status-success-border: var(--input-status-success-border);
-  --status-warning-fg: var(--input-status-warning-fg);
-  --status-warning-bg: var(--input-status-warning-bg);
-  --status-warning-border: var(--input-status-warning-border);
-  --status-danger-fg: var(--input-status-danger-fg);
-  --status-danger-bg: var(--input-status-danger-bg);
-  --status-danger-border: var(--input-status-danger-border);
-  --status-info-fg: var(--input-status-info-fg);
-  --status-info-bg: var(--input-status-info-bg);
-  --status-info-border: var(--input-status-info-border);
-
-
   width: calc(100% - 16px);
   box-sizing: border-box;
   margin: 8px 8px 0;
@@ -1462,33 +1082,6 @@
 
 /* ---------- Office / 归档预览（FileDocPreview） ---------- */
 .file-doc {
-  --fg-primary: var(--canvas-fg-primary);
-  --border-focus: var(--canvas-border-focus);
-  --fg-secondary: var(--canvas-fg-secondary);
-  --fg-muted: var(--canvas-fg-muted);
-  --fg-selected-primary: var(--canvas-fg-selected-primary);
-  --fg-selected-secondary: var(--canvas-fg-selected-secondary);
-  --fg-selected-muted: var(--canvas-fg-selected-muted);
-  --interaction-hover: var(--canvas-interaction-hover);
-  --interaction-selected: var(--canvas-interaction-selected);
-  --interaction-selected-hover: var(--canvas-interaction-selected-hover);
-  --interaction-pressed: var(--canvas-interaction-pressed);
-  --status-neutral-fg: var(--canvas-status-neutral-fg);
-  --status-neutral-bg: var(--canvas-status-neutral-bg);
-  --status-neutral-border: var(--canvas-status-neutral-border);
-  --status-success-fg: var(--canvas-status-success-fg);
-  --status-success-bg: var(--canvas-status-success-bg);
-  --status-success-border: var(--canvas-status-success-border);
-  --status-warning-fg: var(--canvas-status-warning-fg);
-  --status-warning-bg: var(--canvas-status-warning-bg);
-  --status-warning-border: var(--canvas-status-warning-border);
-  --status-danger-fg: var(--canvas-status-danger-fg);
-  --status-danger-bg: var(--canvas-status-danger-bg);
-  --status-danger-border: var(--canvas-status-danger-border);
-  --status-info-fg: var(--canvas-status-info-fg);
-  --status-info-bg: var(--canvas-status-info-bg);
-  --status-info-border: var(--canvas-status-info-border);
-
   flex: 1;
   min-height: 0;
   display: flex;
@@ -1528,33 +1121,6 @@
 
 /* sheet：页签 + 表格 */
 .file-doc-sheet-tabs {
-  --fg-primary: var(--canvas-fg-primary);
-  --border-focus: var(--canvas-border-focus);
-  --fg-secondary: var(--canvas-fg-secondary);
-  --fg-muted: var(--canvas-fg-muted);
-  --fg-selected-primary: var(--canvas-fg-selected-primary);
-  --fg-selected-secondary: var(--canvas-fg-selected-secondary);
-  --fg-selected-muted: var(--canvas-fg-selected-muted);
-  --interaction-hover: var(--canvas-interaction-hover);
-  --interaction-selected: var(--canvas-interaction-selected);
-  --interaction-selected-hover: var(--canvas-interaction-selected-hover);
-  --interaction-pressed: var(--canvas-interaction-pressed);
-  --status-neutral-fg: var(--canvas-status-neutral-fg);
-  --status-neutral-bg: var(--canvas-status-neutral-bg);
-  --status-neutral-border: var(--canvas-status-neutral-border);
-  --status-success-fg: var(--canvas-status-success-fg);
-  --status-success-bg: var(--canvas-status-success-bg);
-  --status-success-border: var(--canvas-status-success-border);
-  --status-warning-fg: var(--canvas-status-warning-fg);
-  --status-warning-bg: var(--canvas-status-warning-bg);
-  --status-warning-border: var(--canvas-status-warning-border);
-  --status-danger-fg: var(--canvas-status-danger-fg);
-  --status-danger-bg: var(--canvas-status-danger-bg);
-  --status-danger-border: var(--canvas-status-danger-border);
-  --status-info-fg: var(--canvas-status-info-fg);
-  --status-info-bg: var(--canvas-status-info-bg);
-  --status-info-border: var(--canvas-status-info-border);
-
   display: flex;
   flex: none;
   overflow-x: auto;
@@ -1568,33 +1134,6 @@
 }
 
 .file-doc-sheet-tab {
-  --fg-primary: var(--canvas-fg-primary);
-  --border-focus: var(--canvas-border-focus);
-  --fg-secondary: var(--canvas-fg-secondary);
-  --fg-muted: var(--canvas-fg-muted);
-  --fg-selected-primary: var(--canvas-fg-selected-primary);
-  --fg-selected-secondary: var(--canvas-fg-selected-secondary);
-  --fg-selected-muted: var(--canvas-fg-selected-muted);
-  --interaction-hover: var(--canvas-interaction-hover);
-  --interaction-selected: var(--canvas-interaction-selected);
-  --interaction-selected-hover: var(--canvas-interaction-selected-hover);
-  --interaction-pressed: var(--canvas-interaction-pressed);
-  --status-neutral-fg: var(--canvas-status-neutral-fg);
-  --status-neutral-bg: var(--canvas-status-neutral-bg);
-  --status-neutral-border: var(--canvas-status-neutral-border);
-  --status-success-fg: var(--canvas-status-success-fg);
-  --status-success-bg: var(--canvas-status-success-bg);
-  --status-success-border: var(--canvas-status-success-border);
-  --status-warning-fg: var(--canvas-status-warning-fg);
-  --status-warning-bg: var(--canvas-status-warning-bg);
-  --status-warning-border: var(--canvas-status-warning-border);
-  --status-danger-fg: var(--canvas-status-danger-fg);
-  --status-danger-bg: var(--canvas-status-danger-bg);
-  --status-danger-border: var(--canvas-status-danger-border);
-  --status-info-fg: var(--canvas-status-info-fg);
-  --status-info-bg: var(--canvas-status-info-bg);
-  --status-info-border: var(--canvas-status-info-border);
-
   position: relative;
   flex: none;
   border: 1px solid var(--border-subtle);
@@ -1666,33 +1205,6 @@
 }
 
 .file-doc-slide {
-  --fg-primary: var(--canvas-fg-primary);
-  --border-focus: var(--canvas-border-focus);
-  --fg-secondary: var(--canvas-fg-secondary);
-  --fg-muted: var(--canvas-fg-muted);
-  --fg-selected-primary: var(--canvas-fg-selected-primary);
-  --fg-selected-secondary: var(--canvas-fg-selected-secondary);
-  --fg-selected-muted: var(--canvas-fg-selected-muted);
-  --interaction-hover: var(--canvas-interaction-hover);
-  --interaction-selected: var(--canvas-interaction-selected);
-  --interaction-selected-hover: var(--canvas-interaction-selected-hover);
-  --interaction-pressed: var(--canvas-interaction-pressed);
-  --status-neutral-fg: var(--canvas-status-neutral-fg);
-  --status-neutral-bg: var(--canvas-status-neutral-bg);
-  --status-neutral-border: var(--canvas-status-neutral-border);
-  --status-success-fg: var(--canvas-status-success-fg);
-  --status-success-bg: var(--canvas-status-success-bg);
-  --status-success-border: var(--canvas-status-success-border);
-  --status-warning-fg: var(--canvas-status-warning-fg);
-  --status-warning-bg: var(--canvas-status-warning-bg);
-  --status-warning-border: var(--canvas-status-warning-border);
-  --status-danger-fg: var(--canvas-status-danger-fg);
-  --status-danger-bg: var(--canvas-status-danger-bg);
-  --status-danger-border: var(--canvas-status-danger-border);
-  --status-info-fg: var(--canvas-status-info-fg);
-  --status-info-bg: var(--canvas-status-info-bg);
-  --status-info-border: var(--canvas-status-info-border);
-
   display: flex;
   gap: 10px;
   border: 1px solid var(--border-subtle);

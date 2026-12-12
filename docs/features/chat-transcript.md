@@ -12,7 +12,7 @@
 
 聊天消息的 Markdown 图片支持 Windows 盘符、Unix 绝对路径、`file://` 和相对会话 cwd 的路径；本地路径经 `buildExternalFileUrl` 和 `filePreviewUrl` 使用既有只读媒体服务，Web 网关走对应 `/media/ext/` 路由。HTTP(S) 图片保持原地址；缺少 cwd、路径无效或图片加载失败时显示提示。图片以紧凑卡片按比例显示，宽度不超过消息区或 320px、高度不超过 220px；卡片展示 Markdown 标题，没有标题时展示替代文字。点击或键盘激活卡片打开 `ImageLightbox`，可缩放、拖动和关闭，点击不会触发消息的其他操作。不会复制或托管原文件，源文件被移走后历史消息无法显示。其他 Markdown 阅读场景保持原有行为。组件回归见 `test/unit/markdown-local-images.spec.tsx`。
 
-转写图片、输入区附件、队列预览和证据截图共用 `ImageLightbox`。查看器将全窗磨砂置于图片和工具条下方，关闭时立即释放交互并保留遮罩至淡出结束。嵌在调度对话上打开时，两层遮罩共用同一个 macOS 合成衬底。见 [窗口背景](frame-backdrop.md)。
+转写图片、输入区附件、队列预览和证据截图共用 `ImageLightbox`。它和 `MermaidBlock` 的大图层都使用 `components/ZoomContent.tsx` 处理初始适配、滚轮缩放、拖动、空白点击和工具条。图片读取自然尺寸，图表使用已处理的 SVG。各自的外层保留 Portal、Esc 关闭和进出场时序。查看器将全窗磨砂置于图片和工具条下方，关闭时立即释放交互并保留遮罩至淡出结束。嵌在调度对话上打开时，两层遮罩共用同一个 macOS 合成衬底。见 [窗口背景](frame-backdrop.md)。
 
 附件消息在 `ChatMessageView` 通过 `shared/attachmentDisplay.ts` 作展示投影：用户只看到正文和附件卡片（原生图片为缩略图），图片预览保持原有行为，模型专用的元信息和提取文字不直接渲染；原始消息保留完整上下文。详见 [multimodal-input.md](multimodal-input.md)。
 

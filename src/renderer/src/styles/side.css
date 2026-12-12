@@ -4,33 +4,6 @@
 /* ---------- 侧栏工具（文件 | Git）---------- */
 
 .side-tools-panel {
-  --fg-primary: var(--canvas-fg-primary);
-  --border-focus: var(--canvas-border-focus);
-  --fg-secondary: var(--canvas-fg-secondary);
-  --fg-muted: var(--canvas-fg-muted);
-  --fg-selected-primary: var(--canvas-fg-selected-primary);
-  --fg-selected-secondary: var(--canvas-fg-selected-secondary);
-  --fg-selected-muted: var(--canvas-fg-selected-muted);
-  --interaction-hover: var(--canvas-interaction-hover);
-  --interaction-selected: var(--canvas-interaction-selected);
-  --interaction-selected-hover: var(--canvas-interaction-selected-hover);
-  --interaction-pressed: var(--canvas-interaction-pressed);
-  --status-neutral-fg: var(--canvas-status-neutral-fg);
-  --status-neutral-bg: var(--canvas-status-neutral-bg);
-  --status-neutral-border: var(--canvas-status-neutral-border);
-  --status-success-fg: var(--canvas-status-success-fg);
-  --status-success-bg: var(--canvas-status-success-bg);
-  --status-success-border: var(--canvas-status-success-border);
-  --status-warning-fg: var(--canvas-status-warning-fg);
-  --status-warning-bg: var(--canvas-status-warning-bg);
-  --status-warning-border: var(--canvas-status-warning-border);
-  --status-danger-fg: var(--canvas-status-danger-fg);
-  --status-danger-bg: var(--canvas-status-danger-bg);
-  --status-danger-border: var(--canvas-status-danger-border);
-  --status-info-fg: var(--canvas-status-info-fg);
-  --status-info-bg: var(--canvas-status-info-bg);
-  --status-info-border: var(--canvas-status-info-border);
-
   width: 100%;
   height: 100%;
   position: relative;
@@ -44,34 +17,6 @@
    raised 凹槽底 + pill 圆角，选中片 selected-fill（hover 规则须在选中态之前）。
  * 贴工具栏右缘（2026-08-28 起），与左侧工具的分界靠间距，不画竖线（design.md §3 工具条分区）。 */
 .side-tools-switcher {
-  --fg-primary: var(--raised-fg-primary);
-  --border-focus: var(--raised-border-focus);
-  --fg-secondary: var(--raised-fg-secondary);
-  --fg-muted: var(--raised-fg-muted);
-  --fg-selected-primary: var(--raised-fg-selected-primary);
-  --fg-selected-secondary: var(--raised-fg-selected-secondary);
-  --fg-selected-muted: var(--raised-fg-selected-muted);
-  --interaction-hover: var(--raised-interaction-hover);
-  --interaction-selected: var(--raised-interaction-selected);
-  --interaction-selected-hover: var(--raised-interaction-selected-hover);
-  --interaction-pressed: var(--raised-interaction-pressed);
-  --status-neutral-fg: var(--raised-status-neutral-fg);
-  --status-neutral-bg: var(--raised-status-neutral-bg);
-  --status-neutral-border: var(--raised-status-neutral-border);
-  --status-success-fg: var(--raised-status-success-fg);
-  --status-success-bg: var(--raised-status-success-bg);
-  --status-success-border: var(--raised-status-success-border);
-  --status-warning-fg: var(--raised-status-warning-fg);
-  --status-warning-bg: var(--raised-status-warning-bg);
-  --status-warning-border: var(--raised-status-warning-border);
-  --status-danger-fg: var(--raised-status-danger-fg);
-  --status-danger-bg: var(--raised-status-danger-bg);
-  --status-danger-border: var(--raised-status-danger-border);
-  --status-info-fg: var(--raised-status-info-fg);
-  --status-info-bg: var(--raised-status-info-bg);
-  --status-info-border: var(--raised-status-info-border);
-
-
   display: flex;
   align-items: center;
   gap: 2px;

@@ -191,34 +191,6 @@
 
 /* 展开体：凹槽底（confirm-detail 同款视觉） */
 .ev-item-body {
-  --fg-primary: var(--input-fg-primary);
-  --border-focus: var(--input-border-focus);
-  --fg-secondary: var(--input-fg-secondary);
-  --fg-muted: var(--input-fg-muted);
-  --fg-selected-primary: var(--input-fg-selected-primary);
-  --fg-selected-secondary: var(--input-fg-selected-secondary);
-  --fg-selected-muted: var(--input-fg-selected-muted);
-  --interaction-hover: var(--input-interaction-hover);
-  --interaction-selected: var(--input-interaction-selected);
-  --interaction-selected-hover: var(--input-interaction-selected-hover);
-  --interaction-pressed: var(--input-interaction-pressed);
-  --status-neutral-fg: var(--input-status-neutral-fg);
-  --status-neutral-bg: var(--input-status-neutral-bg);
-  --status-neutral-border: var(--input-status-neutral-border);
-  --status-success-fg: var(--input-status-success-fg);
-  --status-success-bg: var(--input-status-success-bg);
-  --status-success-border: var(--input-status-success-border);
-  --status-warning-fg: var(--input-status-warning-fg);
-  --status-warning-bg: var(--input-status-warning-bg);
-  --status-warning-border: var(--input-status-warning-border);
-  --status-danger-fg: var(--input-status-danger-fg);
-  --status-danger-bg: var(--input-status-danger-bg);
-  --status-danger-border: var(--input-status-danger-border);
-  --status-info-fg: var(--input-status-info-fg);
-  --status-info-bg: var(--input-status-info-bg);
-  --status-info-border: var(--input-status-info-border);
-
-
   margin: 2px 6px 8px;
   background: var(--surface-input);
   border: 1px solid var(--border-subtle);
@@ -259,34 +231,6 @@
 }
 
 .ev-shot-thumb {
-  --fg-primary: var(--input-fg-primary);
-  --border-focus: var(--input-border-focus);
-  --fg-secondary: var(--input-fg-secondary);
-  --fg-muted: var(--input-fg-muted);
-  --fg-selected-primary: var(--input-fg-selected-primary);
-  --fg-selected-secondary: var(--input-fg-selected-secondary);
-  --fg-selected-muted: var(--input-fg-selected-muted);
-  --interaction-hover: var(--input-interaction-hover);
-  --interaction-selected: var(--input-interaction-selected);
-  --interaction-selected-hover: var(--input-interaction-selected-hover);
-  --interaction-pressed: var(--input-interaction-pressed);
-  --status-neutral-fg: var(--input-status-neutral-fg);
-  --status-neutral-bg: var(--input-status-neutral-bg);
-  --status-neutral-border: var(--input-status-neutral-border);
-  --status-success-fg: var(--input-status-success-fg);
-  --status-success-bg: var(--input-status-success-bg);
-  --status-success-border: var(--input-status-success-border);
-  --status-warning-fg: var(--input-status-warning-fg);
-  --status-warning-bg: var(--input-status-warning-bg);
-  --status-warning-border: var(--input-status-warning-border);
-  --status-danger-fg: var(--input-status-danger-fg);
-  --status-danger-bg: var(--input-status-danger-bg);
-  --status-danger-border: var(--input-status-danger-border);
-  --status-info-fg: var(--input-status-info-fg);
-  --status-info-bg: var(--input-status-info-bg);
-  --status-info-border: var(--input-status-info-border);
-
-
   flex: none;
   margin-left: auto;
   height: 44px;

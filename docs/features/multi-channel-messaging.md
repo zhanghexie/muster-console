@@ -18,6 +18,7 @@ AI Office 单列为独立任务连接器。邮箱支持普通收发，远程输�
 | `src/main/messaging/logicalChannelService.ts` / `state/logicalChannelStore.ts` | 全局目录、发现来源、工作区绑定和独立消息状态、发送回执、远程来源授权、阶段诊断与 SQLite 生命周期 |
 | `src/main/feishu/consumerArbiter.ts` / `src/main/messaging/imapConsumerArbiter.ts` | 以平台登录身份仲裁宿主管理的飞书和标准邮箱消费者 |
 | `src/main/messaging/dsh-im/channel-runtime.mjs` / `logical-delivery.mjs` | 复用已连接的平台运行时，归一化入站事件，发送到已发现来源或原线程，Office 使用独立任务 Harness |
+| `src/main/messaging/dsh-im/adapters/host/channels/shared/connection-supervisor.mjs` | `ConnectionMonitor` 统一首次就绪、健康检查、退避重试和关闭等待。飞书额外查询实时状态，微信保留恢复失败诊断。 |
 | `src/main/messaging/dsh-im/src/channels/` | 平台客户端、运行时、账号控制器、消息桥、访问控制和持久状态 |
 | `src/main/messaging/remoteBindingService.ts` | 桌面六位码授权、账号/发送者/聊天/线程隔离、原子持久化、解绑取消与首次消息指引 |
 | `src/main/messaging/workbenchBridge.ts` | 飞书命令语义、工作区/调度会话/工作会话选择、精确远端回合回传 |
@@ -29,7 +30,8 @@ AI Office 单列为独立任务连接器。邮箱支持普通收发，远程输�
 | `src/main/messaging/credentialStore.ts` | safeStorage 密文引用、原子写入与损坏/版本保护 |
 | `src/main/ipc/messaging.ts` / `src/preload/index.ts` | 桌面管理桥与实际请求取消 |
 | `src/renderer/src/components/settings/ChannelsSettingsPanel.tsx` / `ChannelAccountsPanel.tsx` / `ChannelRemoteInput.tsx` | 全局 Channel、账号连接，以及远程输入的来源选择、操作人验证与授权管理。聊天命令见下方数据流，收发阶段由主进程记录 |
-| `src/main/messaging/dsh-im/adapters/client/channel-account-settings.js` | 各平台的账号连接、修改、测试与移除界面 |
+| `src/main/messaging/dsh-im/adapters/client/channel-account-settings.js` | 各平台的账号连接、修改、测试与移除界面。通用样式安装与释放见同目录 `install-styles.js`。 |
+| `src/main/messaging/dsh-im/adapters/client/channels/shared/qr-*.js` | QQ 和企业微信智能机器人共用账号卡、扫码与手动绑定流程。`qr-lifecycle.js` 管理请求、计时器、样式和卸载清理。凭据字段、连接反馈及播报由各平台指定。 |
 | `scripts/build-messaging.mjs` / `electron.vite.config.ts` | 独立 ESM bundle、动态渠道 chunks、SDK 兼容与许可产物 |
 
 ## 数据流

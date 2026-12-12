@@ -9,63 +9,7 @@
  * 还原修复即红。运行: node test/chat-surface-ipc-errors.mjs
  */
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { createRequire } from 'node:module';
-
-const require = createRequire(import.meta.url);
-const ts = require('typescript');
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-
-function loader(overrides, additions) {
-  const cache = new Map();
-  const load = (abs) => {
-    abs = path.resolve(abs);
-    const rel = path.relative(root, abs).replaceAll('\\', '/');
-    if (Object.hasOwn(overrides, rel)) return overrides[rel];
-    if (cache.has(abs)) return cache.get(abs).exports;
-    const module = { exports: {} };
-    cache.set(abs, module);
-    const source = fs.readFileSync(abs, 'utf8') + (additions[rel] || '');
-    const code = ts.transpileModule(source, {
-      fileName: abs,
-      compilerOptions: {
-        module: ts.ModuleKind.CommonJS,
-        target: ts.ScriptTarget.ES2022,
-        esModuleInterop: true,
-        jsx: ts.JsxEmit.React
-      }
-    }).outputText;
-    const req = (spec) => {
-      if (Object.hasOwn(overrides, spec)) return overrides[spec];
-      if (!spec.startsWith('.')) return require(spec);
-      const base = path.resolve(path.dirname(abs), spec);
-      const file = [base + '.ts', base + '.tsx', path.join(base, 'index.ts'), base].find(
-        (p) => fs.existsSync(p) && fs.statSync(p).isFile()
-      );
-      if (!file) throw new Error('missing dependency ' + spec);
-      return /\.tsx?$/.test(file) ? load(file) : require(file);
-    };
-    new Function('require', 'module', 'exports', '__filename', '__dirname', code)(
-      req,
-      module,
-      module.exports,
-      abs,
-      path.dirname(abs)
-    );
-    return module.exports;
-  };
-  return (rel) => load(path.join(root, rel));
-}
-
-const delay = (ms = 0) => new Promise((r) => setTimeout(r, ms));
-const deferred = () => {
-  let resolve;
-  const promise = new Promise((a) => { resolve = a; });
-  return { promise, resolve };
-};
+import { deferred, delay, loadAgentSessionStore } from './helpers/chat-surface.mjs';
 
 function makeEnv() {
   const historyGate = deferred();
@@ -93,11 +37,7 @@ function makeEnv() {
 
 async function main() {
   const env = makeEnv();
-  const load = loader(
-    { 'src/renderer/src/store.tsx': {}, 'src/renderer/src/sessionJump.ts': {} },
-    { 'src/renderer/src/chatSurface/agentSessionSurface.tsx': '\nexport { AgentSessionSurfaceStore as Store };' }
-  );
-  const { Store } = load('src/renderer/src/chatSurface/agentSessionSurface.tsx');
+  const Store = loadAgentSessionStore();
   const s = new Store('s', { pi: true, cursor: false, claude: false, acp: false, codex: false });
   s.attach('pi', { flashTip: (t) => env.tips.push(t), t: (k, o) => Object.entries(o ?? {}).reduce((acc, [key, v]) => acc.replaceAll(`{{${key}}}`, String(v)), k) });
   env.historyGate.resolve({ messages: [], mode: 'auto', busy: false });

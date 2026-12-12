@@ -1,3 +1,5 @@
+import { installStyles } from '../../install-styles.js';
+
 export const WHATSAPP_STYLE_ID = 'muster-channel-whatsapp-settings';
 
 const CSS = String.raw`
@@ -7,13 +9,5 @@ const CSS = String.raw`
 `;
 
 export function installWhatsappStyles() {
-  if (typeof document === 'undefined') return () => {};
-  const existing = document.querySelector(`style[data-plugin-css="${WHATSAPP_STYLE_ID}"]`);
-  if (existing) return () => {};
-  const style = document.createElement('style');
-  style.dataset.plugin = '@xmanrui/dsh-im';
-  style.dataset.pluginCss = WHATSAPP_STYLE_ID;
-  style.textContent = CSS;
-  document.head.appendChild(style);
-  return () => style.remove();
+  return installStyles(WHATSAPP_STYLE_ID, CSS);
 }

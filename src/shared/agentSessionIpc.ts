@@ -11,3 +11,18 @@ export function planActionPayload(sessionId: string, action: 'execute' | 'abando
   messageId?: string, feedback?: string) {
   return { sessionId, action, ...(messageId !== undefined && { messageId }), ...(feedback !== undefined && { feedback }) };
 }
+
+export const sessionPayloads = {
+  setNativeConfig: (sessionId: string, change: import('./nativeSessionConfig').NativeConfigChange) => ({ sessionId, change }),
+  setModelParameters: (sessionId: string, changes: Record<string, string | null>) => ({ sessionId, changes }),
+  setMode: (sessionId: string, mode: import('./types').GuiWorkerMode) => ({ sessionId, mode }),
+  listCodexModels: (target: string | { workspaceId: string; rootId: string; rootsRevision?: number }, refresh?: boolean) => ({
+    ...(typeof target === 'string' ? { sessionId: target } : { source: target }), refresh
+  }),
+  setPiMode: (sessionId: string, modeId: string) => ({ sessionId, modeId }),
+  setThinking: (sessionId: string, level: import('./types').GuiThinkingLevel | null) => ({ sessionId, level }),
+  cancelQueued: (sessionId: string, messageId: string) => ({ sessionId, messageId }),
+  editQueued: (sessionId: string, messageId: string, text: string) => ({ sessionId, messageId, text }),
+  reorderQueued: (sessionId: string, orderedIds: string[]) => ({ sessionId, orderedIds }),
+  fork: (sessionId: string, uptoMessageId?: string) => ({ sessionId, uptoMessageId }),
+};

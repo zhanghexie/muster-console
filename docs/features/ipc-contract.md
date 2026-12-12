@@ -17,9 +17,11 @@
 
 渲染层 StoreProvider 使用类型化 IPC 订阅消费推送。启动快照分别读取会话、工作区、配置和运行时，收到启动恢复事件后重试，并丢弃上一轮迟到结果。工作区关闭桥接持有准备事务、界面锁和 IPC 回执，清理时回滚未完成事务。
 
+`src/preload/index.ts` 逐项声明允许调用的通道。无参方法用 `noArgs`，原样转发位置参数的方法用 `forward`。参数元组限定槽位数，调用时省略的可选参数仍传 `undefined`，多余参数会被忽略。需要组装对象或订阅事件的方法单独处理。
+
 ### GUI 会话操作的请求编码
 
-`src/shared/agentSessionIpc.ts` 定义中断、召回和计划操作的参数转换。桌面 preload 用 `Parameters` 取得调用签名，Web 的 `ARG_PACKERS` 复用同一函数，主进程处理函数用 `ReturnType` 接收载荷。普通中断保留字符串会话 ID，保留队列时发送单个对象。召回传会话及可选消息 ID。计划操作保留原卡片 ID 和修订意见。发送端类型无法替代主进程对会话归属、计划版本和动作的运行时检查。回归见 `test/unit/agent-session-transport.spec.ts` 及 `test/unit/node-main/gui-cold-browse.spec.ts`。
+桌面 preload 和 Web 的 `ARG_PACKERS` 共用 `src/shared/agentSessionIpc.ts` 中的编码函数。`sessionPayloads` 负责模式、原生配置、模型参数、思考档、排队消息操作、会话分叉和 Codex 模型查询。中断、召回和计划操作另有独立函数，桌面用 `Parameters` 取得调用签名，主进程用 `ReturnType` 接收载荷。普通中断保留字符串会话 ID，保留队列时发送单个对象。召回传会话及可选消息 ID。计划操作保留原卡片 ID 和修订意见。发送端类型无法替代主进程对会话归属、计划版本和动作的运行时检查。回归见 `test/unit/agent-session-transport.spec.ts` 及 `test/unit/node-main/gui-cold-browse.spec.ts`。
 
 ## 2. 返回值合同规范（核心规范）
 

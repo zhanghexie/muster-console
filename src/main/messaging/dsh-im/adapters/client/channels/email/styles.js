@@ -1,3 +1,5 @@
+import { installStyles } from '../../install-styles.js';
+
 export const EMAIL_STYLE_ID = 'muster-channel-email-settings';
 const CSS = String.raw`
 .dim-pageEmail { --ddt-accent: #2f6fd0; --ddt-accent-deep: #24559f; --ddt-accent-wash: #eef4fd; }
@@ -42,10 +44,5 @@ const CSS = String.raw`
 .dim-emailBindingSelected { display: block; white-space: normal; overflow-wrap: anywhere; }
 `;
 export function installEmailStyles() {
-  if (typeof document === 'undefined') return () => {};
-  const existing = document.querySelector(`style[data-plugin-css="${EMAIL_STYLE_ID}"]`);
-  if (existing) return () => {};
-  const style = document.createElement('style'); style.dataset.plugin = '@xmanrui/dsh-im';
-  style.dataset.pluginCss = EMAIL_STYLE_ID; style.textContent = CSS; document.head.appendChild(style);
-  return () => style.remove();
+  return installStyles(EMAIL_STYLE_ID, CSS);
 }

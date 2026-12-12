@@ -908,36 +908,165 @@ button,
   box-shadow: var(--shadow-pop);
 }
 
-.ui-menu,
-.c-select-menu,
-.split-expand-btn,
-.split-hint-drop {
-  --fg-primary: var(--overlay-fg-primary);
-  --border-focus: var(--overlay-border-focus);
-  --fg-secondary: var(--overlay-fg-secondary);
-  --fg-muted: var(--overlay-fg-muted);
-  --fg-selected-primary: var(--overlay-fg-selected-primary);
-  --fg-selected-secondary: var(--overlay-fg-selected-secondary);
-  --fg-selected-muted: var(--overlay-fg-selected-muted);
-  --interaction-hover: var(--overlay-interaction-hover);
-  --interaction-pressed: var(--overlay-interaction-pressed);
-  --interaction-selected: var(--overlay-interaction-selected);
-  --interaction-selected-hover: var(--overlay-interaction-selected-hover);
-  --status-neutral-fg: var(--overlay-status-neutral-fg);
-  --status-neutral-bg: var(--overlay-status-neutral-bg);
-  --status-neutral-border: var(--overlay-status-neutral-border);
-  --status-success-fg: var(--overlay-status-success-fg);
-  --status-success-bg: var(--overlay-status-success-bg);
-  --status-success-border: var(--overlay-status-success-border);
-  --status-warning-fg: var(--overlay-status-warning-fg);
-  --status-warning-bg: var(--overlay-status-warning-bg);
-  --status-warning-border: var(--overlay-status-warning-border);
-  --status-danger-fg: var(--overlay-status-danger-fg);
-  --status-danger-bg: var(--overlay-status-danger-bg);
-  --status-danger-border: var(--overlay-status-danger-border);
-  --status-info-fg: var(--overlay-status-info-fg);
-  --status-info-bg: var(--overlay-status-info-bg);
-  --status-info-border: var(--overlay-status-info-border);
+/* 按实际表面集中绑定前景、焦点、交互及状态色。保留各选择器自身的优先级，选中态在业务样式内覆盖。 */
+.ws-pane-skel .ws-skeleton,
+.ws-skel-left,
+.ws-skel-main,
+.ws-skel-main.is-peek,
+.ws-skel-git,
+.side-tools-panel,
+.file-editor,
+.file-editor-header,
+.files-panel .file-editor-main,
+.files-panel .file-editor-main.is-reading-surface,
+.file-editor-main.is-reading-surface .file-editor-preview-md,
+.file-editor-preview,
+.file-editor-cm,
+.file-editor-cm .cm-editor,
+.file-media,
+.file-media-pdf,
+.file-doc,
+.file-doc-sheet-tabs,
+.file-doc-sheet-tab,
+.file-doc-slide,
+.git-history-pane,
+.git-hist-detail,
+.adopt-file-head,
+.pr-guide,
+.right-current-row,
+.right-workspace-main,
+.right-content-page,
+.right-resources,
+.right-workspace .file-editor-main,
+.right-workspace .file-editor-cm,
+.right-workspace .file-editor-cm .cm-editor,
+.right-workspace .git-branch-bar,
+.right-workspace .browser-host,
+.md-body code,
+.md-body pre,
+.md-mermaid,
+.harness-seg pre,
+.harness-drawer,
+.settings-sheet,
+.cap-preview,
+.ext-panel-frame,
+.task-editor,
+.task-editor-header,
+.board-view-switch,
+.memory-lineage,
+.memory-row-meta .memory-lineage.is-open,
+.review-card-diff,
+.memory-overview-card,
+.mflow-feed,
+.entry-row,
+.pair-row,
+.stage-row,
+.approval-operation,
+.lab-hit,
+.ma-root,
+.ma-root .mpage,
+.ma-topbar,
+.ma-ws-card,
+.ma-dispatch-card,
+.ma-session-row,
+.ma-root .msheet,
+.ma-chat-page,
+.ma-pty-reply-input,
+.ma-root .mfiles,
+.ma-files-frame {
+  --fg-primary: var(--canvas-fg-primary);
+  --border-focus: var(--canvas-border-focus);
+  --fg-secondary: var(--canvas-fg-secondary);
+  --fg-muted: var(--canvas-fg-muted);
+  --fg-selected-primary: var(--canvas-fg-selected-primary);
+  --fg-selected-secondary: var(--canvas-fg-selected-secondary);
+  --fg-selected-muted: var(--canvas-fg-selected-muted);
+  --interaction-hover: var(--canvas-interaction-hover);
+  --interaction-selected: var(--canvas-interaction-selected);
+  --interaction-selected-hover: var(--canvas-interaction-selected-hover);
+  --interaction-pressed: var(--canvas-interaction-pressed);
+  --status-neutral-fg: var(--canvas-status-neutral-fg);
+  --status-neutral-bg: var(--canvas-status-neutral-bg);
+  --status-neutral-border: var(--canvas-status-neutral-border);
+  --status-success-fg: var(--canvas-status-success-fg);
+  --status-success-bg: var(--canvas-status-success-bg);
+  --status-success-border: var(--canvas-status-success-border);
+  --status-warning-fg: var(--canvas-status-warning-fg);
+  --status-warning-bg: var(--canvas-status-warning-bg);
+  --status-warning-border: var(--canvas-status-warning-border);
+  --status-danger-fg: var(--canvas-status-danger-fg);
+  --status-danger-bg: var(--canvas-status-danger-bg);
+  --status-danger-border: var(--canvas-status-danger-border);
+  --status-info-fg: var(--canvas-status-info-fg);
+  --status-info-bg: var(--canvas-status-info-bg);
+  --status-info-border: var(--canvas-status-info-border);
+}
+
+.ws-resize-card,
+.side-tools-switcher,
+.file-editor-mode,
+.file-editor-folder-list,
+.right-mode-tools,
+.right-resource-capsule,
+.right-git-location :is(.git-branch-name-btn, .git-worktree-picker),
+.create-ws-avatar-preview,
+.create-ws-confirm,
+.mcp-card,
+.cap-tool-list li,
+.settings-subsection,
+.settings-split,
+.llm-model-row-item,
+.llm-quick-ctx-btn,
+.weekday-toggle,
+.theme-create-box,
+.s-card,
+.theme-row.theme-card,
+.prompt-task-row.ext-manager-row,
+.ext-import-row,
+.prompt-task-row,
+.prompt-task-detail,
+.board-toolbar .ui-btn[aria-pressed='true'],
+.fc-toolbar,
+.fc-zoombar,
+.fc-toast,
+.fc-edge-label-input,
+.usage-card,
+.usage-tool-list,
+.usage-run-list,
+.usage-cal,
+.usage-detail-body,
+.bg-task-result,
+.memory-banner,
+.memory-row,
+.memory-toast,
+.memory-stat,
+.mflow-node {
+  --fg-primary: var(--raised-fg-primary);
+  --border-focus: var(--raised-border-focus);
+  --fg-secondary: var(--raised-fg-secondary);
+  --fg-muted: var(--raised-fg-muted);
+  --fg-selected-primary: var(--raised-fg-selected-primary);
+  --fg-selected-secondary: var(--raised-fg-selected-secondary);
+  --fg-selected-muted: var(--raised-fg-selected-muted);
+  --interaction-hover: var(--raised-interaction-hover);
+  --interaction-pressed: var(--raised-interaction-pressed);
+  --interaction-selected: var(--raised-interaction-selected);
+  --interaction-selected-hover: var(--raised-interaction-selected-hover);
+  --status-neutral-fg: var(--raised-status-neutral-fg);
+  --status-neutral-bg: var(--raised-status-neutral-bg);
+  --status-neutral-border: var(--raised-status-neutral-border);
+  --status-success-fg: var(--raised-status-success-fg);
+  --status-success-bg: var(--raised-status-success-bg);
+  --status-success-border: var(--raised-status-success-border);
+  --status-warning-fg: var(--raised-status-warning-fg);
+  --status-warning-bg: var(--raised-status-warning-bg);
+  --status-warning-border: var(--raised-status-warning-border);
+  --status-danger-fg: var(--raised-status-danger-fg);
+  --status-danger-bg: var(--raised-status-danger-bg);
+  --status-danger-border: var(--raised-status-danger-border);
+  --status-info-fg: var(--raised-status-info-fg);
+  --status-info-bg: var(--raised-status-info-bg);
+  --status-info-border: var(--raised-status-info-border);
 }
 
 .ui-input,
@@ -947,7 +1076,76 @@ button,
 .session-header-search,
 .ctrl-search,
 .search-bar,
-.c-select-trigger {
+.c-select-trigger,
+.quick-open-input,
+.git-empty-path,
+.pr-input,
+.browser-addr,
+.browser-host,
+.browser-note-shot,
+.browser-crash-overlay,
+.right-browser-location,
+.sel-bar-drag,
+.sel-bang-chips,
+.sel-bang-chip,
+.sel-bang-drag,
+.confirm-detail,
+.confirm-summary,
+.perm-preview,
+.perm-scope-on,
+.perm-freetext-input,
+.worktree-preparation-command textarea,
+.create-ws-field input,
+.expert-profile-dialog textarea,
+.create-ws-avatar-pick,
+.create-ws-field .create-ws-avatar-custom input,
+.create-ws-avatar-custom input,
+.ws-roots-list > li,
+.chat-input-shell,
+.agent-composer-qip,
+.msg-note-bubble,
+.plan-card-revise-box,
+.ac-uq,
+.harness-inject,
+.harness-steer,
+.harness-chip,
+.runtime-preflight-problem code,
+.mcp-card-body textarea,
+.settings-search:focus-within,
+:is(.settings-section, .s-sec) input,
+:is(.settings-section, .s-sec) select,
+:is(.settings-section, .s-sec) textarea,
+.llm-sidebar-avatar,
+.llm-name-edit-input,
+.llm-status-capsule-group,
+.llm-field-input,
+.llm-model-card-list,
+.task-settings-grid input,
+.task-settings-grid select,
+.task-settings-grid textarea,
+.settings-section .theme-color-swatch,
+.kb-chord,
+.about-progress,
+.s-seg,
+.webaccess-hero .webaccess-url-row,
+.workspace-accent-avatar,
+.workspace-accent-custom,
+.ext-ui-dialog-input,
+.new-task-field select,
+.new-task-field input,
+.ev-item-body,
+.ev-shot-thumb,
+.usage-run-detail-output,
+.usage-llm-msg,
+.memory-tag.is-other,
+.memory-empty-step i,
+.memory-tag.stage-retired,
+.memory-bar,
+.mflow-badge,
+.lab-switch,
+.ma-ws-avatar,
+.ma-dispatch-icon,
+.ma-sheet-btn {
   --fg-primary: var(--input-fg-primary);
   --border-focus: var(--input-border-focus);
   --fg-secondary: var(--input-fg-secondary);
@@ -976,33 +1174,76 @@ button,
   --status-info-border: var(--input-status-info-border);
 }
 
-.ws-resize-card {
-  --fg-primary: var(--raised-fg-primary);
-  --border-focus: var(--raised-border-focus);
-  --fg-secondary: var(--raised-fg-secondary);
-  --fg-muted: var(--raised-fg-muted);
-  --fg-selected-primary: var(--raised-fg-selected-primary);
-  --fg-selected-secondary: var(--raised-fg-selected-secondary);
-  --fg-selected-muted: var(--raised-fg-selected-muted);
-  --interaction-hover: var(--raised-interaction-hover);
-  --interaction-pressed: var(--raised-interaction-pressed);
-  --interaction-selected: var(--raised-interaction-selected);
-  --interaction-selected-hover: var(--raised-interaction-selected-hover);
-  --status-neutral-fg: var(--raised-status-neutral-fg);
-  --status-neutral-bg: var(--raised-status-neutral-bg);
-  --status-neutral-border: var(--raised-status-neutral-border);
-  --status-success-fg: var(--raised-status-success-fg);
-  --status-success-bg: var(--raised-status-success-bg);
-  --status-success-border: var(--raised-status-success-border);
-  --status-warning-fg: var(--raised-status-warning-fg);
-  --status-warning-bg: var(--raised-status-warning-bg);
-  --status-warning-border: var(--raised-status-warning-border);
-  --status-danger-fg: var(--raised-status-danger-fg);
-  --status-danger-bg: var(--raised-status-danger-bg);
-  --status-danger-border: var(--raised-status-danger-border);
-  --status-info-fg: var(--raised-status-info-fg);
-  --status-info-bg: var(--raised-status-info-bg);
-  --status-info-border: var(--raised-status-info-border);
+.ui-menu,
+.c-select-menu,
+.split-expand-btn,
+.split-hint-drop,
+.c-select-native option,
+.c-select-native optgroup,
+.quick-open,
+.git-sort-menu,
+.git-branch-pop,
+.git-hist-scope-menu,
+.sel-bar,
+.sel-bang-panel,
+.tt-card,
+.md-code-copy,
+.md-mermaid-toolbar,
+.ctx-menu,
+.app-tooltip,
+.modal,
+.composer-plus-menu,
+.agent-mode-menu,
+.agent-preset-menu,
+.agent-composer-menu,
+.agent-composer-model-menu,
+.chat-find-results,
+.ext-nav-menu,
+.ext-nav-dialog,
+.extension-task-tray > .acc,
+.settings-search-hits,
+.llm-add-menu-panel,
+.llm-model-dialog,
+.theme-card .theme-row-del,
+.settings-savebar,
+.ext-confirm-modal,
+.ext-review-modal,
+.ext-import-modal,
+.ext-ui-dialog,
+.new-task-dialog,
+.fc-edge-chip,
+.fc-handover-badge,
+.bg-tasks-pop,
+.mflow-tip,
+.lab-switch button.is-active,
+html.is-narrow .git-page,
+.ma-toast {
+  --fg-primary: var(--overlay-fg-primary);
+  --border-focus: var(--overlay-border-focus);
+  --fg-secondary: var(--overlay-fg-secondary);
+  --fg-muted: var(--overlay-fg-muted);
+  --fg-selected-primary: var(--overlay-fg-selected-primary);
+  --fg-selected-secondary: var(--overlay-fg-selected-secondary);
+  --fg-selected-muted: var(--overlay-fg-selected-muted);
+  --interaction-hover: var(--overlay-interaction-hover);
+  --interaction-pressed: var(--overlay-interaction-pressed);
+  --interaction-selected: var(--overlay-interaction-selected);
+  --interaction-selected-hover: var(--overlay-interaction-selected-hover);
+  --status-neutral-fg: var(--overlay-status-neutral-fg);
+  --status-neutral-bg: var(--overlay-status-neutral-bg);
+  --status-neutral-border: var(--overlay-status-neutral-border);
+  --status-success-fg: var(--overlay-status-success-fg);
+  --status-success-bg: var(--overlay-status-success-bg);
+  --status-success-border: var(--overlay-status-success-border);
+  --status-warning-fg: var(--overlay-status-warning-fg);
+  --status-warning-bg: var(--overlay-status-warning-bg);
+  --status-warning-border: var(--overlay-status-warning-border);
+  --status-danger-fg: var(--overlay-status-danger-fg);
+  --status-danger-bg: var(--overlay-status-danger-bg);
+  --status-danger-border: var(--overlay-status-danger-border);
+  --status-info-fg: var(--overlay-status-info-fg);
+  --status-info-bg: var(--overlay-status-info-bg);
+  --status-info-border: var(--overlay-status-info-border);
 }
 
 /* ---------- 按钮（共享原子，design.md §9）：次按钮=淡填充底、无描边（框与页）；主/危险/幽灵在此分层 ---------- */
@@ -1486,36 +1727,6 @@ input[type='search'].ctrl-search {
 :root[data-ui-motion='reduced'] .c-select-native::picker(select) { transition: none; transform: none; }
 @media (prefers-reduced-motion: reduce) {
   .c-select-native::picker(select) { transition: none; transform: none; }
-}
-
-.c-select-native option,
-.c-select-native optgroup {
-  --fg-primary: var(--overlay-fg-primary);
-  --border-focus: var(--overlay-border-focus);
-  --fg-secondary: var(--overlay-fg-secondary);
-  --fg-muted: var(--overlay-fg-muted);
-  --fg-selected-primary: var(--overlay-fg-selected-primary);
-  --fg-selected-secondary: var(--overlay-fg-selected-secondary);
-  --fg-selected-muted: var(--overlay-fg-selected-muted);
-  --interaction-hover: var(--overlay-interaction-hover);
-  --interaction-pressed: var(--overlay-interaction-pressed);
-  --interaction-selected: var(--overlay-interaction-selected);
-  --interaction-selected-hover: var(--overlay-interaction-selected-hover);
-  --status-neutral-fg: var(--overlay-status-neutral-fg);
-  --status-neutral-bg: var(--overlay-status-neutral-bg);
-  --status-neutral-border: var(--overlay-status-neutral-border);
-  --status-success-fg: var(--overlay-status-success-fg);
-  --status-success-bg: var(--overlay-status-success-bg);
-  --status-success-border: var(--overlay-status-success-border);
-  --status-warning-fg: var(--overlay-status-warning-fg);
-  --status-warning-bg: var(--overlay-status-warning-bg);
-  --status-warning-border: var(--overlay-status-warning-border);
-  --status-danger-fg: var(--overlay-status-danger-fg);
-  --status-danger-bg: var(--overlay-status-danger-bg);
-  --status-danger-border: var(--overlay-status-danger-border);
-  --status-info-fg: var(--overlay-status-info-fg);
-  --status-info-bg: var(--overlay-status-info-bg);
-  --status-info-border: var(--overlay-status-info-border);
 }
 
 .ui-empty {

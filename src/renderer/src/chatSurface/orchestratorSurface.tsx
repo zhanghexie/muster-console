@@ -278,82 +278,40 @@ export class OrchestratorChatStore {
     const previous = this.liveSeq.get(wsId);
     if (previous !== undefined && eventSeq === previous) return false;
     if (snapshot && previous !== undefined && eventSeq < previous) return false;
-    if (!snapshot && previous !== undefined && eventSeq < previous) {
-      if (!this.liveRecovery.has(wsId)) {
-        this.liveRecoveryMax.set(wsId, Math.max(this.liveRecoveryMax.get(wsId) ?? 0, eventSeq));
-        const gen = this.wsGen.get(wsId);
-        const recovery = this.loadHistoryPage(wsId)
-          .then((page) => {
-            if (!page || !this.genCurrent(wsId, gen)) return;
-            const current = this.messages.get(wsId) ?? [];
-            const merged = mergeSchedulerPage(
-              current,
-              preserveLiveSchedulerPage(current, page, this.liveSeq.get(wsId) ?? 0)
-            );
-            this.messages.set(wsId, merged.messages);
-            this.recordPageMapPage(wsId, page, merged.messages);
-            this.historyBefore.set(wsId, merged.before);
-            this.historyHasEarlier.set(wsId, merged.hasEarlier);
-            if (typeof page.eventSeq === 'number' && Number.isSafeInteger(page.eventSeq)) {
-              this.liveSeq.set(wsId, Math.max(this.liveSeq.get(wsId) ?? 0, page.eventSeq));
-            } else {
-              this.liveSeq.set(wsId, Math.max(this.liveSeq.get(wsId) ?? 0, eventSeq));
-            }
-            this.notify();
-          })
-          .catch(() => undefined)
-          .finally(() => {
-            if (this.liveRecovery.get(wsId) !== recovery) return;
-            this.liveRecovery.delete(wsId);
-            const queued = this.liveRecoveryMax.get(wsId);
-            if (queued !== undefined && queued > (this.liveSeq.get(wsId) ?? 0)) {
-              this.liveRecoveryMax.delete(wsId);
-              this.acceptLiveEvent(wsId, queued, false);
-            } else {
-              this.liveRecoveryMax.delete(wsId);
-            }
-          });
-        this.liveRecovery.set(wsId, recovery);
-      }
-      return false;
-    }
-    if (!snapshot && previous !== undefined && eventSeq > previous + 1) {
-      if (!this.liveRecovery.has(wsId)) {
-        this.liveRecoveryMax.set(wsId, Math.max(this.liveRecoveryMax.get(wsId) ?? 0, eventSeq));
-        const gen = this.wsGen.get(wsId);
-        const recovery = this.loadHistoryPage(wsId)
-          .then((page) => {
-            if (!page || !this.genCurrent(wsId, gen)) return;
-            const current = this.messages.get(wsId) ?? [];
-            const merged = mergeSchedulerPage(
-              current,
-              preserveLiveSchedulerPage(current, page, this.liveSeq.get(wsId) ?? 0)
-            );
-            this.messages.set(wsId, merged.messages);
-            this.recordPageMapPage(wsId, page, merged.messages);
-            this.historyBefore.set(wsId, merged.before);
-            this.historyHasEarlier.set(wsId, merged.hasEarlier);
-            if (typeof page.eventSeq === 'number' && Number.isSafeInteger(page.eventSeq)) {
-              this.liveSeq.set(wsId, Math.max(this.liveSeq.get(wsId) ?? 0, page.eventSeq));
-            } else {
-              this.liveSeq.set(wsId, Math.max(this.liveSeq.get(wsId) ?? 0, eventSeq));
-            }
-            this.notify();
-          })
-          .catch(() => undefined)
-          .finally(() => {
-            if (this.liveRecovery.get(wsId) !== recovery) return;
-            this.liveRecovery.delete(wsId);
-            const queued = this.liveRecoveryMax.get(wsId);
-            if (queued !== undefined && queued > (this.liveSeq.get(wsId) ?? 0)) {
-              this.liveRecoveryMax.delete(wsId);
-              this.acceptLiveEvent(wsId, queued, false);
-            } else {
-              this.liveRecoveryMax.delete(wsId);
-            }
-          });
-        this.liveRecovery.set(wsId, recovery);
-      }
+    // 回退与跳号都需要补读尾页。恢复中的增量已在入口合并到最高序号。
+    if (!snapshot && previous !== undefined && eventSeq !== previous + 1) {
+      this.liveRecoveryMax.set(wsId, Math.max(this.liveRecoveryMax.get(wsId) ?? 0, eventSeq));
+      const gen = this.wsGen.get(wsId);
+      const recovery = this.loadHistoryPage(wsId)
+        .then((page) => {
+          if (!page || !this.genCurrent(wsId, gen)) return;
+          const current = this.messages.get(wsId) ?? [];
+          const merged = mergeSchedulerPage(
+            current,
+            preserveLiveSchedulerPage(current, page, this.liveSeq.get(wsId) ?? 0)
+          );
+          this.messages.set(wsId, merged.messages);
+          this.recordPageMapPage(wsId, page, merged.messages);
+          this.historyBefore.set(wsId, merged.before);
+          this.historyHasEarlier.set(wsId, merged.hasEarlier);
+          if (typeof page.eventSeq === 'number' && Number.isSafeInteger(page.eventSeq)) {
+            this.liveSeq.set(wsId, Math.max(this.liveSeq.get(wsId) ?? 0, page.eventSeq));
+          } else {
+            this.liveSeq.set(wsId, Math.max(this.liveSeq.get(wsId) ?? 0, eventSeq));
+          }
+          this.notify();
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          if (this.liveRecovery.get(wsId) !== recovery) return;
+          this.liveRecovery.delete(wsId);
+          const queued = this.liveRecoveryMax.get(wsId);
+          this.liveRecoveryMax.delete(wsId);
+          if (queued !== undefined && queued > (this.liveSeq.get(wsId) ?? 0)) {
+            this.acceptLiveEvent(wsId, queued, false);
+          }
+        });
+      this.liveRecovery.set(wsId, recovery);
       return false;
     }
     this.liveSeq.set(wsId, eventSeq);

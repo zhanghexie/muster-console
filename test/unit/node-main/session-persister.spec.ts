@@ -36,3 +36,23 @@ it.each(['success', 'archived', 'disk failure'])('publishes only a durable sessi
     expect(saveSessions).toHaveBeenCalledWith([session, other]);
   }
 });
+
+it('uses the same visible rows for ordinary and validated writes, including changes computed during validation', async () => {
+  const session = { id: 'a', configurePermissions: false } as SessionMeta;
+  const hidden = { id: 'b', hidden: true } as SessionMeta;
+  const shell = { id: 'c', launchKind: 'shell' } as SessionMeta;
+  const changes: Partial<SessionMeta> = {};
+  const saveSessions = vi.fn();
+  const persister = new SessionPersister({
+    saveSessions,
+    async saveSessionsStrict(snapshot, commit) {
+      expect(snapshot()).toEqual([{ id: 'a', configurePermissions: true }]);
+      expect(session.configurePermissions).toBe(false);
+      commit?.();
+    }
+  }, () => [hidden, session, shell]);
+  await persister.commitChanges(session, changes, () => { changes.configurePermissions = true; });
+  expect(session.configurePermissions).toBe(true);
+  persister.flush();
+  expect(saveSessions).toHaveBeenCalledWith([session]);
+});

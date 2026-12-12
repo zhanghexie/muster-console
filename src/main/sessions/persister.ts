@@ -27,12 +27,13 @@ export class SessionPersister {
     }
   }
 
+  private persistentRows(): SessionMeta[] {
+    return this.getSessions().filter(s => s.launchKind !== 'shell' && !s.hidden);
+  }
+
   flush(): void {
-    if (this.timer) {
-      clearTimeout(this.timer);
-      this.timer = null;
-    }
-    this.store.saveSessions(this.getSessions().filter((s) => s.launchKind !== 'shell' && !s.hidden));
+    this.cancel();
+    this.store.saveSessions(this.persistentRows());
   }
 
   /** Project first. Only the store's successful commit may publish the same patch to the live row. */
@@ -47,7 +48,7 @@ export class SessionPersister {
     this.cancel();
     return this.store.saveSessionsStrict(() => {
       validate();
-      const sessions = this.getSessions().filter((s) => s.launchKind !== 'shell' && !s.hidden);
+      const sessions = this.persistentRows();
       return project ? project(sessions) : sessions;
     }, commit).catch((error: unknown) => {
       // A failed strict attempt may have invalidated another session's queued

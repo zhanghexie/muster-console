@@ -1,5 +1,5 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { LogicalChannel, LogicalChannelSource } from '../../src/shared/messagingChannels';
 import { ChannelsSettingsPanel } from '../../src/renderer/src/components/settings/ChannelsSettingsPanel';
 import { ChannelRemoteInput } from '../../src/renderer/src/components/settings/ChannelRemoteInput';
@@ -57,7 +57,8 @@ function fixtures() {
 
 async function select(label: string, option: string) {
   fireEvent.click(screen.getByRole('button', { name: label }));
-  fireEvent.click(await screen.findByRole('option', { name: option }));
+  const item = await screen.findByRole('option', { name: option });
+  await act(async () => { fireEvent.click(item); });
 }
 
 it('creates a named Channel and adds one existing source with explicit read permission', async () => {

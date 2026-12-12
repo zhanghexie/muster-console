@@ -23,7 +23,9 @@
 
 `src/shared/guiWorker.ts` 的 `GuiSessionInitialMeta` 从 `SessionMeta` 选取可在新建或分叉时继承的字段，`types.ts` 保留类型再导出。会话 ID、历史句柄和工作树归属不随初始化参数继承。
 
-模型配置、Harness 切换、原生续接和权限还原字段复用 `sessions/persister.ts` 的 `commitChanges`。各入口提供当次写入的数据和校验函数，严格写入生成快照时重新校验，用对象身份定位对应行。存储成功后才应用内存改动并通知调用方。写失败沿用严格写入的重排逻辑，是否广播由各入口决定。回归见 `test/unit/node-main/session-persister.spec.ts`。
+`sessions.ts` 的 `requireSessionRow` 按 ID 查原始会话行，包含保留工作树的记录。需要可见会话的入口仍使用 `peek`。普通重置和严格重置共用 `clearRuntimeIdentity` 清理续接标识，严格重置另清理 `guiHarnessHandoff`。
+
+模型配置、Harness 切换、原生续接、权限还原、专家资料与接管、Worker 路由和工作流归属复用 `sessions/persister.ts` 的 `commitChanges`。普通和严格保存均过滤 shell 与隐藏会话。各入口提供当次写入的数据和校验函数，严格写入生成快照时重新校验，用对象身份定位对应行。存储成功后才应用内存改动并通知调用方。写失败沿用严格写入的重排逻辑，是否广播由各入口决定。回归见 `test/unit/node-main/session-persister.spec.ts`。
 
 ## 2. hidden / 临时会话
 

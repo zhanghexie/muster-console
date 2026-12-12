@@ -3911,6 +3911,7 @@ async function testInitialAssignmentNativeReceipt() {
 }
 
 function installWorkerRouteSessionProjection(ctx) {
+  const { SessionPersister } = require(path.join(root, 'src/main/sessions/persister.ts'));
   const { noteWorkerRouteBlocked } = require(path.join(root, 'src/main/orchestrator/events.ts'));
   const { noteWorkerCandidate } = require(path.join(root, 'src/main/tasks/workerCandidateDiagnostics.ts'));
   const source = fs.readFileSync(path.join(root, 'src/main/sessions.ts'), 'utf8');
@@ -3924,12 +3925,14 @@ function installWorkerRouteSessionProjection(ctx) {
   const projection = new Projection();
   Object.assign(projection, {
     peek: ctx.sessions.get,
-    persister: { flushStrict: async (validate, project, commit) => {
-      validate();
-      const rows = project?.([...ctx.__sessionsDb.values()]);
-      if (ctx.failWorkerRouteCommit && rows?.some(row => row.workerRouting?.attempts.length === 2)) throw new Error('Fixture registry write failed');
-      commit?.();
-    } },
+    persister: new SessionPersister({
+      saveSessions() {},
+      async saveSessionsStrict(snapshot, commit) {
+        const rows = snapshot();
+        if (ctx.failWorkerRouteCommit && rows.some(row => row.workerRouting?.attempts.length === 2)) throw new Error('Fixture registry write failed');
+        commit?.();
+      }
+    }, () => [...ctx.__sessionsDb.values()]),
     persist() {},
     broadcast() {}
   });
