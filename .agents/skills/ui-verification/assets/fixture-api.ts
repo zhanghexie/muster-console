@@ -1,7 +1,7 @@
 /** Browser fixture only. No real preload, main process, network API, or app data. */
 const defaults: Record<string, unknown> = {
   'workspaces.list': { workspaces: [], activeWorkspaceId: null },
-  'config.get': { workspaces: [], activeWorkspaceId: null, locale: 'zh-CN' },
+  'config.get': { workspaces: [], activeWorkspaceId: null, locale: new URLSearchParams(location.search).get('locale') === 'en' ? 'en' : 'zh-CN' },
   'sessions.list': { sessions: [], activeId: null },
   'extensions.list': { workspaceId: 'ui-verification-fixture', entries: [] },
   'runtimes.list': [],

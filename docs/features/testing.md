@@ -64,7 +64,7 @@ npm run test:full -- --full       # 显式类型检查 + 全部离线测试 + �
 
 ### 组件视觉专项
 
-可将多个明确文件名传给 `node test/run.mjs` 一次执行，runner 会展开文件声明的所有分片。共享组件采集的准备、诊断和截图位置见 [UI 截图采集](ui-capture.md#局部组件验证与技能)。`ui-verification-infrastructure.mjs` 用本机回环服务和受控失败检查浏览器启动重试、生产字体字节复用、独立端口和活动连接清理。`ui-verification-ttf.mjs` 用真实 Headless Chromium 验证本地 TTF 的打包、加载及截图。
+可将多个明确文件名传给 `node test/run.mjs` 一次执行，runner 会展开文件声明的所有分片。共享组件采集的准备、诊断和截图位置见 [UI 截图采集](ui-capture.md#局部组件验证与技能)。工具自身用 `node test/run.mjs ui-verification-plan ui-verification-infrastructure ui-verification-ttf ui-verification-visual`。覆盖入口匹配、产物隔离、启动重试与回环服务清理、生产字体复用、本地 TTF、空场景、预期隐藏、意外遮挡、缩放换算、动效跳变、图像差异与复核完整性。真实组件按影响点名运行，例如 `node test/run.mjs keyboard-focus-visual`。浏览器回归通过与实际看图分别报告。
 
 活动指示器等到退场 DOM 卸载后检查完成态，同时验证退出中的图标已离开活动状态。看板预览使用行中心区分实际两行与被裁切的第三行字形度量，仍检查换行、水平边界和悬停/聚焦高度。扩展管理夹具在准备就绪后刷新清单，验证限时冲突提示和保留现场流程。中栏分屏按深浅主题在独立进程中各执行一遍完整布局、拖放、草稿和像素断言。
 
