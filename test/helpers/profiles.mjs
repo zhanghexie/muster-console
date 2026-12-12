@@ -33,7 +33,7 @@ export function testProfile(root, name) {
 export function dailySelection(root, allFiles, changed, selectAffected) {
   const daily = allFiles.filter(name => testProfile(root, name) === 'daily');
   const broad = selectAffected(root, daily, changed);
-  if (!broad.reason.startsWith('all')) return limitDaily(broad, changed);
+  if (!broad.reason.startsWith('all')) return limitDaily(broad, changed, daily);
   const narrowChanges = changed.filter(file =>
     (file.startsWith('src/') || file.startsWith('test/')) &&
     !file.startsWith('test/helpers/') && file !== 'test/run.mjs' &&
@@ -41,14 +41,37 @@ export function dailySelection(root, allFiles, changed, selectAffected) {
   );
   const affected = selectAffected(root, daily, narrowChanges);
   const selected = new Set([...SMOKE_TESTS.filter(name => daily.includes(name)), ...affected.selected]);
-  return limitDaily({ selected: daily.filter(name => selected.has(name)), matched: affected.matched, reason: `quick-smoke（${broad.reason}）`, broad: true }, changed);
+  return limitDaily({ selected: daily.filter(name => selected.has(name)), matched: affected.matched, reason: `quick-smoke（${broad.reason}）`, broad: true }, changed, daily);
 }
 
-function limitDaily(plan, changed) {
+// Keep a few critical regressions even when directly edited tests fill the sample.
+const offlineChecks = {
+  'panel-snapshot-bridge.mjs': ['src/main/capabilities/hosts/panel.ts', 'src/shared/panelState.ts'],
+  'session-launch-recovery.mjs': ['src/main/sessions.ts'],
+  'sessions-workspace-isolation.mjs': ['src/main/sessions.ts'],
+  'web-api-packing.mjs': ['src/shared/agentSessionIpc.ts', 'src/shared/webApiPacking.ts', 'src/renderer/src/webApiShim.ts']
+};
+const unitChecks = {
+  'test/unit/agent-session-transport.spec.ts': ['src/preload/index.ts', 'src/shared/agentSessionIpc.ts',
+    'src/shared/webApiPacking.ts', 'src/renderer/src/webApiShim.ts', 'src/main/ipc/agentSession.ts'],
+  'test/unit/node-main/session-persister.spec.ts': ['src/main/sessions.ts', 'src/main/sessions/persister.ts'],
+  'test/unit/node-main/gui-cold-browse.spec.ts': ['src/main/agentSession/host/eventWriteFault.ts'],
+  'test/unit/agent-right-panel-control.spec.tsx': ['src/renderer/src/App.tsx', 'src/renderer/src/rightPanelState.ts', 'src/shared/panelState.ts']
+};
+function requiredChecks(checks, changed) {
+  const paths = new Set(changed);
+  return new Set(Object.keys(checks).filter(test => checks[test].some(file => paths.has(file))));
+}
+
+function limitDaily(plan, changed, daily) {
   const controlsRequired = changed.some(file => file.startsWith('src/renderer/') || file === 'test/capability-ui-controls.mjs');
-  if (controlsRequired && !plan.selected.includes('capability-ui-controls.mjs')) plan.selected.push('capability-ui-controls.mjs');
+  const required = requiredChecks(offlineChecks, changed);
   const self = new Set(changed.filter(file => file.startsWith('test/')).map(file => file.slice(5)));
-  if (controlsRequired) self.add('capability-ui-controls.mjs');
+  if (controlsRequired) required.add('capability-ui-controls.mjs');
+  for (const name of required) {
+    if (daily.includes(name) && !plan.selected.includes(name)) plan.selected.push(name);
+    self.add(name);
+  }
   const matched = new Set(plan.matched);
   // For narrow changes, proven dependency hits outrank generic alwaysRun guards.
   const rank = name => self.has(name) ? 0 : plan.broad
@@ -57,11 +80,12 @@ function limitDaily(plan, changed) {
   const ranked = [...plan.selected].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
   // Modified tests always run. Remaining related coverage is a bounded daily sample.
   const selected = ranked.slice(0, Math.max(16, ranked.filter(name => self.has(name)).length));
-  return { ...plan, selected, deferredRelated: ranked.filter(name => !selected.includes(name)) };
+  return { ...plan, selected, required: selected.filter(name => required.has(name)), deferredRelated: ranked.filter(name => !selected.includes(name)) };
 }
 
 export function dailyUnitPlan(root, changed, plan) {
-  if (plan.mode === 'none') return plan;
+  const required = requiredChecks(unitChecks, changed);
+  if (plan.mode === 'none') return required.size ? { mode: 'files', files: [...required] } : plan;
   const direct = new Set(changed.filter(file => /test\/unit\/.*\.spec\.tsx?$/.test(file)));
   const basenames = changed.filter(file => file.startsWith('src/')).map(file => path.basename(file).replace(/\.tsx?$/, ''));
   const specificNames = basenames.filter(name => !['types', 'index', 'config', 'internal', 'setup'].includes(name));
@@ -75,15 +99,37 @@ export function dailyUnitPlan(root, changed, plan) {
         const relative = path.relative(root, file).replace(/\\/g, '/');
         const source = fs.readFileSync(file, 'utf8');
         scores.set(relative, specificNames.filter(name => source.includes(name)).length);
-        if (direct.has(relative) || SMOKE_SPECS.includes(relative) || plan.files?.includes(relative) || basenames.some(name => source.includes(name))) {
+        if (required.has(relative) || direct.has(relative) || SMOKE_SPECS.includes(relative) || plan.files?.includes(relative) || basenames.some(name => source.includes(name))) {
           candidates.push(relative);
         }
       }
     }
   };
   walk(path.join(root, 'test/unit'));
-  const rank = file => direct.has(file) ? 0 : SMOKE_SPECS.includes(file) ? 1 : 2;
+  const rank = file => direct.has(file) || required.has(file) ? 0 :
+    SMOKE_SPECS.includes(file) ? 1 : plan.files?.includes(file) ? 2 : 3;
   candidates.sort((a, b) => rank(a) - rank(b) || (scores.get(b) - scores.get(a)) || a.localeCompare(b));
-  const files = candidates.slice(0, Math.max(6, direct.size));
+  const files = candidates.slice(0, Math.max(6, direct.size, candidates.filter(file => rank(file) === 0).length));
   return { mode: 'files', files };
+}
+
+/** Counts describe the plan, never an assertion that a test ran or passed. */
+export function dailyReport(changed, offline, files, specs) {
+  const edited = new Set(changed);
+  const deferred = new Set(offline.deferredRelated);
+  const required = requiredChecks(unitChecks, changed);
+  const critical = [...offline.required, ...specs.filter(file => required.has(file))];
+  const e2e = changed.filter(file => /^test\/e2e\/.+\.spec\.ts$/.test(file));
+  const lines = [
+    '### Desktop test selection (plan only)',
+    '',
+    `- Offline: ${files.length} selected. Edited files: ${files.filter(file => edited.has('test/' + file)).length}.`,
+    `- Deferred daily candidates: ${deferred.size}, including ${(offline.matched ?? []).filter(file => deferred.has(file)).length} dependency matches.`,
+    `- Vitest: ${specs.length} selected, including ${specs.filter(file => edited.has(file)).length} edited specs.`,
+    `- Required regressions: ${critical.join(', ') || 'none'}.`,
+    `- Changed E2E paths (including deletions): ${e2e.length}. Electron E2E requires separate validation.`
+  ];
+  // Only render ordinary repository paths. Do not interpolate arbitrary Git filenames into Markdown.
+  for (const file of e2e.filter(file => /^[a-zA-Z0-9_./-]+$/.test(file)).slice(0, 30)) lines.push('  - ' + file);
+  return lines.join('\n') + '\n';
 }

@@ -45,16 +45,18 @@ npm run test:full -- --full       # 显式类型检查 + 全部离线测试 + �
 日常档由 `test/helpers/profiles.mjs` 管理：
 
 - `test/helpers/impact.mjs` 仍构建源码依赖闭包；配置/基建/删除改动在底层判定为宽泛影响，但日常入口改用**冒烟 + 可解析的相关回归子集**，不自动启动全套。
-- 默认最多 **16 个离线文件 + 6 个组件 spec**（audit 守卫并入与直接改动测试另计，见下两条）。直接修改的测试/spec **无论档位**始终保留——audit/integration/visual 专项档与新建未跟踪测试也一样（EXCLUDE 手动脚本除外），可超过数量上限，但仍受时间预算约束。额外相关离线测试打印延期数量，结果只代表日常范围加并入项。
+- 日常抽样基准为 **16 个离线文件 + 6 个 Vitest spec**（audit 守卫、直接改动与关键回归可超出）。直接修改的测试/spec **无论档位**始终保留——audit/integration/visual 专项档与新建未跟踪测试也一样（EXCLUDE 手动脚本除外），可超过数量上限，但仍受时间预算约束。额外相关离线测试打印延期数量，结果只代表日常范围加并入项。
 - **audit 静态守卫按改动闭包并入默认档**（2026-10-25，修 D14 审计 P2「audit 档守卫永不在默认档可见」）：扫描型守卫（i18n-coverage、packaging-file-filters、test-hygiene 等 15 个）随任意 src 改动入选；闭包型守卫（sessions-slide-css、catalog-public-surface、surface-parity、updater-notify-wiring、impact-select）在其目标文件改动时入选；宽泛/删除改动全带。守卫均为秒级静态断言——实测整档 20 个约 8s（并发 2），并入默认档后墙钟增量约 +2~8s，55s 日常预算内可承受。
 - i18n 日常守卫核对全仓 `t()` 字面量和重复键，按 TypeScript 语法树检查渲染层裸中文、JSX 文本/属性及已登记的数据驱动文案；只遮盖翻译调用、正则与已验证的数据键。主进程和共享层的原文字面量由显式 `node test/i18n-coverage.mjs --audit` 检查；该扫描同时包含模型协议和持久数据，需要结合实际展示路径判断。日常门禁不会证明所有主进程错误都已翻译，已知用户可见错误通过对应字典与 IPC/组件回归核对。共享模块渲染安全守卫区分类型与运行时导入，也检查 Node 内置模块和真实 `process` 引用。
 - 真实 Git 进程测试与 Chromium 测试仍不进默认抽样（但被直接修改时会跑，见「无论档位」条）；长耗时集成专项可能吃满日常 55s 预算，预算耗尽按既有语义记 failed 而非静默跳过，完整验证用 `test:integration` / `test:visual` / `test:audit` 显式执行。专项数量和入口在输出中可见，`--list` 可查看每档实际清单与并入明细。
-- 组件日常档保留确认框与 presence 冒烟，优先直接修改的 spec，再按源码文件名/读文件补边挑选有限相关 spec。它是抽样验证，不等同于 Vitest 模块图的完整相关集合。完整组件覆盖通过 `test:unit` 或强制全量执行。
+- 组件日常档优先保留直接修改和高风险路径对应的 spec，其余名额依次考虑确认框与 presence 冒烟、直接依赖和文件名匹配。改动主进程时，`impact.mjs` 用 TypeScript 扫描 `test/unit/node-main` 的直接相对导入，单改 `chatHistorySearch.ts` 也可选中分页和 IPC 用例。动态拼接及多层间接依赖仍需定向验证。它是抽样验证，不等同于 Vitest 模块图的完整相关集合。完整组件覆盖通过 `test:unit` 或强制全量执行。
 - 纯文档和手机、信令专属改动只执行渲染层 Effect 边界守卫。混合改动仍按桌面文件选取，手机单测可从 `apps/mobile` 显式运行。`test/run.mjs --changed-files <清单>` 读取一行一个相对路径，供手动暂存区门禁和定向验证使用。
 - `test/helpers/runScope.mjs` 让 AI 的 `--all` 和未过滤的 Vitest 请求降级日常档。现已识别 `CODEX_THREAD_ID` / `CODEX_SESSION_ID`，以及 Cursor、Claude、MetaAgent、Gemini、OpenCode 标记。`--full` / `TEST_FULL=1` 能显式执行完整覆盖，并使用全量预算。
 - `test/design-lint.mjs` 用 PostCSS 按完整值检查圆角；当前分屏短标记只允许指定的隐藏态和对应焦点态，工作区短竖线只允许在切区按钮持有 `aria-current="true"` 的行上显示。内置日报检查读取 `resources/extensions/daily-report/ui/panel.html` 发布源码，不读取工作区安装副本。
 
 原生下拉禁用检查`capability-ui-controls.mjs`是小型 UI 契约例外：渲染代码改动时日常必跑，不会被 16 项抽样省略；`native-select-policy.mjs`验证该选择规则。
+
+关键回归映射集中在 `test/helpers/profiles.mjs`，覆盖会话启动与隔离、严格保存、故障恢复、跨端参数及面板请求。直接修改的测试占满名额时仍保留对应回归。`--list` 和 Actions 日常任务显示选择计划，区分入选数、延期候选及其中的依赖命中，并列出变更的 E2E 路径数（含删除，最多展示 30 个常规路径）。计划不能作为执行结果。E2E 由单独入口验证。
 
 ### 组件视觉专项
 
@@ -298,6 +300,8 @@ PR 和 `main` 推送自动运行质量检查。工作分支通过 PR 触发质�
 升级测试使用本地 GitHub Releases 夹具和实际打包的两个 Electron 版本，检查下载、安装和重新启动的版本。Linux deb 在一次性 runner 内通过真实包管理器安装。系统授权窗口及 Wayland 桌面升级另在发布测试机验证。[自动更新验收](auto-update.md#升级验证)
 
 Actions 结果用于确认对应 runner 已执行，GPU、真实用户桌面、硬件驱动和系统输入法仍需在发布记录中单独标记。
+
+[dev-feedback](../../.github/workflows/dev-feedback.yml) 在推送 dev 并触及桌面源码、共享协议、测试或相关配置时提供 Linux 快速反馈。同分支的新推送会取消旧任务。按推送前的 SHA 预览影响范围并写入 Actions 摘要，再独立执行源码循环依赖、选测规则、Web 参数、冷会话、会话保存和面板控制的固定回归。这个任务不打包，不发布，不用于替代三平台质量检查。
 
 PR 和 `main` 推送先由 `scripts/ci-test-scope.mjs` 比对 PR 合并基线或推送前的提交与检出的 HEAD，再按下表启动检查。删除会计入原路径，改名会计入两条路径。只有说明文档改动时，工作流只运行轻量的范围判断。
 

@@ -36,7 +36,7 @@ import { fileURLToPath } from 'node:url';
 import { selectAffected, selectUnitSpecs } from './helpers/impact.mjs';
 import { downgradeNotice, resolveRunScope } from './helpers/runScope.mjs';
 import { suiteBudgetMs, testCaseBudgetMs, testJobs, testDeadline } from './helpers/resources.mjs';
-import { dailySelection, dailyUnitPlan, SMOKE_SPECS, testProfile } from './helpers/profiles.mjs';
+import { dailyReport, dailySelection, dailyUnitPlan, SMOKE_SPECS, testProfile } from './helpers/profiles.mjs';
 import { execute } from './helpers/execute.mjs';
 import { acquireTestLease } from './helpers/lease.mjs';
 import { pathsChangedBetween } from '../scripts/ci-test-scope.mjs';
@@ -173,7 +173,8 @@ let mergedSpecial = 0;
 if (onlyChanged) {
   const changed = budgetChanged;
   const tierOf = new Map(allFiles.map((name) => [name, testProfile(repoRoot, name)]));
-  const { selected, reason, broad, deferredRelated } = dailySelection(repoRoot, allFiles, changed, selectAffected);
+  const offline = dailySelection(repoRoot, allFiles, changed, selectAffected);
+  const { selected, reason, broad, deferredRelated } = offline;
   const picked = [...selected];
   // D14 F-02：直接改动的测试文件无论档位一律纳入本轮（audit/integration/visual 专项档
   // 也不例外；EXCLUDE 手动脚本需要活的应用，除外）——否则把专项守卫改红的提交可以在
@@ -213,8 +214,15 @@ if (onlyChanged) {
   }
   deferred = allFiles.filter(name => tierOf.get(name) !== 'daily');
   unitPlan = dailyUnitPlan(repoRoot, changed, unitPlan);
+  if (listOnly || hostedCi) {
+    const report = dailyReport(changed, offline, files, unitPlan.files ?? []);
+    console.log(report);
+    if (hostedCi && process.env.GITHUB_STEP_SUMMARY && (!listOnly || process.env.MUSTER_CI_PLAN === '1')) {
+      fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, report);
+    }
+  }
   if (deferredRelated.length > 0) {
-    console.log(`daily: ${deferredRelated.length} 个额外相关离线测试留给显式全量；日常最多 16 个离线文件、6 个组件 spec（直接修改的测试无论档位保留）。`);
+    console.log(`daily: ${deferredRelated.length} 个额外相关离线测试留给显式全量；日常抽样 16 个离线文件、6 个组件 spec（直接改动及关键回归可超出）。`);
   }
   if (mergedSpecial > 0) {
     console.log(`daily: 并入 ${mergedSpecial} 个专项档测试（audit 守卫按改动闭包 ${auditMerged.length} 个；直接修改的专项测试 ${directSpecial.length} 个）。`);

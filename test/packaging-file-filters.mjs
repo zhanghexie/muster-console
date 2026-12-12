@@ -399,6 +399,22 @@ assert.ok((config.asarUnpack ?? []).includes('out/main/extensions/sdk/extension-
   }
 }
 
+// Dev feedback is read-only and never publishes. Preview and execution are distinct steps.
+{
+  const dev = YAML.parse(fs.readFileSync(path.join(root, '.github/workflows/dev-feedback.yml'), 'utf8'));
+  assert.deepEqual(dev.on.push.branches, ['dev']);
+  assert.deepEqual(dev.permissions, { contents: 'read' });
+  const steps = dev.jobs.feedback.steps;
+  const preview = steps.find(step => step.run === 'node test/run.mjs --list');
+  assert.equal(preview.env.MUSTER_CI_TEST_BASE, '${{ github.event.before }}');
+  assert.equal(preview.env.MUSTER_CI_PLAN, '1');
+  const offline = steps.find(step => step.run?.startsWith('node test/run.mjs ') && step !== preview);
+  for (const file of ['impact-select.mjs', 'web-api-packing.mjs', 'source-cycles.mjs']) {
+    assert.ok(offline?.run.split(/\s+/).includes(file), `dev feedback must run ${file}`);
+  }
+  assert.ok(steps.some(step => step.run?.startsWith('npm run test:unit --') && step.run.includes('agent-session-transport.spec.ts')));
+}
+
 // The release workflow must retain unpacked app directories for packaged smoke.
 {
   const workflow = fs.readFileSync(path.join(root, '.github', 'workflows', 'release-quality.yml'), 'utf8');
