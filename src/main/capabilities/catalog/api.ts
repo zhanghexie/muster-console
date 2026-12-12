@@ -11,10 +11,10 @@ export { resolveToolCallArgs } from './toolCallArgs';
 import { isToolDefHidden, type TurnHiddenTools } from '../../../shared/turnVisibility';
 import { PTY_HOST_TOOL_ALLOWLIST, listHostToolIds } from '../../../shared/hostTools';
 import { EXTENSION_HOST_TOOLS } from '../../../shared/extension';
-import { CONFIRM_NOTE_PARAM_PROPS } from '../../../shared/confirmDialog';
 import type { ToolDef } from './types';
 import { CATALOG_VERSION, dynamicDefs, dynamicToolEntries } from './types';
-import { TOOL_DEFS } from './registry';
+import { TOOL_DEFS, getToolDef, withDangerousConfirmParams } from './registry';
+export { getToolDef } from './registry';
 import { RUN_TOOL_DOMAINS } from './runTools';
 import { APP_SKILL_PATH } from './agentApps';
 import { projectHostToolRoster } from '../../../shared/hostToolProjection';
@@ -49,24 +49,6 @@ export function fromApiName(apiName: string): string {
     TOOL_DEFS.find((t) => toApiName(t.name) === apiName) ??
     dynamicDefs().find((t) => toApiName(t.name) === apiName);
   return def ? def.name : apiName;
-}
-
-function withDangerousConfirmParams(def: ToolDef): ToolDef {
-  if (!def.dangerous || def.name === 'sessions.integrate' || def.name === 'sessions.review') return def;
-  return {
-    ...def,
-    parameters: {
-      ...def.parameters,
-      properties: { ...def.parameters.properties, ...CONFIRM_NOTE_PARAM_PROPS }
-    }
-  };
-}
-
-export function getToolDef(dotName: string): ToolDef | undefined {
-  const raw =
-    TOOL_DEFS.find((t) => t.name === dotName) ??
-    dynamicDefs().find((t) => t.name === dotName);
-  return raw ? withDangerousConfirmParams(raw) : undefined;
 }
 
 /** 不注册进调度工具面的静态工具（ToolDef.schedulerHidden）；handler 仍可经 executor 按名调用 */

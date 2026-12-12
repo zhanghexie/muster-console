@@ -5,31 +5,11 @@ import { clipObservationText } from '../../shared/sessionObservation';
 import { readAgentMessageLedger, readAgentMessageBody, markAgentMessagesReadInStore, persistAgentMessageSourceAgentInStore } from '../metaAgent/messageStore';
 import { canonicalMailboxId, mailboxStores } from './deliver';
 import { receiveMailbox } from './receive';
-import { coerceSourceAgentIdentity } from '../../shared/subagentCharacters';
+import { mailboxSender, type ReadMailboxArgs } from './mailbox';
 import { isHostNotification } from '../../shared/hostNotification';
 import { initialAssignmentStatus, publicMailWakeReceipt } from '../../shared/agentMessage';
 
-export function mailboxSender(ctx: AppContext, from: string, name?: string) {
-  const sender = ctx.sessions.get(from) ?? ctx.sessions.peekEnded?.(from);
-  return coerceSourceAgentIdentity({ sessionId: from, name: name || sender?.name || from,
-    characterId: sender && 'subagentCharacterId' in sender ? sender.subagentCharacterId : undefined });
-}
-
-export interface ReadMailboxArgs {
-  box?: 'inbox' | 'sent';
-  messageId?: string;
-  mailboxWorkspaceId?: string;
-  unreadOnly?: boolean;
-  since?: number;
-  limit?: number;
-  offset?: number;
-  listOffset?: number;
-  bodyOffset?: number;
-  length?: number;
-  includeBody?: boolean;
-  maxChars?: number;
-  cursor?: string;
-}
+export { mailboxSender, type ReadMailboxArgs } from './mailbox';
 
 /** Lists never mark read. Opening a body marks read only for its actual recipient AI. */
 export async function readMailbox(ctx: AppContext, args: ReadMailboxArgs,

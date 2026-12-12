@@ -2,14 +2,13 @@ import React from 'react';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { StoreProvider } from '../../src/renderer/src/store';
-import { AgentComposer } from '../../src/renderer/src/components/AgentComposer';
+import { SessionComposer } from '../../src/renderer/src/components/SessionComposer';
 import { currentApiMock } from './helpers/api-mock';
 import type { ChatEngineSlashCommand } from '../../src/shared/chatSurface';
 import { __resetCenterSplitForTest, attachCenterSplitBridge, getCenterSplitState } from '../../src/renderer/src/centerSplitStore';
 import { registerAgentRightOpen } from '../../src/renderer/src/rightPanelState';
 
-function typeText(text: string) {
-  const editor = screen.getByRole('textbox');
+function typeText(text: string, editor = screen.getByRole('textbox')) {
   editor.focus(); editor.textContent = text;
   const caret = document.createRange();
   caret.selectNodeContents(editor); caret.collapse(false);
@@ -33,7 +32,7 @@ function setup() {
       { name: 'fork', description: 'ENGINE FORK' },
       { name: 'engine-only', description: 'UNIQUE ENGINE' }
     ];
-  const composer = (commands: readonly ChatEngineSlashCommand[]) => <StoreProvider><AgentComposer
+  const composer = (commands: readonly ChatEngineSlashCommand[]) => <StoreProvider><SessionComposer
     workspaceId="ws" sessionId="current" surfaceKind="gui-session" busy={false}
     onSend={onSend} onClear={onClear} engineSlashCommands={commands} /></StoreProvider>;
   const view = render(composer(initialCommands));
@@ -109,6 +108,10 @@ describe('Composer slash command ownership', () => {
     typeText('/fork');
     fireEvent.click(await screen.findByRole('option', { name: /分叉会话或通过交接继续/ }));
     await screen.findByRole('dialog', { name: '新建任务' });
+    const task = await screen.findByRole('textbox', { name: '本次任务' });
+    typeText('/fork', task);
+    expect(screen.queryByRole('option', { name: /分叉会话或通过交接继续/ })).toBeNull();
+    expect(mock.mockOf('sessions.composerFork')).toHaveBeenCalledTimes(1);
     expect(mock.mockOf('sessions.delegate')).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: '关闭新建任务' }));
     await waitFor(() => expect(mock.mockOf('sessions.canvasHandoverCancel')).toHaveBeenCalledWith('draft'));

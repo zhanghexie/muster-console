@@ -12,7 +12,8 @@ import { t } from '../../../shared/i18n';
 import type { SessionMeta } from '../../../shared/types';
 import { ModeController } from '../../agent/providers/modeExtension';
 import type { HostCore, SessionEntry } from './internal';
-import { initialGuiWorkerMode } from './internal';
+import { initialGuiWorkerMode, isOpen } from './internal';
+export { isOpen } from './internal';
 import { applyInjectQueueChange, cancelStreamingPersist, persistEntry, push } from './base';
 import { rejectSubagentApprovalsFor, resolveApprovalInternal, resolveUserQuestionInternal } from './approvals';
 import { disposeNodeReplSession } from '../tools/nodeRepl';
@@ -180,10 +181,6 @@ export function materializeForExecution(host:HostCore,sessionId:string):SessionE
     retireSessionWriter(host,sessionId,()=>host.store.release(sessionId));
     throw error;
   }
-}
-
-export function isOpen(host: HostCore, sessionId: string): boolean {
-  return !!host.openedSessionIds?.has(sessionId) || host.entries.has(sessionId);
 }
 
 export function isBusy(host: HostCore, sessionId: string): boolean {

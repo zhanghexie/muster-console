@@ -21,7 +21,7 @@ import { useQuickInputPhrases } from './agentComposer/useQuickInputPhrases';
 import { useComposerMenus } from './agentComposer/useComposerMenus';
 import { useComposerSlashMenu } from './agentComposer/useComposerSlashMenu';
 import { useComposerCommands } from './agentComposer/useComposerCommands';
-import { useComposerSessionActions } from './agentComposer/useComposerSessionActions';
+import type { useComposerSessionActions } from './agentComposer/useComposerSessionActions';
 import { useSessionStore, useWorkspaceStore, useUiActionsStore } from '../store';
 import { isWebGateway } from '../webGatewayEnvironment';
 import { useComposerSubmit } from './agentComposer/useComposerSubmit';
@@ -50,15 +50,14 @@ import { ComposerReplySuggestions } from './agentComposer/ComposerReplySuggestio
 import { useReplySuggestions } from './agentComposer/useReplySuggestions';
 import { MOTION, usePresenceValue } from './motion';
 
-/**
- * AgentComposer 编排壳：状态钩子装配 + 余量 JSX（对外导出与行为契约不变）。
- * 实现体按输入框职责区块拆在同目录 agentComposer/：composerTypes/composerHelpers
- * （类型与纯函数）+ 8 个状态钩子 + 8 个纯展示组件；详见 docs/features/composer-rich-input.md。
- */
 export { getLastFocusedDraftBucket } from './agentComposer/focusBucket';
 export type { ComposerPreset, ComposerPresetItem } from './agentComposer/composerTypes';
 
+type InputProps = Props & { sessionActions?: ReturnType<typeof useComposerSessionActions> };
+
+/** Shared input for chat and new tasks. Only a live chat supplies session commands. */
 function AgentComposerInner({
+  sessionActions,
   workspaceId, sessionId, creation,
   workerRoutingScope,
   reminders,
@@ -118,7 +117,7 @@ function AgentComposerInner({
   skillTarget,
   engineSlashCommands,
   chatStatus
-}: Props): React.JSX.Element {
+}: InputProps): React.JSX.Element {
   const { t } = useTranslation();
   const { sessions } = useSessionStore();
   const { workspaces } = useWorkspaceStore();
@@ -126,9 +125,6 @@ function AgentComposerInner({
   const receiverRuntime = sessions.find(s => s.id === sessionId)?.runtime;
   const objectsAvailable = !creation && !isWebGateway() && (surfaceKind === 'dispatch' || !!receiverRuntime &&
     (!isChatRuntimeId(receiverRuntime) || getChatCapabilities(receiverRuntime).hostToolsAvailable !== false));
-  const sessionActions = useComposerSessionActions({ workspaceId, sessionId, sessions,
-    workCommands: surfaceKind === 'gui-session' ? 'gui' : undefined,
-    enabled: !creation && interactionActive && !disabled && !isWebGateway() && (!!sessionId || surfaceKind === 'dispatch') });
   const draftBucket = creation ? null : draftKey ?? workspaceId;
   const inputPendingQuestion = !!pendingQuestion;
   const backgroundBusy = surfaceKind === 'dispatch' && busy && !!schedulerBackground;
@@ -264,7 +260,7 @@ function AgentComposerInner({
     onOpenHarness: modelMention.available ? modelMention.open : undefined,
     harnessTerms: [harnessId, chatStatus?.modelId, chatStatus?.modelLabel, chatStatus?.providerId],
     objectReferences: objectsAvailable,
-    sessionItems: sessionActions.items
+    sessionItems: sessionActions?.items
   });
   const cmds = useComposerCommands({
     menu,
@@ -283,7 +279,7 @@ function AgentComposerInner({
       slash.replaceTrigger({ type: 'object', label: '@' + reference.title, serializedText: encodeComposerObjectReference(reference) });
       return true;
     },
-    executeSessionAction: sessionActions.execute,
+    executeSessionAction: sessionActions?.execute,
     durableFiles: !creation && !isWebGateway(),
     skillSelection: creation?.skillFileReference ? item => item.skillFilePath ? {
       type: 'skill', name: item.id.slice(6), title: item.skillFilePath,
@@ -325,7 +321,7 @@ function AgentComposerInner({
     cycleMentionFilter: slash.cycleMentionFilter,
     canCompletePath: slash.canCompletePath,
     openHarness: () => slash.openHarness('draft'),
-    executeSessionCommand: sessionActions.executeText,
+    executeSessionCommand: sessionActions?.executeText,
     engineSlashCommands,
     runClear: cmds.runClear,
     runCompact: cmds.runCompact,
@@ -440,7 +436,7 @@ function AgentComposerInner({
       style={flyoutAnchor ? { anchorName } as React.CSSProperties : undefined} onDragOver={inserts.onDragOver} onDrop={inserts.onDrop}>
       {flyoutAnchor ? interactionActive && !modelMention.request && (trigger.presence.mounted || qip.qipPresence.mounted) &&
         <ComposerFlyout anchor={flyoutAnchor}>{suggestions}</ComposerFlyout> : suggestions}
-      {sessionActions.node}
+      {sessionActions?.node}
       <div className="chat-input-row">
         <div className="chat-input-shell">
           {!creation && <QueueSendPanel

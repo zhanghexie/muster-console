@@ -26,7 +26,6 @@ import type { HostCore, SessionEntry } from './internal';
 import { getDriver, log } from './base';
 import { currentTurnUserTs, prepareHostIntro, recordInjectionSnapshot } from './injection';
 import { handleApprovalRequest, handleUserQuestionRequest } from './approvals';
-import { consumeEvents } from './events';
 import { usageModelSelectionKey } from './usage';
 import { ConnectionCleanupError, markRetirementFailure, retireConnection, retirementBarrier } from './retirement';
 import { supportsGuiPermissionMode } from '../../../shared/guiPermissionOptions';
@@ -508,12 +507,7 @@ async function prepareConnection(host: HostCore, entry: SessionEntry, requiredRe
       // event is durably recorded; a crash can verify/reuse the published seed.
       entry.skipUsagePersistUntilTurn = true;
     }
-    // 每连接只挂一个泵：error 后连接可复用，再次 ensureConnection 命中
-    // 同一连接时不得重复 consumeEvents——双泵会瓜分后续事件
-    if (!host.pumpedConns.has(conn)) {
-      host.pumpedConns.add(conn);
-      consumeEvents(host, entry, conn);
-    }
+    host.startEventPump(entry, conn);
     return conn;
   })();
 }

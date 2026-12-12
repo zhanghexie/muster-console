@@ -35,6 +35,7 @@ for (const shell of [
   'src/renderer/src/chatSurface/ChatSurfaceView.tsx',
   'src/renderer/src/chatSurface/ChatTranscript.tsx',
   'src/renderer/src/components/AgentComposer.tsx',
+  'src/renderer/src/components/SessionComposer.tsx',
   'src/renderer/src/store.tsx'
 ]) {
   const src = read(shell);
@@ -81,7 +82,7 @@ for (const [shell, marker] of [
 
 // ── ③ Composer 旧双态 prop 不回潮；新 prop 必备 ──
 {
-  const src = read('src/renderer/src/components/AgentComposer.tsx');
+  const src = read('src/renderer/src/components/AgentComposer.tsx') + read('src/renderer/src/components/SessionComposer.tsx');
   if (/statusOverride/.test(src)) bad('AgentComposer 仍含 statusOverride（双态回潮）');
   else ok('AgentComposer 无 statusOverride');
   for (const prop of ['surfaceKind', 'chatStatus']) {

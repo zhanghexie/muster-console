@@ -21,7 +21,8 @@ composer-contenteditable-plan。
 | `src/renderer/src/components/composerDomText.ts` | DOM 纯文本视图：文本/原子 token/br/原生 div、p 行块的统一序列化与光标偏移；空行占位 br 不重复计换行 |
 | `src/renderer/src/components/composerNativeText.ts` | 跟踪浏览器对文本节点的实际改动，复用当前光标偏移，处理行尾末字和相邻空行的删除 |
 | `src/renderer/src/components/composerMarkdown.ts` / `composerMarkdownDom.ts` | 输入内标题/有序/无序列表解析、换行续写/退出；保留源标记的行级呈现、原子引用节点和选区往返 |
-| `src/renderer/src/components/AgentComposer.tsx` | composer 编排壳（输入核的消费方；排队面板见 [send-queue-panel.md](send-queue-panel.md)）。实现体按职责区块拆在同目录 `agentComposer/`（2026-09-26 拆分，对外导入路径不变），本文件只做钩子装配与余量 JSX |
+| `src/renderer/src/components/SessionComposer.tsx` | `ChatSurfaceView` 的聊天入口。装配 `useComposerSessionActions`，将会话命令、执行回调和操作界面交给输入框。GUI 的 `/fork` 需要交接时，由 `ComposerWorkActions` 打开 `NewTaskDialog` |
+| `src/renderer/src/components/AgentComposer.tsx` | 聊天与新建任务共用的输入框，装配 `agentComposer/` 的输入钩子和展示组件（[排队面板](send-queue-panel.md)）。新建任务直接使用此组件，不挂载会话命令，避免交接窗口再次引入交接入口 |
 | `src/renderer/src/components/CliSessionView.tsx`、`useCliComposerPlacement.ts`、`cliComposerPlacement.ts` | CLI 面板内可拖动贴边的胶囊与可调尺寸的悬浮输入区，复用输入核、草稿桶和批注桥；不接管 CLI 自身快捷键或斜杠命令 |
 | `src/renderer/src/components/agentComposer/composerTypes.ts` | `Props` / `ComposerPreset` / `ComposerPresetItem`（类型单源） |
 | `src/renderer/src/components/agentComposer/composerHelpers.ts` | 纯函数：触发词解析 `findTrigger`、命令判定（`isUnsupportedSlash` 等）、菜单装配 `buildSlashItems`、用量展示 `deriveContextUsage`、`formatTokenCount`（`test/composer-helpers.mjs` 锁行为）；`MODE_META` 数据驱动词条 |

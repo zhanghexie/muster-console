@@ -2,17 +2,15 @@ import {
   sessionEventWriteGuidance, sessionEventWriteRemedy, sessionEventWriteTitle,
   type SessionEventWriteFault
 } from '../../../shared/sessionEventWriteFault';
-import type { GuiChatMessage } from '../../../shared/guiWorker';
 import { noteSessionEventWriteFailed } from '../../orchestrator/events';
 import { captureGuiWorkContext } from '../workSnapshot';
 import { disposeNodeReplSession } from '../tools/nodeRepl';
 import { requestMailboxWake } from '../../messages/wake';
 import { SessionEventFlushBackpressure } from '../../runtimeKernel/sessionEventLog';
 import { classifySessionEventWriteError, SessionEventWriteBackpressure, type SessionEventWriteState } from '../../runtimeKernel/sessionEventWriteError';
-import type { HostCore, SessionEntry } from './internal';
+import type { HostCore, RejectedEventWrite, SessionEntry } from './internal';
 import { log, persistEntry, retainEventWrite, saveDeferredEventWrite, syncEntry } from './base';
 import { retirementBarrier, retireConnection, retirePendingConnection, retireSessionResource } from './retirement';
-import { dispatchAfterTurn, finishTurn } from './turn';
 import { endWorkspaceContext } from './workspaceContext';
 
 // Six retries at 0.2/0.4/0.8/1.6/3.2/6.4 seconds fit before this deadline.
@@ -20,10 +18,9 @@ import { endWorkspaceContext } from './workspaceContext';
 export const GUI_EVENT_WRITE_STALL_MS = 15_000;
 
 const GUI_IN_FLIGHT_WRITE_WAIT_MS = 15_000;
-const inFlightWriteDrains = new WeakMap<SessionEntry, { wait: Promise<void>; consumer: AbortController }>();
 
 export function pendingEventWriteFlush(entry: SessionEntry): Promise<void> | undefined {
-  return inFlightWriteDrains.get(entry)?.wait;
+  return entry.eventWriteFlush?.wait;
 }
 
 export class GuiEventWriteFlushTimeout extends Error {
@@ -46,17 +43,17 @@ function waitUntilAborted(write: Promise<void>, signal: AbortSignal): Promise<vo
 }
 
 export function waitForConsumerEventWriteFlush(entry: SessionEntry): Promise<void> | undefined {
-  const pending = inFlightWriteDrains.get(entry);
+  const pending = entry.eventWriteFlush;
   return pending && waitUntilAborted(pending.wait, pending.consumer.signal);
 }
 
 export function cancelConsumerEventWriteFlush(entry: SessionEntry): void {
-  inFlightWriteDrains.get(entry)?.consumer.abort();
+  entry.eventWriteFlush?.consumer.abort();
 }
 
 export function deferForEventWriteFlush(host: HostCore, entry: SessionEntry, pressure: SessionEventFlushBackpressure,
-  rejected?: { write(): void; message?: GuiChatMessage }): void {
-  if (inFlightWriteDrains.has(entry)) {
+  rejected?: RejectedEventWrite): void {
+  if (entry.eventWriteFlush) {
     if (rejected?.message) retainEventWrite(entry, [rejected.message]);
     return;
   }
@@ -98,7 +95,7 @@ export function deferForEventWriteFlush(host: HostCore, entry: SessionEntry, pre
       }
       throw error;
     } finally {
-      inFlightWriteDrains.delete(entry);
+      entry.eventWriteFlush = undefined;
       if (!ownsHistory()) {
         entry.deferEventWrite = false;
         entry.deferredEventWrite = undefined;
@@ -106,7 +103,7 @@ export function deferForEventWriteFlush(host: HostCore, entry: SessionEntry, pre
     }
     if (ownsHistory() && !entry.closed) {
       syncEntry(host, entry);
-      if (entry.resumeQueueAfterEventWrite) dispatchAfterTurn(host, entry);
+      if (entry.resumeQueueAfterEventWrite) host.resumeAfterEventWrite(entry);
     }
   })();
   // Bound callers' wait without releasing the entry or retrying a write that
@@ -116,7 +113,7 @@ export function deferForEventWriteFlush(host: HostCore, entry: SessionEntry, pre
     if (deadline.aborted && error === deadline.reason) throw new GuiEventWriteFlushTimeout();
     throw error;
   });
-  inFlightWriteDrains.set(entry, { wait, consumer: new AbortController() });
+  entry.eventWriteFlush = { wait, consumer: new AbortController() };
   void wait.catch(error => {
     if (!(error instanceof SessionEventWriteBackpressure)) log(host, entry, 'error', String(error));
   });
@@ -210,7 +207,7 @@ export function interruptForEventWriteFault(host: HostCore, entry: SessionEntry)
   // still faulty, so the final edits follow the existing batch after a drain.
   entry.deferEventWrite = fault.storage === 'pending';
   host.ctx.sessions.setGuiEventWriteFault(sessionId, { ...fault, cleanup: 'pending', updatedAt: Date.now() });
-  if (entry.busy) finishTurn(host, entry, { storageError: sessionEventWriteTitle(fault.reason) });
+  if (entry.busy) host.finishStorageFaultTurn(entry, sessionEventWriteTitle(fault.reason));
   return cleanup;
 }
 
@@ -245,7 +242,7 @@ async function finishEventWriteDrain(host: HostCore, sessionId: string, entry?: 
     await captureRecoverySnapshot(host, sessionId, entry?.eventWriteProgress);
   } else {
     host.ctx.sessions.setGuiEventWriteFault(sessionId, undefined);
-    if (entry?.resumeQueueAfterEventWrite) dispatchAfterTurn(host, entry);
+    if (entry?.resumeQueueAfterEventWrite) host.resumeAfterEventWrite(entry);
     const workspaceId = host.ctx.sessions.get(sessionId)?.workspaceId;
     if (workspaceId && !entry?.busy && !host.ctx.sessions.get(sessionId)?.archived) requestMailboxWake(host.ctx, sessionId, workspaceId);
   }

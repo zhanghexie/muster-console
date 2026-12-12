@@ -4,6 +4,7 @@
  * （各模块函数以 `host: HostCore` 首参接收宿主实例，只读写这里列出的字段）。
  */
 import type { AppContext } from '../../context';
+import type { SessionEventFlushBackpressure } from '../../runtimeKernel/sessionEventLog';
 import type { SessionMeta } from '../../../shared/types';
 import type { GuiThinkingLevel, GuiWorkerMode } from '../../../shared/types';
 import type { ModeController } from '../../agent/providers/modeExtension';
@@ -24,6 +25,10 @@ import type { GuiLastUsage } from '../../../shared/guiContextUsage';
 import type { GuiSessionStore } from '../persist';
 import type { GuiSessionToolset } from '../tools/registry';
 import type { WorkspaceExecutionContext } from '../../../shared/workspaceExecutionContext';
+
+export function isOpen(host: HostCore, sessionId: string): boolean {
+  return !!host.openedSessionIds?.has(sessionId) || host.entries.has(sessionId);
+}
 
 /** 与调度 Orchestrator 对齐的排队上限 */
 export const MAX_QUEUE = 8;
@@ -198,6 +203,8 @@ export interface SessionEntry {
   /** Edits awaiting the first successful drain of the failed batch. */
   deferredEventWrite?: Set<GuiChatMessage> | 'replace';
   deferEventWrite?: boolean;
+  /** The consumer can stop waiting while the filesystem still owns this write. */
+  eventWriteFlush?: { wait: Promise<void>; consumer: AbortController };
   eventWriteDrain?: Promise<void>;
   eventWriteCleanup?: Promise<void>;
   eventWriteProgress?: string;
@@ -226,8 +233,28 @@ export interface SessionEntry {
   skipUsagePersistUntilTurn: boolean;
 }
 
-/** 宿主实例暴露给拆分模块的字段面（原 AgentSessionHost 的私有字段，拆分后放宽为 readonly 公开） */
+export interface WorkerTurnInput {
+  text: string;
+  images?: GuiSendImage[];
+  userMessageId: string;
+  retryInitialDelivery?: true;
+}
+
+export interface RejectedEventWrite {
+  write(): void;
+  message?: GuiChatMessage;
+}
+
+/** 宿主统一装配跨模块的回调，保留回合和持久化的同步边界。 */
 export interface HostCore {
+  startEventPump(entry: SessionEntry, connection: GuiRuntimeConnection): void;
+  maybeAutoCompact(entry: SessionEntry): void;
+  startWorkerTurn(entry: SessionEntry, input: WorkerTurnInput): Promise<void>;
+  finishWorkerTurnHoldingQueue(entry: SessionEntry): void;
+  deferForEventWriteFlush(entry: SessionEntry, pressure: SessionEventFlushBackpressure,
+    rejected?: RejectedEventWrite): void;
+  finishStorageFaultTurn(entry: SessionEntry, storageError: string): void;
+  resumeAfterEventWrite(entry: SessionEntry): void;
   readonly semanticRoot?: string;
   readonly ctx: AppContext;
   readonly openedSessionIds: Set<string>;
@@ -244,6 +271,4 @@ export interface HostCore {
   readonly pushSubs: Set<(payload: GuiWorkerPush) => void>;
   /** 流式正文节流落盘（回合中崩溃的丢失窗口从「整回合」压到 2s） */
   readonly streamPersistTimers: Map<string, ReturnType<typeof setTimeout>>;
-  /** 每连接只挂一个事件泵（error 后连接复用时防双泵瓜分事件） */
-  readonly pumpedConns: WeakSet<GuiRuntimeConnection>;
 }

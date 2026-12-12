@@ -28,7 +28,6 @@ import { cancelPlanApproval, resolveApprovalInternal, resolveUserQuestionInterna
 import { updatePlanAfterTurn } from './plan';
 import { assertConnectionConfigurationCurrent, ensureConnection } from './connection';
 import { parameterSnapshot } from './modelParameters';
-import { maybeAutoCompact } from './messaging';
 import { takeReadStateHint } from './readStateTrack';
 import { beginWorkspaceContext, endWorkspaceContext } from './workspaceContext';
 import { captureTurnShots } from '../../browser/turnShotCapture';
@@ -781,7 +780,7 @@ export function finishTurn(host: HostCore, entry: SessionEntry, opts?: { outcome
   // 网络死亡用尽续作：不把排队消息打到刚断连的会话上，留给调度处置
   if (opts?.outcome === 'network_error' || holdQueue || entry.forkDeliveryState === 'pending' || entry.forkDeliveryState === 'unknown' || entry.forkPendingError) {
     if (!entry.closed && !entry.clearing && !entry.forkDeliveryState && !entry.forkPendingError && !entry.workerSwitch &&
-        !eventWriteBlockMessage(host, entry.sessionId)) maybeAutoCompact(host, entry);
+        !eventWriteBlockMessage(host, entry.sessionId)) host.maybeAutoCompact(entry);
     return;
   }
 
@@ -836,7 +835,7 @@ export function dispatchAfterTurn(host: HostCore, entry: SessionEntry): void {
   entry.resumeQueueAfterEventWrite = undefined;
   const next = entry.queue.shift();
   if (!next) {
-    maybeAutoCompact(host, entry);
+    host.maybeAutoCompact(entry);
     return;
   }
   // 派发即不再是「排队中」：从消息上清除排队标记，图片随消息发送。

@@ -1,5 +1,6 @@
 /** 静态工具定义按家族聚合；模型通过统一目录按需发现。 */
-import type { ToolDef } from './types';
+import { CONFIRM_NOTE_PARAM_PROPS } from '../../../shared/confirmDialog';
+import { dynamicDefs, type ToolDef } from './types';
 import { SESSIONS_CORE_TOOL_DEFS } from './sessionsCore';
 import { SESSIONS_OPS_TOOL_DEFS } from './sessionsOps';
 import { RUNTIMES_TERMINAL_CHAT_TOOL_DEFS } from './runtimesTerminalChat';
@@ -63,3 +64,21 @@ export const TOOL_DEFS: ToolDef[] = withoutInternalizedRunCollisions([
   ...LLM_GIT_WEB_TOOL_DEFS,
   ...ATTACHMENT_TOOL_DEFS,
 ]);
+
+export function withDangerousConfirmParams(def: ToolDef): ToolDef {
+  if (!def.dangerous || def.name === 'sessions.integrate' || def.name === 'sessions.review') return def;
+  return {
+    ...def,
+    parameters: {
+      ...def.parameters,
+      properties: { ...def.parameters.properties, ...CONFIRM_NOTE_PARAM_PROPS }
+    }
+  };
+}
+
+export function getToolDef(dotName: string): ToolDef | undefined {
+  const raw =
+    TOOL_DEFS.find((t) => t.name === dotName) ??
+    dynamicDefs().find((t) => t.name === dotName);
+  return raw ? withDangerousConfirmParams(raw) : undefined;
+}

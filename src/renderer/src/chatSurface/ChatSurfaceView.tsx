@@ -42,7 +42,8 @@ import { chatFindIdFor, useChatFind } from './useChatFind';
 import { currentSuggestedReplies, type ComposerReplySuggestions } from './currentSuggestedReplies';
 import { findAskQuestionAnchor } from '../../../shared/orchestratorAskQuestion';
 import { UI_FOLLOWUP_EVENT, type UiFollowupDetail } from './uiWidgetEvents';
-import { AgentComposer, type ComposerPresetItem } from '../components/AgentComposer';
+import type { ComposerPresetItem } from '../components/AgentComposer';
+import { SessionComposer } from '../components/SessionComposer';
 import { guiSkillTargetForRuntime } from '../../../shared/capabilityManagement';
 import { guiPermissionOptions } from '../../../shared/guiPermissionOptions';
 import { NativeSessionConfigControl } from '../components/NativeSessionConfig';
@@ -606,7 +607,7 @@ export function ChatSurfaceView(props: {
     onOpenSource={(messageId: string) => openReminderSourceRef.current(messageId)} /> : null,
     [props.remindersEnabled, gui, surface.sessionId, props.workspaceId, props.interactionActive, props.live, props.disabled]);
   const composer = (
-    <AgentComposer
+    <SessionComposer
       workspaceId={props.workspaceId ?? surface.sessionId}
       sessionId={gui ? surface.sessionId : undefined}
       workerRoutingScope={props.remindersEnabled === false || isWebGateway() ? undefined : gui

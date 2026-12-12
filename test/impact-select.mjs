@@ -52,7 +52,7 @@ const { deps, alwaysRun } = graph;
 
 // ---------- 2) 全仓扫描型守卫必须 alwaysRun ----------
 {
-  for (const name of ['design-lint.mjs', 'i18n-coverage.mjs', 'renderer-safe-shared.mjs']) {
+  for (const name of ['design-lint.mjs', 'i18n-coverage.mjs', 'renderer-safe-shared.mjs', 'source-cycles.mjs']) {
     if (!files.includes(name)) continue;
     assert.ok(alwaysRun.has(name), `${name} 是全仓扫描型守卫，必须归 alwaysRun`);
   }

@@ -191,6 +191,7 @@ Claude Channels 为厂商研究预览：仅在启动参数明确提供 `--danger
 ```
 
 - `shared/agentMessage.ts`：邮件头、稳定 sequence、旧格式解析和问答派生；新 ID 为 `mail-<UUID>`，旧 m-N 保留可读。无 sequence 的历史索引由原有 seq 与追加顺序稳定推导，新写入后持久化；不按消息时间戳定位。幂等键绑定可信寄件身份和收件地址，同一寄收双方、同键同内容返回原信，同键换内容或元数据明确冲突。
+- `main/messages/mailbox.ts` 提供读取参数和寄件人身份解析。`read.ts` 的单封正文与 `receive.ts` 的批量收信共用这一逻辑。历史信缺少寄件人快照时，先查活动会话，再查已结束会话。
 - `main/metaAgent/messageStore.ts`：`userData/agent-messages/<safeScopedKey>.sqlite` 保存邮箱行和可增量更新状态，同 purpose 下 `<safeScopedKey>-bodies/<sha256(messageId)>.txt` 保存不可变完整正文。每个 mailbox 进程内复用 SQLite 连接，正文文件先 fsync 再提交行事务。常规提醒耗尽重试时，在同一事务内复核是否仍未读、删除邮箱行并登记待清理正文，随后移除正文文件。文件暂时被占用时在下次打开邮箱续清理。保留删除标识防止同一幂等请求复活旧信，邮箱 sequence 继续单调增长。邮箱不按旧 200 条上限淘汰历史。userData 目录由 `index.ts` 启动时注入；注入状态放 `globalThis` 进程级单例，不能退回模块级 `let`。旧 `.muster/messages.json` 只由显式 pre-release reset 清理，运行时不读取或迁移。
 - `shared/runtimeCommunication.ts`、`main/messages/{communication,transport}.ts`：意图、回执校验、动态接入与兼容兜底；只有明确不支持才换路径，未知投递不重放。
 - `main/messages/{deliver,read,receive,cursor,watch,wake}.ts`：统一寄信、权限过滤、正文批量/分页、游标、观察投影、批次调度。一次性等待与抢占投递分别位于 `main/resumeWait/`、`main/agentSession/delivery.ts`。GUI/PTY/ACP 的工具身份绑定继续复用 `shared/hostTools/meta.ts` 和现有能力鉴权。
