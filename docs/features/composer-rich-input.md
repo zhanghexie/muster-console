@@ -111,7 +111,7 @@ composer-contenteditable-plan。
 - `/` 与 `@` 补全菜单经 `useOverlayDismiss` 接入全局关闭栈，Escape 先关闭当前菜单；
   未变化的文本/光标不重新计算触发词，避免 keyup 重开。再输入或移动光标可重新发现。
   `test/unit/agent-composer-skills.spec.tsx` 与 `test/e2e/workspace-skills.spec.ts` 覆盖关闭后原文发送。
-- 建议回复仅在草稿完全为空时以独立灰字层预览；顶部最多显示 10 个字符的胶囊或 Shift+Tab 循环切换候选，Tab 作为一次可撤销编辑接受，已有草稿包括空格时不覆盖。建议组末尾可清除当前一组，失败恢复提示，待答问题不受影响。长候选省略显示，悬停提示保留完整内容；命令菜单与快捷短语的 Tab 优先，IME 合成期不处理建议。数据来源、会话隔离及调度问答见 [建议胶囊与回复补全](suggestion-capsules.md)。
+- 草稿与附件均为空时，在输入框内只显示一条灰字建议。Tab 作为一次可撤销编辑填入，Shift+Tab 保持焦点导航。命令菜单与快捷短语优先，IME 合成期不处理建议。详见 [单条回复建议](suggestion-capsules.md)。
 - 回归：`test/unit/composer-live-markdown.spec.tsx` 覆盖输入内格式、续写/退出、选区替换、
   引用/撤销/IME/复制剪切；`test/composer-newlines-visual.mjs`（2026-11-29 随发布前套件瘦身退役，仅存历史结论） 使用实际 AgentComposer 在
   Chromium 中按真实键盘验证输入与发送，覆盖深浅主题及 780/390px 两档。
@@ -161,7 +161,7 @@ wrap 宽度（2026-10-10 用户定稿）：`min(阅读上限+2*cover, 100% - 2*d
 + `--composer-scroll-gap`（24px）给转写 `padding-bottom` 与跳底浮钮让位。待发图片在
 `.chat-input-shell` 内（`ComposerImageStrip`），点缩略图开 `ImageLightbox`。
 `test/composer-overlay.mjs` 检查布局契约，`test/composer-overlay-visual.mjs` 用生产组件
-检查输入卡尺寸、建议行高度、消息列的覆盖余量及滚动后的边缘像素。
+检查输入卡尺寸、建议显隐时高度是否稳定、消息列的覆盖余量及滚动后的边缘像素。
 
 **输入条族材质**：`.chat-input-shell` 是唯一外轮廓，使用 resolver 的 `--surface-input`
 （内置浅色由淡灰 `bg-input: #f2f3f5` 派生，与白色阅读面区分；深色仍使用原 `bg-raised`）

@@ -216,43 +216,13 @@ describe('CLI 终端悬浮输入区', () => {
     expect(dialog.style.height).toBe('');
   });
 
-  it('清除只作用于当前建议，关闭后不再呼吸，新建议仍能出现', async () => {
-    const mock = currentApiMock();
-    mock.override('suggestions.clear', async () => ({ ok: true, cleared: true }));
+  it('新建议替换灰字，无额外按钮或快捷键提示', async () => {
     const view = render(<CliSessionView session={session} visible />);
-    const row = await screen.findByRole('group', { name: '建议回复' });
-    const clear = screen.getByRole('button', { name: '清除本轮建议' });
-    expect(row.lastElementChild).toBe(clear);
-    fireEvent.click(clear);
-    await waitFor(() => expect(mock.mockOf('suggestions.clear')).toHaveBeenCalledWith({
-      kind: 'cli', targetId: 'cli-test', messageId: 'one', replies: ['第一条建议', '第二条建议']
-    }));
-    expect(view.container.querySelector('.composer-ghost-suggestion')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: '收起输入框' }));
-    expect(screen.getByRole('button', { name: '展开输入框' }).classList.contains('has-suggestions')).toBe(false);
-    view.rerender(<CliSessionView session={{ ...session, cliSuggestedReplies: { messageId: 'two', replies: ['新的建议'] } }} visible />);
-    expect(screen.getByRole('button', { name: '展开输入框' }).classList.contains('has-suggestions')).toBe(true);
-  });
-
-  it('清除失败会恢复建议并显示错误', async () => {
-    const mock = currentApiMock();
-    mock.override('suggestions.clear', async () => ({ ok: false, error: '写入失败' }));
-    render(<CliSessionView session={session} visible />);
-    fireEvent.click(screen.getByRole('button', { name: '清除本轮建议' }));
-    expect((await findAppTip()).textContent).toContain('写入失败');
-    expect(await screen.findByRole('button', { name: '第一条建议' })).toBeTruthy();
-    expect(mock.mockOf('pty.submitComposer')).not.toHaveBeenCalled();
-  });
-
-  it('清除请求在途时出现的新建议不会被旧请求隐藏', async () => {
-    let resolve!: (result: { ok: boolean; cleared: boolean }) => void;
-    currentApiMock().override('suggestions.clear', () => new Promise(res => { resolve = res; }));
-    const view = render(<CliSessionView session={session} visible />);
-    fireEvent.click(screen.getByRole('button', { name: '清除本轮建议' }));
+    const preview = await screen.findByText('第一条建议');
+    expect(preview.closest('.composer-ta-wrap')?.querySelector('button, kbd')).toBeNull();
     view.rerender(<CliSessionView session={{ ...session, cliSuggestedReplies: { messageId: 'two', replies: ['新一轮'] } }} visible />);
-    expect(await screen.findByRole('button', { name: '新一轮' })).toBeTruthy();
-    await act(async () => resolve({ ok: true, cleared: false }));
-    expect(screen.getByRole('button', { name: '新一轮' })).toBeTruthy();
+    expect(await screen.findByText('新一轮')).toBeTruthy();
+    expect(screen.queryByText('第一条建议')).toBeNull();
   });
 
   it('加号菜单复用共享快捷短语面板，选择后回填当前 CLI 输入框', async () => {
@@ -829,20 +799,20 @@ describe('CLI 终端悬浮输入区', () => {
     expect(screen.getByRole('button', { name: reopen ? '收起输入框' : '展开输入框' })).toBeTruthy();
     expect(localStorage.getItem('muster.cli-composer-collapsed:cli-test')).toBe(reopen ? '0' : '1');
   });
-  it('切换建议并用 Tab 接受，Enter 才发送；空格草稿不出现灰字', async () => {
+  it('单条建议用 Tab 接受，Enter 才发送；空格草稿不出现灰字', async () => {
     currentApiMock().override('pty.submitComposer', async () => ({ ok: true }));
     const user = userEvent.setup();
     const { container } = render(<CliSessionView session={session} visible />);
     const editor = await screen.findByRole('textbox');
     await user.click(editor);
     expect(container.querySelector('.composer-ghost-suggestion')?.textContent).toBe('第一条建议');
-    fireEvent.keyDown(editor, { key: 'Tab', shiftKey: true });
-    expect(container.querySelector('.composer-ghost-suggestion')?.textContent).toBe('第二条建议');
+    expect(fireEvent.keyDown(editor, { key: 'Tab', shiftKey: true })).toBe(true);
+    expect(container.querySelector('.composer-ghost-suggestion')?.textContent).toBe('第一条建议');
     fireEvent.keyDown(editor, { key: 'Tab' });
-    expect(editor.textContent).toBe('第二条建议');
+    expect(editor.textContent).toBe('第一条建议');
     expect(currentApiMock().mockOf('pty.submitComposer')).not.toHaveBeenCalled();
     fireEvent.keyDown(editor, { key: 'Enter' });
-    await waitFor(() => expect(currentApiMock().mockOf('pty.submitComposer')).toHaveBeenCalledWith('cli-test', '第二条建议'));
+    await waitFor(() => expect(currentApiMock().mockOf('pty.submitComposer')).toHaveBeenCalledWith('cli-test', '第一条建议'));
     await waitFor(() => expect(editor.textContent).toBe(''));
     expect(screen.getByRole('dialog', { name: '输入框' })).toBeTruthy();
     await user.type(editor, ' ');

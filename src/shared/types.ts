@@ -719,7 +719,7 @@ export interface ChatMessage {
   userQuestion?: ChatUserQuestionView;
   interactionHistory?: import('./humanInteraction').HumanInteraction[];
   /**
-   * 当前 assistant 的建议回复（≤3）：空输入框内预览，Tab 才写入草稿。
+   * 当前 assistant 的建议回复（最多一条）：空输入框内预览，Tab 才写入草稿。
    * 调度由 ui.suggestReplies 写入；问答待答期间隐藏并清理旧建议。
    */
   suggestedReplies?: string[];

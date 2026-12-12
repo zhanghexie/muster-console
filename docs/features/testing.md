@@ -141,7 +141,7 @@ npm run test:full -- --full       # 显式类型检查 + 全部离线测试 + �
 | `chat-opening-visual.mjs` | 165s | `test/unit/chat-transcript-initial-layout.spec.tsx`（首批不足一屏、超大单行、隐藏重显、分帧贴底）、`chat-transcript-progressive.spec.tsx`（长跳只动画最后一屏、8px 停靠点）、`chat-transcript-window.spec.tsx` |
 | `center-split-production-visual.mjs`、`session-pane-toolbar-visual.mjs`、`center-pane-fullscreen-visual.mjs` | 56s + 31s + 18s | `test/unit/center-split-panel.spec.tsx`、`center-split-model/store/selection/sources/subagent/prefs/keybinding` 等 10 个 spec、`panel-relay.spec.ts`、`split-pane-persist.spec.tsx`、`split-expand-trigger.spec.tsx` |
 | `extensions-manager-visual.mjs`、`extensions-toolbar-visual.mjs`、`extension-ui-dialog-cancel-visual.mjs` | 52s + 19s + 19s | `test/unit/extensions-manager.spec.tsx`、`extensions-manager-container.spec.tsx`、`extensions-toolbar.spec.tsx`、`extension-ui-dialog-cancel.spec.tsx`、`test/ui-dialog-cancellation.mjs` |
-| `reply-suggestions-height-visual.mjs`、`reply-suggestions-visual.mjs` | 57s + 22s | `test/unit/suggestion-capsules.spec.tsx`、`orchestrator-suggested-replies.spec.tsx`、`test/unit/node-main/suggested-replies-host.spec.ts`、`clear-reply-suggestions.spec.ts` |
+| `reply-suggestions-height-visual.mjs`、`reply-suggestions-visual.mjs` | 57s + 22s | `test/unit/suggestion-capsules.spec.tsx`、`orchestrator-suggested-replies.spec.tsx`、`test/unit/node-main/suggested-replies-host.spec.ts`、`test/unit/cli-session-view.spec.tsx` |
 | `workspace-reorder-visual.mjs`、`selection-controls-visual.mjs` | 49s + 22s | `test/unit/workspace-reorder.spec.tsx`、`ws-stack-collapse.spec.tsx`、`agent-ws-scheduler-entry.spec.tsx`、`list-keyboard-nav.spec.tsx` |
 | `harness-model-groups-visual.mjs`、`session-harness-visual.mjs`、`agent-float-status-width-visual.mjs` | 40s + 26s + 16s | `test/unit/harness-model-presentation.spec.tsx`、`left-panel-harness-icon.spec.tsx`、`agent-float-chat-toggle.spec.tsx` |
 | `session-reminders-composer-visual.mjs` | 38s | `test/unit/session-reminders-composer.spec.tsx`、`session-reminders.spec.tsx`、`test/unit/node-main/session-reminders.spec.ts`、`test/session-reminders-lifecycle.mjs` |
@@ -193,7 +193,7 @@ npm run test:full -- --full       # 显式类型检查 + 全部离线测试 + �
 
 **残余风险（本轮不再有自动门禁）**
 
-- 分屏、看板、设置、本机存储、扩展管理、会话提醒、建议胶囊、输入条、侧栏的**真实布局与像素**只剩组件契约和少量 smoke；拖放、分隔线几何、Gaussian 像素对照、beam 彩色像素占比、材质 alpha、胶囊逐帧高度弹簧改由真机走查承担。
+- 分屏、看板、设置、本机存储、扩展管理、会话提醒、回复建议、输入条、侧栏的**真实布局与像素**只剩组件契约和少量 smoke；拖放、分隔线几何、Gaussian 像素对照、beam 彩色像素占比、材质 alpha、胶囊逐帧高度弹簧改由真机走查承担。
 - 首开/重开的逐帧滚动位置（曾抓 165.50px 漂移）不再有 Chromium 断言，仅剩 jsdom 初始布局契约。
 - `mapped-worktree-lifecycle` 的延迟借用释放、`worktree-management` 的锁后重试与嵌套 Worker 兜底提交不再有真实 Git 直接断言。
 

@@ -83,7 +83,6 @@ Worker POST phase=needs_you（编排会话）
 - **motion 检查只看 diff 新增行**：存量违规不追溯（与仓设计 lint 的全仓扫互补，不重复）；`--dur-*` token 定义行天然放行。MOTION 同步检查要求 base.css/motion.tsx 都在改动树的预期路径（`src/renderer/src/...`），他仓布局不命中即跳过。
 - **i18n 检查依赖本仓式结构**（key=中文原文 + `src/shared/i18n/locales/**` 词条表）：locale 目录不存在时该维度不产生检查面（不误报）。「en 多余/未引用」不做红灯（数据驱动 key 属正常，与全量对账口径一致）。
 - **needs_you 桌面通知先于门结果**（门是异步的，~百 ms 级）：通知已弹、列里却没出现——由红灯纠正 toast 与徽标解释；如仍觉突兀可在二期把 needs_you 通知延迟到门结果后。
-- **GUI 会话建议胶囊**（R-20）的「验收通过」对红灯会话会收到硬阻断报错（flashTip 指路看板强制验收/打回），胶囊栏本身未做红灯态区分。
 - **移动端看板**（MobileApp/WorkspaceDetailPage）用自己的 zone 过滤，未接 `gatedFromNeedsYouColumn`——移动端仍按原样展示 needs_you。
 - **打回后 Worker 若不再重报 needs_you**（phase 已是 needs_you、修复后直接 idle）：门不会自动重跑，但打回时已清门结果，卡片不再带红灯徽标；下次任何 needs_you 上报（含 LLM 兜底被粘性拦下的场景之外的模型上报）会重新触发。
 

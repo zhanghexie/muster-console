@@ -1948,6 +1948,7 @@ div.scheduler-background-turn {
 .composer-ghost-suggestion {
   position: absolute;
   inset: 10px 14px 2px;
+  user-select: none;
   overflow: hidden;
   color: var(--fg-muted);
   font-family: inherit;

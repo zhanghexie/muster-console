@@ -46,8 +46,6 @@ import { ComposerContextUsage } from './agentComposer/ComposerContextUsage';
 import { ComposerModelCluster } from './agentComposer/ComposerModelCluster';
 import { ComposerSendButtons } from './agentComposer/ComposerSendButtons';
 import { SteerFallbackDialog } from './agentComposer/SteerFallbackDialog';
-import { ComposerReplySuggestions } from './agentComposer/ComposerReplySuggestions';
-import { useReplySuggestions } from './agentComposer/useReplySuggestions';
 import { MOTION, usePresenceValue } from './motion';
 
 export { getLastFocusedDraftBucket } from './agentComposer/focusBucket';
@@ -69,10 +67,8 @@ function AgentComposerInner({
   disabled,
   placeholder,
   interactionActive = true,
-  replySuggestions,
-  reserveReplySuggestions = false,
+  suggestedReply,
   pendingQuestion,
-  onClearReplySuggestions,
   bgTasks,
   pendingInsert,
   onPendingInsertConsumed,
@@ -361,13 +357,8 @@ function AgentComposerInner({
   });
 
   const inputLocked = !!disabled || cmds.clearing;
-  const [replySelection, setReplySelection] = useState<{ messageId: string; index: number } | null>(null);
-  const replyState = useReplySuggestions(draftBucket ?? '', replySuggestions, onClearReplySuggestions, notifyComposerError);
-  const visibleReplies = draftEmpty && imgs.images.length === 0 && !imgs.loading && !cmds.clearing && !qip.cmdMode ? replyState.visible : null;
-  const { presence: replyPresence, value: replySnapshot } = usePresenceValue(visibleReplies);
-  const replyIndex = replySnapshot && replySelection?.messageId === replySnapshot.messageId
-    ? Math.min(replySelection.index, replySnapshot.replies.length - 1) : 0;
-  const ghostReply = visibleReplies?.replies[replyIndex];
+  const ghostReply = draftEmpty && !imgs.images.length && !imgs.loading && !cmds.clearing && !qip.cmdMode
+    ? suggestedReply : null;
 
   // 状态条数据面（ChatSurfaceView 装配；缺数据时无模型按钮）
   const statusModel = (chatStatus?.modelLabel ?? '').trim();
@@ -432,7 +423,6 @@ function AgentComposerInner({
   return (
     <>
     <div className="agent-composer" ref={qip.composerRef}
-      data-reserve-reply-suggestions={reserveReplySuggestions && !creation ? 'true' : undefined}
       style={flyoutAnchor ? { anchorName } as React.CSSProperties : undefined} onDragOver={inserts.onDragOver} onDrop={inserts.onDrop}>
       {flyoutAnchor ? interactionActive && !modelMention.request && (trigger.presence.mounted || qip.qipPresence.mounted) &&
         <ComposerFlyout anchor={flyoutAnchor}>{suggestions}</ComposerFlyout> : suggestions}
@@ -441,16 +431,6 @@ function AgentComposerInner({
         <div className="chat-input-shell">
           {!creation && <QueueSendPanel
             renderHeader={capsule => <div className="composer-actions-header">
-              {(replyPresence.mounted || visibleReplies) && replySnapshot ? (
-                <div className={`acc${visibleReplies || replyPresence.stage === 'in' ? ' is-open' : ''}`}
-                  style={visibleReplies ? { transition: 'none' } : undefined}
-                  aria-hidden={replyPresence.stage === 'out' || !!disabled} {...(replyPresence.stage === 'out' || disabled ? { inert: '' } : {})}>
-                  <div className="acc-body"><ComposerReplySuggestions suggestions={replySnapshot} selectedIndex={replyIndex}
-                    clearing={replyState.clearing} onSelect={index => {
-                      setReplySelection({ messageId: replySnapshot.messageId, index }); editableRef.current?.focus();
-                    }} onClear={onClearReplySuggestions ? () => { editableRef.current?.focus(); void replyState.clear(replySnapshot); } : undefined}/></div>
-                </div>
-              ) : null}
               {capsule}
               <ComposerCommandChip cmdMode={qip.cmdMode} onExitCmdMode={() => qip.exitCmdMode()}/>
               {requestRecordingShortcut}
@@ -509,29 +489,17 @@ function AgentComposerInner({
                         : backgroundBusy
                           ? t('后台处理中，发送后将排队…')
                           : t('Agent 正在工作，输入内容发送后将排队…')
-                    : allowImages
-                      ? t('对 Agent 说点什么（可粘贴/选择文件，/ 快捷指令，Enter 发送）')
-                      : t('对 Agent 说点什么（/ 快捷指令，Enter 发送）'))
+                    : surfaceKind === 'dispatch'
+                      ? t('和调度一起工作（/ 快捷指令，@ 选择文件、Harness 等）')
+                      : t('和 Worker 一起工作（/ 快捷指令，@ 选择文件、Harness 等）'))
               }
               onChange={inserts.onEditorChange}
               onCaretMove={inserts.onEditorCaretMove}
               onKeyDown={event => {
                 send.onKeyDown(event);
                 if (event.defaultPrevented || event.key !== 'Tab' || event.ctrlKey || event.altKey || event.metaKey ||
-                    event.nativeEvent.isComposing || draft.valueRef.current !== '' || inputLocked || !visibleReplies) return;
-                if (event.shiftKey) {
-                  if (visibleReplies.replies.length < 2) return;
-                  event.preventDefault();
-                  if (!event.repeat) {
-                    setReplySelection(previous => {
-                      const index = previous?.messageId === visibleReplies.messageId
-                        ? Math.min(previous.index, visibleReplies.replies.length - 1) : 0;
-                      return { messageId: visibleReplies.messageId, index: (index + 1) % visibleReplies.replies.length };
-                    });
-                  }
-                  return;
-                }
-                if (event.repeat || !ghostReply) return;
+                    event.nativeEvent.isComposing || draft.valueRef.current !== '' || inputLocked) return;
+                if (event.shiftKey || event.repeat || !ghostReply) return;
                 event.preventDefault();
                 editableRef.current?.insertText(ghostReply);
               }}
@@ -547,7 +515,7 @@ function AgentComposerInner({
                 workspaces, openFile: requestOpenWorkspaceFile, showWorkspace: requestShowWorkspace
               }).catch(error => notifyComposerError(String(error))); }}
             />
-            {ghostReply ? <div className="composer-ghost-suggestion" aria-hidden="true">{ghostReply}</div> : null}
+            {ghostReply ? <div className="composer-ghost-suggestion">{ghostReply}</div> : null}
           </div>
           {modelMention.error ? <ErrorTip message={modelMention.error} /> : null}
           <div className={`agent-composer-toolbar${compactToolbar ? ' is-compact' : ''}`}>

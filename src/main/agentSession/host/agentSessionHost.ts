@@ -44,8 +44,6 @@ import * as settings from './settings';
 import * as observation from './observation';
 import * as modelParameters from './modelParameters';
 import { captureWorkspaceExecutionContext } from '../../workspaceExecutionContext';
-import type { ComposerReplySuggestions } from '../../../shared/replySuggestions';
-import * as suggestions from './suggestions';
 import { captureSessionHarnessModelExpected, sameSessionHarnessModelExpected, type SessionHarnessModelExpected } from '../harnessModelIdentity';
 import { GuiWorkerAdapterRegistry } from '../guiWorkerAdapter';
 import { dispatchAfterTurn, finishTurn, startTurn } from './turn';
@@ -257,11 +255,6 @@ export class AgentSessionHost implements HostCore {
       base.syncEntry(this, entry);
       return true;
     };
-  }
-
-  /** Clear only the exact current suggestion snapshot; pending questions remain intact. */
-  clearSuggestedReplies(sessionId: string, expected: ComposerReplySuggestions): boolean {
-    return suggestions.clearSuggestedReplies(this, sessionId, expected);
   }
 
   messageCount(sessionId: string): number {

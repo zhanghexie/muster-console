@@ -409,10 +409,6 @@ const api = {
       answers?: import('../shared/types').ChatUserQuestionView['answers']): Promise<{ ok: boolean }> =>
       ipcRenderer.invoke('pty:answerHostQuestion', sessionId, questionId, action, answers)
   },
-  suggestions: {
-    clear: (request: import('../shared/replySuggestions').ClearReplySuggestionsRequest): Promise<import('../shared/replySuggestions').ClearReplySuggestionsResult> =>
-      ipcRenderer.invoke('suggestions:clear', request)
-  },
   turnChanges: {
     list: (owner: import('../shared/turnChanges').TurnChangeOwner): Promise<{ ok: boolean; entries: import('../shared/turnChanges').TurnReviewEntry[]; error?: string }> => ipcRenderer.invoke('turnChanges:list', owner),
     diff: (target: import('../shared/turnChanges').TurnChangeTarget, file: string): Promise<{ ok: boolean; diff?: string; error?: string }> => ipcRenderer.invoke('turnChanges:diff', { target, file }),

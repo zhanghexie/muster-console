@@ -4,9 +4,6 @@
  * 已收录于 locales/en.ts 的通用词条（刷新/取消/删除/默认/定时任务/删除失败/默认服务商/待确认/已完成/进行中/终端 等）不在此重复。
  */
 export const frag: Record<string, string> = {
-  '清除本轮建议': 'Clear suggestions for this turn',
-  '清除建议失败：{{error}}': 'Failed to clear suggestions: {{error}}',
-  '建议数据无效，请刷新后重试': 'Invalid suggestions; refresh and try again',
   '请稍后重试': 'Please try again later',
   '附件处理未就绪': 'Attachment processing is not ready',
   '当前工作区不可用': 'The current workspace is unavailable',
@@ -159,8 +156,6 @@ export const frag: Record<string, string> = {
   '同上（/new 别名）': 'Same as above (/new alias)',
   '清空聊天，下轮从新会话开始': 'Clear the chat; the next round starts a fresh session',
   '中止当前调度回合': 'Abort the current dispatch round',
-  '对 Agent 说点什么（/ 快捷指令，Enter 发送）':
-    'Say something to the agent (/ for commands, Enter to send)',
   '命令说明': 'About commands',
   '切换或查看当前调度 Agent 使用的大模型': 'Switch or view the LLM used by the dispatcher agent',
   '绑定当前终端会话：立刻截图，消息转给它，空闲/每2分钟再发':
@@ -365,8 +360,6 @@ export const frag: Record<string, string> = {
   'Enter 插话': 'Enter to interject',
   '{{shortcut}} 留待确认': '{{shortcut}} to hold for confirmation',
   '{{shortcut}} 加入自动队列': '{{shortcut}} to queue',
-  '选择建议，按 Tab 填入': 'Choose a suggestion and press Tab to fill it in',
-  'Shift+Tab 切换建议，Tab 填入': 'Shift+Tab to switch suggestions, Tab to fill in',
   '输入回复，Enter 回答提问': 'Type a reply and press Enter to answer',
   'Enter 回答提问': 'Enter to answer',
   '自动 {{n}}': 'Auto {{n}}',
@@ -528,8 +521,6 @@ export const frag: Record<string, string> = {
   '当前回合暂不可用': 'This turn is currently unavailable',
   'Agent 正在工作，Enter 插话…': 'Agent is working. Press Enter to interject…',
   'Agent 正在工作，输入内容发送后将排队…': 'Agent is working; what you send will be queued…',
-  '对 Agent 说点什么（可粘贴/选择图片，/ 快捷指令，Enter 发送）':
-    'Say something to the agent (paste/pick images, / for commands, Enter to send)',
   '停止当前回合（排队消息保留）': 'Stop the current round (queued messages are kept)',
   '停止后台处理（排队消息保留）': 'Stop background work (queued messages are kept)',
   '停止后台处理': 'Stop background work',
@@ -614,7 +605,8 @@ export const frag: Record<string, string> = {
   '拖动左侧边缘调整宽度（左右方向键微调）': 'Drag the left edge to adjust width (use left/right arrows for fine adjustments)',
   '拖动右侧边缘调整宽度（左右方向键微调）': 'Drag the right edge to adjust width (use left/right arrows for fine adjustments)',
   '请先保存或取消当前批注': 'Save or cancel the current annotation first',
-  '输入内容，Enter 发送到 CLI': 'Enter a message; press Enter to send to the CLI',
+  '和 Worker 一起工作（/ 快捷指令，@ 选择文件、Harness 等）': 'Work with a Worker (/ for commands, @ to select files, a Harness, and more)',
+  '和调度一起工作（/ 快捷指令，@ 选择文件、Harness 等）': 'Work with the Dispatcher (/ for commands, @ to select files, a Harness, and more)',
   'CLI 会话不可用': 'CLI session is unavailable',
   '正在发送，请稍候': 'Sending; please wait',
   '请先在终端处理当前确认操作': 'Complete the current confirmation in the terminal first',

@@ -117,20 +117,12 @@ function userTurn(): ChatMessage {
   return { id: 'u1', role: 'user', content: '开始吧', createdAt: 1 };
 }
 
-function suggestionLabels(): string[] {
-  const row = document.querySelector('.composer-reply-suggestions');
-  return row
-    ? [...row.querySelectorAll('button.suggestion-capsule')].map((b) => b.textContent)
-    : [];
-}
-
 describe('调度表面：提问卡不进入建议输入', () => {
   it.each([true, false])('待答卡及旧版遗留建议在 busy=%s 时不显示建议行或灰字', async busy => {
     seed();
     const message = pendingAskMessage({ suggestedReplies: ['方案A', '方案B', '方案C'] });
     render(<StoreProvider><ChatSurfaceView surface={makeDispatchSurface([userTurn(), message], busy)} workspaceId="ws-a" /></StoreProvider>);
     expect(await screen.findByText('用哪种架构？', { selector: '.ac-uq-q' })).toBeTruthy();
-    expect(suggestionLabels()).toEqual([]);
     expect(document.querySelector('.composer-ghost-suggestion')).toBeNull();
     expect(screen.getByRole('button', { name: '方案A' })).toBeTruthy();
   });
@@ -176,12 +168,12 @@ describe('调度表面：提问卡不进入建议输入', () => {
     const send = vi.fn(async () => true);
     const message: ChatMessage = { id: 'a2', role: 'assistant', content: '完成。', createdAt: 2, suggestedReplies: ['继续检查', '整理结果'] };
     render(<StoreProvider><ChatSurfaceView surface={makeDispatchSurface([userTurn(), message], false, send)} workspaceId="ws-a" /></StoreProvider>);
-    await userEvent.setup().click(await screen.findByRole('button', { name: '整理结果' }));
+    await screen.findByText('继续检查');
     const editor = document.querySelector<HTMLElement>('.composer-editable')!;
     expect(editor.textContent).toBe('');
-    expect(document.querySelector('.composer-ghost-suggestion')?.textContent).toBe('整理结果');
+    expect(document.querySelector('.composer-ghost-suggestion')?.textContent).toBe('继续检查');
     fireEvent.keyDown(editor, { key: 'Tab' });
-    expect(editor.textContent).toBe('整理结果');
+    expect(editor.textContent).toBe('继续检查');
     expect(send).not.toHaveBeenCalled();
   });
 });

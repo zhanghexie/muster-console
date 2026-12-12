@@ -2,28 +2,27 @@ import { describe, expect, it, vi } from 'vitest';
 import { runAsAgentSession, runAsAgentWorkspace, runAsSchedulerTool } from '../../../src/main/agent/agentScope';
 import { suggestedRepliesHost } from '../../../src/main/capabilities/hosts/suggestedReplies';
 import type { AppContext } from '../../../src/main/context';
-import { currentSuggestedReplies } from '../../../src/renderer/src/chatSurface/currentSuggestedReplies';
 import { buildGuiWorkerSystemPrompt } from '../../../src/shared/guiWorkerPrompt';
 import { buildCatalogAppendix } from '../../../src/main/agent/systemPrompt';
 import { buildHostIntro, buildTaskBriefText } from '../../../src/shared/workerBrief';
 import { UI_APP_EXTENSIONS_TOOL_DEFS } from '../../../src/main/capabilities/catalog/uiAppExtensions';
 
 describe('建议回复的宿主身份和会话边界', () => {
-  it('GUI 只写入可信调用者，规整去重并限制数量', async () => {
+  it('GUI 只写入可信调用者，规整空白并限制数量', async () => {
     const setSuggestedReplies = vi.fn(() => true);
     const ctx = { agentSessions: { setSuggestedReplies } } as unknown as AppContext;
     const result = await runAsAgentSession('gui-a', async () =>
-      suggestedRepliesHost['ui.suggestReplies'](ctx, { replies: [' 继续 ', '继续', '稍后'] }));
-    expect(result.count).toBe(2);
-    expect(setSuggestedReplies).toHaveBeenCalledWith('gui-a', ['继续', '稍后']);
+      suggestedRepliesHost['ui.suggestReplies'](ctx, { replies: [' 继续 '] }));
+    expect(result.count).toBe(1);
+    expect(setSuggestedReplies).toHaveBeenCalledWith('gui-a', ['继续']);
   });
 
   it('CLI 建议只投递给可信调用者自己的会话', async () => {
     const setSuggestedReplies = vi.fn(() => false);
     const setCliSuggestedReplies = vi.fn(() => true);
     const ctx = { agentSessions: { setSuggestedReplies }, sessions: { setCliSuggestedReplies } } as unknown as AppContext;
-    await runAsAgentSession('cli-a', async () => suggestedRepliesHost['ui.suggestReplies'](ctx, { replies: [' 继续 ', '继续', '稍后'] }));
-    expect(setCliSuggestedReplies).toHaveBeenCalledWith('cli-a', ['继续', '稍后']);
+    await runAsAgentSession('cli-a', async () => suggestedRepliesHost['ui.suggestReplies'](ctx, { replies: [' 继续 '] }));
+    expect(setCliSuggestedReplies).toHaveBeenCalledWith('cli-a', ['继续']);
     setCliSuggestedReplies.mockReturnValue(false);
     await expect(runAsAgentSession('cli-b', async () => suggestedRepliesHost['ui.suggestReplies'](ctx, { replies: ['继续'] }))).rejects.toThrow();
     expect(setCliSuggestedReplies).toHaveBeenLastCalledWith('cli-b', ['继续']);
@@ -44,7 +43,7 @@ describe('建议回复的宿主身份和会话边界', () => {
   it('拒绝空列表、过多或无效文本，不触碰宿主', async () => {
     const setSuggestedReplies = vi.fn(() => true);
     const ctx = { agentSessions: { setSuggestedReplies } } as unknown as AppContext;
-    for (const replies of [[], [' ', ''], ['一', '二', '三', '四'], [1]]) {
+    for (const replies of [[], [' '], ['一', '二'], ['一', '二', '三', '四'], [1]]) {
       await expect(runAsAgentSession('gui-a', async () =>
         suggestedRepliesHost['ui.suggestReplies'](ctx, { replies }))).rejects.toThrow();
     }
@@ -74,14 +73,13 @@ it('Worker 首条输入保留建议回复调用时机，调度和工具定义提
   const appendix = buildCatalogAppendix();
   expect(appendix).toContain('Before finishing each reply to the user, call host_ui_suggestReplies exactly once.');
   expect(buildCatalogAppendix({ groups: [], tools: ['ui.suggestReplies'] })).not.toContain('host_ui_suggestReplies');
-  const description = UI_APP_EXTENSIONS_TOOL_DEFS.find(tool => tool.name === 'ui.suggestReplies')!.description;
+  const { description, parameters } = UI_APP_EXTENSIONS_TOOL_DEFS.find(tool => tool.name === 'ui.suggestReplies')!;
+  expect(parameters).toMatchObject({ properties: { replies: { minItems: 1, maxItems: 1 } } });
   for (const text of [appendix, description]) {
     expect(text).toContain('natural and complete');
-    expect(text).toContain('one per plausible next direction');
-    expect(text).toContain('If only one direction fits, return one.');
-    expect(text).toContain('Rewordings of the same request count as one direction.');
+    expect(text).toContain('exactly one natural and complete draft');
     expect(text).toContain('300 UTF-16 code units');
-    expect(text).toMatch(/never send or act on them yourself/i);
+    expect(text).toMatch(/never send or act on it yourself/i);
   }
 });
 

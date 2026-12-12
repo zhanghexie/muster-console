@@ -22,7 +22,6 @@ export default async function ({ page, capture, assert }) {
     return { bottom: box.bottom, titleTop: title?.top, composerTop: composer?.top,
       composerHeight: composer?.height, tailBottom: tail?.bottom, slotHeight: slot?.height, inputTop: input?.top,
       overlayHeight: parseFloat(style.getPropertyValue('--composer-overlay-h')),
-      filler: parseFloat(style.getPropertyValue('--composer-suggestion-filler')) || 0,
       physicalHeight: wrap?.offsetHeight, headerInside: !!header?.closest('.chat-input-shell'),
       sameHeader: header === window.__initialComposerHeader,
       headerTop: slot?.top, headerBottom: slot?.bottom, inputBottom: input?.bottom,
@@ -34,7 +33,6 @@ export default async function ({ page, capture, assert }) {
   assert.ok(!before.slotHeight || before.slotHeight < 2, 'empty input has no permanent capsule strip');
   assert.equal(before.externalCapsules, 0, 'no capsule row outside original input card');
   assert.ok(Math.abs(before.overlayHeight - before.physicalHeight) < 2, 'overlay height is actual composer, without scroll reserve');
-  assert.ok(before.filler >= 0 && before.filler <= 38, 'suggestion reserve is bounded and scroll-only');
   await list.hover(); await page.mouse.wheel(0, -420); await page.waitForTimeout(250);
   const jump = panel.locator('.chat-jump-bottom-pos'); await jump.waitFor();
   const jumpGeometry = await jump.evaluate(el => {
@@ -47,16 +45,13 @@ export default async function ({ page, capture, assert }) {
   await capture('history-reading');
   await panel.getByRole('button', { name: '滚动到底部' }).click(); await page.waitForTimeout(350);
   await page.evaluate(() => window.__composerMotion.offer());
-  await panel.locator('.composer-actions-header .suggestion-capsule').first().waitFor();
+  await panel.locator('.composer-ta-wrap .composer-ghost-suggestion').waitFor();
   await capture('suggestions');
   const offered = await geometry();
-  assert.ok(offered.headerInside && offered.headerTop >= offered.inputTop - 1 && offered.headerBottom <= offered.inputBottom + 1,
-    'suggestions remain inside original input shell header');
-  assert.equal(offered.externalCapsules, 0, 'suggestions never become an external capsule');
-  assert.ok(offered.sameHeader, 'suggestions reuse the original inside-card header');
-  assert.ok(Math.abs(offered.filler - Math.max(0, 38 - offered.slotHeight)) < 2, 'scroll filler subtracts the actually visible original row');
+  assert.equal(offered.slotHeight, before.slotHeight, 'inline reply adds no header row');
+  assert.equal(offered.composerHeight, before.composerHeight, 'inline reply adds no height');
   const stableSlot = (current, label) => {
-    assert.ok(Math.abs(current.tailBottom - before.tailBottom) < 2, `${label}: transcript tail stays put (${before.tailBottom} → ${current.tailBottom}, overlay ${current.overlayHeight}, filler ${current.filler})`);
+    assert.ok(Math.abs(current.tailBottom - before.tailBottom) < 2, `${label}: transcript tail stays put (${before.tailBottom} → ${current.tailBottom}, overlay ${current.overlayHeight})`);
     assert.ok(Math.abs(current.titleTop - before.titleTop) < 2, `${label}: title remains anchored`);
     assert.ok(current.sameHeader, `${label}: original inside-card header keeps its identity`);
     assert.ok(Math.abs(current.overlayHeight - current.physicalHeight) < 2, `${label}: measured overlay remains physical`);
