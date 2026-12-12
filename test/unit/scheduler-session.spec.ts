@@ -100,6 +100,145 @@ describe('SchedulerSessionAdapter SQLite projection', () => {
     expect(close).toHaveBeenCalledTimes(1);
   });
 
+  it('hands off the restored snapshot once and isolates mutable execution state from durable deltas', () => {
+    const dir = root();
+    const snapshots = vi.spyOn(SchedulerSqliteStore.prototype, 'snapshot');
+    const adapter = open(dir, 'owned', { display: [message('active', 'start')], api: [{ id: 1 }] });
+    const execution = adapter.snapshot();
+    expect(execution).toBe(snapshots.mock.results[0].value);
+    execution.display[0].content = 'uncommitted';
+    execution.display[0].parts = [];
+    execution.api.length = 0;
+    const reads = vi.spyOn(SchedulerSqliteStore.prototype, 'message');
+    for (const token of ['a', 'b', 'c']) adapter.recordDisplayEvent('agent:token', { messageId: 'active', token, partIndex: 0 });
+    expect(reads).toHaveBeenCalledTimes(1);
+    expect(snapshots).toHaveBeenCalledTimes(1);
+    const saved = adapter.snapshot();
+    expect(saved).toMatchObject({ display: [{ content: 'startabc', parts: [{ kind: 'text', text: 'startabc' }] }], api: [{ id: 1 }] });
+    expect(execution.display[0].content).toBe('uncommitted');
+    adapter.recordEdit({ removeIds: ['active'] });
+    expect(adapter.hasMessage('active')).toBe(false);
+    expect(() => adapter.recordDisplayEvent('agent:token', { messageId: 'active', token: 'late' })).toThrow(/unknown message/);
+    expect(adapter.snapshot().display).toEqual([]);
+  });
+
+  it('preserves an initial content-only prefix across a delta, queue reorder and restart', () => {
+    const dir = root();
+    const adapter = open(dir, 'prefix', { display: [], api: [] });
+    adapter.recordMessage(message('active', 'start'));
+    adapter.recordDisplayEvent('agent:token', { messageId: 'active', token: ' end', partIndex: 0 });
+    adapter.recordMessage(message('q', 'queued', 2, { role: 'user', queued: true }));
+    adapter.recordEdit({ moveToTail: ['q'] });
+    adapter.close();
+    const restored = open(dir, 'prefix', { display: [], api: [] }).snapshot();
+    expect(restored.display[0]).toMatchObject({ id: 'active', content: 'start end', parts: [{ kind: 'text', text: 'start end' }] });
+  });
+
+  it('retains the last committed text and revision when a cached delta fails', () => {
+    const dir = root(), ws = 'failed-delta';
+    const adapter = open(dir, ws, { display: [], api: [] });
+    adapter.recordMessage(message('active', ''));
+    const append = (token: string) => adapter.recordDisplayEvent('agent:token', { messageId: 'active', token, partIndex: 0 });
+    append('a');
+    append('b');
+    const revision = adapter.revision;
+    const db = new DatabaseSync(schedulerSqlitePath(dir, adapter.sessionId));
+    try {
+      db.exec(`CREATE TRIGGER reject_revision BEFORE UPDATE ON scheduler_meta WHEN NEW.key='revision'
+        BEGIN SELECT RAISE(ABORT,'revision failed'); END`);
+      expect(() => append('lost')).toThrow(/revision failed/);
+      expect(adapter.revision).toBe(revision);
+      expect(adapter.forkSourceRevision).toBe(revision);
+      db.exec('DROP TRIGGER reject_revision');
+      append('c');
+      expect(adapter.snapshot().display[0].content).toBe('abc');
+      expect(adapter.revision).toBe(revision + 1);
+    } finally { db.close(); }
+  });
+
+  it('restores empty and interleaved rows in part order, including legacy tool references', () => {
+    const dir = root(), ws = 'legacy-parts';
+    const seed = open(dir, ws, { display: [message('empty', ''), message('mixed', 'begin'), message('end', '')], api: [] });
+    seed.close();
+    const db = new DatabaseSync(schedulerSqlitePath(dir, seed.sessionId));
+    try {
+      db.exec(`INSERT INTO scheduler_tool(message_id,tool_id,ordinal,name,status,result)
+          VALUES('mixed','id1',0,'demo','ok','result');
+        INSERT INTO scheduler_part(message_id,ordinal,kind,text,tool_id) VALUES
+          ('mixed',3,'text','end',NULL), ('mixed',2,'tool',NULL,'id1'), ('mixed',1,'thinking','thought',NULL)`);
+    } finally { db.close(); }
+    const { display } = open(dir, ws, { display: [], api: [] }).snapshot();
+    expect(display).toEqual(loadSchedulerHistoryRange(dir, ws, undefined, 3, undefined, undefined, 'all').messages);
+    expect(display).toMatchObject([
+      { id: 'empty', content: '' },
+      { id: 'mixed', content: 'beginend', thinking: 'thought', parts: [
+        { kind: 'text', text: 'begin' }, { kind: 'thinking', text: 'thought' },
+        { kind: 'tool', toolCall: { id: 'id1', result: 'result' } }, { kind: 'text', text: 'end' }
+      ] },
+      { id: 'end', content: '' }
+    ]);
+  });
+
+  it('applies compound edits atomically without rewriting unrelated bodies or losing archived tools', () => {
+    const dir = root(), ws = 'compound';
+    const initial = ['a', 'b', 'c', 'd', 'e'].map(id => message(id, id));
+    const adapter = open(dir, ws, { display: initial, api: ['saved'], piSessionFile: 'active.pi' });
+    const db = new DatabaseSync(schedulerSqlitePath(dir, adapter.sessionId));
+    try {
+      db.exec(`UPDATE scheduler_message SET archived=1 WHERE id='a';
+        INSERT INTO scheduler_tool(message_id,tool_id,ordinal,name,status) VALUES('a','keep',0,'sessions.list','ok');
+        CREATE TRIGGER protect_parts BEFORE DELETE ON scheduler_part WHEN OLD.message_id IN ('a','c','e')
+        BEGIN SELECT RAISE(ABORT,'unrelated body deleted'); END;
+        CREATE TRIGGER fail_insert BEFORE INSERT ON scheduler_part WHEN NEW.message_id='x'
+        BEGIN SELECT RAISE(ABORT,'insert failed'); END`);
+      const revision = adapter.revision;
+      const command = {
+        removeIds: ['b', 'missing'],
+        upsert: [{ message: message('d', 'new d') }, { message: message('x', 'new x'), index: 2 }],
+        moveToTail: ['e', 'c', 'e', 'missing']
+      };
+      const positions = () => db.prepare('SELECT id,ordinal FROM scheduler_message ORDER BY ordinal').all();
+      expect(() => adapter.recordEdit(command)).toThrow(/insert failed/);
+      expect(positions()).toEqual(initial.map(({ id }, ordinal) => ({ id, ordinal })));
+      expect(adapter.forkSourceRevision).toBe(revision);
+      expect(adapter.revision).toBe(revision);
+      db.exec('DROP TRIGGER fail_insert');
+      adapter.recordEdit(command);
+      expect(positions()).toEqual(['a', 'x', 'd', 'e', 'c'].map((id, ordinal) => ({ id, ordinal })));
+      expect(adapter.revision).toBe(revision + 1);
+      expect(adapter.forkSourceRevision).toBe(adapter.revision);
+      adapter.close();
+      const restored = open(dir, ws, { display: [], api: [] }).snapshot();
+      expect(restored).toMatchObject({ api: ['saved'], piSessionFile: 'active.pi' });
+      expect(restored.display.map(row => row.content)).toEqual(['a', 'new x', 'new d', 'e', 'c']);
+      expect(restored.display[0].archivedTools?.[0].id).toBe('keep');
+    } finally { db.close(); }
+  });
+
+  it('rechecks legacy wake provenance across the edited boundary and preserves absolute positions', () => {
+    const dir = root(), ws = 'wake';
+    const wake = message('mailbox-wake-' + 'c'.repeat(64), 'hidden', 1, { role: 'user', host: true });
+    const adapter = open(dir, ws, { display: [wake, message('gap', ''), message('reply', 'hidden'), message('tail', 'visible')], api: [] });
+    adapter.recordEdit({ removeIds: ['gap'] });
+    expect(loadSchedulerHistoryRange(dir, ws).messages.map(row => row.id)).toEqual(['tail']);
+    adapter.recordEdit({ removeIds: ['tail'], upsert: [{ message: message('tail', 'replaced'), index: 0 }] });
+    expect(adapter.snapshot().display.map(row => row.id)).toEqual(['tail', wake.id, 'reply']);
+    expect(loadSchedulerHistoryRange(dir, ws).messages.map(row => row.content)).toEqual(['replaced']);
+  });
+
+  it('ranks hot history without reading parts of off-page rows', () => {
+    const display = Array.from({ length: 1000 }, (_, i) => message(String(i), 'body', i, { host: i % 3 === 0 }));
+    const read = vi.fn(() => [{ kind: 'thinking', text: 'private' }]);
+    for (const row of display.slice(0, 300)) Object.defineProperty(row, 'parts', { get: read });
+    const tail = schedulerForegroundHistoryPage(display, undefined, 3);
+    expect(tail).toMatchObject({ total: 666, before: 663, hasEarlier: true });
+    expect(tail.messages.map(row => row.id)).toEqual(['995', '997', '998']);
+    expect(schedulerForegroundHistoryPage(display, 400, 2).messages.map(row => row.id)).toEqual(['598', '599']);
+    expect(schedulerForegroundHistoryPage(display, undefined, 3, '500').messages.map(row => row.id)).toEqual(['499', '500', '502']);
+    expect(schedulerForegroundHistoryPage(display, undefined, 3, '501').messages).toEqual([]);
+    expect(read).not.toHaveBeenCalled();
+  });
+
   it('edits only the queued row, rolls back failed writes and restores the new text and attachment', () => {
     const dir = root(), ws = 'queued';
     const images = [{ id: 'image', data: 'abc', mimeType: 'image/png' }];
