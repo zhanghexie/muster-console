@@ -436,6 +436,7 @@ const api = {
     list: forward<[workspaceId: string], ExpertFriendSummary[]>('expertFriends:list', 1),
     detail: forward<[workspaceId: string, expertId: string], ExpertFriendDetails>('expertFriends:detail', 2),
     create: forward<[workspaceId: string, input: ExpertFriendProfileInput], ExpertFriendSummary>('expertFriends:create', 2),
+    delete: forward<[workspaceId: string, expertId: string], boolean>('expertFriends:delete', 2),
     update: forward<[workspaceId: string, expertId: string, input: ExpertFriendProfileInput], ExpertFriendSummary>('expertFriends:update', 3)
   },
   agentSession: {

@@ -211,6 +211,7 @@
 .expert-profile-dialog h1 { margin-block-start: 0; }
 .expert-profile-dialog fieldset { min-inline-size: 0; margin: 0; padding: 0; border: 0; }
 .expert-profile-dialog legend { margin-block-end: 6px; padding: 0; }
+.expert-profile-delete { margin-inline-end: auto; }
 .expert-profile-error { color: var(--status-danger-fg); overflow-wrap: anywhere; }
 
 /* 标准弹窗头：只有标题 + 关闭钮（§9） */

@@ -4,7 +4,7 @@ import { MAX_EXPERT_FRIENDS, type ExpertFriendSummary } from '../../../shared/ex
 import { SUBAGENT_CHARACTERS } from '../../../shared/subagentCharacters';
 import { ChatSurfaceView } from '../chatSurface/ChatSurfaceView';
 import { useAgentSessionSurface } from '../chatSurface/agentSessionSurface';
-import { IconChevronDown, IconPencil, IconPlus } from '../components/icons';
+import { IconChevronDown, IconPencil, IconPin, IconPlus } from '../components/icons';
 import { MOTION, usePresence, usePresenceValue } from '../components/motion';
 import { useAsyncQuery } from '../hooks/useAsyncQuery';
 import { useDomEvent } from '../hooks/useDomEvent';
@@ -13,11 +13,13 @@ import { useScopedState } from '../hooks/useScopedState';
 import { useOverlayDismiss } from '../keybindings/KeybindingHost';
 import { subagentAvatarUrl } from '../subagentAvatars';
 import { ExpertFriendEditor, type ExpertFriendEditorTarget } from './ExpertFriendEditor';
+import { usePinnedExperts } from './usePinnedExperts';
 
 const noExperts: ExpertFriendSummary[] = [];
 const subscribeSessions = (listener: (event: void) => void) => window.api.on('sessions:changed', () => listener());
 
 export function useExpertFriends(workspaceId: string | null, active: boolean) {
+  const pins = usePinnedExperts(workspaceId);
   const [revision, setRevision] = useState(0);
   const [open, setOpen] = useState<{ workspaceId: string; expertId: string } | null>(null);
   const [recent, setRecent] = useState<Record<string, string>>({});
@@ -39,6 +41,7 @@ export function useExpertFriends(workspaceId: string | null, active: boolean) {
     setOpen({ workspaceId, expertId });
   }
   return {
+    ...pins,
     available: ready,
     experts,
     rosterError: rosterQuery.error,
@@ -64,6 +67,12 @@ export function useExpertFriends(workspaceId: string | null, active: boolean) {
       if (expert) setEditor({ workspaceId: expert.workspaceId, avatarId: expert.avatarId, expert });
     },
     closeEditor: () => setEditor(null),
+    deleted(expertId: string) {
+      pins.togglePin(expertId, false);
+      setOpen(current => current?.expertId === expertId ? null : current);
+      setEditor(null);
+      setRevision(value => value + 1);
+    },
     saveEditor(saved: ExpertFriendSummary) {
       if (saved.workspaceId !== workspaceId) return;
       showExpert(saved.id);
@@ -93,7 +102,7 @@ export function ExpertFriendsPicker({ view, onOpen, interactive = true }: {
   const id = useId();
   const open = requested && view.available && interactive;
   const presence = usePresence(open, MOTION.microMs);
-  const nativeFocusGroup = typeof HTMLElement !== 'undefined' && 'focusGroup' in HTMLElement.prototype;
+  const shortcuts = view.experts.filter(expert => view.pinned.has(expert.id));
   const focusId = focused === 'create' ? focused : view.experts.find(item => item.id === focused)?.id ??
     view.experts.find(item => item.id === view.selectedId)?.id ?? view.experts[0]?.id ?? 'create';
 
@@ -122,13 +131,21 @@ export function ExpertFriendsPicker({ view, onOpen, interactive = true }: {
   useLayoutEffect(() => {
     if (!open || !toolbar.current || !jumpToToolbar.current) return;
     jumpToToolbar.current = false;
-    (toolbar.current.querySelector<HTMLButtonElement>('[aria-pressed="true"]') ??
+    (toolbar.current.querySelector<HTMLButtonElement>('.expert-friends-open[aria-pressed="true"]') ??
       toolbar.current.querySelector<HTMLButtonElement>('button'))?.focus({ preventScroll: true });
   }, [open, presence.mounted]);
 
   function moveFocus(event: KeyboardEvent) {
-    if (nativeFocusGroup) return;
-    const buttons = Array.from(toolbar.current?.querySelectorAll<HTMLButtonElement>('button') ?? []);
+    const target = event.target as HTMLButtonElement;
+    const row = target.closest('.expert-friends-row');
+    const pin = target.classList.contains('expert-friends-pin');
+    if (row && (event.key === 'ArrowRight' || event.key === 'ArrowLeft')) {
+      event.preventDefault();
+      row.querySelector<HTMLButtonElement>(event.key === 'ArrowRight' ? '.expert-friends-pin' : '.expert-friends-open')?.focus();
+      return;
+    }
+    const selector = pin ? '.expert-friends-pin' : '.expert-friends-open, .expert-friends-create';
+    const buttons = Array.from(toolbar.current?.querySelectorAll<HTMLButtonElement>(selector) ?? []);
     const current = buttons.findIndex(button => button === event.target);
     if (current === -1) return;
     let next: number;
@@ -144,7 +161,7 @@ export function ExpertFriendsPicker({ view, onOpen, interactive = true }: {
   }
 
   if (!view.available && !presence.mounted) return null;
-  return <div ref={root} className="expert-friends-picker"
+  return <><div ref={root} className="expert-friends-picker"
     onPointerLeave={event => {
       if (event.pointerType !== 'touch' && !root.current?.querySelector('button:focus-visible')) dismiss();
     }}
@@ -164,7 +181,7 @@ export function ExpertFriendsPicker({ view, onOpen, interactive = true }: {
         jumpToToolbar.current = true;
         if (open && toolbar.current) {
           jumpToToolbar.current = false;
-          (toolbar.current.querySelector<HTMLButtonElement>('[aria-pressed="true"]') ??
+          (toolbar.current.querySelector<HTMLButtonElement>('.expert-friends-open[aria-pressed="true"]') ??
             toolbar.current.querySelector<HTMLButtonElement>('button'))?.focus({ preventScroll: true });
         } else setRequested(true);
       }}
@@ -178,18 +195,26 @@ export function ExpertFriendsPicker({ view, onOpen, interactive = true }: {
       {view.loading ? <span className="expert-friends-empty" role="status">{t('加载中…')}</span> : null}
       {view.rosterError ? <button type="button" className="btn" onClick={view.refresh}>{t('重新读取')}</button> : null}
       <div ref={toolbar} className="expert-friends-toolbar" role="toolbar" aria-orientation="vertical"
-        aria-label={t('切换专家朋友')} {...{ focusgroup: 'toolbar wrap block' }} onKeyDown={moveFocus}>
+        aria-label={t('切换专家朋友')} onKeyDown={moveFocus}>
         {view.experts.map(expert => (
-          <button key={expert.id} type="button" aria-label={expert.state === 'paused' ? `${expert.name} · ${t('已暂停')}` : undefined}
-            aria-pressed={view.selectedId === expert.id} tabIndex={nativeFocusGroup ? undefined : focusId === expert.id ? 0 : -1}
-            onFocus={() => setFocused(expert.id)} onClick={() => { onOpen?.(); view.select(expert.id); }}>
-            <Avatar expert={expert} />
-            <span>{expert.name}</span>
-          </button>
+          <div className="expert-friends-row" key={expert.id}>
+            <button type="button" className="expert-friends-open" aria-label={expert.state === 'paused' ? `${expert.name} · ${t('已暂停')}` : undefined}
+              aria-pressed={view.selectedId === expert.id} tabIndex={focusId === expert.id ? 0 : -1}
+              onFocus={() => setFocused(expert.id)} onClick={() => { onOpen?.(); view.select(expert.id); }}>
+              <Avatar expert={expert} />
+              <span>{expert.name}</span>
+            </button>
+            <button type="button" className="expert-friends-pin" tabIndex={-1}
+              aria-label={t('固定专家 {{name}}', { name: expert.name })} aria-pressed={view.pinned.has(expert.id)}
+              title={view.pinned.has(expert.id) ? t('取消固定') : t('固定到标题栏')}
+              onClick={() => view.togglePin(expert.id)}>
+              <IconPin size={16} />
+            </button>
+          </div>
         ))}
         <button type="button" className="expert-friends-create" aria-disabled={!view.canCreate || undefined}
           title={view.atLimit ? t('每个工作区最多创建 {{count}} 位专家朋友', { count: MAX_EXPERT_FRIENDS }) : undefined}
-          tabIndex={nativeFocusGroup ? undefined : focusId === 'create' ? 0 : -1}
+          tabIndex={focusId === 'create' ? 0 : -1}
           onFocus={() => setFocused('create')} onClick={() => {
             if (!view.canCreate) return;
             dismiss(true);
@@ -198,7 +223,18 @@ export function ExpertFriendsPicker({ view, onOpen, interactive = true }: {
           }}><IconPlus size={16} /><span>{t('新建专家')}</span></button>
       </div>
     </div> : null}
-  </div>;
+  </div>
+    {shortcuts.length > 0 && <div className="expert-friends-shortcuts">
+      {shortcuts.map(expert => (
+        <button key={expert.id} type="button" className="agent-chat-clear-btn agent-panel-icon-btn"
+          title={expert.name} aria-label={t('打开专家 {{name}}', { name: expert.name })}
+          aria-pressed={view.open && view.selectedId === expert.id}
+          onClick={() => { dismiss(); onOpen?.(); view.select(expert.id); }}>
+          <Avatar expert={expert} />
+        </button>
+      ))}
+    </div>}
+  </>;
 }
 
 function ExpertConversation({ expert, live, interactive }: { expert: ExpertFriendSummary; live: boolean; interactive: boolean }) {
@@ -239,6 +275,6 @@ export function ExpertFriendSheet({ view, interactive = true }: { view: ReturnTy
       <ExpertConversation key={expert.id} expert={expert} live={view.open} interactive={interactive} />
     </section>
   </div> : null}
-    <ExpertFriendEditor target={interactive ? view.editor : null} onClose={view.closeEditor} onSaved={view.saveEditor} />
+    <ExpertFriendEditor target={interactive ? view.editor : null} onClose={view.closeEditor} onSaved={view.saveEditor} onDeleted={view.deleted} />
   </>;
 }

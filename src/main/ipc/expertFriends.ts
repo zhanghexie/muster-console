@@ -1,5 +1,6 @@
 import type { AppContext } from '../context';
-import { createExpertFriend, editExpertFriend, getExpertFriend, listExpertFriends, recordsForExpert } from '../expertFriends';
+import { t } from '../../shared/i18n';
+import { createExpertFriend, deleteExpertFriend, ExpertHasDependentsError, editExpertFriend, getExpertFriend, listExpertFriends, recordsForExpert } from '../expertFriends';
 import type { ExpertFriendProfileInput } from '../../shared/expertFriends';
 import { handle } from './handle';
 
@@ -13,6 +14,20 @@ export function registerExpertFriendsIpc(ctx: AppContext): void {
   handle('expertFriends:create', (_event, workspaceId: string, input: ExpertFriendProfileInput) => {
     if (!workspaceExists(workspaceId)) throw new Error('Workspace not found.');
     return createExpertFriend(ctx, workspaceId, profileInput(input));
+  });
+  handle('expertFriends:delete', async (_event, workspaceId: string, expertId: string) => {
+    if (!workspaceExists(workspaceId)) throw new Error('Workspace not found.');
+    const expert = getExpertFriend(ctx, workspaceId, expertId);
+    try {
+      await deleteExpertFriend(ctx, expert);
+      return true;
+    } catch (error) {
+      if (error instanceof ExpertHasDependentsError) {
+        throw new Error(t('请先让主调度接管这位专家的 Worker 和定时任务，再删除专家。'));
+      }
+      if (error instanceof Error && error.message === t('未确认永久删除会话。')) return false;
+      throw error;
+    }
   });
   handle('expertFriends:update', (_event, workspaceId: string, expertId: string, input: ExpertFriendProfileInput) => {
     if (!workspaceExists(workspaceId)) throw new Error('Workspace not found.');
