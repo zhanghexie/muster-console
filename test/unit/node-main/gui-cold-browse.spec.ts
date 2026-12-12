@@ -6,6 +6,7 @@ import {afterEach,afterAll,beforeEach,describe,expect,it,vi} from 'vitest';
 import type {AppContext} from '../../../src/main/context';
 import type {SessionMeta} from '../../../src/shared/types';
 import type {GuiChatMessage} from '../../../src/shared/guiWorker';
+import {packInvokeArgs} from '../../../src/shared/webApiPacking';
 import {CORE_DISPATCH_HARNESS} from '../../../src/shared/harnessPicker';
 const env=vi.hoisted(()=>({root:'', handlers: new Map<string, (event: unknown, ...args: unknown[]) => unknown>()}));
 vi.mock('electron',()=>({app:{getPath:()=>env.root, getAppPath:()=>env.root}, ipcMain: {
@@ -122,7 +123,7 @@ it('checks the active plan ID before changing a cold plan card', async () => {
   const chat = coldIpc([{ id: 'active-plan', role: 'assistant', ts: 4000, finishedAt: 4001, parts: [{ kind: 'text', text: 'Plan' }],
     plan: { active: true, markdown: 'Plan', status: 'pending', steps: [{ step: 1, text: 'Step', completed: false }] } }]);
   try {
-    await expect(chat.invoke('agentSession:planAction', { sessionId: chat.meta.id, action: 'abandon', messageId: 'old-plan' })).resolves.toMatchObject({ ok: false });
+    await expect(chat.invoke('agentSession:planAction', ...packInvokeArgs('agentSession:planAction', [chat.meta.id, 'abandon', 'old-plan']))).resolves.toMatchObject({ ok: false });
     await expect(chat.invoke('agentSession:planAction', { sessionId: chat.meta.id, action: 'abandon', messageId: 'active-plan' })).resolves.toMatchObject({ ok: true });
     expect(chat.host.getHistoryRange(chat.meta.id, undefined, 1)?.messages[0]?.plan?.status).toBe('abandoned');
     expect(startTurn).not.toHaveBeenCalled();

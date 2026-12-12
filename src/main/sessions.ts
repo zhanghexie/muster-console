@@ -2591,7 +2591,7 @@ export class SessionsService {
 
   /** GUI 会话：回填引擎侧句柄（Pi/Cursor 会话 id；不持久化绝对路径） */
   async commitWorkerRoute(id: string, expectedAttempt: number, next: NonNullable<SessionMeta['workerRouting']>,
-    replacement?: { runtime: string; meta: import('../shared/types').GuiSessionInitialMeta }, validate?: () => void): Promise<void> {
+    replacement?: { runtime: string; meta: import('../shared/guiWorker').GuiSessionInitialMeta }, validate?: () => void): Promise<void> {
     const session = this.peek(id);
     if (!session || session.archived || session.workerRouting?.attempts.at(-1)?.attempt !== expectedAttempt) throw new Error('Worker route attempt is no longer current.');
     validate?.();
@@ -2689,14 +2689,12 @@ export class SessionsService {
       codexContinuationHistory: [...(session.codexContinuationHistory ?? []), {
         sourceId, ...(history.stagingId ? { stagingId: history.stagingId } : {})
       }] };
-    await this.persister.flushStrict(() => {
+    await this.persister.commitChanges(session, handle, () => {
       if (this.peek(id) !== session || session.archived || session.runtimeResumeToken !== sourceId ||
           (session.nativeHistoryStorageKey && session.nativeHistoryStorageKey !== history.storageKey)) {
         throw new Error(t('Codex 会话已变化。本次消息尚未提交。'));
       }
       validate();
-    }, rows => rows.map(row => row === session ? { ...row, ...handle } : row), () => {
-      Object.assign(session, handle);
     });
   }
 
@@ -2723,11 +2721,10 @@ export class SessionsService {
   async updateNativePermissionRestore(id: string, next: SessionMeta['nativePermissionRestore'], validate: () => void): Promise<void> {
     const session = this.sessions.find(row => row.id === id);
     if (!session) throw new Error(t('Harness 会话未打开'));
-    await this.persister.flushStrict(() => {
+    await this.persister.commitChanges(session, { nativePermissionRestore: next }, () => {
       if (!this.sessions.includes(session) || session.archived) throw new Error(t('Harness 会话未打开'));
       validate();
-    }, rows => rows.map(row => row === session ? { ...row, nativePermissionRestore: next } : row),
-    () => { session.nativePermissionRestore = next; });
+    });
   }
 
   /** Strictly move the tool-visible workflow attempt before starting its next turn. */
@@ -2831,13 +2828,10 @@ export class SessionsService {
     const session = this.peek(id);
     if (!session || session.archived) throw new Error(t('会话不可用'));
     const changes = { modelOverride: model ? { ...model } : undefined, modelParameters: { ...values }, thinkingLevel: undefined };
-    await this.persister.flushStrict(() => {
+    await this.persister.commitChanges(session, changes, () => {
       if (this.peek(id) !== session || session.archived) throw new Error(t('会话不可用'));
       validate();
-    }, rows => rows.map(row => row === session ? { ...row, ...changes } : row), () => {
-      Object.assign(session, changes);
-      committed();
-    });
+    }, committed);
   }
 
   async commitGuiHarnessSwitch(id: string, replacement: Pick<SessionMeta, 'runtime' | 'piModeId' | 'modelOverride' | 'modelParameters' | 'guiMode' | 'guiHarnessHandoff'>,
@@ -2848,15 +2842,12 @@ export class SessionsService {
       runtimeResumeToken: undefined, externalSessionId: undefined, nativeHistoryStorageKey: undefined, nativeHistoryCwd: undefined,
       nativeHistoryDeleteReceipt: undefined, codexContinuationHistory: undefined, cliLaunchOptions: undefined,
       nativeConfig: undefined, nativePermissionRestore: undefined, workerRouting: undefined };
-    await this.persister.flushStrict(() => {
+    await this.persister.commitChanges(session, changes, () => {
       validate();
       if (this.peek(id) !== session || session.hidden || session.archived || this.archiveCleanupPending?.has(id) || this.deletingSessions?.has(id))
         throw new Error(t('会话不可用'));
       assertTaskWorktreeOperationIdle(this.config, id);
-    }, rows => rows.map(row => row === session ? { ...row, ...changes } : row), () => {
-      Object.assign(session, changes);
-      committed(session);
-    });
+    }, () => committed(session));
     this.broadcast();
   }
 

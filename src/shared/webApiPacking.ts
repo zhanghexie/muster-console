@@ -6,11 +6,18 @@
  * 契约以 src/preload/index.ts 为准；纯函数便于 test/web-api-packing.mjs 守字段齐全。
  */
 
+import { abortPayload, planActionPayload, recallAbortedPayload } from './agentSessionIpc';
+
 export type ArgPacker = (args: unknown[]) => unknown[];
 
 /** 第 4 参是可选 opts 对象时并进 payload（与 preload `...opts` 语义一致） */
 function withOpts(base: Record<string, unknown>, opts: unknown): Record<string, unknown> {
   return { ...base, ...(opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {}) };
+}
+
+// Web's dynamic proxy erases the positional tuple. The main handler still validates untrusted input.
+function singlePayload<A extends unknown[]>(encode: (...args: A) => unknown): ArgPacker {
+  return args => [encode(...args as A)];
 }
 
 export const ARG_PACKERS: Record<string, ArgPacker> = {
@@ -21,7 +28,9 @@ export const ARG_PACKERS: Record<string, ArgPacker> = {
   'agentSession:setModel': (a) => [{ sessionId: a[0], model: a[1], ...(a[2] !== undefined ? { expected: a[2] } : {}) }],
   'agentSession:setThinking': (a) => [{ sessionId: a[0], level: a[1] }],
   'agentSession:setModelParameters': (a) => [{ sessionId: a[0], changes: a[1] }],
-  'agentSession:planAction': (a) => [{ sessionId: a[0], action: a[1] }],
+  'agentSession:planAction': singlePayload(planActionPayload),
+  'agentSession:abort': singlePayload(abortPayload),
+  'agentSession:recallAborted': singlePayload(recallAbortedPayload),
   'agentSession:cancelQueued': (a) => [{ sessionId: a[0], messageId: a[1] }],
   'agentSession:editQueued': (a) => [{ sessionId: a[0], messageId: a[1], text: a[2] }],
   'agentSession:reorderQueued': (a) => [{ sessionId: a[0], orderedIds: a[1] }],

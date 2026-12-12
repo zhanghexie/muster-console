@@ -111,7 +111,7 @@ import {
   useCenterSplit
 } from './centerSplitStore';
 import { loadSessionsOpen, saveSessionsOpen } from './sessionsVisibility';
-import { agentCenterFilesVersion, applyAgentRightLayout, closeAgentRightTab, focusAgentRightTab, openAgentRightContent, prepareAgentCenterFile, readAgentCenterFile, readRightPanelState, rightLayoutMatches, subscribeAgentCenterFiles } from './rightPanelState';
+import { panelRequestCurrent, agentCenterFilesVersion, applyAgentRightLayout, closeAgentRightTab, focusAgentRightTab, openAgentRightContent, prepareAgentCenterFile, readAgentCenterFile, readRightPanelState, rightLayoutMatches, subscribeAgentCenterFiles } from './rightPanelState';
 import { usePanelAxisFocus } from './hooks/usePanelAxisFocus';
 import { usePanelRightReveal } from './hooks/usePanelRightReveal';
 import { canFocusCenterTarget, focusCenterPaneElement, focusVisibleCenterPane } from './panelCenterFocus';
@@ -121,7 +121,7 @@ import { readFileEditorStates } from './fileEditorState';
 import { panelNavigationCurrent } from './panelNavigationIdentity';
 import { panelFilesCurrent } from './panelFileIdentity';
 import { settlePanelVisibility } from './panelVisibility';
-import type { CenterFileBinding, PanelRightLayoutResponse } from '../../shared/panelState';
+import { backgroundPanelContent, type CenterFileBinding, type PanelRightLayoutResponse } from '../../shared/panelState';
 import { backgroundViewAvailable, releaseCenterFileBacking, useBackgroundCenterFileCleanup, type BackgroundCenterView } from './backgroundCenterFiles';
 
 function centerFileLabel(file: CenterFileBinding): string {
@@ -1099,13 +1099,17 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
       window.api.panel.replySnapshot(request.requestId, { ok: false, error: error instanceof Error ? error.message : String(error) });
     }
   });
+  const currentPanelRequest = (request: { workspaceId: string; rootsRevision: number }) =>
+    panelRequestCurrent(request, splitDepsRef.current.activeWorkspaceId, panelSnapshotRef.current);
+  const matchesBackground = (item: BackgroundCenterView, expected: string) =>
+    item.background !== false && backgroundViewAvailable(item, splitDepsRef.current.sessions, splitDepsRef.current.navigationIdentity) &&
+    expected === backgroundPanelContent(item.target, item.navigation, item.file);
   const pendingRightLayout = useRef<string | null>(null);
   useIpcEvent('panel:right-layout-request', request => {
     const reply = (response: PanelRightLayoutResponse) => window.api.panel.replyRightLayout(request.requestId, response);
     const view = panelSnapshotRef.current;
-    if (pendingRightLayout.current || isWorkspaceFileClosePending(request.workspaceId) ||
-        splitDepsRef.current.activeWorkspaceId !== request.workspaceId || view.panelRootsRevision !== request.rootsRevision ||
-        view.switching || view.wsTransit || view.settingsModal || (view.settingsVisible || view.settingsDocked) && view.settingsDirty) {
+    if (pendingRightLayout.current || !currentPanelRequest(request) ||
+        view.settingsModal || (view.settingsVisible || view.settingsDocked) && view.settingsDirty) {
       reply({ ok: false, error: 'Right split is unavailable while the workspace or settings are changing' });
       return;
     }
@@ -1128,9 +1132,7 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
     })();
   });
   useIpcEvent('panel:open-content-request', request => {
-    const isCurrent = (): boolean => !isWorkspaceFileClosePending(request.workspaceId) && splitDepsRef.current.activeWorkspaceId === request.workspaceId &&
-      !panelSnapshotRef.current.switching && !panelSnapshotRef.current.wsTransit &&
-      panelSnapshotRef.current.panelRootsRevision === request.rootsRevision;
+    const isCurrent = (): boolean => currentPanelRequest(request);
     if (!isCurrent()) {
       window.api.panel.replyOpenContent(request.requestId, { ok: false, error: 'Requested workspace or roots are no longer current' });
       return;
@@ -1336,15 +1338,13 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
       window.api.panel.replyCloseTab(request.requestId, { ok: false, error: 'Expected panel content is required' });
       return;
     }
-    if (isWorkspaceFileClosePending(request.workspaceId) || splitDepsRef.current.activeWorkspaceId !== request.workspaceId || view.switching || view.wsTransit ||
-        view.panelRootsRevision !== request.rootsRevision) {
+    if (!currentPanelRequest(request)) {
       window.api.panel.replyCloseTab(request.requestId, { ok: false, error: 'Requested workspace or roots are no longer current' });
       return;
     }
     const background = backgroundCenterViewsRef.current.find(item => item.workspaceId === request.workspaceId && item.id === request.tabId);
     if (background) {
-      if (background.background === false || !backgroundViewAvailable(background, splitDepsRef.current.sessions, splitDepsRef.current.navigationIdentity) ||
-          request.expectedContent !== JSON.stringify({ kind: 'center-background', target: background.target, ...(background.navigation ? { navigation: background.navigation } : {}), ...(background.file ? { file: background.file } : {}) })) {
+      if (!matchesBackground(background, request.expectedContent)) {
         window.api.panel.replyCloseTab(request.requestId, { ok: false, error: 'Background view changed; inspect before retrying' }); return;
       }
       try { closeBackgroundView(background); window.api.panel.replyCloseTab(request.requestId, { ok: true, tabId: request.tabId, closed: true }); }
@@ -1412,8 +1412,7 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
       window.api.panel.replyFocusTab(request.requestId, { ok: false, error: 'Expected panel content is required' });
       return;
     }
-    if (isWorkspaceFileClosePending(request.workspaceId) || splitDepsRef.current.activeWorkspaceId !== request.workspaceId || view.switching || view.wsTransit ||
-        view.panelRootsRevision !== request.rootsRevision) {
+    if (!currentPanelRequest(request)) {
       window.api.panel.replyFocusTab(request.requestId, { ok: false, error: 'Requested workspace or roots are no longer current' });
       return;
     }
@@ -1423,8 +1422,7 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
     }
     const background = backgroundCenterViewsRef.current.find(item => item.workspaceId === request.workspaceId && item.id === request.tabId);
     if (background) {
-      if (background.background === false || !backgroundViewAvailable(background, splitDepsRef.current.sessions, splitDepsRef.current.navigationIdentity) ||
-          request.expectedContent !== JSON.stringify({ kind: 'center-background', target: background.target, ...(background.navigation ? { navigation: background.navigation } : {}), ...(background.file ? { file: background.file } : {}) })) {
+      if (!matchesBackground(background, request.expectedContent)) {
         window.api.panel.replyFocusTab(request.requestId, { ok: false, error: 'Background view changed; inspect before retrying' }); return;
       }
       activeRightRequests.current.add(request.requestId);

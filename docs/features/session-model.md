@@ -19,6 +19,12 @@
 
 调度 Agent 落盘会话（Pi jsonl / 聊天桶）**不是** `SessionMeta`，没有 `statusToken`。它的 phase 走独立通道 `orchestrator:<workspaceId>`（`scheduler-status.json` + `scheduler:status`），不进原生会话列表 / 看板，模型侧 sessions.observe 额外生成调度快照；见 [board-status.md](board-status.md)「调度自身的状态通道」。其源根/cwd/管理根物理身份存于 Pi 的 `muster-workspace-source` custom entry，不进入模型历史。已有对话不随默认根或排序移动；目录快照变更时重建连接并续用同一会话文件，冷启动读 header 再重验 metadata，失效来源/缺失文件拒绝自动改根。分叉继承原档案来源，原文件只读，新文件即使只有用户消息也立即落盘；SDK 等待期间正文、选择资格、会话绑定或结构变化则拒绝覆盖并清理本次未绑定文件；分叉开始时捕获 `liveThinkingOnly`：仅实时显示时，复制的 UI 消息与持久化版本校验都剥离思考字段/片段；保留思考时，思考变化也使分叉失效。等待 SDK 或落盘期间改变该配置会拒绝分叉并清理未绑定文件。异步收口的撤回/审查回执本来就从分叉剥离，仍写入原事实日志但不推进分叉源版本，避免正常回合刚结束时被无关回执打断。回合记忆等待、模型执行、压缩与分叉期间保持全部引用根占用，具体装配和限制见 [调度提示词](scheduler-prompt-injection.md)。
 
+### GUI 初始化和单行持久化
+
+`src/shared/guiWorker.ts` 的 `GuiSessionInitialMeta` 从 `SessionMeta` 选取可在新建或分叉时继承的字段，`types.ts` 保留类型再导出。会话 ID、历史句柄和工作树归属不随初始化参数继承。
+
+模型配置、Harness 切换、原生续接和权限还原字段复用 `sessions/persister.ts` 的 `commitChanges`。各入口提供当次写入的数据和校验函数，严格写入生成快照时重新校验，用对象身份定位对应行。存储成功后才应用内存改动并通知调用方。写失败沿用严格写入的重排逻辑，是否广播由各入口决定。回归见 `test/unit/node-main/session-persister.spec.ts`。
+
 ## 2. hidden / 临时会话
 
 `SessionMeta.hidden?: boolean`。仅 `createTerminal` 内部入口可设置，外部通道不开放；当前画布交接不再创建 hidden 会话。

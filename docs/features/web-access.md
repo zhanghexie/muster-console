@@ -93,6 +93,7 @@ HTML `srcDoc` 保留不开放同源的沙箱，无法依赖父页 SameSite Cooki
   `app.logDir→app:log-dir`、`usage.llmCall→usage:llm-call`）。多位置参数通道由
   `shared/webApiPacking.ts` 的 `ARG_PACKERS` 打成主进程单对象（尤其
   `agentSession:send` 必须带 `steerOnBusy`、`editQueued`/`reorderQueued` 字段齐全）。
+  GUI 的 `abort`、`recallAborted` 和 `planAction` 调用[桌面共用的参数转换](ipc-contract.md#gui-会话操作的请求编码)，中断保队列、召回消息和修订计划不再单独维护 Web 字段表。
   GUI 会话历史保持桌面端的位置参数顺序 `sessionId, before, limit, targetMessageId`。
   invoke 客户端超时 **30s**（`INVOKE_TIMEOUT_MS`）后 reject 并清 pending，半开时 UI 不永久转圈。
 - **send 语义通道**：preload 里走 `ipcRenderer.send`（`ipcMain.on` 注册、不在 handle

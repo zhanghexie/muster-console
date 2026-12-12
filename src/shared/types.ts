@@ -420,26 +420,7 @@ import type { GuiThinkingLevel } from './thinkingLevels';
 export type { GuiThinkingLevel } from './thinkingLevels';
 export { GUI_THINKING_LEVELS } from './thinkingLevels';
 
-/**
- * GUI（chat surface）Worker 会话的初始态：建会话时一次性落上 SessionMeta 的会话级配置。
- * 两条来源：delegate / 新建任务面板「高级选项」开局指定；fork 从源会话延续。
- * piModeId 产生首条消息后锁死，只能在创建时给——这也是它进创建参数面的原因。
- */
-export interface GuiSessionInitialMeta {
-  modelParameters?: import('./modelParameters').ModelParameterValues;
-  configurePermissions?: boolean;
-  nativeConfig?: import('./nativeSessionConfig').NativeConfigIntent;
-  piModeId?: string;
-  guiMode?: GuiWorkerMode;
-  modelOverride?: {
-    providerId: string;
-    modelId: string;
-    /** Cursor GUI 模型参数；Pi 忽略 */
-    params?: Array<{ id: string; value: string; }>;
-  };
-  /** 会话级思考档，仅 Pi 生效（需服务商配置思考映射） */
-  thinkingLevel?: GuiThinkingLevel;
-}
+export type { GuiSessionInitialMeta } from './guiWorker';
 
 /**
  * GUI Worker 会话模式。旧 default/ask/plan/auto 的持久化含义保持不变；

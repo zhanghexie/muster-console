@@ -4,10 +4,14 @@
  * 依赖仅共享纯函数与类型（test/*.mjs 即时转译导入）。
  */
 import type {GuiInjectionView,GuiInjectionSummary,GuiHistoryMetadataStatus,GuiHistoryMetadataCounts} from './guiHistoryMetadata';
-import type { GuiWorkerMode, PlanCard, ChatImageAttachment } from './types';
+import type { GuiWorkerMode, PlanCard, ChatImageAttachment, SessionMeta } from './types';
 import type { ChatTranscriptSource } from './chatMessageSource';
 import { coerceSourceAgentIdentity, type SourceAgentIdentity } from './subagentCharacters';
 import type { CheckpointReason, CheckpointState, TurnCheckpoint } from './turnCheckpoint';
+
+/** Delegate, new-task and fork may initialize only these fields. piModeId locks after the first message. */
+export type GuiSessionInitialMeta = Pick<SessionMeta,
+  'modelParameters' | 'configurePermissions' | 'nativeConfig' | 'piModeId' | 'guiMode' | 'modelOverride' | 'thinkingLevel'>;
 
 /** 工具调用卡（结构化事件渲染；status 由主进程落定） */
 export interface GuiToolCallView {

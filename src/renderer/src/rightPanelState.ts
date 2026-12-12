@@ -2,6 +2,13 @@ import type { PanelBrowserPresentation, RightPanelLayoutChange, RightPanelSnapsh
 import { rightPanelLayoutTabIds, sameRightPanelLayout, type RightPanelLayout } from '../../shared/rightPanelLayout';
 import type { RightContent } from '../../shared/rightWorkspace';
 import { isWorkspaceFileClosePending } from './workspaceFileClose';
+
+export function panelRequestCurrent(request: { workspaceId: string; rootsRevision: number },
+  activeWorkspaceId: string | null, view: { switching: boolean; wsTransit: object | null; panelRootsRevision: number }): boolean {
+  return !isWorkspaceFileClosePending(request.workspaceId) && activeWorkspaceId === request.workspaceId &&
+    !view.switching && !view.wsTransit && view.panelRootsRevision === request.rootsRevision;
+}
+
 function assertWorkspaceNotClosing(workspaceId: string): void {
   if (isWorkspaceFileClosePending(workspaceId)) throw new Error('Workspace close is pending');
 }

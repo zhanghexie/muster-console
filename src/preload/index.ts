@@ -74,6 +74,7 @@ import type {
   MemoryCenterRecycleResult,
   MemoryCenterStagingResult
 } from '../shared/memoryCenterIpc';
+import { abortPayload, planActionPayload, recallAbortedPayload } from '../shared/agentSessionIpc';
 import { createIpcEventSubscriber } from './ipcEventSubscriber';
 import { IPC_EVENT_CHANNELS, type IpcEventChannel, type IpcEventMap } from '../shared/ipcEvents';
 import type { ThemeListView, WorkbenchTheme } from '../shared/theme';
@@ -449,19 +450,16 @@ const api = {
       opts?: { steerOnBusy?: boolean; }
     ): Promise<import('../shared/guiWorker').GuiWorkerSendResult> =>
       ipcRenderer.invoke('agentSession:send', { sessionId, text, images, ...opts }),
-    abort: (sessionId: string, opts?: { holdQueue?: boolean }): Promise<void> =>
-      ipcRenderer.invoke('agentSession:abort', opts?.holdQueue ? { sessionId, holdQueue: true } : sessionId),
+    abort: (...args: Parameters<typeof abortPayload>): Promise<void> =>
+      ipcRenderer.invoke('agentSession:abort', abortPayload(...args)),
     retry: (sessionId: string, messageId?: string): Promise<{ ok: boolean; error?: string; }> =>
       ipcRenderer.invoke('agentSession:retry', sessionId, messageId),
-    recallAborted: (
-      sessionId: string,
-      messageId?: string
-    ): Promise<{
+    recallAborted: (...args: Parameters<typeof recallAbortedPayload>): Promise<{
       ok: boolean;
       text?: string;
       images?: import('../shared/types').ChatImageAttachment[];
       error?: string;
-    }> => ipcRenderer.invoke('agentSession:recallAborted', { sessionId, messageId }),
+    }> => ipcRenderer.invoke('agentSession:recallAborted', recallAbortedPayload(...args)),
     compact: (
       args: { sessionId: string; instructions?: string; }
     ): Promise<import('../shared/piEvents').PiCompactResult> =>
@@ -542,13 +540,8 @@ const api = {
       level: import('../shared/types').GuiThinkingLevel | null
     ): Promise<{ ok: boolean; error?: string; applied?: 'immediate' | 'next-turn' | 'next-reconnect'; }> =>
       ipcRenderer.invoke('agentSession:setThinking', { sessionId, level }),
-    planAction: (
-      sessionId: string,
-      action: 'execute' | 'abandon' | 'revise',
-      messageId?: string,
-      feedback?: string
-    ): Promise<{ ok: boolean; error?: string; }> =>
-      ipcRenderer.invoke('agentSession:planAction', { sessionId, action, messageId, feedback }),
+    planAction: (...args: Parameters<typeof planActionPayload>): Promise<{ ok: boolean; error?: string }> =>
+      ipcRenderer.invoke('agentSession:planAction', planActionPayload(...args)),
     search: (sessionId: string, query: string, name: string, requestId: string): Promise<import('../shared/chatSearch').ChatSearchOutcome<import('../shared/chatSearch').ChatSearchHit[]>> =>
       ipcRenderer.invoke('agentSession:search', sessionId, query, name, requestId),
     searchCancel: (requestId: string): Promise<void> => ipcRenderer.invoke('agentSession:searchCancel', requestId),

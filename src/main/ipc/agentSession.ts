@@ -10,6 +10,7 @@ import { publishModelRequestRecording } from '../agentSession/modelRequestEvents
 import { readModelRequestSource } from '../agentSession/modelRequestSource';
 import { writeModelRequestExport } from '../agentSession/modelRequestExport';
 import { modelRequestSchedulerWorkspace, type ModelRequestExportResult } from '../../shared/modelRequest';
+import type { abortPayload, planActionPayload, recallAbortedPayload } from '../../shared/agentSessionIpc';
 import type { AppContext } from '../context';
 import { t } from '../../shared/i18n';
 import { app, BrowserWindow, dialog } from 'electron';
@@ -188,12 +189,12 @@ export function registerAgentSessionIpc(ctx: AppContext): void {
       }
     }
   );
-  handle('agentSession:abort', (_e, raw: string | { sessionId?: string; holdQueue?: boolean }) => {
+  handle('agentSession:abort', (_e, raw: ReturnType<typeof abortPayload>) => {
     if (!ctx.agentSessions) return;
-    const args = typeof raw === 'string' ? { sessionId: raw } : (raw ?? {});
-    const id = String(args.sessionId ?? '');
+    const args = typeof raw === 'string' ? { sessionId: raw, holdQueue: false } : raw;
+    const id = String(args?.sessionId ?? '');
     cancelPreparingSends(id);
-    return ctx.agentSessions.abort(id, { holdQueue: args.holdQueue === true });
+    return ctx.agentSessions.abort(id, { holdQueue: args?.holdQueue === true });
   });
   handle('agentSession:retry', (_e, sessionId: string, messageId?: string) => {
     const id = String(sessionId ?? '');
@@ -201,7 +202,7 @@ export function registerAgentSessionIpc(ctx: AppContext): void {
   });
   handle(
     'agentSession:recallAborted',
-    (_e, args: { sessionId: string; messageId?: string }) => {
+    (_e, args: ReturnType<typeof recallAbortedPayload>) => {
       const id = String(args?.sessionId ?? '');
       return withUserSession(id, host => host.recallAborted(id, args?.messageId ? String(args.messageId) : undefined));
     }
@@ -589,7 +590,7 @@ export function registerAgentSessionIpc(ctx: AppContext): void {
   );
   handle(
     'agentSession:planAction',
-    (_e, args: { sessionId: string; action: 'execute' | 'abandon' | 'revise'; messageId?: string; feedback?: string }) => {
+    (_e, args: ReturnType<typeof planActionPayload>) => {
       const id = String(args?.sessionId ?? '');
       return withUserSession(id, host => host.planAction(id, args?.action ?? 'execute',
         typeof args?.messageId === 'string' ? args.messageId : undefined, typeof args?.feedback === 'string' ? args.feedback : undefined));

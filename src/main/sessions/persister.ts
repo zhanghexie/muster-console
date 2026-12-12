@@ -7,7 +7,7 @@ export class SessionPersister {
   private timer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
-    private store: Store,
+    private store: Pick<Store, 'saveSessions' | 'saveSessionsStrict'>,
     private getSessions: () => SessionMeta[]
   ) {}
 
@@ -33,6 +33,14 @@ export class SessionPersister {
       this.timer = null;
     }
     this.store.saveSessions(this.getSessions().filter((s) => s.launchKind !== 'shell' && !s.hidden));
+  }
+
+  /** Project first. Only the store's successful commit may publish the same patch to the live row. */
+  commitChanges(session: SessionMeta, changes: Partial<SessionMeta>, validate: () => void, committed?: () => void): Promise<void> {
+    return this.flushStrict(validate, rows => rows.map(row => row === session ? { ...row, ...changes } : row), () => {
+      Object.assign(session, changes);
+      committed?.();
+    });
   }
 
   flushStrict(validate: () => void, project?: (sessions: SessionMeta[]) => SessionMeta[], commit?: () => void): Promise<void> {

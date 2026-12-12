@@ -3,7 +3,7 @@ import { currentAgentSessionId, isSchedulerInvocation } from '../../agent/agentS
 import { requestRendererOnce } from '../../ipc/rendererRequest';
 import type { PanelSnapshot, PanelSnapshotResponse } from '../../../shared/panelState';
 import type { PanelAxisFocusResponse, PanelCenterCloseResponse, PanelCenterFocusResponse, PanelCloseResponse, PanelFocusResponse, PanelOpenContent, PanelOpenResponse, PanelRightLayoutResponse, PanelSplitResponse } from '../../../shared/panelState';
-import type { CenterFileBinding, CenterNavigationIdentity } from '../../../shared/panelState';
+import { backgroundPanelContent, type CenterFileBinding, type CenterNavigationIdentity } from '../../../shared/panelState';
 import { CENTER_SNAP_LAYOUTS, samePaneRef, type CenterSnapLayoutId, type SplitPaneRef } from '../../../shared/centerSplit';
 import {
   normalizeRightPanelSplit, removeRightPanelSlot, rightPanelLayoutTabIds, sameRightPanelLayout, validateRightPanelSplit, type RightPanelLayout
@@ -578,7 +578,7 @@ async function panelTabAction(ctx: AppContext, args: { workspaceId?: string; tab
       : { ok: false, outcome: 'unknown', error: 'Settings focus was not confirmed; inspect before retrying' };
   }
   const expectedContent = settings ? JSON.stringify({ kind: 'settings' }) : background
-    ? JSON.stringify({ kind: 'center-background', target: background.target, ...(background.navigation ? { navigation: background.navigation } : {}), ...(backgroundFile ? { file: backgroundFile } : {}) }) : JSON.stringify(tab!.content);
+    ? backgroundPanelContent(background.target, background.navigation, backgroundFile) : JSON.stringify(tab!.content);
   scope.assertCurrent(); signal?.throwIfAborted();
   const rootsRevision = requireWorkspace(ctx.config.get(), scope.workspaceId).rootsRevision ?? 0;
   const win = ctx.getWindow();
