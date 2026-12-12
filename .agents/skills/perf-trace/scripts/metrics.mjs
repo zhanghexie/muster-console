@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 // Pure, testable statistics. rAF is renderer scheduling evidence, not proof of compositor presentation.
 export function percentile(values, quantile) {
   const ordered = values.filter(Number.isFinite).sort((a, b) => a - b);
@@ -29,11 +30,31 @@ export function metricDelta(before, after, elapsedMs) {
 export function compareCompatibility(before, after) {
   const reasons = [];
   if (before.schema !== 1 || after.schema !== 1) reasons.push('schema');
-  if (before.toolRevision !== 2 || after.toolRevision !== 2) reasons.push('measurement tooling revision');
+  if (before.toolRevision !== 3 || after.toolRevision !== 3) reasons.push('measurement tooling revision (recapture both with v3)');
+  if ([before, after].some(report => report.diagnostic !== 'none' || report.profileEnabled !== false)) reasons.push('profiler overhead');
+  for (const report of [before, after]) {
+    const scene = report.scenarioDefinition;
+    const rounds = scene?.rounds ?? 3;
+    if (!scene || !Array.isArray(scene.steps) || !scene.steps.length ||
+        createHash('sha256').update(JSON.stringify(scene)).digest('hex') !== report.scenarioHash ||
+        report.cacheState !== scene.cacheState || !['warm', 'first-entry'].includes(scene.cacheState) ||
+        !Number.isInteger(rounds) || rounds > 20 || (scene.cacheState === 'warm' ? rounds < 3 : rounds !== 1)) {
+      reasons.push('missing, mixed or inconsistent scenario evidence');
+      continue;
+    }
+    if (!Array.isArray(report.results) || report.results.length !== scene.steps.length * rounds ||
+        report.results.some((row, i) => {
+          const step = scene.steps[i % scene.steps.length];
+          return row.name !== step.name || row.kind !== step.kind || row.round !== 1 + Math.floor(i / scene.steps.length) ||
+            (row.kind === 'scroll' && row.dispatch?.roundtripMs?.count !== (step.count ?? 30));
+        })) reasons.push('incomplete step sequence or wheel dispatch');
+    const env = report.environment;
+    if (!env || env.hidden !== false || !env.userAgent || ![env.width, env.height, env.dpr].every(v => Number.isFinite(v) && v > 0) ||
+        typeof report.build !== 'string' || !report.build.trim() || report.build === 'unrecorded') reasons.push('missing environment or build');
+  }
   if (before.status !== 'complete' || after.status !== 'complete') reasons.push('incomplete capture');
   if (before.scenarioHash !== after.scenarioHash) reasons.push('scenario');
   if (JSON.stringify(before.environment) !== JSON.stringify(after.environment)) reasons.push('viewport/visibility/user agent');
-  if (before.profileEnabled !== after.profileEnabled) reasons.push('profiler overhead');
   if (!(before.calibration?.budgetMs > 0) || !(after.calibration?.budgetMs > 0) || Math.abs(before.calibration.budgetMs / after.calibration.budgetMs - 1) > .1) reasons.push('rAF cadence changed >10%');
   if (before.results?.length !== after.results?.length) reasons.push('step count');
   return reasons;
@@ -49,6 +70,20 @@ export function scrollComparisonIssues(before, after) {
   if (changed(before.dispatch?.cadenceMs?.p50, after.dispatch?.cadenceMs?.p50, 2) || changed(before.dispatch?.cadenceMs?.p95, after.dispatch?.cadenceMs?.p95, 2)) reasons.push('actual dispatch cadence changed beyond 10%/2ms tolerance');
   if (changed(before.dispatch?.latenessMs?.p95, after.dispatch?.latenessMs?.p95, 2)) reasons.push('dispatch lateness changed beyond 10%/2ms tolerance');
   if (changed(before.durationMs, after.durationMs, 100)) reasons.push('observation duration changed beyond 10%/100ms tolerance');
+  const near = (x, y) => Number.isFinite(x) && Number.isFinite(y) && Math.abs(x - y) <= 2;
+  for (const phase of ['before', 'after']) {
+    const x = before[phase], y = after[phase];
+    if (!x || !y || !['scrollTop', 'scrollHeight', 'clientHeight'].every(key => near(x[key], y[key])) ||
+        !x.witnessHash || x.witnessHash !== y.witnessHash || !Number.isFinite(x.witnessChars) || x.witnessChars !== y.witnessChars ||
+        ['codeBlocks', 'tables', 'images'].some(key => x[key] !== y[key])) reasons.push(phase + ' scroll geometry or content differs or is missing');
+    const left = x?.anchor, right = y?.anchor;
+    if ((left || right) && (!left?.value || left.value !== right?.value || left.attribute !== right.attribute ||
+        !near(left.offset, right.offset))) reasons.push(phase + ' visible anchor changed');
+  }
+  const distance = sample => sample.after?.scrollTop - sample.before?.scrollTop;
+  if (!near(distance(before), distance(after)) || !distance(before) || Math.sign(distance(before)) !== Math.sign(distance(after))) {
+    reasons.push('scroll displacement differs or is missing');
+  }
   const a = before.restoration, b = after.restoration;
   if (!a || !b) reasons.push('reading-position restoration witness is unavailable');
   else if (!['absolute', 'bottom', 'visible-anchor'].includes(a.method) || !['absolute', 'bottom', 'visible-anchor'].includes(b.method)) reasons.push('reading-position restoration used clamping or an unverified method');
@@ -59,17 +94,32 @@ export function scrollComparisonIssues(before, after) {
   return reasons;
 }
 
-export function compareStepResults(before, after, { readinessChanged = false } = {}) {
+export function compareStepResults(before, after, { readinessChanged = false, longTasksAvailable = true } = {}) {
   if (before.name !== after.name || before.round !== after.round || before.kind !== after.kind) throw new Error('Step sequence changed');
+  const reject = reason => ({ name: before.name, round: before.round, comparable: false, reasons: [reason] });
+  if ([before, after].some(row => ![row.frames?.p95, row.frames?.p99, row.frames?.over1_5].every(Number.isFinite))) {
+    return reject('missing frame timing');
+  }
+  if (before.kind === 'idle') {
+    if ([before, after].some(row => row.observedInput?.count !== 0)) return reject('idle input evidence missing or contaminated');
+    if (![before, after].every(row => Number.isFinite(row.durationMs) && row.durationMs > 0) ||
+        Math.abs(before.durationMs - after.durationMs) > Math.max(100, before.durationMs * .1)) {
+      return reject('idle observation duration changed beyond 10%/100ms tolerance');
+    }
+  }
   if (before.kind === 'scroll') {
     const issues = scrollComparisonIssues(before, after);
-    const a = before.before, b = after.before;
-    if (!a || !b || !Number.isFinite(a.scrollTop) || !Number.isFinite(b.scrollTop) || !Number.isFinite(a.scrollHeight) || !Number.isFinite(b.scrollHeight) || Math.abs(a.scrollTop - b.scrollTop) > 2 || Math.abs(a.scrollHeight - b.scrollHeight) > 2 || typeof a.witnessHash !== 'string' || a.witnessHash !== b.witnessHash || !Number.isFinite(a.witnessChars) || a.witnessChars !== b.witnessChars) issues.push('scroll scene/content changed or witness is unavailable');
     if (issues.length) {
-      const observation = capture => ({ durationMs: capture.durationMs, receivedInputCount: capture.observedInput?.count, dispatchedCount: capture.dispatch?.roundtripMs?.count, actualCadenceMs: capture.dispatch?.cadenceMs, latenessMs: capture.dispatch?.latenessMs, restorationMethod: capture.restoration?.method || 'unavailable' });
+      const observation = capture => ({ distancePx: capture.after?.scrollTop - capture.before?.scrollTop, durationMs: capture.durationMs, receivedInputCount: capture.observedInput?.count, dispatchedCount: capture.dispatch?.roundtripMs?.count, actualCadenceMs: capture.dispatch?.cadenceMs, latenessMs: capture.dispatch?.latenessMs, restorationMethod: capture.restoration?.method || 'unavailable' });
       return { name: before.name, round: before.round, comparable: false, reasons: issues, beforeObservation: observation(before), afterObservation: observation(after) };
     }
   }
+  if (['click', 'key', 'hover'].includes(before.kind) && (!Number.isFinite(before.readyMs) || !Number.isFinite(after.readyMs))) {
+    return { name: before.name, round: before.round, comparable: false, reasons: ['missing navigation timing'] };
+  }
   const delta = (a, b) => ({ before: a, after: b, delta: a == null || b == null ? null : b - a, percent: a > 0 && b != null ? (b / a - 1) * 100 : null });
-  return { name: before.name, round: before.round, comparable: true, frameP95: delta(before.frames.p95, after.frames.p95), frameP99: delta(before.frames.p99, after.frames.p99), over1_5Budget: delta(before.frames.over1_5, after.frames.over1_5), longtaskTotalMs: delta(before.longtasks.total, after.longtasks.total), readyMs: readinessChanged && ['click', 'hover', 'key'].includes(before.kind) ? null : delta(before.readyMs, after.readyMs), rendererTaskMs: delta(before.metrics.durationMs.TaskDuration, after.metrics.durationMs.TaskDuration), heapBytes: delta(before.metrics.gauges.JSHeapUsedSize.after, after.metrics.gauges.JSHeapUsedSize.after) };
+  return { name: before.name, round: before.round, comparable: true, frameP95: delta(before.frames.p95, after.frames.p95), frameP99: delta(before.frames.p99, after.frames.p99), over1_5Budget: delta(before.frames.over1_5, after.frames.over1_5), longtaskTotalMs: longTasksAvailable ? delta(before.longtasks.total, after.longtasks.total) : null, readyMs: readinessChanged && ['click', 'hover', 'key'].includes(before.kind) ? null : delta(before.readyMs, after.readyMs), rendererTaskMs: delta(before.metrics.durationMs.TaskDuration, after.metrics.durationMs.TaskDuration), heapBytes: delta(before.metrics.gauges.JSHeapUsedSize.after, after.metrics.gauges.JSHeapUsedSize.after),
+    inputToRafP95: delta(before.observedInput?.receivedToNextRaf?.p95, after.observedInput?.receivedToNextRaf?.p95),
+    layoutMs: delta(before.metrics.durationMs.LayoutDuration, after.metrics.durationMs.LayoutDuration),
+    recalcStyleMs: delta(before.metrics.durationMs.RecalcStyleDuration, after.metrics.durationMs.RecalcStyleDuration) };
 }

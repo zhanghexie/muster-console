@@ -123,10 +123,15 @@
 
 ## 5. 性能测试方法
 
-- **CDP 自动化**：`MUSTER_DEVTOOLS_PORT=9333 npm run dev:no-sandbox` → `http://127.0.0.1:9333/json/list` 取 page target → ws 驱动（Runtime.evaluate 探 DOM / Input.dispatchMouseEvent 真实点击 / rAF 帧间隙测 jank / Page.captureScreenshot 视觉断言）。env 门控，正式使用零影响。
+[perf-trace](../../.agents/skills/perf-trace/SKILL.md) 按场景提供两种实验。脚本和场景都在该技能目录，输出留在独立的私有临时目录。
+
+- [真实界面](../../.agents/skills/perf-trace/references/renderer.md) 用 `discover.mjs` 核实目标，`real-bench.mjs` 保存原始测量，`compare.mjs` 检查证据再汇总。v3 在收到输入时计数，区分下一帧未到和未收到输入，标识 CPU、trace、堆诊断来源。热测至少三轮，首次进入单独记录。滚动核对实际负载、起止几何、内容、锚点、位移和阅读位置恢复。诊断轮、混合冷热、旧格式或证据不完整时拒绝正式对比，保留失败报告。
+- [隔离基准](../../.agents/skills/perf-trace/references/methodology.md) 用 `paired-bench.mjs` 在两个可信源码目录间交替运行，支持调度 SQLite 与流式提交、原子写读、Electron IPC、1/4/8 个 Node Worker 线程。相同数据和结果见证通过后给出中位数、MAD、范围及配对差。可配置每项回归预算。线程场景不启动模型或真实 Pi 进程。
+- [进程树](../../.agents/skills/perf-trace/references/memory.md) 用 `process-sample.mjs` 指定主进程 PID。Windows 通过 CIM，macOS、Linux 通过 ps 获取同一进程树的 CPU 与 RSS。私有提交量只在 Windows 提供。Unix 的 PID 复用检查依赖秒级启动时间。总 RSS 可能重复计入共享页。macOS 已用独立 Electron 窗口验证随机端口发现、资源采样、滚动、空闲、trace 和堆采集。Windows/Linux 只做了适配层模拟。
+- 当前实例若已启用调试，优先按已知端口或已核准 PID 发现。未经授权不要重启已有开发服，不在真实实例上造数据。需专门验证时使用隔离的测试实例。
+
 - **开发服端口 5188**：关窗口应带走 electron-vite；若仍占用，下次 `npm run dev` 会先清本仓库残留。不要用第二个终端再开一份（旧进程还在听）。
 - **启动打点**：主进程 console `[boot] window shown @+Nms` / `[boot] background init done @+Nms`。
-- 注意：非沙箱 dev 用**真实 userData**（真实工作区/会话），测试会话记得 `sessions.close` 清理。
 
 ## 6. 已知取舍 / 风险
 

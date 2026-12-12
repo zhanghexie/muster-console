@@ -44,7 +44,7 @@ try {
     options: 'record-as-much-as-possible', transferMode: 'ReturnAsStream'
   });
   traceStarted = true;
-  child = spawn(process.execPath, [fileURLToPath(new URL('./real-bench.mjs', import.meta.url)), String(port), scenarioPath, outputs.benchmark], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: { ...process.env, METAAGENT_PERF_PROBE_OWNER: probeOwnerToken } });
+  child = spawn(process.execPath, [fileURLToPath(new URL('./real-bench.mjs', import.meta.url)), String(port), scenarioPath, outputs.benchmark], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: { ...process.env, METAAGENT_PERF_PROBE_OWNER: probeOwnerToken, MUSTER_PERF_DIAGNOSTIC: options.invalidationsEnabled ? 'invalidations' : 'trace' } });
   probeOwned = true;
   let stderrBytes = 0;
   child.stdout.on('data', chunk => process.stdout.write(chunk));

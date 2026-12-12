@@ -58,7 +58,7 @@ try {
   summary.captureTiming = { clock: 'performance.now', startBoundary: 'before HeapProfiler.startSampling request', endBoundary: 'after HeapProfiler.stopSampling acknowledgement', complete: false };
   await cdp.call('HeapProfiler.startSampling', HEAP_SAMPLING_PARAMETERS); samplerStarted = true;
   checkInterrupted();
-  child = spawn(process.execPath, [fileURLToPath(new URL('./real-bench.mjs', import.meta.url)), String(port), scenarioPath, outputs.benchmark], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: { ...process.env, METAAGENT_PERF_PROBE_OWNER: probeOwnerToken } });
+  child = spawn(process.execPath, [fileURLToPath(new URL('./real-bench.mjs', import.meta.url)), String(port), scenarioPath, outputs.benchmark], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: { ...process.env, METAAGENT_PERF_PROBE_OWNER: probeOwnerToken, MUSTER_PERF_DIAGNOSTIC: 'heap' } });
   probeOwned = true;
   let stdoutBytes = 0, stderrBytes = 0;
   child.stdout.on('data', chunk => { stdoutBytes += chunk.length; });

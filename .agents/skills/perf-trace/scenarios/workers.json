@@ -1,0 +1,1 @@
+{ "kind": "workers", "pairs": 3, "workers": [1, 4, 8], "tokens": 300, "settleMs": 500 }

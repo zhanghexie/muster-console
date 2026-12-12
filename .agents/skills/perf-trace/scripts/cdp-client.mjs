@@ -36,7 +36,7 @@ export function selectAppTarget(targets, targetId) {
 
 export async function listTargets(port) {
   if (!/^\d+$/.test(String(port)) || Number(port) < 1 || Number(port) > 65535) throw new Error('Invalid CDP port');
-  const response = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(3000) });
+  const response = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(3000), redirect: 'error' });
   if (!response.ok) throw new Error(`CDP target listing failed: HTTP ${response.status}`);
   const targets = await response.json();
   if (!Array.isArray(targets)) throw new Error('CDP target listing is not an array');
@@ -54,7 +54,15 @@ export async function connectInspector(port, targetId) {
   return connectTarget(candidates[0]);
 }
 
+export function assertLocalSocket(address) {
+  const url = new URL(address);
+  if (url.protocol !== 'ws:' || !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) || url.username || url.password) {
+    throw new Error('CDP target must use a local WebSocket');
+  }
+}
+
 async function connectTarget(page) {
+  assertLocalSocket(page.webSocketDebuggerUrl);
   const ws = new WebSocket(page.webSocketDebuggerUrl);
   const pending = new Map();
   const listeners = new Set();

@@ -58,6 +58,10 @@ npm run test:full -- --full       # 显式类型检查 + 全部离线测试 + �
 
 关键回归映射集中在 `test/helpers/profiles.mjs`，覆盖会话启动与隔离、严格保存、故障恢复、跨端参数及面板请求。直接修改的测试占满名额时仍保留对应回归。`--list` 和 Actions 日常任务显示选择计划，区分入选数、延期候选及其中的依赖命中，并列出变更的 E2E 路径数（含删除，最多展示 30 个常规路径）。计划不能作为执行结果。E2E 由单独入口验证。
 
+### 性能工具定向回归
+
+`node test/run.mjs perf-real-bench perf-process-tree perf-paired-bench perf-trace-analysis perf-heap-capture` 在离线夹具中验证前后测量等价性、诊断隔离、跨平台进程信息、配对统计、预算和 trace/堆分析。实际性能测量另按[性能测试方法](performance.md#5-性能测试方法)显式执行。脚本通过只说明判定逻辑通过，真机采集和被测功能验收需独立记录。
+
 ### 组件视觉专项
 
 可将多个明确文件名传给 `node test/run.mjs` 一次执行，runner 会展开文件声明的所有分片。共享组件采集的准备、诊断和截图位置见 [UI 截图采集](ui-capture.md#局部组件验证与技能)。`ui-verification-infrastructure.mjs` 用本机回环服务和受控失败检查浏览器启动重试、生产字体字节复用、独立端口和活动连接清理。`ui-verification-ttf.mjs` 用真实 Headless Chromium 验证本地 TTF 的打包、加载及截图。
