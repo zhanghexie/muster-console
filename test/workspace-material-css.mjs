@@ -26,18 +26,18 @@ const backdropRootRule = materialRules.find(([, selector]) => selector.trim() ==
 assert.ok(backdropRootRule, 'Mica and Vibrancy need a renderer backdrop root while a glass scrim is mounted');
 assert.match(backdropRootRule[2], /^\s*will-change:\s*opacity;\s*$/);
 
-const micaBackdropColor = "html[data-native-material='mica']";
-const micaBackdropColorRule = materialRules.find(([, selector]) => selector.trim() === micaBackdropColor);
-assert.match(micaBackdropColorRule?.[2] ?? '', /^\s*--glass-scrim-underlay:\s*var\(--bg-frame\);\s*$/);
+const darkVibrancy = "html[data-native-material='vibrancy'][data-theme='dark']";
+const darkVibrancyRule = materialRules.find(([, selector]) => selector.trim() === darkVibrancy);
+assert.match(darkVibrancyRule?.[2] ?? '', /^\s*--glass-scrim-underlay:\s*color-mix\(in srgb, var\(--surface-frame\) 25%, black\);\s*$/);
 const underlayRule = materialRules.find(([, selector]) => selector.trim() === `${nativeBackdropRoot}::before`);
-assert.match(underlayRule?.[2] ?? '', /background:\s*var\(--glass-scrim-underlay, color-mix\(in srgb, var\(--surface-frame\) 25%, black\)\);/);
+assert.match(underlayRule?.[2] ?? '', /background:\s*var\(--glass-scrim-underlay, var\(--bg-frame\)\);/);
 
 const vibrancyResizeBackdropRoot = "html[data-native-material='vibrancy'] .main-view.h-vs-on.is-reshaping .work-area";
 const resizeBackdropRule = materialRules.find(([, selector]) => selector.trim() === vibrancyResizeBackdropRoot);
 assert.ok(resizeBackdropRule, 'Vibrancy needs a work-area backdrop root while the virtual screen is resizing');
 assert.match(resizeBackdropRule[2], /^\s*will-change:\s*opacity;\s*$/);
 
-const materialOverrides = new Set([micaBackdropColor, vibrancyResizeBackdropRoot]);
+const materialOverrides = new Set([darkVibrancy, vibrancyResizeBackdropRoot]);
 // Frame transparency and glass scrim layering are shared by Mica and Vibrancy.
 const nativeRules = materialRules.filter(([, selector]) => selector.includes('data-native-material'));
 assert.ok(nativeRules.length >= 8, 'native material rules must exist');

@@ -37,9 +37,10 @@ html:is([data-native-material='mica'], [data-native-material='vibrancy']) body:h
   will-change: opacity;
 }
 
-/* Match the opaque frame fallback. The shell paints any workspace tint above it. */
-html[data-native-material='mica'] {
-  --glass-scrim-underlay: var(--bg-frame);
+/* Only dark Vibrancy needs the darker sampling surface. Light frames use the
+   theme base beneath the shell's single workspace tint, just like Mica. */
+html[data-native-material='vibrancy'][data-theme='dark'] {
+  --glass-scrim-underlay: color-mix(in srgb, var(--surface-frame) 25%, black);
 }
 
 /* Give the filter an opaque surface behind the translucent frame while open.
@@ -50,7 +51,7 @@ html:is([data-native-material='mica'], [data-native-material='vibrancy']) body:h
   inset: 0;
   z-index: -1;
   pointer-events: none;
-  background: var(--glass-scrim-underlay, color-mix(in srgb, var(--surface-frame) 25%, black));
+  background: var(--glass-scrim-underlay, var(--bg-frame));
   opacity: 0;
   transition: opacity var(--dur-exit) var(--ease-exit);
 }
