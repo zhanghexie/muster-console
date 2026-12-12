@@ -1343,17 +1343,23 @@ html:not(.is-narrow) .main-view.sessions-peek:has(.agent-float-backdrop) > .sess
     transition: transform var(--dur-panel) var(--ease-standard);
   }
 
+  /* 各列等距移动，避免错峰时后面的面板盖过前一列。 */
   :root:not([data-ui-motion='reduced']) .scheduler-overview-card:is([data-mp-stage='enter'], [data-mp-stage='out']) {
-    transform: translate(var(--scheduler-flight-x, -52px), 26px) scale(var(--agent-panel-flight-scale));
+    transform: translate(-32px, 14px) scale(var(--agent-panel-flight-scale));
   }
 
   :root[data-ui-motion='subtle'] .scheduler-overview-card:is([data-mp-stage='enter'], [data-mp-stage='out']) {
-    transform: translate(calc(var(--scheduler-flight-x, -52px) / 4), 6px) scale(0.99);
+    transform: translate(-8px, 4px) scale(0.99);
+  }
+
+  .scheduler-overview :is(.scheduler-overview-card, .scheduler-stage-thumbnail,
+    .scheduler-overview-tools, .scheduler-overview-empty)[data-mp-stage='in'] {
+    transition-duration: calc(var(--dur-panel) * 0.75);
   }
 
   .scheduler-overview[data-stagger-entry='true']
     :is(.scheduler-overview-card, .scheduler-stage-thumbnail)[data-mp-stage='in'] {
-    transition-delay: calc(var(--scheduler-stagger) * var(--dur-stagger));
+    transition-delay: calc(var(--scheduler-stagger) * var(--dur-stagger) / 2);
   }
 }
 

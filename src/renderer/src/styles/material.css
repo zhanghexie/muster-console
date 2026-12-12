@@ -60,6 +60,12 @@ html:is([data-native-material='mica'], [data-native-material='vibrancy']) body:h
   transition: opacity var(--dur-panel) var(--ease-standard);
 }
 
+/* 并排前景等待磨砂到位。原生窗框的衬底和磨砂必须在同一拍完成。 */
+.scheduler-overview-backdrop.mp-scrim[data-mp-stage='in'],
+html:is([data-native-material='mica'], [data-native-material='vibrancy']) body:has(.scheduler-overview-backdrop.mp-scrim[data-mp-stage='in'])::before {
+  transition-duration: var(--dur-micro);
+}
+
 /* Every exposed frame surface shares the native material without an image layer. */
 html:is([data-native-material='mica'], [data-native-material='vibrancy']) :is(
   .app-shell, .chrome-bar, .main-view, .settings-page,
