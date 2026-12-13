@@ -1,4 +1,5 @@
 import { readFileSync, rmSync } from 'node:fs';
+import { MOBILE_GLOBAL_ORIGIN } from '../../../packages/mobile-protocol';
 import { ownObject } from '../../../packages/mobile-protocol/wire';
 import { t } from '../../shared/i18n';
 import type { MobileRendezvousSettings } from '../../shared/mobileRemoteAccess';
@@ -17,7 +18,7 @@ interface SavedRendezvous {
   encryptedKey: string;
 }
 
-export const OFFICIAL_MOBILE_RENDEZVOUS_ORIGIN = 'https://muster-mobile-signaling.1479406235.workers.dev';
+export const OFFICIAL_MOBILE_RENDEZVOUS_ORIGIN = MOBILE_GLOBAL_ORIGIN;
 
 type RendezvousConnection = { origin: string; key: string } | { origin: string; official: true };
 

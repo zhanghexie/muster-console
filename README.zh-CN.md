@@ -32,7 +32,7 @@ https://github.com/user-attachments/assets/2af0a294-d4b0-46a4-91ca-97a42506f1a0
 
 *截图取自 Android App，使用演示工作区和会话。*
 
-手机 App 可从源码构建，配对需要桌面版提供「设置 → 远程访问 → Muster 手机 App」入口。在这里生成配对码，再用手机「工作区 → 添加设备」扫码。同一局域网可直接配对，异网直连可配置公网信令。 [手机 App 构建说明](apps/mobile/README.md) · [配对与公网信令](docs/features/muster-mobile-app.md)
+手机 App 可从源码构建，配对需要桌面版提供「设置 → 远程访问 → Muster 手机 App」入口。在这里生成配对码，再用手机「工作区 → 添加设备」扫码。同一局域网可直接配对，跨网时桌面安装版默认使用官方信令。 [自托管指南](apps/mobile-signaling/SELF-HOSTING.zh-CN.md) · [手机 App 构建说明](apps/mobile/README.md) · [配对与公网信令](docs/features/muster-mobile-app.md)
 
 ## 多种 Agent 引擎（Harness）接入
 

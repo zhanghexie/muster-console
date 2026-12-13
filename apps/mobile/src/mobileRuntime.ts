@@ -1,11 +1,11 @@
 import { AppState, type AppStateStatus } from 'react-native';
-import { getAndroidNetworkRoute, subscribeAndroidNetworkRoute } from './androidNetworkRoute';
+import { getMobileNetworkRoute, subscribeMobileNetworkRoute } from './networkRoute';
 import { getAndroidRemoteConnectionStatus, stopAndroidRemoteConnection, subscribeAndroidRemoteConnection,
   type AndroidRemoteConnectionStatus } from './androidRemoteConnection';
 import { MobileController } from './controller';
 
 class MobileRuntime {
-  readonly controller = new MobileController(getAndroidNetworkRoute);
+  readonly controller = new MobileController(getMobileNetworkRoute);
   private readonly statusListeners = new Set<() => void>();
   private status: AndroidRemoteConnectionStatus = { available: false, running: false };
   private statusRead?: Promise<boolean>;
@@ -26,7 +26,7 @@ class MobileRuntime {
     this.surfaceCount++;
     const state = AppState.currentState;
     if (this.releaseLifecycle && (state === 'active' || state === null)) {
-      this.controller.updateNetworkRoute(getAndroidNetworkRoute());
+      this.controller.updateNetworkRoute(getMobileNetworkRoute());
     } else {
       this.bindLifecycle();
     }
@@ -71,14 +71,14 @@ class MobileRuntime {
     const removeRemote = subscribeAndroidRemoteConnection(() => {
       if (listening) void this.refreshStatus();
     });
-    const removeRoute = subscribeAndroidNetworkRoute(route => {
+    const removeRoute = subscribeMobileNetworkRoute(route => {
       if (!listening) return;
-      const current = getAndroidNetworkRoute();
+      const current = getMobileNetworkRoute();
       this.controller.updateNetworkRoute(current === undefined ? route : current);
     });
     const appState = AppState.addEventListener('change', state => {
       if (!listening) return;
-      if (state === 'active' && this.surfaceCount) this.controller.updateNetworkRoute(getAndroidNetworkRoute());
+      if (state === 'active' && this.surfaceCount) this.controller.updateNetworkRoute(getMobileNetworkRoute());
       this.setForeground(state);
       if (state === 'active' && this.surfaceCount) void this.refreshStatus();
     });
@@ -90,7 +90,7 @@ class MobileRuntime {
       removeRoute();
       removeModel();
     };
-    this.controller.updateNetworkRoute(getAndroidNetworkRoute());
+    this.controller.updateNetworkRoute(getMobileNetworkRoute());
   }
 
   private refreshStatus(): Promise<boolean> {

@@ -265,3 +265,65 @@ test('an unchanged deployment retains its registration and late callbacks cannot
   assert.deepEqual(stun, []);
   assert.deepEqual(signalRoutes, { endpoints: [lan], stunUrls: [] });
 });
+
+test('dual official registration isolates keys and readiness, and self-hosted mode removes both', async t => {
+  const saved = process.env.MUSTER_MOBILE_CN_ENABLED;
+  const stun = process.env.MUSTER_MOBILE_STUN_URLS;
+  t.after(() => {
+    if (saved === undefined) delete process.env.MUSTER_MOBILE_CN_ENABLED;
+    else process.env.MUSTER_MOBILE_CN_ENABLED = saved;
+    if (stun === undefined) delete process.env.MUSTER_MOBILE_STUN_URLS;
+    else process.env.MUSTER_MOBILE_STUN_URLS = stun;
+  });
+  process.env.MUSTER_MOBILE_CN_ENABLED = '1';
+  delete process.env.MUSTER_MOBILE_STUN_URLS;
+  const server = new WebAccessServer();
+  const orig = 'https://muster-mobile-signaling.1479406235.workers.dev';
+  const cn = 'https://signal.musterconsole.cn';
+  const path = '/mobile/v1/connect';
+  const lan = 'http://192.168.0.2:7950' + path;
+  const options = { connection: { official: true, origin: orig }, settings: { source: 'official', hasKey: false } };
+  const grants = new Map();
+  let ice;
+  server.httpServer = { address: () => ({ address: '192.168.0.2', port: 7950 }) };
+  server.mobile = {
+    host: { id: 'a'.repeat(32) }, list: () => [],
+    officialRegistrationKey: origin => origin === orig ? firstKey : nextKey,
+    pendingInviteId: () => undefined,
+    setStunUrls: urls => { ice = urls; }, refreshSignalRoutes: () => {},
+    setTurnGrant: (endpoint, value) => value ? grants.set(endpoint, value) : grants.delete(endpoint),
+    createInvite: (endpoint, rest = []) => [endpoint, ...rest.filter(other => other !== endpoint)]
+  };
+  const start = registrations.length;
+  server.applyMobileRendezvous(options);
+  assert.equal(registrations.length, start, 'no idle, unpaired outbound connections');
+  server.applyMobileRendezvous(options, true);
+  const [global, regional] = registrations.slice(start);
+  assert.deepEqual(ice, ['stun:turn.musterconsole.cn:3478', 'stun:stun.cloudflare.com:3478']);
+  assert.deepEqual([global.options.baseUrl, regional.options.baseUrl], [orig, cn]);
+  assert.notEqual(global.options.key, regional.options.key);
+  regional.options.onStatus({ ready: true });
+  global.options.onStatus({ ready: false, reason: 'unavailable' });
+  assert.equal(server.getMobileStatus().rendezvousReady, true);
+  assert.deepEqual(server.mobileEndpoints(), [lan, cn + path]);
+  assert.deepEqual(server.mobileEndpoints('configured'), [lan, orig + path, cn + path]);
+  assert.deepEqual(await server.createMobileInvite(), [cn + path, orig + path, lan]);
+  assert.deepEqual(await server.createMobileInvite(cn + path), [cn + path]);
+  regional.options.onTurnGrant({ id: 'temp' });
+  assert.equal(grants.size, 1);
+  server.applyMobileRendezvous({ settings: { source: 'saved', hasKey: true }, connection: { origin: firstOrigin, key: firstKey } });
+  assert.equal(grants.size, 0);
+  assert.ok(global.stopped && regional.stopped);
+  assert.equal(registrations.length, start + 3);
+  assert.deepEqual(server.mobileEndpoints('configured'), [lan, firstOrigin + path]);
+  regional.options.onTurnGrant({ id: 'stale' });
+  regional.options.onStatus({ ready: true });
+  assert.equal(grants.size, 0);
+  assert.equal(server.getMobileStatus().rendezvousReady, false);
+  // A build-time rollout can be disabled locally without touching credentials.
+  process.env.MUSTER_MOBILE_CN_ENABLED = '0';
+  server.applyMobileRendezvous(options, true);
+  assert.deepEqual(server.mobileEndpoints('configured'), [lan, orig + path]);
+  assert.deepEqual(ice, ['stun:stun.cloudflare.com:3478']);
+  server.stopMobileRendezvous();
+});

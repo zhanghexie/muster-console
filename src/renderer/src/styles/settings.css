@@ -3823,6 +3823,22 @@ textarea:is(.s-input) {
   font-family: var(--font-mono);
 }
 
+.mobile-rendezvous-guide {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-inline-start: auto;
+  color: var(--fg-secondary);
+  font-size: var(--font-ui);
+  font-weight: 400;
+  text-decoration: none;
+}
+
+.mobile-rendezvous-guide:is(:hover, :focus-visible) {
+  color: var(--fg-primary);
+  text-decoration: underline;
+}
+
 .mobile-rendezvous :is(.s-input:user-invalid, .s-input[aria-invalid='true']) {
   border-color: var(--status-danger-border);
 }

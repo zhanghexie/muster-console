@@ -138,7 +138,22 @@ test('authenticates upgrade, binds the registration to the routed host, and isol
   assert.equal((await post(origin, offerFor('0'.repeat(32)))).status, 503);
 });
 
-test('rejects non-signaling routes, unexpected fields, relay/media SDP and oversized streams', { timeout: 12_000 }, async t => {
+test('explicit relay dials traverse both Worker directions while ambiguous or direct markers remain blocked', async t => {
+  const origin = await fixture(t);
+  const socket = newSocket(t, origin, HOST_A);
+  await once(socket, 'open');
+  await register(socket, HOST_A);
+  const prefix = SDP + 'a=candidate:1 1 udp 1 127.0.0.1 42 typ relay\r\n';
+  const marker = 'a=x-muster-dial:' + HOST_A + ':2:relay\r\n';
+  const sdp = prefix + marker;
+  const result = await exchange(origin, socket, { ...offerFor(), sdp }, { ...answerFor(), sdp });
+  assert.equal((await result.json()).sdp, sdp);
+  for (const bad of [sdp + marker, sdp.replace(':2:relay', ':2:direct'), sdp.replace(':2:relay', ':99:relay')]) {
+    assert.equal((await post(origin, { ...offerFor(), sdp: bad })).status, 400);
+  }
+});
+
+test('rejects non-signaling routes, unexpected fields, unmarked relay/media SDP and oversized streams', { timeout: 12_000 }, async t => {
   const origin = await fixture(t);
   assert.equal((await fetch(origin + '/')).status, 404);
   assert.equal((await fetch(origin + '/mobile/v1/connect')).status, 405);

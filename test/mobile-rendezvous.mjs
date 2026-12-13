@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHmac, randomBytes } from 'node:crypto';
+import { createDecipheriv, createHmac, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -274,3 +274,150 @@ test('real WebRTC operations continue after the signaling service shuts down', {
   await eventually(() => result !== undefined);
   assert.deepEqual(result, { id: 'after-signal-stop', ok: true, data });
 });
+
+test('regional registration pins a desktop across restarts and only issues temporary credentials for enrolled hosts',
+  { timeout: 9_000 }, async t => {
+    await using files = createTemporaryFixture('muster-hosted-');
+    const opts = { key: undefined, hostedDirectory: files.path, turnSecret: 's'.repeat(50),
+      turnUrls: 'turn:turn.example.org:3478?transport=udp,turns:turn.example.org:443?transport=tcp', turnHostIds: A };
+    assert.throws(() => createMobileRendezvousServer({ ...opts, turnUrls: 'turns:unsafe:443?transport=udp' }));
+    assert.throws(() => createMobileRendezvousServer({ ...opts, key: KEY }));
+    const open = (relay, id, key) => {
+      const ws = new WebSocket(relay.origin.replace('http:', 'ws:') + '/mobile/v1/host', {
+        headers: { 'X-Muster-Host-Id': id, Authorization: 'MusterHost ' + key }
+      });
+      t.after(() => ws.terminate());
+      return ws;
+    };
+    const first = await listen(t, opts);
+    const initial = await register(open(first, A, KEY), A);
+    assert.ok(wire.parseTurnGrant(initial.turn));
+    assert.equal(initial.turn.credential, createHmac('sha1', opts.turnSecret).update(initial.turn.username).digest('base64'));
+    assert.equal(wire.parseTurnGrant(initial.turn, initial.turn.expiresAt), undefined);
+    assert.ok(!readFileSync(join(files.path, A), 'utf8').includes(KEY));
+    assert.equal((await register(open(first, B, 'b'.repeat(64)), B)).turn, undefined);
+    await first.close();
+    const again = await listen(t, opts);
+    for (const [id, key] of [[A, 'c'.repeat(64)], [B, KEY]]) {
+      const ws = open(again, id, key);
+      await once(ws, 'open');
+      const closed = once(ws, 'close');
+      ws.send(JSON.stringify({ type: 'register', hostId: A }));
+      await closed;
+    }
+    let grant;
+    const registration = startMobileRendezvousClient({ baseUrl: again.origin, key: KEY, hostId: A, official: true,
+      onTurnGrant: value => { grant = value; }, exchangeSignal: async () => ({ status: 503, body: { error: 'busy' } }) });
+    files.defer(() => registration.stop());
+    assert.ok(await registration.waitUntilReady());
+    assert.ok(wire.parseTurnGrant(grant));
+  });
+
+test('automatic QR binds only its advertised routes and canonical dial markers gate relay candidates', () => {
+  const primary = protocol.MOBILE_GLOBAL_ORIGIN + protocol.MOBILE_CONNECT_PATH;
+  const cn = protocol.MOBILE_CN_ORIGIN + protocol.MOBILE_CONNECT_PATH;
+  const lan = 'http://192.168.1.5:7950/mobile/v1/connect';
+  const fields = { endpoint: primary, alternates: [cn, lan], pairingId: 'A'.repeat(43), exchangeToken: 'A'.repeat(43) };
+  const code = wire.formatMobilePairingCode(fields);
+  assert.ok(code && code.length <= 190);
+  assert.deepEqual(wire.parseMobilePairingCode(code), fields);
+  assert.equal(wire.formatMobilePairingCode({ ...fields, endpoint: 'https://cf/mobile/v1/connect' }), null);
+  for (const value of [code.replace(',cn', ',cf'), code.replace(',cn', ',http://bad.test'), code + '&extra=1']) {
+    assert.equal(wire.parseMobilePairingCode(value), null);
+  }
+  const direct = { id: A, sequence: 1, relay: false };
+  const candidate = SDP + 'a=candidate:1 1 udp 1 127.0.0.1 9 typ relay\r\n';
+  assert.equal(wire.parseMobileOffer(offer(A, { sdp: wire.withDial(candidate, direct) })), null);
+  const marked = wire.withDial(candidate, { ...direct, relay: true });
+  assert.ok(wire.parseMobileOffer(offer(A, { sdp: marked })));
+  assert.equal(wire.parseMobileOffer(offer(A, { sdp: wire.withDial(marked, direct) })), null);
+  assert.equal(wire.nativeSdp(marked), candidate);
+});
+
+async function retryPairing(t, fixture, turnUrl) {
+  const profile = { name: 'Muster', platform: process.platform };
+  let approvals = 0;
+  const service = new MobileRemoteService(join(fixture.path, 'mobile.json'), profile,
+    { async dispatch() { return { ok: true, data: { type: 'receipt' } }; } },
+    undefined, async () => { approvals++; return true; });
+  fixture.defer(() => service.stop());
+  const relay = await listen(t, { turnSecret: 's'.repeat(50), turnUrls: turnUrl ?? 'turn:127.0.0.1:3478',
+    turnHostIds: service.host.id });
+  const client = startMobileRendezvousClient({
+    baseUrl: relay.origin, key: KEY, hostId: service.host.id,
+    onTurnGrant: turn => service.setTurnGrant(relay.origin, turn),
+    exchangeSignal: offer => service.exchangeSignal(offer, client.connectEndpoint)
+  });
+  fixture.defer(() => client.stop());
+  assert.ok(await client.waitUntilReady());
+  const publicRoute = 'https://test.example.org/mobile/v1/connect';
+  const invitation = wire.parseMobilePairingCode(service.createInvite(publicRoute, [client.connectEndpoint]).link);
+  const ids = Buffer.from(invitation.pairingId, 'base64url').toString('hex');
+  const mac = input => createHmac('sha256', Buffer.from(invitation.exchangeToken, 'base64url')).update(input).digest('hex');
+  const create = async (id, sequence, peer, relay = false) => {
+    peer.createDataChannel(protocol.MOBILE_CHANNEL_LABEL, { ordered: true });
+    await peer.setLocalDescription(await peer.createOffer());
+    const sdp = wire.withDial(peer.localDescription.sdp, { id, sequence, relay });
+    const raw = offer(ids.slice(0, 32), { credentialId: ids.slice(32), nonce: randomBytes(32).toString('hex'), sdp });
+    return { ...raw, proof: mac(protocol.offerProofInput(raw)) };
+  };
+  const peer = extra => {
+    const pc = new RTCPeerConnection({ iceServers: [], iceUseDefaultStunServer: false, ...extra });
+    fixture.defer(() => pc.close());
+    return pc;
+  };
+  const first = await create(A, 1, peer());
+  const directResponse = await service.exchangeSignal(first, publicRoute);
+  assert.equal(directResponse.status, 200);
+  const direct = directResponse.body;
+  assert.equal(direct.proof, mac(protocol.answerProofInput(first, direct)));
+  const sealed = Buffer.from(/^a=x-muster-turn:(.+)$/m.exec(direct.sdp)[1], 'base64url');
+  const decipher = createDecipheriv('aes-256-gcm', Buffer.from(mac(wire.turnKeyInput(first)), 'hex'), sealed.subarray(0, 12));
+  decipher.setAuthTag(sealed.subarray(-16));
+  const grant = wire.parseTurnGrant(JSON.parse(Buffer.concat([decipher.update(sealed.subarray(12, -16)), decipher.final()])));
+  assert.ok(grant);
+  assert.ok(!direct.sdp.includes(grant.credential));
+  assert.ok(!direct.sdp.includes('typ relay'));
+  assert.equal((await service.exchangeSignal(await create(B, 2, peer()), publicRoute)).status, 401);
+  assert.equal((await service.exchangeSignal(first, publicRoute)).status, 401);
+  const pc = peer(turnUrl ? { iceTransportPolicy: 'relay', iceServers: [
+    { urls: grant.urls[0], username: grant.username, credential: grant.credential }
+  ] } : {});
+  const channel = pc.createDataChannel(protocol.MOBILE_CHANNEL_LABEL, { ordered: true });
+  let ready = false;
+  const reader = new wire.MobileFrameReader();
+  channel.onMessage.subscribe(msg => {
+    const frame = reader.read(msg);
+    if (frame.kind === 'complete' && frame.value.type === 'ready') ready = true;
+  });
+  await pc.setLocalDescription(await pc.createOffer());
+  if (turnUrl) assert.match(pc.localDescription.sdp, /typ relay/);
+  const raw = offer(ids.slice(0, 32), { credentialId: ids.slice(32), nonce: randomBytes(32).toString('hex'),
+    sdp: wire.withDial(pc.localDescription.sdp, { id: A, sequence: 2, relay: !!turnUrl }) });
+  const retry = { ...raw, proof: mac(protocol.offerProofInput(raw)) };
+  const res = await post(relay.origin, retry);
+  assert.equal(res.status, 200);
+  const accepted = await res.json();
+  assert.equal(accepted.proof, mac(protocol.answerProofInput(retry, accepted)));
+  await pc.setRemoteDescription({ type: 'answer', sdp: wire.nativeSdp(accepted.sdp) });
+  await eventually(() => ready);
+  assert.equal(approvals, 1);
+  assert.equal(service.list().length, 1);
+  assert.equal(service.pendingInviteId(), undefined);
+  assert.equal((await service.exchangeSignal(first, publicRoute)).status, 401);
+}
+
+test('a lost signed answer can change routes before approval but cannot consume a second grant', { timeout: 15_000 }, async t => {
+  await using fixture = createTemporaryFixture('muster-retry-');
+  await retryPairing(t, fixture);
+});
+
+// Optional integration run with a local coturn-compatible fixture and a synthetic secret.
+if (process.env.MUSTER_TEST_TURN_URL) {
+  test('a real relay-only WebRTC peer can complete a retried pairing', { timeout: 35_000 }, async t => {
+    const url = process.env.MUSTER_TEST_TURN_URL;
+    assert.match(url, /^turns?:(?:127\.0\.0\.1|localhost):\d+(?:\?transport=(?:udp|tcp))?$/);
+    await using fixture = createTemporaryFixture('muster-test-turn-');
+    await retryPairing(t, fixture, url);
+  });
+}

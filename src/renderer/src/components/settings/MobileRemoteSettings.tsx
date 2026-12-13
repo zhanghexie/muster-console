@@ -1,12 +1,13 @@
 import React, { useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { PRODUCT_REPOSITORY_URL } from '../../../../shared/productIdentity';
 import type { MobilePairingInvite, MobileRemoteStatus, MobileRendezvousChange, MobileRendezvousSettings } from '../../../../shared/mobileRemoteAccess';
 import { useDomEvent } from '../../hooks/useDomEvent';
 import { usePollingQuery } from '../../hooks/usePollingQuery';
 import { useTimeoutAfter, useTimeoutAt } from '../../hooks/useTimeoutAfter';
 import { AnimatedDetails } from '../AnimatedDetails';
 import { CustomSelect } from '../CustomSelect';
-import { IconExpand } from '../icons';
+import { IconExpand, IconExternalLink } from '../icons';
 import { usePresence } from '../motion';
 import { MobilePairingQrDialog } from './MobilePairingQrDialog';
 import { Chevron, SettingRow, SettingsSection } from './shared';
@@ -21,7 +22,14 @@ function RendezvousForm({ settings, pending, onSave }: {
   pending: boolean;
   onSave: (change: MobileRendezvousChange | null) => Promise<boolean>;
 }): React.JSX.Element {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const guideFile = i18n.language === 'en' ? 'SELF-HOSTING.md' : 'SELF-HOSTING.zh-CN.md';
+  const guide = (
+    <a className="mobile-rendezvous-guide" target="_blank" rel="noopener noreferrer"
+      href={`${PRODUCT_REPOSITORY_URL}/blob/main/apps/mobile-signaling/${guideFile}`}>
+      {t('查看自托管指南')} <IconExternalLink />
+    </a>
+  );
   const id = useId();
   const [draftOrigin, setDraftOrigin] = useState<string | null>(null);
   const [invalidOrigin, setInvalidOrigin] = useState(false);
@@ -31,7 +39,7 @@ function RendezvousForm({ settings, pending, onSave }: {
 
   if (settings.source === 'environment') return (
     <div className="mobile-rendezvous settings-subgroup">
-      <div className="settings-subgroup-heading"><h3>{t('公网信令')}</h3></div>
+      <div className="settings-subgroup-heading s-frow-label"><h3>{t('公网信令')}</h3>{guide}</div>
       <p className="s-sec-desc">{t('由桌面启动环境管理。')}</p>
       {settings.origin && <p className="s-sec-desc mobile-rendezvous-origin">{settings.origin}</p>}
     </div>
@@ -54,11 +62,14 @@ function RendezvousForm({ settings, pending, onSave }: {
       onSubmit={event => { event.preventDefault(); void submit(event.currentTarget, false); }}>
       {settings.source !== 'official' && <div className="settings-subgroup-heading"><h3>{t('公网信令')}</h3></div>}
       <div className="s-frow">
-        <label className="s-frow-label" htmlFor={`${id}-origin`}>{t('公网信令地址')}</label>
-        <p className="s-sec-desc" id={`${id}-origin-help`}>{t('填写部署的 HTTPS 根地址，例如 https://signals.example.com。')}</p>
+        <div className="s-frow-label">
+          <label htmlFor={`${id}-origin`}>{t('公网信令地址')}</label>
+          {guide}
+        </div>
         <input id={`${id}-origin`} name="origin" type="url" className="s-input" value={origin} required
           autoCorrect="off" autoCapitalize="none" spellCheck={false} readOnly={pending}
-          aria-invalid={invalidOrigin} aria-describedby={`${id}-origin-help${invalidOrigin ? ` ${id}-origin-error` : ''}`}
+          placeholder="https://signals.example.com"
+          aria-invalid={invalidOrigin} aria-describedby={invalidOrigin ? `${id}-origin-error` : undefined}
           onInvalid={() => setInvalidOrigin(true)}
           onChange={event => {
             setDraftOrigin(event.currentTarget.value);
@@ -69,12 +80,11 @@ function RendezvousForm({ settings, pending, onSave }: {
       </div>
       <div className="s-frow">
         <label className="s-frow-label" htmlFor={`${id}-key`}>{t('部署密钥')}</label>
-        <p className="s-sec-desc" id={`${id}-key-help`}>{canKeepKey
-          ? t('已保存密钥。保留原地址时可以留空。')
-          : t('输入与地址对应的 32–128 位密钥。')}</p>
+        {canKeepKey && <p className="s-sec-desc" id={`${id}-key-help`}>{t('已保存密钥。保留原地址时可以留空。')}</p>}
         <input id={`${id}-key`} name="key" type="password" className="s-input" required={!canKeepKey}
           maxLength={128} pattern="[A-Za-z0-9_\-]{32,128}" autoComplete="off" readOnly={pending}
-          aria-invalid={Boolean(keyError)} aria-describedby={`${id}-key-help${keyError ? ` ${id}-key-error` : ''}`}
+          placeholder={canKeepKey ? undefined : t('部署时生成的 32–128 位密钥')}
+          aria-invalid={Boolean(keyError)} aria-describedby={keyError ? `${id}-key-error` : canKeepKey ? `${id}-key-help` : undefined}
           onInvalid={event => setKeyError(event.currentTarget.validity.valueMissing
             ? t('请输入部署密钥。') : t('密钥应为 32–128 位字母、数字、下划线或连字符。'))}
           onChange={event => { if (event.currentTarget.validity.valid) setKeyError(''); }} />

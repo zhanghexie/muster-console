@@ -19,6 +19,8 @@
 
 Electron 消息专项使用隔离应用数据和替代传输。`logical-channels.spec.ts` 验证全局 Channel、工作区绑定和远程权限，`phone-feishu-setup.spec.ts` 用专用 CLI 夹具验证旧手机来源。测试入口向各夹具传递统一截止时刻和构建加载所需的环境变量。
 
+`native-mobile-access.spec.ts` 启动已构建的桌面端时清除 `NODE_ENV_ELECTRON_VITE`，避免重启配对测试中的桌面进程退出时把 Playwright 父进程当成开发服务器关闭。构建阶段保留原环境。
+
 `CustomSelect` 有现代 picker 与旧浏览器主题回退两条路径。jsdom 默认缺少 base-select，原有组件测试覆盖回退；`custom-select-native.spec.tsx` 显式启用能力桩，验证现代分支 React/DOM 接线。UA 的选择、滚动、Tab/Escape、顶层布局和动画必须使用 `test/fixtures/custom-select-native.tsx` + `custom-select-native-scenario.mjs` 的真实 Chromium 夹具；不能将 jsdom change 或 Playwright selectOption 当成原生 picker 交互验收。浏览器/Electron 的现代触发器按 combobox 定位，打开态用 `select:open`，选项使用实际 click/键盘；不要再假设 body portal 的命名 listbox。
 
 ## 日常验证与显式专项（2026-10-05）

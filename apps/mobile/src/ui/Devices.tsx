@@ -2,9 +2,29 @@ import { CameraView, useCameraPermissions } from 'expo-camera';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { Alert, Keyboard, KeyboardAvoidingView, Linking, Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import type { MobileConnectionError } from '../connection';
 import type { MobileDevice, MobileModel } from '../model';
 import { Button, DetailHeader, Glyph, Identity, Notice, Pill, connectionPresentation, errorText, platforms } from './Primitives';
 import { inputColors, layout, type MobileColors } from './theme';
+
+function ConnectionDetails({ stats, colors, online = false }: {
+  stats: NonNullable<MobileDevice['diagnostics']>; colors: MobileColors; online?: boolean;
+}) {
+  return (
+    <View testID="connection-diagnostics">
+      <Text style={[styles.caption, { color: colors.secondary }]}>
+        {[stats.route, stats.path, !online ? stats.stage : null,
+          '共 ' + stats.totalMs + ' ms'].filter(Boolean).join(' · ')}
+      </Text>
+      <Text style={[styles.caption, { color: colors.muted }]}>
+        收集候选 {stats.gatherMs} ms · 信令 {stats.signalMs} ms · 握手 {stats.transportMs} ms
+      </Text>
+      <Text style={[styles.caption, { color: colors.muted }]}>
+        尝试 {stats.attempts} 次{stats.fallback ? ' · 直连未通，尝试中继' : ''}{stats.mapped ? ' · 已发现公网映射' : ''}
+      </Text>
+    </View>
+  );
+}
 
 export function PairScreen({ colors, close, pair, initialInvite, visible = true }: {
   colors: MobileColors; close: () => void; pair: MobileModel['pair']; initialInvite?: string; visible?: boolean;
@@ -13,6 +33,7 @@ export function PairScreen({ colors, close, pair, initialInvite, visible = true 
   const [invite, setInvite] = useState(initialInvite ?? '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [stats, setStats] = useState<MobileDevice['diagnostics']>();
   const [scanning, setScanning] = useState(false);
   const [permission, requestPermission] = useCameraPermissions();
   const running = useRef(false);
@@ -36,12 +57,16 @@ export function PairScreen({ colors, close, pair, initialInvite, visible = true 
     running.current = true;
     setBusy(true);
     setError('');
+    setStats(undefined);
     Keyboard.dismiss();
     try {
       await pair(link);
       if (active.current) dismiss();
     } catch (failure) {
       if (active.current) {
+        if (failure instanceof Error && failure.name === 'MobileConnectionError') {
+          setStats((failure as MobileConnectionError).diagnostics);
+        }
         setError(errorText(failure, '配对失败。请确认桌面仍在运行，并重新生成配对链接。'));
         setScanning(false);
       }
@@ -53,6 +78,7 @@ export function PairScreen({ colors, close, pair, initialInvite, visible = true 
 
   async function startScan() {
     setError('');
+    setStats(undefined);
     Keyboard.dismiss();
     try {
       const result = permission?.granted ? permission : await requestPermission();
@@ -78,6 +104,7 @@ export function PairScreen({ colors, close, pair, initialInvite, visible = true 
           <Text style={[styles.detail, { color: colors.muted }]}>在桌面 Muster 的「设置 → 远程访问」生成手机配对码。</Text>
         </View>
         {error ? <Notice text={error} colors={colors} error /> : null}
+        {stats && <ConnectionDetails colors={colors} stats={stats} />}
         {scanning ? (
           <View style={[styles.scanCard, { borderColor: colors.line, backgroundColor: colors.page }]}>
             <View style={styles.camera}>
@@ -163,6 +190,7 @@ export function DeviceScreen({ colors, close, device, model, pair }: { colors: M
     }
   }
 
+  const stats = device.diagnostics;
   return (
     <View style={layout.fill}>
       <DetailHeader title="设备详情" colors={colors} close={dismiss} />
@@ -180,6 +208,7 @@ export function DeviceScreen({ colors, close, device, model, pair }: { colors: M
             <Text style={[styles.caption, { color: colors.secondary }]}>{device.agents.length} 位调度 Agent</Text>
             <Text style={[styles.caption, { color: colors.secondary }]}>{device.conversations.length} 个 Worker 会话</Text>
           </View>
+          {stats && <ConnectionDetails colors={colors} stats={stats} online={device.state === 'online'} />}
         </View>
         {error || device.error ? <Notice text={error || device.error || ''} colors={colors} error /> : null}
         {device.state === 'revoked' ? (

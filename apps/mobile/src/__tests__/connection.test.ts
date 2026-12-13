@@ -2,11 +2,11 @@ import { Buffer } from 'buffer';
 import { hmac } from '@noble/hashes/hmac.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import {
-  MOBILE_PROTOCOL_VERSION, MOBILE_REVOCATION_CHALLENGE_BYTES, answerProofInput, offerProofInput,
+  MOBILE_CN_ORIGIN, MOBILE_GLOBAL_ORIGIN, MOBILE_CONNECT_PATH, MOBILE_PROTOCOL_VERSION, MOBILE_REVOCATION_CHALLENGE_BYTES, answerProofInput, offerProofInput,
   revocationAnswerProofInput, revocationChallengeInput, revocationKeyInput, revokedMobileSdp,
   type MobileConnectAnswer, type MobileConnectOffer
 } from '@muster/mobile-protocol';
-import { formatMobileInvite, packMobileFrames, parseMobileInvite, type MobileInvite } from '@muster/mobile-protocol/wire';
+import { readDial, withDial, turnKeyInput, formatMobileInvite, packMobileFrames, parseMobileInvite, type MobileInvite } from '@muster/mobile-protocol/wire';
 import { connectMobileHost } from '../connection';
 
 type Event = { data?: unknown };
@@ -81,9 +81,12 @@ class MockPeer extends MockEvents {
 
   createDataChannel() { return this.channel; }
 
+  constructor(readonly options?: { iceTransportPolicy?: string }) { super(); }
+
   async createOffer() {
     await mockNativeStep('createOffer');
-    return { type: 'offer', sdp: OFFER };
+    return { type: 'offer', sdp: this.options?.iceTransportPolicy === 'relay'
+      ? OFFER + 'a=candidate:1 1 udp 1 127.0.0.1 1234 typ relay\r\n' : OFFER };
   }
 
   async setLocalDescription(description: { sdp: string }) {
@@ -116,8 +119,17 @@ class MockPeer extends MockEvents {
   close() { mockPeerClosed(); }
 }
 
-jest.mock('react-native-webrtc', () => ({ RTCPeerConnection: jest.fn().mockImplementation(() => (mockPeer = new MockPeer())) }));
-jest.mock('expo-crypto', () => ({ getRandomBytes: (length: number) => new Uint8Array(length).fill(++mockNonce) }));
+jest.mock('react-native-webrtc', () => ({ RTCPeerConnection: jest.fn().mockImplementation(options => (mockPeer = new MockPeer(options))) }));
+jest.mock('expo-crypto', () => ({
+  getRandomBytes: (length: number) => new Uint8Array(length).fill(++mockNonce),
+  AESEncryptionKey: { import: async (hex: string) => jest.requireActual('buffer').Buffer.from(hex, 'hex') },
+  AESSealedData: { fromCombined: (value: Buffer) => value },
+  aesDecryptAsync: async (sealed: Buffer, key: Buffer) => {
+    const decipher = jest.requireActual('crypto').createDecipheriv('aes-256-gcm', key, sealed.subarray(0, 12));
+    decipher.setAuthTag(sealed.subarray(-16));
+    return jest.requireActual('buffer').Buffer.concat([decipher.update(sealed.subarray(12, -16)), decipher.final()]);
+  }
+}));
 
 function invite(endpoints: string[]) {
   const raw = formatMobileInvite({ host, credentialId: 'c'.repeat(32), secret, endpoints });
@@ -445,7 +457,9 @@ test('a stale channel closes before a pending request would time out and schedul
   await jest.advanceTimersByTimeAsync(2_000);
   mockPeer.connectionState = 'disconnected';
   mockPeer.emit('connectionstatechange');
-  await jest.advanceTimersByTimeAsync(1_500);
+  await jest.advanceTimersByTimeAsync(5_999);
+  expect(connection.online).toBe(true);
+  await jest.advanceTimersByTimeAsync(1);
   await pending;
   expect(connection.online).toBe(false);
   expect(onClose).toHaveBeenCalledTimes(1);
@@ -663,4 +677,124 @@ describe.each(['createOffer', 'setLocalDescription', 'setRemoteDescription'])('%
     expect(mockChannelClosed).toHaveBeenCalledTimes(1);
     expect(mockPeerClosed).toHaveBeenCalledTimes(1);
   });
+});
+
+test('official regions race empty HEAD requests and only the selected route receives a signed offer', async () => {
+  const global = MOBILE_GLOBAL_ORIGIN + MOBILE_CONNECT_PATH;
+  const cn = MOBILE_CN_ORIGIN + MOBILE_CONNECT_PATH;
+  const calls: string[] = [];
+  const fetcher = jest.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+    if (init?.method === 'HEAD') {
+      expect(init.body).toBeUndefined();
+      return url === cn ? response(405, {}) : untilAbort(init);
+    }
+    calls.push(String(url));
+    return answer(init);
+  });
+  const result = await connect(invite([global, cn]));
+  expect(calls).toEqual([cn]);
+  expect(fetcher.mock.calls[0]![1]!.signal?.aborted).toBe(true);
+  expect(result.connection.diagnostics).toMatchObject({ route: '国内节点', attempts: 1, path: '直连' });
+  expect(JSON.stringify(result.connection.diagnostics)).not.toContain(host.id);
+  result.connection.close();
+});
+
+test('slow region probes never delay a working local route and are aborted when it wins', async () => {
+  const signals: AbortSignal[] = [];
+  jest.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+    if (init?.method === 'HEAD') {
+      signals.push(init.signal!);
+      return untilAbort(init);
+    }
+    expect(url).toBe(LAN);
+    return answer(init);
+  });
+  const connected = connect(invite([MOBILE_GLOBAL_ORIGIN + MOBILE_CONNECT_PATH, MOBILE_CN_ORIGIN + MOBILE_CONNECT_PATH, LAN]));
+  await jest.advanceTimersByTimeAsync(0);
+  expect(mockAppliedAnswer).toHaveBeenCalledTimes(1);
+  const result = await connected;
+  expect(result.connection.diagnostics).toMatchObject({ route: '局域网', totalMs: 0 });
+  expect(signals.map(signal => signal.aborted)).toEqual([true, true]);
+  result.connection.close();
+});
+
+test('a malformed encrypted grant cannot cause a loop of short direct probes', async () => {
+  mockDirectState = 'stalled';
+  const fetcher = jest.spyOn(globalThis, 'fetch').mockImplementation(async (_, init) =>
+    answer(init, true, LIMITED_ANSWER + 'a=x-muster-turn:' + 'a'.repeat(96) + '\r\n'));
+  const outcome = expect(connect(invite([PUBLIC]))).rejects.toMatchObject({ code: 'offline' });
+  await jest.advanceTimersByTimeAsync(36_000);
+  await outcome;
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  expect(mockPeer.options?.iceTransportPolicy).toBeUndefined();
+});
+
+test('a failed handshake can retry with a signed, encrypted TURN grant, including during first-use approval', async () => {
+  const expiry = Math.floor(Date.now() / 1000) + 3600;
+  const token = { username: expiry + ':test', credential: 'c'.repeat(27) + '=', expiresAt: expiry * 1000,
+    urls: ['turn:turn.example.test:3478?transport=udp', 'turns:turn.example.test:443?transport=tcp'] };
+  mockDirectState = 'stalled';
+  const requests: MobileConnectOffer[] = [];
+  jest.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+    const offer = readOffer(init);
+    requests.push(offer);
+    if (requests.length === 1) {
+      const key = Buffer.from(sign(secret, turnKeyInput(offer)), 'hex');
+      const iv = Buffer.alloc(12, 9);
+      const cipher = jest.requireActual('crypto').createCipheriv('aes-256-gcm', key, iv);
+      const bytes = Buffer.concat([iv, cipher.update(JSON.stringify(token), 'utf8'), cipher.final(), cipher.getAuthTag()]);
+      return answer(init, true, LIMITED_ANSWER + 'a=x-muster-turn:' + bytes.toString('base64').replace(/=/g, '').replace(/\+/g,'-').replace(/\//g,'_') + '\r\n');
+    }
+    return answer(init, true, withDial(ANSWER, readDial(offer.sdp)!));
+  });
+  const outcome = connectMobileHost(invite([PUBLIC]), new AbortController().signal, true);
+  await jest.advanceTimersByTimeAsync(6_100);
+  const result = await outcome;
+  expect(requests).toHaveLength(2);
+  expect(readDial(requests[1]!.sdp)).toEqual({ id: readDial(requests[0]!.sdp)!.id, sequence: 2, relay: true });
+  expect(mockPeer.options).toMatchObject({ iceTransportPolicy: 'relay', iceServers: token.urls.map(urls => ({
+    urls, username: token.username, credential: token.credential
+  })) });
+  expect(mockAppliedAnswer.mock.calls[0]![0].sdp).toBe(LIMITED_ANSWER);
+  expect(mockAppliedAnswer.mock.calls[1]![0].sdp).toBe(ANSWER);
+  expect(result.connection.diagnostics).toMatchObject({ path: '加密中继', fallback: true, attempts: 2, transportMs: 6000 });
+  expect(JSON.stringify(result.connection.diagnostics)).not.toContain(token.credential);
+  const onClose = jest.fn();
+  result.connection.onClose = onClose;
+  mockPeer.iceConnectionState = 'failed';
+  mockPeer.emit('iceconnectionstatechange');
+  expect(onClose).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('加密中继已中断') }));
+});
+
+test('a slow foreground action never replays or tears down a channel still receiving replies', async () => {
+  jest.spyOn(globalThis, 'fetch').mockImplementation(async (_endpoint, init) => answer(init));
+  const { connection } = await connect(invite([PUBLIC]));
+  const sent = jest.spyOn(mockPeer.channel, 'send');
+  const pending = expect(connection.request({ type: 'snapshot' }, 'slow')).rejects.toMatchObject({ code: 'offline' });
+  await jest.advanceTimersByTimeAsync(13_000);
+  await pending;
+  expect(connection.online).toBe(true);
+  mockPeer.channel.receive({ id: 'slow', ok: true, data: { type: 'snapshot', agents: [], conversations: [] } });
+  await jest.advanceTimersByTimeAsync(9_000);
+  expect(connection.online).toBe(true);
+  expect(sent).toHaveBeenCalledTimes(1);
+  const silence = expect(connection.request({ type: 'snapshot' }, 'silent')).rejects.toMatchObject({ code: 'offline' });
+  await jest.advanceTimersByTimeAsync(21_000);
+  await silence;
+  expect(connection.online).toBe(false);
+  expect(sent).toHaveBeenCalledTimes(2);
+});
+
+test('a blocked public request that ignores AbortSignal cannot consume the entire alternative route budget', async () => {
+  const second = 'https://other.example.test/mobile/v1/connect';
+  jest.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+    if (url === PUBLIC) return new Promise<Response>(() => {});
+    return answer(init);
+  });
+  const pending = connect(invite([PUBLIC, second]));
+  await jest.advanceTimersByTimeAsync(8_001);
+  const result = await pending;
+  expect(result.endpoint).toBe(second);
+  expect(result.connection.diagnostics).toMatchObject({ attempts: 2, signalMs: 8_000 });
+  result.connection.close();
 });

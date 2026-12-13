@@ -1,7 +1,7 @@
 import { requireOptionalNativeModule } from 'expo';
 import { Platform } from 'react-native';
 
-export type AndroidNetworkRoute = string | null;
+export type MobileNetworkRoute = string | null;
 
 interface NativeNetworkRoutes {
   getDefaultNetworkRoute?(): unknown;
@@ -9,13 +9,15 @@ interface NativeNetworkRoutes {
 }
 
 function nativeNetworkRoutes(): NativeNetworkRoutes | undefined {
-  if (Platform.OS !== 'android') return undefined;
-  const module = requireOptionalNativeModule<NativeNetworkRoutes>('MusterRemoteConnection');
+  if (Platform.OS !== 'android' && Platform.OS !== 'ios') return undefined;
+  const module = requireOptionalNativeModule<NativeNetworkRoutes>(
+    Platform.OS === 'ios' ? 'MusterNetworkRoute' : 'MusterRemoteConnection'
+  );
   return typeof module?.getDefaultNetworkRoute === 'function' ? module : undefined;
 }
 
 /** Null is an observed offline route. Undefined means the native route is unavailable. */
-export function getAndroidNetworkRoute(): AndroidNetworkRoute | undefined {
+export function getMobileNetworkRoute(): MobileNetworkRoute | undefined {
   try {
     const route = nativeNetworkRoutes()?.getDefaultNetworkRoute?.();
     if (route === null || (typeof route === 'string' && route.length > 0)) return route;
@@ -23,7 +25,7 @@ export function getAndroidNetworkRoute(): AndroidNetworkRoute | undefined {
   return undefined;
 }
 
-export function subscribeAndroidNetworkRoute(listener: (route: AndroidNetworkRoute) => void): () => void {
+export function subscribeMobileNetworkRoute(listener: (route: MobileNetworkRoute) => void): () => void {
   try {
     const subscription = nativeNetworkRoutes()?.addListener('onNetworkRouteChanged', ({ available, token }) => {
       if (available === false) listener(null);

@@ -476,6 +476,26 @@ test('a pairing link opens over the active conversation and Android Back restore
   expect(model.closeThread).not.toHaveBeenCalled();
 });
 
+test('first pairing failures include safe transport details and clear them on a new attempt', async () => {
+  const offline = Object.assign(new Error('当前网络无法建立直连。'), {
+    name: 'MobileConnectionError', diagnostics: {
+      stage: '直连握手', route: '国内节点', attempts: 2, totalMs: 7140, signalMs: 90,
+      gatherMs: 1050, transportMs: 6000, mapped: true
+    }
+  });
+  const pair = jest.fn<Promise<void>, [string]>().mockRejectedValueOnce(offline).mockRejectedValueOnce(new Error('配对码已过期'));
+  render(<MobileRoot model={makeModel({ devices: [], pair })} />);
+  fireEvent.press(screen.getByTestId('add-first-device'));
+  fireEvent.changeText(screen.getByTestId('pair-paste-input'), 'muster-mobile://pair/example');
+  await act(async () => fireEvent.press(screen.getByTestId('pair-submit')));
+  const details = within(screen.getByTestId('connection-diagnostics'));
+  expect(details.getByText(/国内节点 · 直连握手 · 共 7140 ms/)).toBeTruthy();
+  expect(details.getByText(/收集候选 1050 ms · 信令 90 ms · 握手 6000 ms/)).toBeTruthy();
+  await act(async () => fireEvent.press(screen.getByTestId('pair-submit')));
+  expect(screen.queryByTestId('connection-diagnostics')).toBeNull();
+  expect(screen.getByText('配对码已过期')).toBeOnTheScreen();
+});
+
 test('failed manual pairing keeps the invite and successful retry returns to contacts', async () => {
   const pair = jest.fn<Promise<void>, [string]>().mockRejectedValueOnce(new Error('配对码已过期')).mockResolvedValueOnce(undefined);
   render(<MobileRoot model={makeModel({ devices: [], pair })} />);
@@ -917,4 +937,18 @@ test('cached messages stay readable while the host reconnects and the thread ref
   expect(screen.getByText('上次加载的消息')).toBeOnTheScreen();
   expect(screen.queryByText('正在加载对话')).toBeNull();
   expect(screen.getByTestId('send-message')).toBeDisabled();
+});
+
+test('device details show only the route and bounded connection timing information', () => {
+  const device: MobileDevice = { ...hosts[0]!, diagnostics: {
+    stage: '已连接', path: '加密中继', route: '国内节点', attempts: 2, totalMs: 6890, signalMs: 189,
+    gatherMs: 201, transportMs: 6500, mapped: true, fallback: true
+  } };
+  render(<MobileRoot model={makeModel({ devices: [device] })} />);
+  fireEvent.press(screen.getByTestId('nav-contacts'));
+  fireEvent.press(screen.getByTestId('device-' + device.id));
+  const panel = within(screen.getByTestId('connection-diagnostics'));
+  expect(panel.getByText(/国内节点 · 加密中继 · 共 6890 ms/)).toBeTruthy();
+  expect(panel.getByText(/信令 189 ms/)).toBeTruthy();
+  expect(panel.getByText(/尝试 2 次/)).toBeTruthy();
 });
