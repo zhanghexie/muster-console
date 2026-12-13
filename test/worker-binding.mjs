@@ -182,7 +182,7 @@ for (const tool of ACTOR_BOUND_TOOL_IDS) {
     isWorkerAllowedTool: () => true,
     executeTool: async (_ctx, name, json, opts) => { calls.push({ name, args: JSON.parse(json), opts }); return name === 'browser.screenshot' ? { ok: true, result: shot } : { ok: true }; },
     serializeModelToolResult: (raw, name, args) => JSON.stringify({ ok: raw.ok, result: modelToolResult(name, args, raw.result) }),
-    serializeResult: JSON.stringify, recordBrowserToolUse: () => {},
+    serializeResult: JSON.stringify,
     errorMessage: error => error.message, t: text => text
   };
   const ShellApiServer = Function(...Object.keys(deps), `${code}\nreturn exports.ShellApiServer;`)(...Object.values(deps));

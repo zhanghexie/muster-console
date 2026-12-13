@@ -35,11 +35,6 @@ export const storageMaintenanceCopy = {
     effect: '删除上下文裁剪前保存的全文。历史回复中的摘要仍可查看，原全文链接会失效。',
     risk: 'medium'
   },
-  evidence: {
-    name: '会话证据',
-    effect: '清除会话证据索引和其中保存的切片。历史证据页中的对应记录将不可用。',
-    risk: 'medium'
-  },
   desktopCaptures: {
     name: '桌面截图和采集记录',
     effect: '删除桌面采集文件和相应索引。历史截图链接会失效。',

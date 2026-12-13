@@ -103,7 +103,6 @@ import { resolveShellLaunchAsync } from './shell/profiles';
 import { sleep, typeAndSubmit } from './pty/submit';
 import { writeInjectPrompt, injectFileFromPromptArg, injectPromptDir } from './pty/injectFile';
 import { activityClearsDonePhase, boardStatusOfSession, phaseWriteBlocked } from '../shared/boardStatus';
-import type { EvidenceCollector } from './sessions/evidence';
 import type { NotifyBus } from './notify/bus';
 import { errorMessage } from '../shared/errors';
 import { t } from '../shared/i18n';
@@ -296,12 +295,6 @@ export class SessionsService {
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private persister: SessionPersister;
   private readonly strictRuntimeResets = new Set<string>();
-  /** 证据归集器（T4.4）：翻转切片 best-effort，未注入时零开销 */
-  private evidence: EvidenceCollector | null = null;
-
-  attachEvidence(c: EvidenceCollector | null): void {
-    this.evidence = c;
-  }
   /** 运行时状态流（合入事件 + 会话关闭清公示栏）；未注入时零开销 */
   private awareness: RuntimeAwarenessStore | null = null;
 
@@ -3516,11 +3509,7 @@ export class SessionsService {
     }
     this.persist();
     this.broadcast();
-    // 证据归集（T4.4）：翻转时刻 pty 切片（GUI 会话无 buffer，收集器自行跳过）
     const nextStatus = boardStatusOfSession(s);
-    if (nextStatus !== prevStatus) {
-      this.evidence?.recordPhaseFlip(s.id, { from: prevStatus, to: nextStatus, source: phase.source }, s.phase.ts);
-    }
     // 看板三档是人需要出手/知晓的时刻：桌面 toast 由总线统一决策推送
     // （needs_you/done 触发规则见 shared/notifyDecision）
     this.notifyBus.report({

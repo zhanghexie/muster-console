@@ -20,7 +20,6 @@ function bindings(domains: DomainRegistry, order: string[]) {
     }),
     eventRouter: { start: vi.fn(() => order.push('event-start')), shutdown: noop },
     stallScanner: { start: noop, shutdown: noop },
-    evidence: { start: noop, stop: noop },
     messagingChannels: {
       start: vi.fn(() => { order.push('messaging-start'); }),
       stopAdmission: vi.fn(() => { order.push('messaging-admission-stop'); }),

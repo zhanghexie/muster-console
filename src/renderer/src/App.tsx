@@ -38,7 +38,6 @@ import { SettingsSurfacePortal } from './components/settings/SettingsSurfacePort
 import { normalizeSettingsTab } from '../../shared/commandPalette';
 import { WorkspaceSkeleton } from './components/WorkspaceSkeleton';
 import { SelectionMenuHost } from './components/SelectionMenuHost';
-import { EvidencePanel } from './components/EvidencePanel';
 import { FileNoteEntryHost } from './components/FileNoteEntryHost';
 import { WebNoteEntryHost } from './components/WebNoteEntryHost';
 import { TooltipHost } from './components/Tooltip';
@@ -2384,8 +2383,6 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
       <ExtensionUiDialogLazy request={dialogs[0] ?? null} onRespond={respondDialog} />
       {/* 全局划词菜单唯一宿主（浮条 + 爆炸浮层，portal 渲染） */}
       <SelectionMenuHost />
-      {/* 会话证据页唯一宿主（左栏/看板右键「查看证据」，portal 弹窗） */}
-      <EvidencePanel />
       {/* 全局 Tooltip 宿主：接管原生 title 提示（portal 渲染） */}
       <TooltipHost />
       {/* 文本工具结果卡：独立宿主挂载（浮条收起后卡片要留着展示进行中/结果） */}

@@ -30,7 +30,6 @@ import { assertConnectionConfigurationCurrent, ensureConnection } from './connec
 import { parameterSnapshot } from './modelParameters';
 import { takeReadStateHint } from './readStateTrack';
 import { beginWorkspaceContext, endWorkspaceContext } from './workspaceContext';
-import { captureTurnShots } from '../../browser/turnShotCapture';
 import { guiSkillTargetForRuntime } from '../../../shared/capabilityManagement';
 import { beginFileChanges, finishFileChanges, liveTurnRepository, markFileChangeExecution } from './fileChanges';
 import {getMemoryService,resolveMemoryWorkspaceRoot} from '../../memory/runtime';
@@ -771,8 +770,6 @@ export function finishTurn(host: HostCore, entry: SessionEntry, opts?: { outcome
   // 第一回合收口：解除 fork 占位禁写，允许把真实 usage 落入 lastUsage
   entry.skipUsagePersistUntilTurn = false;
   pushContext(host, entry);
-  // 回合截图证据（任务 D）：本回合用过浏览器才截，fire-and-forget，任何失败不影响收口
-  if (!opts?.storageError) void captureTurnShots(host.ctx, entry.sessionId, finishedAssistant?.id);
 
   persistEntry(host, entry, [finishedAssistant, entry.messages.find(message => message.id === entry.planMessageId)]);
   syncEntry(host, entry);

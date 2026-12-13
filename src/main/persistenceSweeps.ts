@@ -16,7 +16,7 @@ export interface SweepStaleOptions {
 }
 
 /**
- * 顶层条目（文件或目录）mtime 超过 maxAgeMs 即删（evidence 7 天滚动 / inject 2h 同范式）。
+ * 顶层条目（文件或目录）mtime 超过 maxAgeMs 即删。
  * 返回删除条数；目录不存在/不可读返回 0。
  */
 export function sweepStaleEntries(dir: string, opts: SweepStaleOptions): number {

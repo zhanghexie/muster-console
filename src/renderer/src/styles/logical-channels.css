@@ -4,6 +4,11 @@
 }
 .logical-channel-toolbar { margin-bottom: 20px; }
 .logical-channel-toolbar > p { flex: 1; min-width: 160px; }
+.channel-account-title, .channel-account-actions { display: flex; align-items: center; gap: 8px; }
+.channel-account-title strong { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.channel-account-title [role="status"] { flex: none; color: var(--fg-secondary); font-size: var(--font-caption); }
+.channel-account-actions { flex-wrap: wrap; margin-top: 8px; }
+.logical-channels .channel-account-actions .btn { padding: 4px 10px; color: var(--fg-primary); }
 .logical-channel-page { min-width: 0; }
 .logical-channel-page[data-mp-stage="in"] { transform: none; }
 .logical-channel-grid { display: grid; grid-template-columns: minmax(130px, 180px) minmax(0, 1fr); gap: 24px; }

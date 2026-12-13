@@ -764,11 +764,14 @@ export function NewTaskDialog({
     ? (configurePermissions && !guiMode ? t('跟随默认') : undefined)
     : isChat ? t('引擎设置') : t(cliCapability.permissions?.find(item => item.value === activeCliOptions.permission)?.label ?? '权限');
 
-  const hasFeedback = !!(error || source.error || busy || queued || !permissionReady || selectedUnavailable ||
+  const checkingDirectory = source.target && !queued && !precheckReady && !(precheck?.key === source.requestKey && precheck.error);
+  const progress = busy ? t('处理中…') : !queued && availability.loading ? t('正在检测 Worker…')
+    : checkingDirectory ? t('正在检查所选目录…') : null;
+  const hasFeedback = !!(error || source.error || queued || !permissionReady || selectedUnavailable ||
     (availability.ready && (isChat ? !availableChoices.length : !enabledForSurface.length)) ||
     (selectedHarnessVisible && effectiveRuntime === 'zcode-gui') || ((isChat || usesKimiParameters) && parameterState.error) || catalogNotice || runtimeConfigNotice || acpCatalogNotice || modelSelections.error || !selectedModelAllowed ||
     (isolate && (repositories.error || repositories.warning || repositories.removed)) ||
-    cliOptionError || kimiPreparedSession || (!isChat && (cliOptions.reasoning || (effectiveRuntime === 'codex' && cliOptions.permission))) || (source.target && !queued && !precheckReady) || availability.loading || availability.error);
+    cliOptionError || kimiPreparedSession || (!isChat && (cliOptions.reasoning || (effectiveRuntime === 'codex' && cliOptions.permission))) || (source.target && !queued && precheck?.key === source.requestKey && precheck.error) || availability.error);
 
   return createPortal(<>
     <div
@@ -790,6 +793,7 @@ export function NewTaskDialog({
       >
         <div className="new-task-head">
           <h2 className="new-task-title" id={titleId}>{todo ? t('编辑代办') : scheduledEdit ? t('编辑任务') : t('新建任务')}</h2>
+          <div className="new-task-progress" role="status">{progress && <BrandLoading size={14}>{progress}</BrandLoading>}</div>
           <button type="button" className="modal-close" disabled={busy} aria-label={t('关闭新建任务')} onClick={onClose}><IconClose size={16} /></button>
         </div>
         <div className="new-task-content">
@@ -897,13 +901,7 @@ export function NewTaskDialog({
         {!isChat && cliOptions.reasoning ? <span className="new-task-note" role="status">{t('思考强度的支持范围取决于 CLI 版本和所选模型。')}</span> : null}
         {configurePermissions && !isChat && effectiveRuntime === 'codex' && cliOptions.permission ? <span className="new-task-note" role="status">{t('Codex 恢复或分叉已有会话时沿用该会话原有权限。')}</span> : null}
         {selectedHarnessVisible && effectiveRuntime === 'zcode-gui' ? <span className="new-task-note">{t('当前使用 ZCode 兼容协议；原生 MCP 配置不会自动合并，请在工作台登记第三方 MCP。每轮会重新启动引擎。')}</span> : null}
-        {source.target && !queued && !precheckReady && !(precheck?.key === source.requestKey && precheck.error)
-          ? <div className="new-task-note" role="status">{t('正在检查所选目录…')}</div> : null}
         {queued ? <div className="new-task-note" role="status">{queued.queued ? t('任务已排队（第 {{position}} 位），空闲后将在所选目录启动。', { position: queued.queuePosition ?? 1 }) : t('任务已启动')}</div> : null}
-        {!queued && availability.loading ? <div className="new-task-note" role="status">
-          {!busy ? <BrandLoading>{t('正在检测 Worker…')}</BrandLoading> : t('正在检测 Worker…')}
-        </div> : null}
-        {busy ? <BrandLoading>{t('处理中…')}</BrandLoading> : null}
         </div>
         <div className="new-task-actions">
           {!lockedTask && !scheduledEdit && <div className="new-task-secondary-actions">

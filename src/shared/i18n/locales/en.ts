@@ -31,7 +31,6 @@ import { frag as memoryFrag } from './fragments/memory';
 import { frag as mobileFrag } from './fragments/mobile';
 import { frag as browserFrag } from './fragments/browser';
 import { frag as updaterFrag } from './fragments/updater';
-import { frag as evidenceFrag } from './fragments/evidence';
 import { frag as notifyFrag } from './fragments/notify';
 import { frag as prFrag } from './fragments/pr';
 import { frag as multirepoFrag } from './fragments/multirepo';
@@ -1608,7 +1607,6 @@ export const en: Record<string, string> = {
   ...mobileFrag,
   ...browserFrag,
   ...updaterFrag,
-  ...evidenceFrag,
   ...notifyFrag,
   ...prFrag,
   ...multirepoFrag,

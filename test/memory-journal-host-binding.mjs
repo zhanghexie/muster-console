@@ -28,10 +28,9 @@ try {
         'memory/curatorBindings':'export function bindMemoryCurator() {} export function memoryCurator(){throw Error("unused")}',
         'memory/knowledgeTools':'export function noteKnowledge(){throw Error("unused")} export function rememberKnowledge(){throw Error("unused")} export function correctKnowledge(){throw Error("unused")}',
         'git/identity':'export async function readGitIdentity(){return null}',
-        'browser/turnShotCapture':'export function recordBrowserToolUse(){}',
         'extensions/safetyEvidence':'export function extensionSafetyEvidence(){throw Error("unused")}'
       };
-      b.onResolve({filter:/memory\/curatorBindings$|memory\/knowledgeTools$|git\/identity$|browser\/turnShotCapture$|safety\/bindings$|extensions\/safetyEvidence$/},args=>{
+      b.onResolve({filter:/memory\/curatorBindings$|memory\/knowledgeTools$|git\/identity$|safety\/bindings$|extensions\/safetyEvidence$/},args=>{
         const key=Object.keys(stubs).find(key=>args.path.endsWith(key));return {path:key,namespace:'fixture'};
       });
       b.onLoad({filter:/.*/,namespace:'fixture'},args=>({contents:stubs[args.path],loader:'js'}));

@@ -386,9 +386,29 @@ it('空白会话创建只显示一个等待图标，失败后移除', async () =
  fireEvent.click(button);
  await waitFor(() => expect(p.onBlankSession).toHaveBeenCalled());
  expect(container.querySelectorAll('.brand-loader')).toHaveLength(0); // Dialog is portalled.
- // 等待图标现在渲染在反馈区（处理中…），不再挂在动作按钮行里。
- expect(document.body.querySelectorAll('.new-task-feedback .brand-loader')).toHaveLength(1);
+ // 等待图标留在标题栏，不挤占反馈区和动作按钮行。
+ expect(document.body.querySelectorAll('.new-task-dialog .brand-loader')).toHaveLength(1);
  await act(async () => fail(new Error('create offline')));
  await waitFor(() => expect(getTipSnapshot()?.text).toBe('create offline'));
- expect(document.body.querySelector('.new-task-feedback .brand-loader')).toBeNull();
+ expect(document.body.querySelector('.new-task-progress .brand-loader')).toBeNull();
+});
+
+it('keeps Worker revalidation in the title while preventing a stale launch', async () => {
+  const api = currentApiMock();
+  renderTask(<NewTaskDialog {...props()} />);
+  typeTask();
+  await waitFor(() => expect(submit()).toHaveProperty('disabled', false));
+  const feedback = document.querySelector('.new-task-feedback')!;
+  const previousNotice = feedback.textContent;
+  const draft = screen.getByRole('textbox', { name: '任务' });
+  let done!: (value: unknown) => void;
+  api.override('runtimes.availability', () => new Promise(resolve => { done = resolve; }));
+  act(() => api.emit('runtimes:availabilityChanged', {}));
+  expect(screen.getByText('正在检测 Worker…').closest('.new-task-head')).toBeTruthy();
+  expect(feedback.textContent).toBe(previousNotice);
+  expect(submit()).toHaveProperty('disabled', true);
+  await act(async () => done({ runtimes, acpAgents: [], checkedAt: 2 }));
+  expect(submit()).toHaveProperty('disabled', false);
+  expect(screen.getByRole('textbox', { name: '任务' })).toBe(draft);
+  expect(draft.textContent).toBe('task text');
 });

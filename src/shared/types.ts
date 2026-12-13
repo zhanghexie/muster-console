@@ -1292,8 +1292,6 @@ export interface AppConfig {
   notify?: import('./notifyDecision').NotifyPrefs;
   /** 内置浏览器（虚拟屏浏览器页）：标签恢复与 CDP 桥开关 */
   browser?: import('./browser').BrowserConfig;
-  /** 证据归集（T4.4）：pty 翻转切片与 bgTasks 摘要默认开；browser 截图证据默认关（手动改 config 开启，设置页见 T4.5） */
-  evidence?: import('./evidence').EvidenceConfig;
   /**
    * 当前色彩主题 id：内置 dark/light 或 userData/themes/<id>.json 自定义主题。
    * 由设置「主题外观」页即时维护，不随设置表单草稿回写。

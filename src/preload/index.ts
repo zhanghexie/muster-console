@@ -667,14 +667,6 @@ const api = {
     harnessQuotas: (refresh = false, rowId?: string): Promise<import('../shared/harnessQuota').HarnessQuotaSnapshot> =>
       ipcRenderer.invoke('usage:harness-quotas', refresh, rowId)
   },
-  evidence: {
-    /** 会话证据索引（时间线数据源；无归档返回 null） */
-    getIndex: forward<[sessionId: string], import('../shared/evidence').EvidenceIndex | null>('evidence:index', 1),
-    /** pty 切片正文（展开时懒加载；条目不在索引返回 null） */
-    entryText: forward<[sessionId: string, entryId: string], { text: string; } | null>('evidence:entryText', 2),
-    /** browser 截图（data URL；条目不在索引返回 null） */
-    entryImage: forward<[sessionId: string, entryId: string], { dataUrl: string; } | null>('evidence:entryImage', 2)
-  },
   textTools: {
     run: forward<[req: TextToolRunRequest], TextToolRunResult>('textTools:run', 1)
   },

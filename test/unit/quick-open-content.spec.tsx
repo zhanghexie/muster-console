@@ -2,7 +2,7 @@
  * 命令面板「内容」档：跨文件搜索并进全局搜索框（不是当前文件浮条）。
  */
 import React from 'react';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { StoreProvider, useUiStore } from '../../src/renderer/src/store';
 import { KeybindingProvider } from '../../src/renderer/src/keybindings/KeybindingHost';
@@ -155,4 +155,28 @@ describe('QuickOpen 文件档在途去重（P2-3①）', () => {
     renderPalette('file');
     expect(await screen.findByText(/src\/ok\.ts/)).toBeTruthy();
   });
+});
+
+it('keeps the previous result visible but inert until the next search resolves', async () => {
+  const api = currentApiMock();
+  const hits = (name: string) => result([{ path: name, fileRef: fileRef(name), line: 8, preview: 'testing' }]);
+  let finish!: (value: unknown) => void;
+  api.mockOf('fs.searchFiles').mockResolvedValueOnce(hits('first.ts'))
+    .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  renderPalette('content');
+  const user = userEvent.setup();
+  const input = await screen.findByRole('combobox');
+  await user.type(input, 'test');
+  const row = await screen.findByRole('option');
+  await user.type(input, 'i');
+  expect(screen.getByRole('option')).toBe(row);
+  expect(row.hasAttribute('disabled')).toBe(true);
+  expect(input.getAttribute('aria-activedescendant')).toBeNull();
+  await user.keyboard('{Enter}');
+  await waitFor(() => expect(finish).toBeDefined());
+  expect(screen.queryByTestId('opened')).toBeNull();
+  await act(async () => finish(hits('second.ts')));
+  expect(screen.getByRole('option').hasAttribute('disabled')).toBe(false);
+  await user.keyboard('{Enter}');
+  expect((await screen.findByTestId('opened')).textContent).toContain('second.ts:8');
 });

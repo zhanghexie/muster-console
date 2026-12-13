@@ -679,7 +679,17 @@ button.prompt-task-row > * {
 .new-task-head { display: flex; flex: none; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 12px; }
 .new-task-form { container: task-form / inline-size; }
 .new-task-form .new-task-head { margin-block-end: 20px; }
-.new-task-form .new-task-title { margin: 0; }
+.new-task-form .new-task-title { flex: none; margin: 0; }
+.new-task-progress {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+  white-space: nowrap;
+  color: var(--fg-secondary);
+  font-size: var(--font-caption);
+}
 .new-task-optional { color: var(--fg-muted); }
 .new-task-dialog .new-task-field { min-width: 0; color: var(--fg-secondary); }
 .new-task-dialog .new-task-row,
@@ -821,6 +831,9 @@ button.prompt-task-row > * {
     max-height: min(440px, calc(100% - 12px));
   }
 }
+/* Filtering keeps the suggestion scrollport anchored at both edges. */
+.task-composer-flyout[data-flyout='suggestions']:has(> .agent-composer-menu) { height: 260px; }
+.task-composer-flyout[data-flyout='suggestions'] > .agent-composer-menu { flex-grow: 1; }
 .task-composer-flyout > :is(.agent-composer-menu, .agent-composer-qip, .composer-plus-menu, .agent-mode-menu) {
   position: relative;
   inset: auto;

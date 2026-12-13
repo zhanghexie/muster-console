@@ -97,7 +97,7 @@ transition 改目标值即从**当前插值位置**续走——退场中途重�
 - 首挂载 `open` 即 true 也播 enter→in（菜单类「挂载即入场」复用：`usePresence(true)`）。
 - 有效减少动态效果时直接进入 `in` 或卸载，不读 enter 起播布局、不等待退场兜底；偏好或系统在退场中切到减少时，订阅会立即取消旧计时器，快速重开不会被迟到计时器卸载。
 
-`usePresenceValue(value, exitMs)`：value 非空即打开；转空时返回最后一个非空值直到卸载（退场期内容不闪空）；非空→非空直接换内容不过场（队列换请求、面板换区）。ConfirmDialog、ExtensionUiDialog、EvidencePanel、PromptTaskPanel 详情、Tooltip、AgentFloat 对话面板都用它，不再手写 `snapRef`。
+`usePresenceValue(value, exitMs)`：value 非空即打开；转空时返回最后一个非空值直到卸载（退场期内容不闪空）；非空→非空直接换内容不过场（队列换请求、面板换区）。ConfirmDialog、ExtensionUiDialog、PromptTaskPanel 详情、Tooltip、AgentFloat 对话面板都用它，不再手写 `snapRef`。
 
 调用方挂法：`<div className="xxx mp-panel" {...presence.spread}>`（spread 即 `data-mp-stage`）。**退场层自动 `pointer-events:none`**，快照闭包悬空调用被天然免疫。
 
@@ -156,7 +156,7 @@ CenterPanel 以 selection 为 key 在同一父节点下渲染层列表（当前�
 
 ## 已接入清单
 
-- 弹窗族：设置、命令面板（QuickOpen）、ConfirmDialog（含入站 MCP TOFU 审查体）、AppConfirmDialog（含 6 调用点 open prop 化）、NewTaskDialog、CreateWorkspaceModal、ExtensionUiDialog、EvidencePanel、PrCreateDialog、FeedbackCenter（顶栏下方飞入 + 磨砂层）、ProcessMonitorPanel（与全局看板共用飞入/飞出和磨砂层节拍）
+- 弹窗族：设置、命令面板（QuickOpen）、ConfirmDialog（含入站 MCP TOFU 审查体）、AppConfirmDialog（含 6 调用点 open prop 化）、NewTaskDialog、CreateWorkspaceModal、ExtensionUiDialog、PrCreateDialog、FeedbackCenter（顶栏下方飞入 + 磨砂层）、ProcessMonitorPanel（与全局看板共用飞入/飞出和磨砂层节拍）
 - 菜单浮层：ContextMenu、顶栏工作区/扩展 overflow 菜单、GitBranchPopover、Composer plus/模型菜单、CustomSelect、聊天「滚动到底部」浮钮（mp-pop-up）、全局 Tooltip（退场可播，热身免延迟，见 [menus-and-tooltips.md](menus-and-tooltips.md)）
 - 虚拟屏把手、提示、加减号胶囊和长按调节菜单复用 `mp-pop`。菜单以把手为原点，在胶囊大小和完整菜单大小之间双向缩放和淡化，展开与收起共用 `--dur-micro` 和对称曲线 `--ease-loop`。横拖或退出时菜单立即释放命中。胶囊横拖期间独立保留，随分割线移动。轻微动态档缩小伸缩幅度，减少动态效果时即时切换。
 - 视图切换：Files↔Git 侧工具页、设置页签（滚动下放各页，含通知偏好免打扰 acc 手风琴）、对话↔轨迹、文件编辑↔预览（CM 保活）、Git 工作↔历史——均「先出后入」；**工作会话切换**（terminal-wrap/agent-chat-view）叠放保活 + `xfade-instant` 瞬切；Git PR 页签为常驻列表无独立进出场骨架

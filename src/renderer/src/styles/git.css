@@ -704,9 +704,8 @@
 
 /* 列表容器不描边：浮层内分区靠内边距（design.md §3） */
 .git-branch-list {
-  flex: 1;
-  min-height: 120px;
-  max-height: 260px;
+  flex: 0 1 260px;
+  min-height: 0;
   overflow: auto;
   display: flex;
   flex-direction: column;

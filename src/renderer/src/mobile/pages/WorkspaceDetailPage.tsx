@@ -159,7 +159,7 @@ export function WorkspaceDetailPage(props: {
 
       <MobileSheet open={createOpen} onClose={() => { if (!creating) setCreateOpen(false); }} title={t('新建会话')}>
         <TaskSourceField source={source} disabled={creating} />
-        {availability.loading || availability.error || chatRuntimes.length === 0 ? <div className="ma-sheet-note" role="status">
+        {!availability.snapshot || availability.error || chatRuntimes.length === 0 ? <div className="ma-sheet-note" role="status">
           {availability.loading ? t('正在检测 Worker…') : availability.error ? t('Worker 检测失败：{{message}}', { message: availability.error }) : t('暂无可用 Worker，请在设置中安装或配置')}
           {!availability.loading ? <button type="button" disabled={creating} onClick={() => void availability.refresh(true)}>{t('重新检测 Worker')}</button> : null}
         </div> : null}
@@ -167,7 +167,7 @@ export function WorkspaceDetailPage(props: {
             <button
               type="button"
               key={r.id}
-              className="ma-sheet-item"
+              className="ma-sheet-item" aria-busy={availability.loading}
               disabled={creating || !availability.ready || !source.target}
               onClick={() => void onCreate(r.id)}
             >

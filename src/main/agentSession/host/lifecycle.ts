@@ -19,7 +19,6 @@ import { rejectSubagentApprovalsFor, resolveApprovalInternal, resolveUserQuestio
 import { disposeNodeReplSession } from '../tools/nodeRepl';
 import { skillTurnBook } from '../../agent/skillInject';
 import { endWorkspaceContext } from './workspaceContext';
-import { turnTabLedger } from '../../browser/turnShots';
 import {getMemoryService,resolveMemoryWorkspaceRoot} from '../../memory/runtime';
 import { retireConnection, retirePendingConnection, retirementBarrier, drainRetirements, assertMaterializationReady, retireSessionWriter, hasMaterializationRetirement } from './retirement';
 import { GuiSessionDataCleanupError } from '../cleanupError';
@@ -309,8 +308,6 @@ export async function close(
   }
   // skill 预算与「已注入」台账按会话保存，关闭时必须丢——否则 Map 随会话数无界增长
   skillTurnBook().forgetSession(sessionId);
-  // 回合截图归属台账同理按会话丢（未收口就关会话的残留，防 Map 无界）
-  turnTabLedger.clearSession(sessionId);
   // 回合中关闭：补一次 busy:false 收口（飞书流式卡等主进程订阅方依赖它定格；
   // 渲染层对该会话的订阅随删除自然失效，重复推送无感）
   if (wasBusy) push(host, { kind: 'busy', sessionId, busy: false, queued: 0 });

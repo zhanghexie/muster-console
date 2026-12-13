@@ -184,7 +184,7 @@ export function PromptTaskPanel({ onNavigateToSession }: { onNavigateToSession?:
   }, []);
 
   return (
-    <main className="prompt-task-panel">
+    <main className="prompt-task-panel" aria-busy={availability.loading}>
       <header className="prompt-task-toolbar">
         <div>
           <h1>{t('定时任务')}</h1>
@@ -197,7 +197,7 @@ export function PromptTaskPanel({ onNavigateToSession }: { onNavigateToSession?:
         </div>
       </header>
       {error && <ErrorTip message={error} />}
-      {availability.loading || availability.error || !enabledRuntimes.length ? <div className="settings-hint" role="status">
+      {!availability.snapshot || availability.error || !enabledRuntimes.length ? <div className="settings-hint" role="status">
         {availability.loading ? t('正在检测 Worker…') : availability.error ? t('Worker 检测失败：{{message}}', { message: availability.error }) : t('暂无可用 Worker，请在设置中安装或配置')}
         {!availability.loading ? <button type="button" disabled={creating} onClick={() => void availability.refresh(true)}>{t('重新检测 Worker')}</button> : null}
       </div> : null}

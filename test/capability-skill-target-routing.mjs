@@ -70,7 +70,6 @@ const boundarySources = [
     liveTurnRepository: '() => undefined',
     markFileChangeExecution: '() => undefined'
   }],
-  ['src/main/browser/turnShotCapture.ts', {}]
 ];
 
 /** One stub module body: real exports, explicit behaviour where it matters. */

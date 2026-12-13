@@ -48,6 +48,8 @@ AI Office 单列为独立任务连接器。邮箱支持普通收发，远程输�
 
 ## 配置、凭据和管理 IPC
 
+桌面设置的「连接账号」以工作区隔离快照。操作成功后原位重读，等待期间保留已有连接并禁用重复操作，测试结果紧邻对应账号。读取失败提供重试入口。
+
 生产数据根为 `StorageRootResolver.resolve('app', 'messaging')`；各渠道在其下 `integrations/dsh-<channel>` 保存账号与状态，宿主显式指定 `storageRoot`。现有账号目录与 `DSH_*_TOKEN_*` 等凭据引用继续按原格式读取。旧飞书凭据由原有连接器持有。
 
 `credentials.json` 保存版本化密文映射，配置仅保存引用。Electron safeStorage 根据系统提供 Windows 用户保护、macOS 钥匙串或 Linux secret service。Linux 的 `basic_text`/未知后端拒绝存密钥；密钥环不可用或密文解密失败有操作提示，不回退明文。坏文件、未知版本、写入失败保留原件和已提交值。

@@ -174,3 +174,24 @@ it('directs gateway users to desktop setup without attempting privileged managem
     expect(screen.queryByRole('button', { name: '连接账号' })).toBeNull();
   } finally { gateway.mockRestore(); }
 });
+
+it('keeps the tested account and its status mounted while the snapshot refreshes', async () => {
+  const { api } = fixtures();
+  api.override('messaging.status', async () => ({ state: 'ready', channels: [] }));
+  const snapshot = { workspaceId: 'ws', apps: [], operations: [], errors: [], connections: [
+    { id: 'c', name: '示例邮箱', kind: 'imap-smtp', enabled: true, revision: 1, address: 'demo@example.invalid' }
+  ] };
+  let finish!: (value: unknown) => void;
+  api.mockOf('agentApps.snapshot').mockResolvedValueOnce(snapshot).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  api.override('agentApps.testConnection', async () => ({ ok: true }));
+  render(<ChannelsSettingsPanel workspaceId="ws" />);
+  fireEvent.click(screen.getByRole('button', { name: '连接账号' }));
+  const button = await screen.findByRole('button', { name: '测试连接' });
+  fireEvent.click(button);
+  await waitFor(() => expect(finish).toBeDefined());
+  expect(screen.getByRole('button', { name: '测试连接' })).toBe(button);
+  expect(button).toHaveProperty('disabled', true);
+  await act(async () => finish(snapshot));
+  expect(button).toHaveProperty('disabled', false);
+  expect(screen.getByText('连接测试通过').closest('.ap-connection')).toBe(button.closest('.ap-connection'));
+});

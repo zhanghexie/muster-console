@@ -760,7 +760,7 @@
 
 
   width: min(640px, calc(100vw - 48px));
-  max-height: min(72vh, 560px);
+  height: min(72dvh, 560px);
   display: flex;
   flex-direction: column;
   background: var(--surface-overlay);
@@ -842,10 +842,8 @@
   padding: 8px 10px 12px;
 }
 
-.quick-open-loading-label {
-  font-size: var(--font-caption);
-  color: var(--fg-secondary);
-}
+.quick-open-section-title [role='status'] { margin-inline-start: 12px; }
+.quick-open-item:disabled { pointer-events: none; }
 
 .quick-open-loading-row {
   height: 28px;

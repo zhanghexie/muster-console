@@ -16,7 +16,7 @@
 |---|---|---|
 | 冷启动 / 懒分包 | index.html / RootLayout / SideToolsPanel；真实主界面提交后结束 | 中央标记 |
 | 消息发送 / 冷连接 | useComposerSubmit 的 onSend Promise；接收、拒绝、异常均结束，不等回合结束 | 发送按钮圆形核心 |
-| 新建会话 / Worker 预检 | NewTaskDialog 的 busy / availability.loading，已排队不再转 | 创建操作区一处 |
+| 新建会话 / Worker 预检 | NewTaskDialog 的创建、Worker 检测与目录预检共用一个进度位 | 标题栏一处 |
 | 文件树 | loadingDirs 非空；目录响应 finally 清理 | 每棵树刷新入口一处，目录行不旋转 |
 | 文件读取 / 保存 | FileEditor 的 loading / saving | 位置栏 / 保存操作入口 |
 | 文档解析 | FileDocPreview 的 loading | 当前解析内容区 |
@@ -27,10 +27,12 @@
 | Git Fetch / Pull / Push | GitRemoteFeedback 的 snapshot.running | 对应工具栏按钮显示加载，结果回执可在详情查看 |
 | 分支切换 / worktree | GitBranchPopover 的 busy / wtBusy | 分支菜单内一处 |
 | Git 提交 | CommitBar 的实际 onCommit Promise | 提交按钮；共享 busy 禁用不产生假动效 |
+| 文件与目录手动刷新（手机网页） | 恢复监听和当前目录或文本重读 | 工具栏刷新按钮内 |
+| 模型请求与应用能力 | 调用列表、正文或当前应用能力目录重读 | 对应的刷新图标位 |
 | 模型目录刷新 | ComposerModelCluster → surface → catalog IPC 的 Promise | 被点击的刷新按钮 |
 | 模型连通性测试 | ModelProviderPane 的 provider.testing | 当前服务商测试按钮 |
 | 设置保存 | SettingsModal 的 saving | 当前保存入口 |
-| 本机存储扫描 | LocalStoragePane 用户手动扫描的请求；成功或失败结束 | 存储内容区一处 |
+| 本机存储扫描 | LocalStoragePane 用户手动扫描的请求；成功或失败结束 | 初次扫描在内容区，重新扫描改用统计摘要行的文字 |
 | 扩展安装/更新/回退/卸载 | ExtensionsManagerPanel 的 busyId；finally 结束 | 管理工具栏一处，不给每行旋转 |
 | 扩展面板启动 | ExtensionPanel 的核验请求、iframe load/ready 或错误 | 当前面板一处；独立窗口/隐藏面板不加页面加载提示 |
 

@@ -115,6 +115,10 @@ export default async function ({ page, capture, assert }) {
   const active = await list.locator('[role="option"].is-active').boundingBox();
   assert.ok(active.y >= listBox.y && active.y + active.height <= listBottom + 1);
   assert.deepEqual(await bounds(), before);
+  await page.keyboard.insertText('review');
+  await page.waitForFunction(() => document.querySelectorAll('.task-composer-flyout [role="option"]').length === 1);
+  assert.deepEqual(await flyout.boundingBox(), popup, '候选从多项筛到一项时保持菜单位置和高度');
+  assert.deepEqual(await bounds(), before);
   await skill.click();
   assert.equal(await editor.locator('.composer-token-label').innerText(), '/skill:review');
   await editor.fill('');

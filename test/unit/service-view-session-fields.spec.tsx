@@ -2,7 +2,7 @@
  * 定时任务编辑器对齐新建任务弹窗：无 headless 选项；chat runtime 露出会话态字段。
  */
 import React from 'react';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ServiceView } from '../../src/renderer/src/components/ServiceView';
 import { StoreProvider } from '../../src/renderer/src/store';
@@ -109,4 +109,20 @@ describe('ServiceView 去 headless + 会话态字段', () => {
     expect(patch.thinking).toBeUndefined();
     expect(patch.configurePermissions).toBe(true);
   });
+});
+
+it('does not insert an extra Worker status row during a background check', async () => {
+  seed();
+  const api = currentApiMock();
+  render(<StoreProvider><ServiceView serviceId="task-1" /></StoreProvider>);
+  const heading = await screen.findByRole('heading', { name: '巡检' });
+  const view = heading.closest('.service-view')!;
+  await waitFor(() => expect(view.getAttribute('aria-busy')).toBe('false'));
+  let finish!: (value: unknown) => void;
+  api.override('runtimes.availability', () => new Promise(resolve => { finish = resolve; }));
+  act(() => api.emit('runtimes:availabilityChanged', {}));
+  expect(view.getAttribute('aria-busy')).toBe('true');
+  expect(screen.queryByText('正在检测 Worker…')).toBeNull();
+  await act(async () => finish({ runtimes: [CURSOR_RT], acpAgents: [], checkedAt: 2 }));
+  expect(view.getAttribute('aria-busy')).toBe('false');
 });

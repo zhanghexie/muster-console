@@ -376,9 +376,7 @@ try {
   assert.deepEqual(JSON.parse(serializeModelToolResult({ ok: false, error: errorText }, 'host.sessions.update', updateArgs)),
     { ok: false, cancelled: false, error: errorText }, 'untrusted JSON-shaped error strings are never parsed');
   globalThis.__browserShot = { ok: true, path: file, previewPath: file, note: 'keep warning' };
-  const evidence = [];
-  const ctx = { sessions: { get: () => ({ name: 'Worker', workspaceId: 'w' }) },
-    evidence: { recordBrowserShot: (...args) => evidence.push(args) } };
+  const ctx = { sessions: { get: () => ({ name: 'Worker', workspaceId: 'w' }) } };
   const shot = { action: 'screenshot', params: { tabId: 'tab' } };
   const expectedShot = { ok: true, path: file, note: 'keep warning' };
   const output = await executeSchedulerPiTool({
@@ -398,7 +396,6 @@ try {
     getPolicyState: () => ({ mode: 'auto', planExecuting: false }) });
   const guiShot = JSON.parse(await gui.execute(shot, { sessionId: 'worker', cwd: tmp }));
   assert.deepEqual(guiShot, { ok: true, result: expectedShot });
-  assert.deepEqual(evidence, [['worker', file]]);
   globalThis.__workerStatus = { id: 'worker', name: 'Worker', type: 'terminal', createdAt: 1,
     phase: { value: 'done', source: 'user', ts: 1 }, liveStatus: { label: '结束', kind: 'done', ts: 2 },
     archiveTerminalText: 'old terminal output'.repeat(1000), statusToken: 'private' };

@@ -6,6 +6,7 @@ import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import type { ModelRequestRow } from '../../../shared/modelRequest';
 import { Segmented } from '../components/settings/shared';
+import { BrandLoader } from '../components/BrandLoader';
 import { IconClose, IconRefresh } from '../components/icons';
 import { AnimatedDetails } from '../components/AnimatedDetails';
 import { usePresence } from '../components/motion';
@@ -132,11 +133,14 @@ function RequestBrowser({ sessionId, compact, recording }: { sessionId: string; 
   const listState = list.loading ? 'loading' : list.error ? 'error' : 'ready';
   const rows = list.error ? [] : list.data ?? [];
   const effectiveSelected = rows.some(row => row.id === selected) ? selected : rows[0]?.id;
-  const body = useAsyncQuery(effectiveSelected === undefined ? null : [sessionId, effectiveSelected, revision], () => window.api.agentSession.modelRequestBody(sessionId, effectiveSelected!));
-  const detail = effectiveSelected === undefined || body.loading ? undefined : { id: effectiveSelected, body: body.error ? null : body.data ?? null };
+  const body = useAsyncQuery(effectiveSelected === undefined ? null : [sessionId, effectiveSelected, revision], async () => ({
+    id: effectiveSelected!, body: await window.api.agentSession.modelRequestBody(sessionId, effectiveSelected!)
+  }));
+  const detail = body.data?.id === effectiveSelected ? body.data : undefined;
   const row = rows.find(item => item.id === effectiveSelected);
+  const refreshing = list.loading || body.loading;
   return <div className="request-columns">
-    <div className="request-list"><header><h4>{t('调用记录')}</h4><button className="modal-close" aria-label={t('刷新')} title={t('刷新')} onClick={refresh}><IconRefresh/></button></header>
+    <div className="request-list"><header><h4>{t('调用记录')}</h4><button className="modal-close" aria-busy={refreshing} aria-label={t('刷新')} title={t('刷新')} onClick={refresh}>{refreshing ? <BrandLoader size={16}/> : <IconRefresh/>}</button></header>
       <RecordingSwitch {...recording}/>
       <div className="request-export-actions" aria-busy={exporting}>
         <div><button type="button" className="ui-btn compact" disabled={exporting || listState !== 'ready' || !row}
@@ -162,8 +166,11 @@ function RequestBrowser({ sessionId, compact, recording }: { sessionId: string; 
       <header className="request-heading"><h4>{row.model} <span className="request-id">#{row.id}</span></h4>
         <div className="request-meta"><span>{row.protocol}</span><span>{new Date(row.at).toLocaleString()}</span><span>{row.bytes.toLocaleString()} B</span>
           {!row.complete && <span className="request-warning">{t('发送未完成')}</span>}</div></header>
-      {row.omitted ? <p role="status">{t('请求正文超过 50 MB 存储上限')}</p> : detail?.id !== effectiveSelected || !detail ? <p role="status">{t('加载中…')}</p> : detail.body === null
-        ? <p role="status">{t('无法读取请求正文')}</p> : <RequestBody key={row.id} body={detail.body} session={sessionId} row={row}/>}
+      {row.omitted ? <p role="status">{t('请求正文超过 50 MB 存储上限')}</p> : <>
+        {body.error != null && !body.loading && <p role="alert">{t('无法读取请求正文')}</p>}
+        {detail?.body != null ? <RequestBody key={row.id} body={detail.body} session={sessionId} row={row}/>
+          : body.loading ? <p role="status">{t('加载中…')}</p> : !body.error && <p role="status">{t('无法读取请求正文')}</p>}
+      </>}
     </>}</div>
   </div>;
 }

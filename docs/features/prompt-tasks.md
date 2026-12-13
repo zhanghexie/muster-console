@@ -50,6 +50,8 @@ CLI 定时任务的模型、原生权限与沙箱等启动选项由 `cliLaunchOp
 
 ## 数据流
 
+列表与任务详情在已有可用 Worker 快照时原位复检，用 `aria-busy` 标记等待，避免临时插入提示行。新建操作仍需当前可用性验证。首次检测、空结果和检测失败保留说明与相应的重试入口。
+
 - 任务与运行记录持久化在 userData：`prompt-tasks.json`、`task-runs.json`（及 `.bak.json` 备份）。`Store.savePromptTasks/saveTaskRuns` **同步原子写**（P9，不走 PersistQueue 200ms 防抖），避免崩溃/强退后 `automations.list` 变空。主文件 JSON 损坏时 `loadRegistryJson` 回退备份并写回主文件。
 - 每个任务投影一个 `type: 'scheduled'` 会话（`sessions.createScheduledTaskSession`），启动时对账增删。`PromptTasksManager` 构造结束会再 persist 一次，把 `nextRunAt` 落盘；enabled 任务 `arm()` 重挂定时器。
 - 回归：`test/prompt-tasks-persist.mjs`（写盘 → 新建 manager → 仍在且 enabled+armed；主文件损坏从 bak 恢复）。

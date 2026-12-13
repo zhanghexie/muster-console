@@ -23,7 +23,6 @@ import { registerMessagingIpc } from './ipc/messaging';
 import { registerMailPresentationIpc } from './messages/presentation';
 import { registerThemeIpc } from './ipc/themes';
 import { registerUsageIpc } from './ipc/usage';
-import { registerEvidenceIpc } from './ipc/evidence';
 import { registerTextToolsIpc } from './ipc/textTools';
 import { registerKnowledgeIpc } from './memory/knowledgeIpc';
 import { registerMemoryCuratorIpc } from './memory/curatorIpc';
@@ -95,7 +94,6 @@ export function registerIpc(
     ['registerMailPresentationIpc', () => registerMailPresentationIpc(ctx)],
     ['registerThemeIpc', () => registerThemeIpc(ctx)],
     ['registerUsageIpc', () => registerUsageIpc(ctx)],
-    ['registerEvidenceIpc', () => registerEvidenceIpc(ctx)],
     ['registerTextToolsIpc', () => registerTextToolsIpc(ctx)],
     ['registerKnowledgeIpc', () => registerKnowledgeIpc(ctx)],
     ['registerMemoryCuratorIpc', () => registerMemoryCuratorIpc(ctx)],
