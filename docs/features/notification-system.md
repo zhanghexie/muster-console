@@ -138,6 +138,8 @@ catalog `ui.notify`（dangerous:false，Worker 白名单内）→ `uiHost['ui.no
 
 代码：`UiBridge.confirm` → IPC `ui:confirm` → `ConfirmDialog`；应答 `{confirmed, cancelledBy?}`。
 
+工作流定义页发起的版本审核携带 `keepCurrentView`，审核留在当前页面。其他确认请求进入队列时，首个待处理的此类请求打开活动工作区的调度对话。
+
 | 行为 | 说明 |
 |---|---|
 | 遮罩点击 | **危险确认**（`dangerous:true`：Catalog dangerous 门 + 动态工具 TOFU）**点空白不关闭**。普通 `ui.confirm` / 扩展审查框未标 dangerous 时点遮罩仍取消，`cancelledBy=backdrop` |

@@ -1,11 +1,10 @@
 import React, { useId, useRef, useState } from 'react';
 import { getResolvedLocale, t } from '../../../shared/i18n';
-import { isWorkflowRunActive, type WorkflowDefinitionDetails, type WorkflowDefinitionTrustOperation, type WorkflowDefinitionUpdate, type WorkflowNavigationRun } from '../../../shared/workflow';
+import type { WorkflowDefinitionDetails, WorkflowDefinitionTrustOperation, WorkflowDefinitionUpdate } from '../../../shared/workflow';
 import type { WorkflowGraphWorkerRouting } from '../../../shared/workflowGraph';
 import { AppConfirmDialog } from '../components/AppConfirmDialog';
 import { CustomSelect, type SelectOption } from '../components/CustomSelect';
 import { ErrorTipDetails } from '../components/ErrorTip';
-import { IconChevronRight, IconTrash } from '../components/icons';
 import { StatusBadge } from '../components/StatusBadge';
 import { useAsyncQuery } from '../hooks/useAsyncQuery';
 import { useIpcEvent } from '../hooks/useIpcEvent';
@@ -23,13 +22,6 @@ type NodeEdits = NonNullable<WorkflowDefinitionUpdate['nodeEdits']>;
 type RoleEdits = NonNullable<WorkflowDefinitionUpdate['roleEdits']>;
 type TrustReview = { definition: Definition; operations: WorkflowDefinitionTrustOperation[] };
 const errorText = (error: unknown): string => error instanceof Error ? error.message : String(error);
-
-function runStatus(run: WorkflowNavigationRun): string {
-  if (run.needsInput) return t('待你答复');
-  if (run.graphStatus === 'blocked') return t('已阻塞');
-  const labels = { running: t('运行中'), waiting: t('等待中'), completed: t('已完成'), failed: t('失败'), cancelled: t('已取消'), interrupted: t('已中断') };
-  return labels[run.status];
-}
 
 function runDate(at: number): string {
   return new Intl.DateTimeFormat(getResolvedLocale(), { dateStyle: 'short', timeStyle: 'medium' }).format(at);
@@ -70,7 +62,7 @@ function WorkflowTrustScope({ review: { definition, operations } }: { review: Tr
 
 function DefinitionConfiguration({
   definition, details, workspaceId, open, visible, busy, error, mutate, cardId, editorId,
-  targets, target, selectObject, onClose, onDelete
+  targets, target, selectObject, onOpen, onClose, onDelete, children
 }: {
   definition: Definition;
   details: WorkflowDefinitionDetails;
@@ -85,8 +77,10 @@ function DefinitionConfiguration({
   targets: SelectOption[];
   target: SelectOption | undefined;
   selectObject: (value: string) => void;
+  onOpen: () => void;
   onClose: () => void;
   onDelete: () => void;
+  children: React.ReactNode;
 }): React.JSX.Element {
   const prefix = useId();
   const base = { fingerprint: definition.fingerprint, displayName: definition.description || definition.name, schedule: details.schedule };
@@ -142,6 +136,7 @@ function DefinitionConfiguration({
   };
   const reset = () => { setDraft(null); setErrors({}); setScheduleError(null); setInvalidObject(''); pendingPromptFocus.current = ''; };
   const save = (event: React.FormEvent<HTMLFormElement>) => {
+    if (event.target !== event.currentTarget) return;
     event.preventDefault();
     if (!draft || disabled || draft.fingerprint !== base.fingerprint) return;
     const invalidNode = Object.entries(draft.nodeEdits ?? {}).find(([, edit]) =>
@@ -150,8 +145,8 @@ function DefinitionConfiguration({
     const invalid = invalidNode ? `node:${invalidNode[0]}` : invalidRole ? `role:${invalidRole[0]}` : '';
     setInvalidObject(invalid);
     if (invalid) {
-      if (invalid === targetValue) promptRef.current?.focus();
-      else selectPrompt(invalid);
+      if (open && invalid === targetValue && promptRef.current) promptRef.current.focus();
+      else { selectPrompt(invalid); onOpen(); }
       return;
     }
     const form = event.currentTarget;
@@ -186,30 +181,14 @@ function DefinitionConfiguration({
       reset();
     });
   };
-  const formId = `${prefix}-form`;
+  const settingsId = `${prefix}-settings`;
   const needsRefresh = !!draft && values.fingerprint !== base.fingerprint;
-  return <WorkflowSideCard open={open} visible={visible} title={t('配置')} id={cardId} closeLabel={t('关闭配置')} onClose={onClose}
-    footer={<>
-      {(error || needsRefresh) && <div className="workflow-definition-card-messages">
-        {error && <p className="workflow-definition-error" role="alert" title={error}>{error}</p>}
-        {needsRefresh && <p className="workflow-definition-warning" role="status">{t('配置版本已变化，请放弃当前修改后再编辑。')}</p>}
-      </div>}
-      <div className="workflow-definition-card-footer">
-        <button type="button" className="btn tiny" disabled={busy} onClick={onDelete}>{t('删除工作流')}</button>
-        <div className="workflow-definition-actions">
-          {draft && <button type="button" className="btn tiny" disabled={busy} onClick={reset}>{t('放弃修改')}</button>}
-          <button type="submit" form={formId} className="btn primary tiny" disabled={disabled || !draft || needsRefresh}>{t('保存配置')}</button>
-        </div>
-      </div>
-    </>}>
-    <form id={formId} className="workflow-definition-form" aria-label={t('配置')} onSubmit={save}>
-      {(definition.errors ?? []).map(error => <ErrorTipDetails key={error} message={error} />)}
-      {(definition.warnings ?? []).map(warning => <p className="workflow-definition-warning" key={warning}>{warning}</p>)}
-      {missingStructure && <p className="workflow-definition-muted" role="status">{t('缺少工作流结构和节点配置数据，请更新应用后重新打开。')}</p>}
-      {targetValue && <div id={editorId} role={isNodePanel ? 'tabpanel' : undefined} aria-label={isNodePanel ? target?.label : undefined}>
-        <fieldset className="workflow-definition-setting-group">
-          <legend>{t('节点与角色')}</legend>
-          <div className="workflow-definition-fields workflow-definition-setting-fields workflow-definition-execution">
+  return <form className="workflow-definition-form" aria-label={t('配置')} onSubmit={save}>
+    <div className="workflow-workspace-body">
+      {children}
+      <WorkflowSideCard open={open} visible={visible} title={t('节点与角色')} id={cardId} closeLabel={t('关闭配置')} onClose={onClose}>
+        {targetValue && <div id={editorId} role={isNodePanel ? 'tabpanel' : undefined}
+          aria-label={isNodePanel ? target?.label : undefined} className="workflow-definition-fields workflow-definition-execution">
             <div className="workflow-definition-field">
               <div className="workflow-definition-label-row">
                 <label htmlFor={`${prefix}-object`}>{t('编辑对象')}</label>
@@ -254,16 +233,47 @@ function DefinitionConfiguration({
                 onChange={event => editNode(worker.id, { isolate: event.target.checked })} />
               <span>{t('使用隔离工作树')}</span>
             </label>}
-          </div>
-        </fieldset>
+        </div>}
+      </WorkflowSideCard>
+    </div>
+    <section className="workflow-workspace-bottom workflow-definition-settings" aria-labelledby={settingsId}>
+      <header className="workflow-workspace-bottom-header">
+        <h3 id={settingsId}>{t('工作流设置')}</h3>
+        <div className="workflow-definition-actions">
+          <button type="button" className="btn tiny" disabled={busy} onClick={onDelete}>{t('删除工作流')}</button>
+          {draft && <button type="button" className="btn tiny" disabled={busy} onClick={reset}>{t('放弃修改')}</button>}
+          <button type="submit" className="btn primary tiny" disabled={disabled || !draft || needsRefresh}>{t('保存配置')}</button>
+        </div>
+      </header>
+      {(error || needsRefresh) && <div className="workflow-definition-save-messages">
+        {error && <p className="workflow-definition-error" role="alert" title={error}>{error}</p>}
+        {needsRefresh && <p className="workflow-definition-warning" role="status">{t('配置版本已变化，请放弃当前修改后再编辑。')}</p>}
       </div>}
-      <fieldset className="workflow-definition-setting-group">
-        <legend>{t('工作流设置')}</legend>
-        <div className="workflow-definition-fields workflow-definition-setting-fields">
-          <div className="workflow-definition-field"><label htmlFor={`${prefix}-name`}>{t('显示名称')}</label>
-            <input id={`${prefix}-name`} value={values.displayName} disabled={disabled} required onChange={event => setDraft({ ...values, displayName: event.target.value })} /></div>
+      <div className="workflow-workspace-scroll workflow-definition-settings-body" tabIndex={0}>
+        {(definition.errors ?? []).map(error => <ErrorTipDetails key={error} message={error} />)}
+        {(definition.warnings ?? []).map(warning => <p className="workflow-definition-warning" key={warning}>{warning}</p>)}
+        {missingStructure && <p className="workflow-definition-muted" role="status">{t('缺少工作流结构和节点配置数据，请更新应用后重新打开。')}</p>}
+        <div className="workflow-definition-settings-fields">
+          <div className="workflow-definition-fields">
+            <div className="workflow-definition-field"><label htmlFor={`${prefix}-name`}>{t('显示名称')}</label>
+              <input id={`${prefix}-name`} name="displayName" value={values.displayName} disabled={disabled} required
+                onChange={event => setDraft({ ...values, displayName: event.target.value })} />
+            </div>
+            {hasTrigger && <div className="workflow-definition-trigger">
+              {definition.on && <p>{t('事件：{{s}}（冷却 {{m}} 分钟）', { s: definition.on, m: definition.cooldownMin ?? 0 })}</p>}
+              {definition.triggersDisabled ? <p className="workflow-definition-warning">{t('触发已停用：不会按定时/事件自动运行，可随时启用')}</p>
+                : definition.trust !== 'trusted' && <p className="workflow-definition-warning">{t('触发未生效：点「信任」后才会按定时/事件自动运行')}</p>}
+              {definition.nextDueAt !== undefined && <p>{t('下次：{{time}}', { time: runDate(definition.nextDueAt) })}</p>}
+              {definition.lastFiredAt !== undefined && <p>{t('上次触发：{{time}}', { time: runDate(definition.lastFiredAt) })}</p>}
+              {definition.lastSkip && <p className="workflow-definition-warning">{t('{{time}} 跳过：{{reason}}', { time: runDate(definition.lastSkip.at), reason: definition.lastSkip.reason })}</p>}
+              <button type="button" className="btn tiny" disabled={disabled}
+                onClick={() => mutate(() => window.api.workflow.setTriggers(workspaceId, definition.name, !!definition.triggersDisabled))}>
+                {definition.triggersDisabled ? t('启用触发') : t('停用触发')}
+              </button>
+            </div>}
+          </div>
           <WorkflowScheduleFields prefix={schedulePrefix} value={scheduleDraft}
-            sessionMode={values.scheduleSessionMode ?? details.scheduleSessionMode ?? 'new'} disabled={disabled} visible={open && visible}
+            sessionMode={values.scheduleSessionMode ?? details.scheduleSessionMode ?? 'new'} disabled={disabled} visible={visible}
             error={scheduleError} onChange={scheduleDraft => {
               setDraft(current => ({ ...(current ?? clean), scheduleDraft }));
               setScheduleError(null);
@@ -275,22 +285,10 @@ function DefinitionConfiguration({
                 setErrors(current => ({ ...current, [name]: '' }));
               }} />
           </fieldset>}
-          {hasTrigger && <div className="workflow-definition-trigger">
-            {definition.on && <p>{t('事件：{{s}}（冷却 {{m}} 分钟）', { s: definition.on, m: definition.cooldownMin ?? 0 })}</p>}
-            {definition.triggersDisabled ? <p className="workflow-definition-warning">{t('触发已停用：不会按定时/事件自动运行，可随时启用')}</p>
-              : definition.trust !== 'trusted' && <p className="workflow-definition-warning">{t('触发未生效：点「信任」后才会按定时/事件自动运行')}</p>}
-            {definition.nextDueAt !== undefined && <p>{t('下次：{{time}}', { time: runDate(definition.nextDueAt) })}</p>}
-            {definition.lastFiredAt !== undefined && <p>{t('上次触发：{{time}}', { time: runDate(definition.lastFiredAt) })}</p>}
-            {definition.lastSkip && <p className="workflow-definition-warning">{t('{{time}} 跳过：{{reason}}', { time: runDate(definition.lastSkip.at), reason: definition.lastSkip.reason })}</p>}
-            <button type="button" className="btn tiny" disabled={disabled}
-              onClick={() => mutate(() => window.api.workflow.setTriggers(workspaceId, definition.name, !!definition.triggersDisabled))}>
-              {definition.triggersDisabled ? t('启用触发') : t('停用触发')}
-            </button>
-          </div>}
         </div>
-      </fieldset>
-    </form>
-  </WorkflowSideCard>;
+      </div>
+    </section>
+  </form>;
 }
 
 export function WorkflowDefinitionWorkspace({ workspaceId, workflowId, visible = true, refreshKey = 0, onOpenRun }: {
@@ -307,7 +305,7 @@ export function WorkflowDefinitionWorkspace({ workspaceId, workflowId, visible =
     workspaceId, workflowId, details: await window.api.workflow.definitionDetails(workspaceId, workflowId)
   }));
   const received = query.data?.workspaceId === workspaceId && query.data.workflowId === workflowId ? query.data.details : undefined;
-  return <section className="workflow-definition-workspace" aria-label={t('工作流配置和运行记录')} data-testid="workflow-definition-workspace">
+  return <section className="workflow-definition-workspace" aria-label={t('工作流配置')} data-testid="workflow-definition-workspace">
     {query.error != null && !query.loading && <p role="alert" className="workflow-definition-error">{errorText(query.error)}</p>}
     {received === undefined && query.loading && <p role="status">{t('加载中…')}</p>}
     {received === null && !query.loading && <p>{t('工作流定义不可用')}</p>}
@@ -328,11 +326,14 @@ function DefinitionWorkspaceContent({ workspaceId, workflowId, details, visible,
   const displayName = definition?.description || runs[0]?.name || workflowId;
   const formId = useId();
   const trustFormId = useId();
-  const historyId = useId();
   const configId = useId();
   const editorId = useId();
   const operation = useRef(false);
-  const [busy, setBusy] = useState(false);
+  const [pendingOperation, setPendingOperation] = useState<'start' | 'update' | null>(null);
+  const busy = pendingOperation !== null;
+  // The host can ask for version approval inside the workbench while start is pending.
+  // Close the parameter dialog to release its inert lock, keeping the draft for a retry.
+  const starting = pendingOperation === 'start';
   const [error, setError] = useState('');
   const [configurationError, setConfigurationError] = useState('');
   const [configurationOpen, setConfigurationOpen] = useState(false);
@@ -354,17 +355,15 @@ function DefinitionWorkspaceContent({ workspaceId, workflowId, details, visible,
     ?? targets.find(option => option.value === `node:${firstEditableNode?.id}`)
     ?? targets[0];
   const selectedNodeId = selected?.value.startsWith('node:') ? selected.value.slice('node:'.length) : '';
-  const activeRuns = runs.filter(run => isWorkflowRunActive(run.status));
-  const finishedRuns = runs.filter(run => !isWorkflowRunActive(run.status));
   const trust = definition?.trust === 'trusted' ? t('已信任') : definition?.trust === 'changed' ? t('已修改，待确认') : t('未信任');
   const staleTrustReview = !!trustReview && definition?.fingerprint !== trustReview.definition.fingerprint;
-  const transact = async (task: () => Promise<unknown>, report: (message: string) => void) => {
+  const transact = async (task: () => Promise<unknown>, report: (message: string) => void, kind: 'start' | 'update' = 'update') => {
     if (operation.current) return;
     operation.current = true;
-    setBusy(true); report('');
+    setPendingOperation(kind); report('');
     try { await task(); reload(); }
     catch (cause) { report(errorText(cause)); }
-    finally { operation.current = false; setBusy(false); }
+    finally { operation.current = false; setPendingOperation(null); }
   };
   const mutate: Mutation = task => { void transact(task, setError); };
   const confirmTrust = (event: React.FormEvent<HTMLFormElement>) => {
@@ -397,19 +396,21 @@ function DefinitionWorkspaceContent({ workspaceId, workflowId, details, visible,
     void transact(async () => {
       const runId = await window.api.workflow.start(workspaceId, workflowId, values, start.fingerprint);
       if (runId) { setStart(null); onOpenRun(runId); }
-    }, setStartError);
+    }, setStartError, 'start');
   };
   const confirm = (title: string, detail: string, action: () => Promise<unknown>) => {
     setConfirmationError(''); setConfirmation({ title, detail, action });
   };
-  const removeRuns = (ids: string[], title: string, detail: string) => confirm(title, detail, () => window.api.workflow.clearRuns(workspaceId, ids));
+  const canvas = topology && <WorkflowGraphCanvas topology={topology} configurationId={editorId} selectedId={selectedNodeId}
+    onSelect={id => { setSelectedObject(`node:${id}`); setConfigurationOpen(true); }}
+    onNavigate={id => setSelectedObject(`node:${id}`)} zoom={zoom} onZoom={setZoom} />;
   return <>
     <header className="workflow-definition-header">
       <div className="workflow-definition-identity"><h2 title={displayName}>{displayName}</h2><code>{workflowId}</code></div>
       {definition && <div className="workflow-definition-actions">
         <StatusBadge label={trust} />
-        <button className="btn tiny" type="button" aria-haspopup="dialog" aria-expanded={configurationOpen}
-          aria-controls={configurationOpen ? configId : undefined} onClick={() => setConfigurationOpen(value => !value)}>{t('配置')}</button>
+        {targets.length > 0 && <button className="btn tiny" type="button" aria-haspopup="dialog" aria-expanded={configurationOpen}
+          aria-controls={configurationOpen ? configId : undefined} onClick={() => setConfigurationOpen(value => !value)}>{t('节点与角色')}</button>}
         <button className="btn tiny" type="button" disabled={busy || !!definition.errors?.length}
           aria-haspopup={definition.trust === 'trusted' ? undefined : 'dialog'} onClick={() => {
             if (definition.trust === 'trusted') mutate(() => window.api.workflow.revokeTrust(workspaceId, workflowId));
@@ -420,50 +421,20 @@ function DefinitionWorkspaceContent({ workspaceId, workflowId, details, visible,
           }}>
           {definition.trust === 'trusted' ? t('撤销信任') : t('信任')}
         </button>
-        <button className="btn primary" type="button" disabled={busy || !!definition.errors?.length} onClick={() => {
+        <button className="btn primary" type="button" disabled={busy || !!definition.errors?.length} aria-busy={starting || undefined} onClick={() => {
           setStartErrors({}); setStartError(''); setStart({ fingerprint: definition.fingerprint, inputs: details.inputs, values: {} });
-        }}>{t('启动运行')}</button>
+        }}>{t(starting ? '正在启动' : '启动运行')}</button>
       </div>}
     </header>
     {error && <p role="alert" className="workflow-definition-error">{error}</p>}
     {!definition && !topology && <p className="workflow-definition-muted">{t('工作流定义不可用')}</p>}
-    <div className="workflow-workspace-body">
-      <div className={`workflow-workspace-stack workflow-definition-layout${topology ? '' : ' is-history-only'}`}>
-        {topology && <WorkflowGraphCanvas topology={topology} configurationId={editorId} selectedId={selectedNodeId}
-          onSelect={id => { setSelectedObject(`node:${id}`); setConfigurationOpen(true); }}
-          onNavigate={id => setSelectedObject(`node:${id}`)} zoom={zoom} onZoom={setZoom} />}
-        <section className="workflow-workspace-bottom workflow-definition-history" aria-labelledby={historyId}>
-          <div className="workflow-workspace-bottom-header">
-            <h3 id={historyId}>{t('运行记录')}</h3>
-            {finishedRuns.length > 0 && <button type="button" className="btn tiny" disabled={busy}
-              onClick={() => removeRuns(finishedRuns.map(run => run.runId), t('清空历史'), t('删除此工作流已结束的运行记录'))}>{t('清空历史')}</button>}
-          </div>
-          <div className="workflow-workspace-scroll workflow-definition-history-scroll" tabIndex={runs.length > 0 ? 0 : undefined} role="group" aria-labelledby={historyId}>
-            {runs.length === 0 ? <p className="workflow-definition-muted">{t('尚无运行记录')}</p> : <ul className="workflow-definition-runs">
-              {[...activeRuns, ...finishedRuns].map(run => {
-                const date = runDate(run.startedAt);
-                const status = runStatus(run);
-                return <li key={run.runId}>
-                  <button type="button" className="workflow-definition-run" title={run.runId}
-                    aria-label={t('查看运行 {{date}} · {{status}}', { date, status })} onClick={() => onOpenRun(run.runId)}>
-                    <time dateTime={new Date(run.startedAt).toISOString()}>{date}</time>
-                    <StatusBadge label={status} attention={run.needsInput} className={`workflow-run-status is-${run.status}`} />
-                    <IconChevronRight size={14} />
-                  </button>
-                  {!isWorkflowRunActive(run.status) && <button type="button" className="btn icon-btn" disabled={busy}
-                    aria-label={t('删除运行 {{date}}', { date })} onClick={() => removeRuns([run.runId], t('删除记录'), date)}><IconTrash size={14} /></button>}
-                </li>;
-              })}
-            </ul>}
-          </div>
-        </section>
-      </div>
-      {definition && <DefinitionConfiguration definition={definition} details={details} workspaceId={workspaceId} visible={visible}
+    {definition ? <DefinitionConfiguration definition={definition} details={details} workspaceId={workspaceId} visible={visible}
         open={configurationOpen} busy={busy} error={configurationError} mutate={task => { void transact(task, setConfigurationError); }}
         cardId={configId} editorId={editorId} targets={targets} target={selected} selectObject={setSelectedObject}
-        onClose={() => setConfigurationOpen(false)}
-        onDelete={() => confirm(t('确认删除'), `${displayName}\n${t('目录将移到回收站')}`, () => window.api.workflow.delete(workspaceId, workflowId))} />}
-    </div>
+        onOpen={() => setConfigurationOpen(true)} onClose={() => setConfigurationOpen(false)}
+        onDelete={() => confirm(t('确认删除'), `${displayName}\n${t('目录将移到回收站')}`, () => window.api.workflow.delete(workspaceId, workflowId))}>
+      {canvas}
+    </DefinitionConfiguration> : canvas && <div className="workflow-workspace-body">{canvas}</div>}
     <AppConfirmDialog open={visible && !!confirmation} title={confirmation?.title ?? ''} detail={confirmation?.detail}
       content={confirmationError && <p role="alert" className="workflow-definition-error">{confirmationError}</p>}
       danger focusCancel busy={busy} onCancel={() => setConfirmation(null)} onConfirm={() => {
@@ -477,7 +448,7 @@ function DefinitionWorkspaceContent({ workspaceId, workflowId, details, visible,
           {staleTrustReview ? t('工作流定义已变化，请刷新后重试') : trustError}
         </p>}
       </form>} />
-    <AppConfirmDialog open={visible && !!start} className="workflow-definition-start-dialog" title={t('启动运行')} confirmLabel={t('确认启动')}
+    <AppConfirmDialog open={visible && !!start && !starting} className="workflow-definition-start-dialog" title={t('启动运行')} confirmLabel={t('确认启动')}
       formId={formId} busy={busy} onCancel={() => setStart(null)} content={start && <form id={formId} aria-label={t('运行参数')} onSubmit={startRun}>
         {start.inputs.length > 0 && <WorkflowInputFields inputs={start.inputs} mode="run" values={start.values} errors={startErrors} busy={busy}
           onChange={(name, value) => {

@@ -49,7 +49,7 @@ import { sessionAncestry, sessionDepthLabel } from '../../../shared/sessionTree'
 import { jumpToSession } from '../sessionJump';
 import { WorkflowRunWorkspace } from '../agentChat/WorkflowRunWorkspace';
 import { WorkflowDefinitionWorkspace } from '../agentChat/WorkflowDefinitionWorkspace';
-import { showTip } from '../tips';
+import { isWorkflowBoardSession } from '../../../shared/boardStatus';
 import { parseWorkflowDefinitionSelection, parseWorkflowRunSelection, workflowDefinitionSelection, workflowRunOwner, workflowRunSelection } from '../workflowRunNavigation';
 import { useWorkflowNavigation } from '../hooks/useWorkflowNavigation';
 import { PANEL_FOCUS_EVENT } from '../../../shared/panelRelay';
@@ -89,6 +89,12 @@ import { useExtensionWorkbenchNavigation as useWorkbenchNavigation } from '../ex
 
 type UtilityId = NonNullable<UtilitySelection>;
 
+
+function openSessionFind(sessionId: string): void {
+  patchChatFindShared({ open: true, ownerId: sessionId, scope: 'current', activeHitId: null,
+    focusEpoch: getChatFindShared().focusEpoch + 1 });
+}
+
 const nativeLayoutKey = (primary: SplitPaneRef, state: CenterSplitState): string => JSON.stringify({
   refs: getCenterSplitPaneRefs(primary, state), open: state.open, dir: state.dir, ratio: state.ratio, ratios: state.ratios,
   layoutId: state.layoutId, order: state.order, selectionScope: state.selectionScope
@@ -103,11 +109,6 @@ interface PaneCrumb {
   actionLabel?: string;
   /** 非末级可点回跳；末级（当前会话）无 */
   onNavigate?: () => void;
-}
-
-interface WorkflowSessionOrigin {
-  selection: ReturnType<typeof workflowRunSelection>;
-  name: string;
 }
 
 /**
@@ -445,15 +446,6 @@ function CenterPanelInner({
   const active = sessions.find((s) => s.id === displayActiveId);
   const workflowNavigation = useWorkflowNavigation(activeWorkspaceId);
   const [workflowRefreshes, setWorkflowRefreshes] = useScopedState<ReadonlyMap<string, number>>([activeWorkspaceId], () => new Map());
-  const [workflowOrigins, setWorkflowOrigins] = useScopedState<ReadonlyMap<string, WorkflowSessionOrigin>>([activeWorkspaceId], () => new Map());
-  const workflowOriginFor = useCallback((sessionId: string): WorkflowSessionOrigin | undefined => {
-    if (!activeWorkspaceId) return undefined;
-    const saved = workflowOrigins.get(sessionId);
-    if (saved) return saved;
-    const runId = workflowNavigation?.sessionOwners[sessionId];
-    const run = workflowNavigation?.runs.find(item => item.runId === runId);
-    return run ? { selection: workflowRunSelection(activeWorkspaceId, run.runId), name: run.name } : undefined;
-  }, [activeWorkspaceId, workflowNavigation, workflowOrigins]);
   const terminals = sessions.filter((s) => s.type === 'terminal');
   const [agentControls, setAgentControls] = useState<Record<string, AgentPaneControl>>({});
   const registerAgentControl = useCallback((id: string, control: AgentPaneControl | null) => {
@@ -485,14 +477,6 @@ function CenterPanelInner({
       : { kind: 'empty' };
   const pane1Ref: SplitPaneRef = split.secondary;
   const paneRefs = getCenterSplitPaneRefs(pane0Ref, split);
-  const workflowParentSelections = new Set<string>(paneRefs.flatMap(ref => {
-    const origin = ref.kind === 'session' ? workflowOriginFor(ref.sessionId) : undefined;
-    return origin ? [origin.selection] : [];
-  }));
-  // The active session remains the backing content while its parent opens.
-  // Preserve the held layer through that render, before usePresence reopens it.
-  const activeWorkflowOrigin = displayActiveId ? workflowOriginFor(displayActiveId) : undefined;
-  if (activeWorkflowOrigin) workflowParentSelections.add(activeWorkflowOrigin.selection);
   // ── 会话视图保活 LRU（2026-10-14）：只挂最近访问的 N 个视图，其余真卸载。
   // 访问 = 成为中栏选中或分屏引用；显示中的会话在渲染过滤里恒保（不依赖
   // touch 时序）。被逐出的会话切回时重付一次首开（渐进挂载摊薄），阅读位置
@@ -732,24 +716,7 @@ function CenterPanelInner({
           const workspaceId = activeWorkspaceId;
           return <WorkflowRunWorkspace workspaceId={workspaceId} runId={route.runId} sessions={sessions}
             visible={layerOpen(sel as UtilityId)} refreshKey={workflowRefreshes.get(sel) ?? 0}
-            onOpenSession={(sessionId, runName) => {
-              const session = sessions.find(item => item.id === sessionId && item.workspaceId === workspaceId);
-              if (!session) { showTip(t('会话不可用或不属于当前工作流工作区'), { tone: 'error' }); return; }
-              const origin = { selection: workflowRunSelection(workspaceId, route.runId), name: runName };
-              setWorkflowOrigins(current => new Map(current).set(sessionId, origin));
-              const onFailure = (message: string): void => {
-                setWorkflowOrigins(current => {
-                  if (current.get(sessionId) !== origin) return current;
-                  const next = new Map(current);
-                  next.delete(sessionId);
-                  return next;
-                });
-                showTip(message, { tone: 'error' });
-              };
-              void jumpToSession({ sessionId, workspaceId, activeWorkspaceId, switchWorkspace }).then(result => {
-                if (!result.ok) onFailure(result.message ?? t('会话不可用或不属于当前工作流工作区'));
-              }).catch(error => onFailure(String(error)));
-            }} />;
+            renderSession={session => <ErrorBoundary label={session.name}>{renderSessionContent(session, true, undefined, 'none')}</ErrorBoundary>} />;
         }
         if (sel.startsWith('center-file:')) {
           const file = retainedFiles.find(item => centerFileDockKey(item.tabId) === sel);
@@ -918,7 +885,7 @@ function CenterPanelInner({
       if (!route || !run?.workflowId) return undefined;
       const selection = workflowDefinitionSelection(route.workspaceId, run.workflowId);
       const name = workflowNavigation?.definitions?.find(item => item.workflowId === run.workflowId)?.name ?? run.name;
-      return [{ id: selection, name, kindLabel: t('工作流'), actionLabel: t('返回工作流配置和运行记录'),
+      return [{ id: selection, name, kindLabel: t('工作流'), actionLabel: t('返回工作流'),
         onNavigate: () => onSelectUtilityPanel?.(selection) },
       { id: ref.sel, name: t('运行'), kindLabel: t('实例') }];
     }
@@ -926,12 +893,8 @@ function CenterPanelInner({
     const byId = new Map(sessions.map(s => [s.id, s]));
     const chain = sessionAncestry(ref.sessionId, byId);
     // 只有子代理（链长 > 1）才要面包屑
-    const workflowOrigin = workflowOriginFor(ref.sessionId);
-    const origin = workflowOrigin
-      ? { id: workflowOrigin.selection, name: workflowOrigin.name, kindLabel: t('工作流'),
-          actionLabel: t('返回工作流运行'), onNavigate: () => onSelectUtilityPanel?.(workflowOrigin.selection) } : null;
-    if (chain.length < 2 && !origin) return undefined;
-    return [...(origin ? [origin] : []), ...chain.map((s, index) => ({
+    if (chain.length < 2) return undefined;
+    return chain.map((s, index) => ({
       id: s.id,
       name: s.name,
       kindLabel: index < 3 ? t(sessionDepthLabel(index + 1)) : t('第{{n}}层子代理', { n: index + 1 }),
@@ -948,8 +911,8 @@ function CenterPanelInner({
             }
           }
         : {})
-    }))];
-  }, [sessions, activeWorkspaceId, switchWorkspace, t, workflowOriginFor, onSelectUtilityPanel, workflowNavigation]);
+    }));
+  }, [sessions, activeWorkspaceId, switchWorkspace, t, onSelectUtilityPanel, workflowNavigation]);
 
   const paneWorker = useCallback((ref: SplitPaneRef): string | null => {
     if (ref.kind !== 'session') return null;
@@ -958,47 +921,49 @@ function CenterPanelInner({
     return s.runtime ? runtimesById[s.runtime]?.label ?? s.runtime : s.launchKind === 'shell' ? t('终端') : 'GUI';
   }, [sessions, runtimesById, t]);
 
-  const renderSessionView = (s: typeof terminals[number]): React.ReactNode => {
+  const renderSessionContent = (s: typeof terminals[number], visible: boolean, style?: React.CSSProperties, header: 'default' | 'pane' | 'none' = 'default'): React.ReactNode => {
     const entry = s.runtime ? runtimesById[s.runtime] : undefined;
-    const slot = sessionSlot(s.id);
-    const visible = slot != null;
-    const style = slot != null && !(gesture.drag && !split.open && pane0Ref.kind === 'utility') ? contentStyleFor(slot) : undefined;
-    const ref: SplitPaneRef = { kind: 'session', sessionId: s.id };
-    const dockKey = rightDockKey(ref)!;
-    // 固定在右侧：显隐跟随右侧标签，几何由右侧宿主决定
-    const docked = dock.docked.has(dockKey);
     const chat = runtimeSurface(entry) === 'chat';
-    if (s.archived) return visible ? <ErrorBoundary key={s.id} label={t('归档历史 · 只读')}>
-      <ArchivedSessionView session={s} chat={chat} style={style} />
-    </ErrorBoundary> : null;
-    const view = chat ? (
+    if (s.archived) return visible ? <ArchivedSessionView session={s} chat={chat} style={style} /> : null;
+    return chat ? (
       <AgentChatView
         sessionId={s.id}
-        visible={docked ? dock.shown.has(dockKey) : visible}
+        visible={visible}
         cwd={s.cwd}
         workspaceId={s.workspaceId}
         runtimeId={s.runtime}
         runtimeLabel={entry?.label ?? s.runtime ?? 'GUI'}
-        compactHeader
-        onPaneControl={registerAgentControl}
-        style={docked ? undefined : style}
+        compactHeader={header !== 'default'}
+        onPaneControl={header === 'pane' ? registerAgentControl : undefined}
+        style={style}
       />
     ) : s.launchKind === 'shell' ? (
       <TerminalView
         sessionId={s.id}
         workspaceId={s.workspaceId}
-        visible={docked ? dock.shown.has(dockKey) : visible}
+        visible={visible}
         cwd={s.cwd}
-        style={docked ? undefined : style}
+        style={style}
       />
     ) : (
-      <CliSessionView session={s} visible={docked ? dock.shown.has(dockKey) : visible}
+      <CliSessionView session={s} visible={visible}
         skillTarget={s.runtime ? runtimesById[s.runtime]?.integrations?.skillTargets?.find(target => target.kind === 'cli')?.id ?? `runtime:${s.runtime}` : 'runtime:unknown'}
-        style={docked ? undefined : style} />
+        style={style} />
     );
+  };
+
+  const renderSessionView = (s: typeof terminals[number]): React.ReactNode => {
+    const slot = sessionSlot(s.id);
+    const visible = slot != null;
+    const style = slot != null && !(gesture.drag && !split.open && pane0Ref.kind === 'utility') ? contentStyleFor(slot) : undefined;
+    const ref: SplitPaneRef = { kind: 'session', sessionId: s.id };
+    const dockKey = rightDockKey(ref)!;
+    const docked = dock.docked.has(dockKey);
+    if (s.archived) return visible ? <ErrorBoundary key={s.id} label={t('归档历史 · 只读')}>{renderSessionContent(s, true, style)}</ErrorBoundary> : null;
+    const chat = runtimeSurface(s.runtime ? runtimesById[s.runtime] : undefined) === 'chat';
     return (
       <ErrorBoundary key={s.id} label={chat ? t('聊天 {{name}}', { name: s.name }) : t('终端 {{name}}', { name: s.name })}>
-        <DockSurface dockKey={dockKey}>{view}</DockSurface>
+        <DockSurface dockKey={dockKey}>{renderSessionContent(s, docked ? dock.shown.has(dockKey) : visible, docked ? undefined : style, 'pane')}</DockSurface>
         {docked && slot != null ? <DockedPlaceholder target={ref} pin={rightPin} style={style} /> : null}
       </ErrorBoundary>
     );
@@ -1012,7 +977,9 @@ function CenterPanelInner({
   usePublishCenterSettingsVisibility(settingsVisibility, settingsVisible);
 
   const choices: SplitPaneRef[] = [
-    ...terminals.filter(session => !session.archived && (session.workspaceId ?? null) === activeWorkspaceId).map(session => ({ kind: 'session' as const, sessionId: session.id })),
+    ...terminals.filter(session => !session.archived && (session.workspaceId ?? null) === activeWorkspaceId &&
+      !isWorkflowBoardSession(session) && !workflowNavigation?.sessionOwners[session.id])
+      .map(session => ({ kind: 'session' as const, sessionId: session.id })),
     ...['tasks', 'usage', 'memory', 'ext-manager', ...navigation.nodes.map(node => `nav:${node.id}`)]
       .map(sel => ({ kind: 'utility' as const, sel }))
   ].filter(ref => supportsCenterSplitRef(ref, { sessions, navigation: navigation.nodes }) && !paneRefs.some(shown => samePaneRef(ref, shown)));
@@ -1095,8 +1062,7 @@ function CenterPanelInner({
               agentControl={ref.kind === 'session' ? agentControls[ref.sessionId] : undefined}
               status={session ? sessionDisplayStatus(session) : undefined} progress={session?.liveStatus?.label}
               crumbs={paneCrumbs(ref)}
-              onFind={searchable ? () => patchChatFindShared({ open: true, ownerId: session.id, scope: 'current', activeHitId: null,
-                focusEpoch: getChatFindShared().focusEpoch + 1 }) : undefined}
+              onFind={searchable ? () => openSessionFind(session.id) : undefined}
               onRefresh={ref.kind === 'utility' && workflowRunOwner(ref.sel) ? () => {
                 setWorkflowRefreshes(current => new Map(current).set(ref.sel, (current.get(ref.sel) ?? 0) + 1));
               } : undefined}
@@ -1121,7 +1087,7 @@ function CenterPanelInner({
         const index = paneRefs.findIndex(ref => ref.kind === 'utility' && ref.sel === sel);
         const slot = (split.open || gesture.drag) && index >= 0 ? index as CenterPaneSlot : null;
         return (
-          <UtilityLayer key={sel.startsWith('center-file:') ? sel : `${activeWorkspaceId}:${sel}`} sel={sel} keep={workflowParentSelections.has(sel) || (sel.startsWith('nav:') && !closingExtensions.has(sel)) || fullscreenSlot != null || externalSels.includes(sel)} open={layerOpen(sel)} inset={slot != null ? insetFor(slot) : null} contentStyle={slot != null ? contentStyleFor(slot) : undefined} slot={slot} onGone={dropLayer} onShow={clearExtensionClose}>
+          <UtilityLayer key={sel.startsWith('center-file:') ? sel : `${activeWorkspaceId}:${sel}`} sel={sel} keep={(sel.startsWith('nav:') && !closingExtensions.has(sel)) || fullscreenSlot != null || externalSels.includes(sel)} open={layerOpen(sel)} inset={slot != null ? insetFor(slot) : null} contentStyle={slot != null ? contentStyleFor(slot) : undefined} slot={slot} onGone={dropLayer} onShow={clearExtensionClose}>
             {renderUtility(sel, slot)}
           </UtilityLayer>
         );

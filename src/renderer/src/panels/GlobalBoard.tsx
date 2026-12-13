@@ -13,7 +13,6 @@ import { useBoardClock } from './boardClock';
 import { MOTION, usePresence } from '../components/motion';
 import { getResolvedAppearance, subscribeAppearance } from '../theme';
 import { useNeedsRead } from './needsReadStore';
-import { useIncludeWorkflowSessions } from './freeViewStore';
 import { useOverlayDismiss } from '../keybindings/KeybindingHost';
 import { isInsideOverlay } from '../keybindings/overlayStack';
 
@@ -79,10 +78,9 @@ interface Props {
 export function GlobalBoard({ open, onClose, onOpen, onOpenWorkerSettings }: Props): React.JSX.Element | null {
   const { t } = useTranslation();
   const { sessions } = useSessionStore();
-  const includeWorkflowSessions = useIncludeWorkflowSessions();
   const workflowSessionIds = useWorkflowSessionIds(sessions);
   const isSessionVisible = useCallback((session: SessionMeta) =>
-    includeWorkflowSessions || !isWorkflowBoardSession(session, workflowSessionIds), [includeWorkflowSessions, workflowSessionIds]);
+    !isWorkflowBoardSession(session, workflowSessionIds), [workflowSessionIds]);
   const now = useBoardClock();
   const appearance = useSyncExternalStore(subscribeAppearance, getResolvedAppearance);
   const sheetRef = useRef<HTMLDivElement>(null);

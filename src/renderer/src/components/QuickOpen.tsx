@@ -43,7 +43,8 @@ import { jumpToSession } from '../sessionJump';
 import type { PresenceStage } from './motion';
 import { useQuickOpenContent, useQuickOpenFiles } from './useQuickOpenQueries';
 import { readPaletteRightWorkspace, usePaletteRightWorkspace, type PaletteRightTarget } from '../paletteRightWorkspace';
-import { useWorkflowNavigation } from '../hooks/useWorkflowNavigation';
+import { useWorkflowNavigation, useWorkflowSessionIds } from '../hooks/useWorkflowNavigation';
+import { isWorkflowBoardSession } from '../../../shared/boardStatus';
 import { useAsyncQuery } from '../hooks/useAsyncQuery';
 import type { ExtensionNavigationNode } from '../../../shared/extensionNavigation';
 import { quickOpenBookmarkRows, quickOpenPanelRows, quickOpenTabRows, rankQuickOpenResources, type QuickOpenResource } from './quickOpenResources';
@@ -152,6 +153,7 @@ export function QuickOpen({
   const right = usePaletteRightWorkspace();
   const rightScope = right?.model.workspaceId === workspaceId ? right : null;
   const workflows = useWorkflowNavigation(stage !== 'out' && showPanels && onOpenPanel ? workspaceId : null);
+  const workflowSessionIds = useWorkflowSessionIds(sessions);
   const otherWorkspaces = workspaces.filter(item => item.id !== workspaceId);
   const crossScopeKey = JSON.stringify([workspaceId, otherWorkspaces.map(item => [item.id, item.rootsRevision])]);
   const crossBookmarks = useAsyncQuery(allBookmarks && search.trim() && showBookmarks && stage !== 'out' ? [crossScopeKey] : null,
@@ -219,8 +221,8 @@ export function QuickOpen({
   );
 
   const gotoHits = useMemo(
-    () => collectGotoHits(workspaces, sessions, search, activeWorkspaceId, activeId),
-    [workspaces, sessions, search, activeWorkspaceId, activeId]
+    () => collectGotoHits(workspaces, sessions.filter(session => !isWorkflowBoardSession(session, workflowSessionIds)), search, activeWorkspaceId, activeId),
+    [workspaces, sessions, search, activeWorkspaceId, activeId, workflowSessionIds]
   );
 
   const limit = activeFilter === 'all' ? 6 : RESULT_LIMIT;

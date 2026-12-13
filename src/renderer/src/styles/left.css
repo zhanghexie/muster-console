@@ -1333,5 +1333,39 @@ html.is-narrow .sessions-column .left-panel::before {
 }
 .left-panel-scroll[data-fade-top='true'] { --scroll-fade-top: 4px; }
 .left-panel-scroll[data-fade-bottom='true'] { --scroll-fade-bottom: 4px; }
-.workflow-sidebar-item { width: 100%; text-align: left; font: inherit; color: inherit; border: 0; background: transparent; cursor: pointer; }
+.workflow-sidebar-list, .workflow-sidebar-runs { margin: 0; list-style: none; }
+.workflow-sidebar-runs { padding: 0; }
+.workflow-sidebar-parent { position: relative; }
+.workflow-sidebar-item { width: 100%; text-align: start; font: inherit; color: inherit; border: 0; background: transparent; cursor: pointer; }
 .workflow-sidebar-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.workflow-sidebar-toggle {
+  position: absolute;
+  z-index: 1;
+  inset-inline-start: calc(var(--sidebar-row-inline-padding) + (var(--sidebar-row-icon-slot) - 24px) / 2);
+  inset-block: 0;
+  display: grid;
+  place-items: center;
+  inline-size: 24px;
+  block-size: 24px;
+  margin-block: auto;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--fg-secondary);
+  cursor: pointer;
+}
+.workflow-sidebar-toggle > svg { grid-area: 1 / 1; }
+.workflow-sidebar-toggle .workflow-sidebar-icon { transition: opacity var(--dur-micro) var(--ease-standard); }
+.workflow-sidebar-toggle .panel-header-chevron {
+  opacity: 0;
+  transition: opacity var(--dur-micro) var(--ease-standard), transform var(--dur-micro) var(--ease-standard);
+}
+.workflow-sidebar-toggle:is(:hover, :focus-visible) .workflow-sidebar-icon { opacity: 0; }
+.workflow-sidebar-toggle:is(:hover, :focus-visible) .panel-header-chevron { opacity: 1; }
+.workflow-sidebar-toggle[aria-expanded='false'] .panel-header-chevron { transform: rotate(-90deg); }
+.workflow-sidebar-item:focus-visible, .workflow-sidebar-toggle:focus-visible { outline: 1px solid var(--border-focus); outline-offset: -2px; }
+.workflow-sidebar-run { min-height: 32px; gap: 4px; padding-block: 4px; }
+.workflow-sidebar-run .session-tree-indent { inline-size: 16px; }
+.workflow-sidebar-run .session-state-slot { inline-size: 13px; color: var(--fg-muted); }
+.workflow-sidebar-run time { font-size: var(--font-caption); font-variant-numeric: tabular-nums; }

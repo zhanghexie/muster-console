@@ -195,6 +195,7 @@ export class UiBridge {
       inboundMcpReview?: import('../shared/inboundMcp').InboundMcpReview;
       signal?: AbortSignal;
       localOnly?: boolean;
+      keepCurrentView?: boolean;
       desktopEvidence?: DesktopConfirmEvidence;
     }
   ): Promise<ConfirmReceipt> {
@@ -226,6 +227,7 @@ export class UiBridge {
         payload: {
           title,
           detail,
+          ...(opts?.keepCurrentView ? { keepCurrentView: true } : {}),
           ...(opts?.localOnly ? { localOnly: true } : {}),
           ...(desktopEvidence ? { desktopEvidence } : {}),
           ...(opts?.dangerous ? { dangerous: true } : {}),

@@ -11,11 +11,13 @@ const graph: WorkflowGraphSnapshot = {
   nodes: { one: { id: 'one', status: 'pending', attempts: [] } }, expansions: {}, events: [],
 };
 
-function mount() {
+function mount(source: 'definition' | 'run' = 'run') {
   const onSelect = vi.fn(), onScroll = vi.fn();
   function Canvas() {
     const [zoom, setZoom] = useState(1);
-    return <WorkflowGraphCanvas graph={graph} selectedId="one" onSelect={onSelect} zoom={zoom} onZoom={setZoom} initialScroll={{ left: 80, top: 40 }} onScroll={onScroll} />;
+    if (source === 'definition') return <WorkflowGraphCanvas topology={{ nodes: graph.definition.nodes, edges: [], roles: [] }} configurationId="editor"
+      selectedId="one" onSelect={onSelect} zoom={zoom} onZoom={setZoom} />;
+    return <WorkflowGraphCanvas graph={graph} selectedId="one" onSelect={onSelect} initialScroll={{ left: 80, top: 40 }} onScroll={onScroll} />;
   }
   const view = render(<Canvas />);
   const viewport = view.container.querySelector('.workflow-graph-viewport') as HTMLDivElement;
@@ -29,8 +31,10 @@ function pointer(element: Element, type: string, props: Record<string, unknown>)
   fireEvent(element, event);
 }
 
-it('zooms around the pointer, prevents page scrolling and keeps toolbar reset available', () => {
-  const { viewport, onScroll } = mount();
+it('zooms the definition around the pointer, prevents page scrolling and keeps toolbar reset available', () => {
+  const { viewport } = mount('definition');
+  viewport.scrollLeft += 80;
+  viewport.scrollTop += 40;
   const initialLeft = viewport.scrollLeft, initialTop = viewport.scrollTop;
   const event = new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: -100, clientX: 120, clientY: 90 });
   fireEvent(viewport, event);
@@ -38,8 +42,6 @@ it('zooms around the pointer, prevents page scrolling and keeps toolbar reset av
   expect(event.defaultPrevented).toBe(true);
   expect(viewport.scrollLeft - initialLeft).toBeCloseTo((80 + 100) * (scale - 1));
   expect(viewport.scrollTop - initialTop).toBeCloseTo((40 + 60) * (scale - 1));
-  fireEvent.scroll(viewport);
-  expect(onScroll).toHaveBeenLastCalledWith(viewport.scrollLeft - initialLeft + 80, viewport.scrollTop - initialTop + 40);
   fireEvent.click(screen.getByRole('button', { name: '重置缩放' }));
   expect(screen.getByRole('button', { name: '重置缩放' }).textContent).toBe('100%');
 });
@@ -74,11 +76,12 @@ it('preserves primary node activation and supports middle drag over a node', () 
   expect(viewport.scrollLeft).toBe(initialLeft);
   fireEvent.click(node, { detail: 1 });
   expect(onSelect).toHaveBeenCalledWith('one');
+  const centeredLeft = viewport.scrollLeft;
   onSelect.mockClear();
   pointer(node, 'pointerdown', { button: 1, clientX: 100, clientY: 100 });
   pointer(viewport, 'pointermove', { clientX: 70, clientY: 80 });
   pointer(viewport, 'pointerup', { button: 1 });
-  expect(viewport.scrollLeft).toBe(initialLeft + 30);
+  expect(viewport.scrollLeft).toBe(centeredLeft + 30);
   fireEvent.click(node, { detail: 1 });
   expect(onSelect).not.toHaveBeenCalled();
   fireEvent.click(node, { detail: 0 });
@@ -92,7 +95,7 @@ it('finishes a Worker double-click over the sibling inspector opened by the firs
     const scope = useRef<HTMLElement>(null);
     const [open, setOpen] = useState(false);
     return <section ref={scope}>
-      <WorkflowGraphCanvas graph={graph} selectedId="one" onSelect={() => setOpen(true)} zoom={1} onZoom={() => {}}
+      <WorkflowGraphCanvas graph={graph} selectedId="one" onSelect={() => setOpen(true)}
         workerSessions={new Map([['one', 'worker']])} onOpenSession={openSession} sessionClickScope={scope} />
       {open && <button type="button" onClick={cardClick}>Card action</button>}
     </section>;

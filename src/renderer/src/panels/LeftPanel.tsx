@@ -1,5 +1,5 @@
 import { useScopedState } from '../hooks/useScopedState';
-import { parseWorkflowDefinitionSelection, parseWorkflowRunSelection, workflowDefinitionSelection } from '../workflowRunNavigation';
+import { parseWorkflowDefinitionSelection, parseWorkflowRunSelection, workflowDefinitionSelection, workflowRunSelection } from '../workflowRunNavigation';
 import { WorkflowSidebar } from '../components/WorkflowSidebar';
 import { useWorkflowNavigation } from '../hooks/useWorkflowNavigation';
 import { useDomEvent } from '../hooks/useDomEvent';
@@ -996,9 +996,10 @@ function LeftPanelInner({
 
       {/* Workflow and session groups scroll together; the workspace slot stays outside. */}
       <div className="left-panel-scroll" ref={sessionScrollRef}>
-        <WorkflowSidebar workspaceId={activeWorkspaceId} definitions={workflowNavigation?.definitions ?? []}
-          activeWorkflowId={activeWorkflowId}
-          onSelect={workflowId => activeWorkspaceId && selectUtility(workflowDefinitionSelection(activeWorkspaceId, workflowId))} />
+        <WorkflowSidebar key={activeWorkspaceId} workspaceId={activeWorkspaceId} definitions={workflowNavigation?.definitions ?? []}
+          runs={workflowNavigation?.runs ?? []} activeWorkflowId={activeWorkflowId} activeRunId={activeWorkflowRunId}
+          onSelect={workflowId => activeWorkspaceId && selectUtility(workflowDefinitionSelection(activeWorkspaceId, workflowId))}
+          onSelectRun={runId => activeWorkspaceId && selectUtility(workflowRunSelection(activeWorkspaceId, runId))} />
         <div className="panel-header sub">
           {agentSearchOpen ? (
             <SearchBar

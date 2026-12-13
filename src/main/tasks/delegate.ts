@@ -58,6 +58,7 @@ import { classifyWorkerRuntimeFailure, cooldownFor, recordWorkerCooldown } from 
 import { supportsGuiPermissionMode } from '../../shared/guiPermissionOptions';
 import { semanticOperationsFor } from '../runtimeKernel/semanticOperations';
 import { workflowOutputHarnessIssue } from '../workflow/workerOutputHarness';
+import { workflowAssistantMessageId } from '../workflow/graphWorker';
 
 const recoveryEpoch = randomUUID();
 
@@ -418,7 +419,9 @@ async function delegateTaskWithSource(ctx: AppContext, input: DelegateTaskInput)
     ): Promise<SessionMeta> => ctx.sessions.createTerminal({
       name,
       ...(routeSessionId ? { reservedSessionId: routeSessionId } : {}),
-      ...(input.extensionMeta || input.creationKey ? { meta: { ...input.extensionMeta, ...(input.creationKey ? { creationKey: input.creationKey } : {}) } } : {}),
+      ...(input.extensionMeta || input.creationKey ? { meta: { ...input.extensionMeta,
+        ...(input.creationKey ? { creationKey: input.creationKey,
+          ...(workflowOutputRequired && ctx.sessions.isChatRuntime(runtime) ? { workflowAssistantMessageId: workflowAssistantMessageId(input.creationKey) } : {}) } : {}) } } : {}),
       ...(input.force ? { force: true } : {}),
       runtime,
       cwd,
