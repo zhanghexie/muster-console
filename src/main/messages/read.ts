@@ -2,7 +2,7 @@ import { normalizeMailboxOffsets } from '../../shared/sessionToolArgs';
 import type { AppContext } from '../context';
 import { isSchedulerInvocation } from '../agent/agentScope';
 import { clipObservationText } from '../../shared/sessionObservation';
-import { readAgentMessageLedger, readAgentMessageBody, markAgentMessagesReadInStore, persistAgentMessageSourceAgentInStore } from '../metaAgent/messageStore';
+import { mailboxEntries, readAgentMessageEntry, readAgentMessageBody, markAgentMessagesReadInStore, persistAgentMessageSourceAgentInStore } from '../metaAgent/messageStore';
 import { canonicalMailboxId, mailboxStores } from './deliver';
 import { receiveMailbox } from './receive';
 import { mailboxSender, type ReadMailboxArgs } from './mailbox';
@@ -21,11 +21,21 @@ export async function readMailbox(ctx: AppContext, args: ReadMailboxArgs,
   const scheduler = actor.hostView && isSchedulerInvocation();
   const id = scheduler ? `orchestrator:${actor.workspaceId}` : actor.id;
   const hostView = actor.hostView && !scheduler;
-  const snapshot = () => mailboxStores(ctx)
+  const snapshot = (positions?: Record<string, number>) => mailboxStores(ctx, hostView ? actor.workspaceId : args.mailboxWorkspaceId)
     .filter(w => (!args.mailboxWorkspaceId || w.workspaceId === args.mailboxWorkspaceId) &&
       // hostView 的可见面本就只有自身工作区（下方终过滤），无需读取其余工作区账本（F-04 扫描域收敛）
       (!hostView || w.workspaceId === actor.workspaceId))
-    .flatMap(w => readAgentMessageLedger(w.root, w.workspaceId).messages.map(message => ({ ...w, message })))
+    .flatMap(w => {
+      if (args.messageId) {
+        const message = readAgentMessageEntry(w.workspaceId, args.messageId);
+        return message ? [{ ...w, message }] : [];
+      }
+      return mailboxEntries(w.workspaceId, {
+        ...(hostView ? {} : args.box === 'sent' ? { sender: id } : { recipient: id }),
+        unread: !positions && args.unreadOnly,
+        after: positions?.[w.workspaceId]
+      }).map(message => ({ ...w, message }));
+    })
     .filter(({ message }) => !isHostNotification(message))
     .filter(({ workspaceId, message: m }) => hostView ? workspaceId === actor.workspaceId
       : m.from === id || canonicalMailboxId(m.to, workspaceId) === id);
@@ -39,10 +49,13 @@ export async function readMailbox(ctx: AppContext, args: ReadMailboxArgs,
     const body = readAgentMessageBody(root, workspaceId, message);
     const offset = Number.isFinite(args.offset) ? Math.min(body.length, Math.max(0, Math.floor(args.offset!))) : 0;
     const length = Number.isFinite(args.length) ? Math.max(1, Math.min(5000, Math.floor(args.length!))) : 4000;
+    if (offset >= body.length && body.length) throw new Error('bodyOffset 超出正文范围');
     const page = clipObservationText(body.slice(offset), length);
+    if (page.truncated && /[\uD800-\uDBFF]$/.test(page.text)) page.text = page.text.slice(0, -1);
+    if (!page.text && body.length) throw new Error('length 不足以读取一个完整字符');
     if (!hostView && canonicalMailboxId(message.to, workspaceId) === id && !message.read) {
       await markAgentMessagesReadInStore(root, workspaceId, [message.id], signal);
-      const updated = readAgentMessageLedger(root, workspaceId).messages.find(m => m.id === message.id)!;
+      const updated = readAgentMessageEntry(workspaceId, message.id)!;
       message.read = updated.read; message.readAt = updated.readAt;
       ctx.sessions.broadcastMessagesChanged();
     }
@@ -53,7 +66,7 @@ export async function readMailbox(ctx: AppContext, args: ReadMailboxArgs,
       try { await persistAgentMessageSourceAgentInStore(root, workspaceId, message.id, backfill); }
       catch (error) { console.warn('[read] sourceAgent 回填固化失败，回落按读取时现状', error); }
     }
-    const { initialAssignmentReceipt: _assignment, wakeDeferred: _deferred, wakeAtIdle: _atIdle,
+    const { initialAssignmentReceipt: _assignment, wakePaused: _paused, wakeDeferred: _deferred, wakeAtIdle: _atIdle,
       wakeError: _error, wakeUncertain: _uncertain, notifiedAt: _notified, deliveryMethod: _delivery, ...publicMessage } = message;
     return { ...publicMessage, ...publicMailWakeReceipt(message), initialAssignment: initialAssignmentStatus(message),
       sourceAgent: backfill, mailboxWorkspaceId: workspaceId, text: page.text,

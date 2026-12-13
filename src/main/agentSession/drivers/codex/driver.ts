@@ -3,6 +3,7 @@ import { appendGuiHostContext, firstGuiUserMessageContext } from '../../prompt';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { guiPreemption } from '../../../../shared/harnessCommunication';
 import type { AppContext } from '../../../context';
 import type {
   GuiDriverConnectInput,
@@ -129,7 +130,7 @@ function writeTempImages(images?: GuiSendImage[]): { paths: string[]; cleanup: (
 export class CodexRuntimeDriver implements GuiRuntimeDriver {
   readonly runtimeId = 'codex-gui';
   readonly permissionStrategyHot = true;
-  readonly deliveryCapabilities = { interject: false, snapshot: true } as const;
+  readonly deliveryCapabilities = guiPreemption('codex-gui');
   readonly supportsImages = true;
   readonly supportsSeed = false;
   readonly modelOverridePolicy = 'reconnect' as const;

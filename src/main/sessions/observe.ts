@@ -1,3 +1,4 @@
+import { harnessCommunication } from '../../shared/harnessCommunication';
 import { validateObserveMode } from '../../shared/sessionToolArgs';
 import { queryRuntimeState } from '../capabilities/hosts/awareness';
 import { readSessionHistory } from './history';
@@ -76,7 +77,7 @@ export function observeSessions(ctx: AppContext, args: ObserveSessionsArgs = {})
     const base = sessionObservation(meta, ctx.awareness?.getShare(id), detail.busy);
     return { ...base, activeTurnMs: null, slowTurn: false,
       updatedAt: Math.max(base.updatedAt, detail.updatedAt),
-      ...(includeReply ? { transcript: 'structured', lastReply: detail.lastReply } : {}) };
+      ...(includeReply ? { communication: { mail: 'declared', bridge: 'host', wake: 'idle', interrupt: 'unsupported' }, transcript: 'structured', lastReply: detail.lastReply } : {}) };
   };
   if (scheduler) return schedulerSnapshot(true);
   const snapshot = (s: NonNullable<typeof target>, includeRoutingDiagnostics = false) => {
@@ -119,7 +120,16 @@ export function observeSessions(ctx: AppContext, args: ObserveSessionsArgs = {})
     const owner = observed.workflow;
     const retainedOrigin = owner && (!owner.graphId || !owner.nodeId)
       ? getWorkflowRuntime()?.workflowSessionOrigin(workspaceId, owner.runId, target.id) : undefined;
-    const base = { ...observed, ...(retainedOrigin ? { workflow: { ...owner!, ...retainedOrigin } } : {}),
+    const runtimeId = target.runtime ?? '';
+    const gui = ctx.sessions.isChatRuntime(runtimeId);
+    const admission = gui ? ctx.agentSessions?.entries?.get(target.id)?.mailboxTurn : undefined;
+    const communication = target.launchKind === 'shell' ? { mail: 'unsupported', wake: 'none' } : {
+      ...harnessCommunication(gui ? 'gui' : 'cli', runtimeId, ctx.runtimes?.get?.(runtimeId)),
+      ...(admission ? { mailboxTurn: { state: admission.submitted ? 'submitted' : 'host-admitted',
+        executionTurnId: admission.executionTurnId } } : {}),
+      connected: gui ? !!ctx.agentSessions?.entries?.get(target.id)?.connection : !!ctx.sessions.getCliWorkspaceContext?.(target.id)
+    };
+    const base = { ...observed, communication, ...(retainedOrigin ? { workflow: { ...owner!, ...retainedOrigin } } : {}),
       ...(delivery ? { delivery } : {}),
       ...(recoveryBrief ? { recoveryBrief } : {}),
       ...(target.workerRouting ? { routeAttempts: target.workerRouting.attempts.slice(-8).map(attempt => ({

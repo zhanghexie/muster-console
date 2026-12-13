@@ -80,12 +80,22 @@ export interface InitialAssignmentReceipt {
   deliveredAt?: number;
 }
 
+export interface MailProcessingReceipt {
+  kind: 'answer' | 'handoff';
+  messageId: string;
+  workspaceId: string;
+  at: number;
+}
+
 export interface AgentMessageLedgerEntry {
+  /** Explicit reply by the intended recipient. Never inferred from a read or turn end. */
+  processingReceipt?: MailProcessingReceipt;
   sourceAgent?: SourceAgentIdentity;
   interruption?: 'pending' | 'requested' | 'stopped' | 'delivering' | 'accepted';
   deliveryMethod?: import('./runtimeCommunication').RuntimeDeliveryMethod;
   /** Native channel may have accepted input; automatic retries are unsafe. */
   wakeUncertain?: true;
+  wakePaused?: true;
   /** New mail-UUID, or legacy m-seq. */
   id: string;
   /** Monotonic mailbox position, independent of wall clock and read receipts. Legacy indexes derive it on read. */
@@ -121,9 +131,12 @@ export interface AgentMessageLedgerEntry {
 }
 
 export interface MailWakeReceipt {
+  processingReceipt?: MailProcessingReceipt;
+  deliveryState?: 'stored' | 'deferred' | 'paused' | 'uncertain' | 'queued' | 'written' | 'notified' | 'read';
   notifiedAt?: number;
   deliveryMethod?: AgentMessageLedgerEntry['deliveryMethod'];
   wakeUncertain?: true;
+  wakePaused?: true;
   wakeError?: string;
   wakeDeferred?: { reason: string; retryWhileUnread: true };
 }
@@ -133,10 +146,18 @@ export interface MailSendWakeReceipt extends MailWakeReceipt {
 }
 
 export function publicMailWakeReceipt(message: AgentMessageLedgerEntry, read = message.read): MailWakeReceipt {
-  if (read) return {};
+  const processing = message.processingReceipt ? { processingReceipt: message.processingReceipt } : {};
+  if (read) return { ...processing, deliveryState: 'read' };
+  const deliveryState = message.wakeUncertain || message.interruption === 'delivering' ? 'uncertain'
+    : message.wakePaused ? 'paused'
+    : message.notifiedAt !== undefined ? message.deliveryMethod === 'queued' || message.deliveryMethod === 'written'
+      ? message.deliveryMethod : 'notified'
+    : message.wakeDeferred ? 'deferred' : 'stored';
   return {
+    ...processing, deliveryState,
     ...(message.notifiedAt !== undefined ? { notifiedAt: message.notifiedAt } : {}),
     ...(message.deliveryMethod ? { deliveryMethod: message.deliveryMethod } : {}),
+    ...(message.wakePaused ? { wakePaused: true as const } : {}),
     ...(message.wakeUncertain ? { wakeUncertain: true as const } : {}),
     ...(message.wakeError ? { wakeError: message.wakeError } : {}),
     ...(!message.wakeUncertain && !message.wakeError && message.wakeDeferred ? {
@@ -197,6 +218,11 @@ function coerceLedgerEntry(v: unknown): AgentMessageLedgerEntry | null {
   const replyTo =
     typeof o.replyTo === 'string' && isAgentMessageId(o.replyTo.trim()) ? o.replyTo.trim() : undefined;
   const meta = coerceAgentMessageMeta(o.meta);
+  const reply = o.processingReceipt as Partial<MailProcessingReceipt> | undefined;
+  const processingReceipt: MailProcessingReceipt | undefined = reply &&
+    (reply.kind === 'answer' || reply.kind === 'handoff') && typeof reply.messageId === 'string' &&
+    isAgentMessageId(reply.messageId) && typeof reply.workspaceId === 'string' && typeof reply.at === 'number'
+    ? { kind: reply.kind, messageId: reply.messageId, workspaceId: reply.workspaceId, at: reply.at } : undefined;
   const legacyWakeError = typeof o.wakeError === 'string' ? o.wakeError.slice(0, 500) : '';
   const interjectFallback = legacyWakeError.startsWith('interject-fallback:');
   const wasDeferred = interjectFallback || legacyWakeDeferrals.has(legacyWakeError);
@@ -220,6 +246,7 @@ function coerceLedgerEntry(v: unknown): AgentMessageLedgerEntry | null {
     kind,
     ...(replyTo ? { replyTo } : {}),
     ...(meta ? { meta } : {}),
+    ...(processingReceipt ? { processingReceipt } : {}),
     text,
     ts,
     receipt,
@@ -228,6 +255,7 @@ function coerceLedgerEntry(v: unknown): AgentMessageLedgerEntry | null {
     ...(['pending', 'requested', 'stopped', 'delivering', 'accepted'].includes(String(o.interruption)) ? { interruption: o.interruption as AgentMessageLedgerEntry['interruption'] } : {}),
     ...(['sent', 'steered', 'queued', 'stopped-and-sent', 'written'].includes(String(o.deliveryMethod))
       ? { deliveryMethod: o.deliveryMethod as import('./runtimeCommunication').RuntimeDeliveryMethod } : {}),
+    ...(o.wakePaused === true ? { wakePaused: true as const } : {}),
     ...(o.wakeUncertain === true || meta?.initialAssignment && o.initialAssignmentReceipt !== undefined && !initialAssignmentReceipt ?
       { wakeUncertain: true as const } : {}),
     ...(typeof o.subject === 'string' ? { subject: o.subject.slice(0, 200) } : {}),

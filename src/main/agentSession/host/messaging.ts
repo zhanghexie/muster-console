@@ -75,6 +75,13 @@ export function send(host: HostCore, sessionId: string, text: string, images?: G
     () => sendInner(host, sessionId, text, images, opts), result => result.ok && !result.steerUnsupported);
 }
 
+function createMailboxReceipt() {
+  type Outcome = Parameters<NonNullable<SessionEntry['mailboxTurn']>['settle']>[0];
+  let resolve!: (outcome: Outcome) => void;
+  const promise = new Promise<Outcome>(done => { resolve = done; });
+  return { promise, resolve };
+}
+
 async function sendInner(
   host: HostCore,
   sessionId: string,
@@ -98,6 +105,7 @@ async function sendInner(
     desktopContinuation?: import('../../../shared/hostNotification').HostDesktopContinuation;
     /** Trusted mailbox intent; unsupported native delivery must not enter the host queue. */
     nativeMessage?: RuntimeMessage;
+    mailbox?: { signal?: AbortSignal; stillNeeded(): boolean };
   }
 ): Promise<{
   ok: boolean;
@@ -162,7 +170,11 @@ async function sendInner(
   try {
   const initialForkError = forkContextError(entry);
   if (initialForkError) return { ok: false, error: initialForkError };
-  if (opts?.messageId && entry.messages.some(m => m.id === opts.messageId)) return { ok: true };
+  const inHistory = opts?.messageId && entry.messages.some(m => m.id === opts.messageId);
+  // Committed and unknown deliveries were already handled by gui.delivery.
+  // A retryable failed wake can reuse the history row without duplicating it.
+  if (inHistory && !opts?.mailbox) return { ok: true };
+  if (opts?.mailbox && (opts.mailbox.signal?.aborted || !opts.mailbox.stillNeeded())) return { ok: false, error: 'busy' };
   if (opts?.requireIdle && (entry.busy || entry.queue.length > 0 || entry.clearing)) return { ok: false, error: 'busy' };
   const trimmed = (text ?? '').trim();
   const imgs = images && images.length > 0 ? images : undefined;
@@ -228,7 +240,7 @@ async function sendInner(
   const userSteerCapable = getChatCapabilities(entry.runtimeId).steer === 'turn-scoped';
 
   if (entry.busy) {
-    if (remoteBusy && opts?.nativeMessage) return { ok: true, steerUnsupported: true };
+    if (remoteBusy && opts?.nativeMessage) return { ok: false, error: '远程回合进行中，等待空闲后提醒' };
     if (userSteerFallback && !userSteerCapable) return { ok: true, steerUnsupported: true };
     // skill 正文装配与首发同源（/skill: + 点名即加载；steer 沿用本回合预算）
     let engineText = trimmed;
@@ -245,6 +257,7 @@ async function sendInner(
         return { ok: false, error: 'Worker model reference: the active turn changed; resend to validate the current source.' };
       referenceContext = context;
     }
+    const beforeTurn = entry.activeExecutionTurnId;
     const skillPrep = await prepareEngineSkillText(engineText, {
       target: guiSkillTargetForRuntime(entry.runtimeId, host.ctx.runtimes.list()),
       cwd: entry.turnWorkspaceContext?.cwd ?? entry.cwd,
@@ -254,6 +267,8 @@ async function sendInner(
       alreadyInjected: skillTurnBook().injectedOf(entry.sessionId)
     });
     const steerText = skillPrep.text;
+    if (opts?.mailbox && (opts.mailbox.signal?.aborted || !opts.mailbox.stillNeeded() ||
+        entry.busy && beforeTurn !== entry.activeExecutionTurnId)) return { ok: false, error: 'busy' };
     const storageBlock = eventWriteBlockMessage(host, sessionId);
     if (storageBlock) return { ok: false, error: storageBlock };
     if (messagingSession?.expertFriend) {
@@ -300,11 +315,11 @@ async function sendInner(
         if (nativeUser && (result.status !== 'accepted' || result.method !== 'queued')) desktopTurnGrants.consumeNativeMessage(sessionId, message.messageId);
         externalDeliveryStarted = result.status === 'accepted';
         if (result.status === 'deferred') return { ok: false, error: result.reason };
-        if (result.status === 'unsupported' && opts?.nativeMessage) return { ok: false, error: 'native-unsupported' };
         if (result.status === 'unsupported' &&
             (entry.closed || entry.clearing || !entry.busy || entry.assistant !== assistant || entry.connection !== connection)) {
           return { ok: false, error: '回合已变化，请重新发送消息' };
         }
+        if (result.status === 'unsupported' && opts?.nativeMessage) return { ok: false, error: 'native-unsupported' };
         if (result.status === 'unsupported' && userSteerFallback) {
           return { ok: true, steerUnsupported: true };
         }
@@ -378,7 +393,7 @@ async function sendInner(
     if (entry.clearing) return { ok: false, error: t('会话正在清空，请稍后再发') };
   }
 
-  if (userMsg) {
+  if (userMsg && !inHistory) {
     entry.messages.push(userMsg);
     try { persistEntry(host, entry, [userMsg]); }
     catch (error) { entry.messages.splice(entry.messages.indexOf(userMsg), 1); throw error; }
@@ -387,11 +402,32 @@ async function sendInner(
   // 回合发起不阻塞受理回执：连接冷启动可达数十秒，渲染层 Composer 等 send 返回
   // 才清草稿（失败才回填）。startTurn 内部全路径自收口（连接失败标错误 +
   // finishTurn），await 它不传错误、只剩拖住回执一个效果（队列派发同款 void）。
-  void startTurn(host, entry, { text: trimmed, images: imgs, userText: userMsg && !userMsg.host && !userMsg.source ? trimmed : undefined,
+  const receipt = opts?.mailbox && opts.host && opts.messageId ? createMailboxReceipt() : undefined;
+  const started = startTurn(host, entry, { mailboxReceipt: receipt?.resolve,
+    mailboxNeeded: opts?.mailbox && (() => !opts.mailbox!.signal?.aborted && opts.mailbox!.stillNeeded()),
+    text: trimmed, images: imgs, userText: userMsg && !userMsg.host && !userMsg.source ? trimmed : undefined,
     desktopUserInstruction: !opts?.fromInject && !!userMsg && !userMsg.host && !userMsg.source, userMessageId: userMsg?.id ?? (opts?.host ? opts.messageId : undefined),
     hostInput: opts?.host === true,
     ...(opts?.workflowAssistantMessageId ? { workflowAssistantMessageId: opts.workflowAssistantMessageId } : {}),
-    ...(opts?.host && opts.desktopContinuation ? { desktopContinuation: opts.desktopContinuation } : {}) }).catch(() => {});
+    ...(opts?.host && opts.desktopContinuation ? { desktopContinuation: opts.desktopContinuation } : {}) });
+  void started.catch(() => receipt?.resolve('unknown'));
+  if (receipt) {
+    // startTurn claims the execution synchronously, before any preparation await.
+    if (entry.mailboxTurn?.settle !== receipt.resolve) receipt.resolve('not-submitted');
+    const signal = opts?.mailbox?.signal;
+    const cancel = () => receipt.resolve('unknown');
+    const timeout = setTimeout(cancel, 90_000);
+    signal?.addEventListener('abort', cancel, { once: true });
+    if (signal?.aborted) cancel();
+    try {
+      const outcome = await receipt.promise;
+      if (outcome === 'not-submitted') return { ok: false, error: '宿主提醒未提交到引擎' };
+      if (outcome === 'unknown') throw Object.assign(new Error('引擎未确认提醒，未自动重发'), { deliveryUncertain: true });
+    } finally {
+      clearTimeout(timeout);
+      signal?.removeEventListener('abort', cancel);
+    }
+  }
   return { ok: true };
   } catch (error) {
     if (externalDeliveryStarted) throw Object.assign(error instanceof Error ? error : new Error(String(error)), { deliveryUncertain: true });

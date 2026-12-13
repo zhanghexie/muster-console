@@ -129,8 +129,9 @@ async function testBoardExecutionSignals() {
   const ast = ts.createSourceFile('sessions.ts', source, ts.ScriptTarget.Latest, true);
   const cls = ast.statements.find(n => ts.isClassDeclaration(n) && n.name?.text === 'SessionsService');
   const method = cls.members.find(n => n.name?.getText(ast) === 'applyActivitySignal').getText(ast);
+  const requireRow = ast.statements.find(n => ts.isFunctionDeclaration(n) && n.name?.text === 'requireSessionRow').getText(ast);
   const Apply = new Function('boardStatusOfSession', 'activityClearsDonePhase', 'nextSessionActivity',
-    ts.transpileModule(`return class { ${method} }`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText
+    ts.transpileModule(`${requireRow}\nreturn class { ${method} }`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText
   )(boardStatusOfSession, activityClearsDonePhase, nextSessionActivity);
   for (const previous of ['idle', 'done']) {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gui-board-'));
@@ -152,7 +153,7 @@ async function testBoardExecutionSignals() {
     ctx.usage = { recordSessionActivity(id, info) { activities.push({ id, ...info }); }, recordGuiWorkerSend() {} };
     const send = makeGuiSendIpc(ctx, async (_ctx, _session, text, images) => ({ text, images }));
     const pending = send(null, { sessionId: s.id, text: 'run long command' });
-    await sleep(25);
+    await waitUntil('cold IPC connection', () => state.resolveConnect);
     state.resolveConnect(); await pending;
     assert.equal(host.isOpen(s.id), true, 'foreground IPC send opens the cold session');
     assert.deepEqual(ctx.__autoNameCalls, [{ id: s.id, text: 'run long command' }], '成功受理的用户首条指令触发自动命名');
@@ -167,11 +168,13 @@ async function testBoardExecutionSignals() {
       const { sendMailboxWake } = require(path.join(root, 'src/main/messages/transport.ts'));
       s.phase = { value: 'done', source: 'model', ts: Date.now() };
       s.liveStatus = { label: '结果已交付', ts: Date.now() };
-      assert.equal(await sendMailboxWake(ctx, s.id, s.workspaceId, 'Read the new mail', 'mail-wake', () => true), true);
+      const wake = sendMailboxWake(ctx, s.id, s.workspaceId, 'Read the new mail', 'mail-wake', () => true);
+      await waitUntil('mail wake submission', () => state.sends.length === 2);
       assert.equal(s.lifecycle, 'working', 'the reminder still begins a real turn');
       assert.equal(s.phase.value, 'done', 'a host mail reminder preserves the declared phase');
       assert.equal(s.liveStatus.label, '结果已交付');
-      await waitUntil('mail wake submission', () => state.sends.length === 2);
+      state.queue.push({ type: 'turn-started', userMessageId: 'mail-wake' });
+      assert.equal(await wake, true);
       state.queue.push({ type: 'turn-complete' });
       await waitUntil('mail wake completion', () => s.lifecycle === 'idle');
       assert.equal(s.phase.value, 'done');
@@ -3850,6 +3853,104 @@ async function testMailboxWakeAdmission() {
   assert.equal(state.sends.length,2,'重开后固定通知 ID 不重启回合');host.close('s1');
 }
 
+async function testMailboxDeliveryReceipt(mode) {
+  await using fixture = createTemporaryFixture('gui-mail-receipt-');
+  const tmp = fixture.path;
+  const store = require(path.join(root, 'src/main/metaAgent/messageStore.ts'));
+  const { sendInterruptMail } = require(path.join(root, 'src/main/messages/interrupt.ts'));
+  const { deliverAgentMessage } = require(path.join(root, 'src/main/messages/deliver.ts'));
+  const { attachMailboxWakes, flushMailboxWake } = require(path.join(root, 'src/main/messages/wake.ts'));
+  store.setAgentMessagesUserDataDir(tmp);
+  fixture.defer(store.resetMessageStoreChainsForTest);
+  const workspace = { id: 'ws', name: 'Fixture', path: tmp };
+  const { host, ctx } = makeHost(tmp, { workspaces: [workspace], activeWorkspaceId: workspace.id });
+  const { driver, state } = makeFakeDriver();
+  const row = session('mail-worker', { cwd: tmp, workspaceId: workspace.id });
+  ctx.agentSessions = host;
+  ctx.workspaces = { list: () => [workspace] };
+  ctx.sessions.broadcastMessagesChanged = () => {};
+  const detach = ownMailboxWakes(fixture, ctx, attachMailboxWakes);
+  const connect = driver.connect;
+  let fail = mode === 'cold';
+  driver.connect = async input => {
+    if (fail) { fail = false; throw Error('fixture failed before dispatch'); }
+    return connect(input);
+  };
+  host.registerDriver(driver);
+  openExecution(host, row);
+  const input = { from: 'orchestrator:ws', to: row.id, text: 'mail', workspaceId: 'ws' };
+  const receipt = () => store.readAgentMessageLedger(tmp, 'ws').messages[0];
+  const flush = () => flushMailboxWake(ctx, row.id, 'ws');
+  try {
+    if (mode === 'remote') {
+      assert.equal(host.sendWorkbenchRemoteInput(row.id, { workspaceId: 'ws', requestId: 'remote', text: 'remote' }).status, 'accepted');
+      await waitUntil('remote connection', () => state.resolveConnect);
+      state.resolveConnect();
+      await waitUntil('remote turn', () => state.sends.length === 1);
+      let native = 0;
+      state.conn.receiveMessage = async () => { native++; return { status: 'accepted', method: 'steered' }; };
+      const saved = await sendInterruptMail(ctx, input);
+      assert.equal(saved.wake, 'deferred');
+      assert.equal(saved.notifiedAt, undefined);
+      assert.equal(native, 0);
+      assert.equal(state.aborts, 0);
+      assert.equal(host.entries.get(row.id).queue.length, 0);
+      state.queue.push({ type: 'text-delta', delta: 'done' });
+      state.queue.push({ type: 'turn-complete' });
+      await waitUntil('remote finished', () => !host.isBusy(row.id));
+    } else {
+      await deliverAgentMessage(ctx, input);
+      if (mode === 'cold') {
+        await flush();
+        assert.equal(receipt().notifiedAt, undefined);
+        assert.ok(receipt().wakeError);
+        assert.equal(state.sends.length, 0);
+      }
+    }
+    const attempt = flush();
+    if (mode !== 'remote') {
+      await waitUntil('notice connection', () => state.resolveConnect);
+      if (mode === 'read-during-start') {
+        await store.markAgentMessagesReadInStore(tmp, workspace.id, [receipt().id]);
+        state.resolveConnect();
+        await attempt;
+        assert.equal(state.sends.length, 0);
+        assert.equal(receipt().notifiedAt, undefined);
+        assert.equal(receipt().read, true);
+        return;
+      }
+      state.resolveConnect();
+    }
+    const count = mode === 'remote' ? 2 : 1;
+    await waitUntil('notice submitted', () => state.sends.length === count);
+    const userMessageId = state.authorities.at(-1).forkIdentity.userMessageId;
+    state.queue.push({ type: 'turn-started', userMessageId: 'wrong-turn' });
+    await waitUntil('wrong receipt ignored', () => !state.queue.items.length);
+    assert.equal(receipt().notifiedAt, undefined);
+    if (mode === 'unknown') state.queue.push({ type: 'error', message: 'lost confirmation' });
+    else state.queue.push({ type: 'turn-started', userMessageId });
+    await attempt;
+    if (mode === 'unknown') {
+      assert.equal(receipt().wakeUncertain, true);
+      assert.equal(receipt().notifiedAt, undefined);
+    } else {
+      assert.equal(receipt().deliveryMethod, 'sent');
+      assert.ok(receipt().notifiedAt);
+      state.queue.push({ type: 'text-delta', delta: 'done' });
+      state.queue.push({ type: 'turn-complete' });
+      await waitUntil('notice finished', () => !host.isBusy(row.id));
+    }
+    await flush();
+    assert.equal(receipt().read, false);
+    assert.equal(state.sends.length, count);
+    assert.equal(host.getHistory(row.id).messages.filter(m => m.id === userMessageId).length, 1);
+  } finally {
+    await detach();
+    await host.closeAll();
+    await host.flushPersistAsync();
+  }
+}
+
 async function testInitialAssignmentNativeReceipt() {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gui-assignment-'));
   const { setAgentMessagesUserDataDir, readAgentMessageLedger, resetMessageStoreChainsForTest } = require(path.join(root, 'src/main/metaAgent/messageStore.ts'));
@@ -4839,6 +4940,7 @@ async function testBackgroundSessionCloseBarrier() {
 }
 
 const tests = [
+  ...['cold', 'remote', 'unknown', 'read-during-start'].map(mode => [`GUI mailbox receipt: ${mode}`, () => testMailboxDeliveryReceipt(mode)]),
   ['ordinary interrupt recovery keeps its brief after a lost receipt', () => testSessionEventWriteFault('ordinary-recovery')],
   ...['status', 'scheduler', 'stall', 'recover', 'full-volume', 'continuation-storage', 'brief-mail', 'backlog', 'slow', 'interrupt', 'overflow', 'progress'].map(check =>
     [`GUI event write fault: ${check}`, () => testSessionEventWriteFault(check)]),

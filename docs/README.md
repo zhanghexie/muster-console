@@ -198,6 +198,7 @@
 
 ## 内部审查（audits/）
 
+- [Harness 接入与跨会话通信审查](audits/harness-communication-2026-12-12.md)（驱动能力、投递回执、故障复现与邮箱性能）
 - [工程质量与开发流程审查](audits/engineering-quality-2026-12-12.md)（跨端接口、选测、发布批次与会话模块依赖）
 - [宿主模型工具易用性反馈核对](audits/host-tool-usability-feedback-2026-12-06.md)
 - [用户操作可恢复错误审计](audits/recoverable-errors-2026-12-06.md)

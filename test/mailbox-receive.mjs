@@ -217,3 +217,43 @@ test('scheduler reads its own mailbox',async()=>{
   const own=await runAsSchedulerTool(()=>readMailbox(w.ctx,{includeBody:true},{id:'host',hostView:true,workspaceId:'ws'}));
   assert.equal(own.messages[0].text,'scheduler mail');
 });
+
+test('a partial unread letter never reintroduces the earlier read prefix', async () => {
+  for (const old of ['old', 'ABCDEFGH']) {
+    const w = world();
+    await w.send(old); await w.read();
+    await w.send('123456789');
+    const first = await w.read({length:5});
+    const last = await w.read({length:5,cursor:first.nextCursor});
+    assert.deepEqual([...first.messages,...last.messages].map(m=>m.text),['12345','6789']);
+    assert.equal(last.hasMore,false);
+    assert.equal((await w.read({cursor:last.nextCursor})).reason,'empty');
+    assert.deepEqual((await w.read({cursor:first.nextCursor})).messages.map(m=>m.text),['6789']);
+  }
+});
+
+test('invalid body offsets and truncated files do not create read receipts', async () => {
+  const w=world();
+  const {messageId}=await w.send('abcdef');
+  await assert.rejects(w.read({messageId,bodyOffset:999}),/bodyOffset/);
+  fs.truncateSync(store.agentMessageBodyPath('ws',messageId),2);
+  await assert.rejects(w.read({messageId}),/正文长度/);
+  assert.equal(w.ledger().messages[0].read,false);
+});
+
+test('partial writes finish all UTF-8 bytes and zero progress allows a clean retry', async t => {
+  const w=world();
+  const text='短写-test-🧭';
+  const write=fs.writeSync;
+  let chunk=0;
+  t.mock.method(fs,'writeSync',function(fd,bytes,offset,length,position) {
+    if(Buffer.isBuffer(bytes)&&bytes.toString()===text)
+      return write(fd,bytes,offset,Math.min(chunk,length),position);
+    return write.apply(fs,arguments);
+  });
+  await assert.rejects(w.send(text,{idempotencyKey:'short'}),/写入未完成/);
+  assert.equal(w.ledger().messages.length,0);
+  chunk=2;
+  const {messageId}=await w.send(text,{idempotencyKey:'short'});
+  assert.equal((await w.read({messageId})).text,text);
+});

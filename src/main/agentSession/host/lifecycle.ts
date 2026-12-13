@@ -249,6 +249,8 @@ export async function close(
     return;
   }
   entry.closed = true;
+  entry.mailboxTurn?.settle(entry.mailboxTurn.submitted ? 'unknown' : 'not-submitted');
+  entry.mailboxTurn = undefined;
   clearEventWriteDeadline(entry);
   entry.workerSwitchAbort?.abort();
   entry.queue = [];

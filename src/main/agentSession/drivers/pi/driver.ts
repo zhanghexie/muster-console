@@ -2,6 +2,7 @@ import { userDataStorage } from '../../../runtimeKernel/storageRootResolver';
 /** Built-in Pi GUI driver: lifecycle and configuration stay in the host; SDK runs in a managed worker. */
 import fs from 'node:fs';
 import path from 'node:path';
+import { guiPreemption } from '../../../../shared/harnessCommunication';
 import type { AppContext } from '../../../context';
 import { resolveLlmConfig, resolveLlmConfigWithReload } from '../../../config';
 import { t } from '../../../../shared/i18n';
@@ -24,7 +25,7 @@ function isValidPiToken(token: string): boolean {
 
 export class PiRuntimeDriver implements GuiRuntimeDriver {
   readonly runtimeId = 'pi';
-  readonly deliveryCapabilities = { interject: true, snapshot: true } as const;
+  readonly deliveryCapabilities = guiPreemption('pi');
   /** session.prompt 原生带 images（ImageContent） */
   readonly supportsImages = true;
   /** SessionManager.appendMessage 可回放 fork 种子为真实消息历史 */

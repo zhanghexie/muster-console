@@ -18,7 +18,7 @@ Worker 用 `asSubagent:true,inherit:true` 继承可信父会话的兼容启动�
 
 宿主分别解析精确引用和权限。调度用引用或档位创建顶层 Worker，以及获准的新建跨 Harness 子代理，按目标适配器采用常规自动权限策略。Core 取 `auto`，Claude 取 `bypassPermissions`，ACP 从原生目录选择已知免审批档并保留引擎的 `plan`。同 Harness 委派使用调用者的权限设置，外部原生设置须来自同源会话的可传递确认值。
 
-`host.workers.options` 在调度、接入宿主工具的 GUI/ACP 和 PTY 可用。缺省读取含分类的档位，`mode:harnesses` 查看接入，`mode:models` 按 Harness、表面、搜索或精确模型查目录及参数。目录读取使用既有缓存，未知快照在 Harness 设置手动刷新。来源由可信调度工作区、Worker 会话或用户选择绑定。模型目录按 provider、runtime、ACP preset 和来源匹配。原生响应未确认的模型和参数只在回执中标作已解析。
+`host.workers.options` 在调度、接入宿主工具的 GUI/ACP 和 PTY 可用。缺省读取含分类的档位，`mode:harnesses` 查看接入和 communication（桥接、唤醒、打断、恢复和等待抢占声明，实际接通情况另查 sessions.observe 详情），`mode:models` 按 Harness、表面、搜索或精确模型查目录及参数。目录读取使用既有缓存，未知快照在 Harness 设置手动刷新。来源由可信调度工作区、Worker 会话或用户选择绑定。模型目录按 provider、runtime、ACP preset 和来源匹配。原生响应未确认的模型和参数只在回执中标作已解析。
 
 在调度、GUI 及受管 CLI 输入区，「选择 Harness…」在裸 `@` 或匹配 Harness、引擎、当前模型的查询中排第一，例如 `@Harness`、`@委派`、`@Codex` 和 `@DeepSeek`。按 Enter 或点候选打开共用委派配置选择器。候选来自实际安装和支持的表面，模型及参数复用原始源目录快照。确认后以配置胶囊替换触发段，取消时保留触发段并回到输入框。宿主生成 37 字符短引用，配置与来源记录留在有界的应用存储。草稿、手动队列、取回和重载保留胶囊身份，实际提交前重验模型可见性、来源、参数与运行时配置。已知引擎默认解析为具体型号，未知默认等待目录刷新或显式选择。单独提交旧的 `/harness` 仍可打开选择器。
 

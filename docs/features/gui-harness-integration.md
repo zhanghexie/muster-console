@@ -6,6 +6,14 @@
 
 本功能正在按 GUI Harness 重构方案 实施。本文描述源码中的接线，不代表界面、引擎、平台或迁移已通过真实操作验收。内置 Driver 仍包含各自的协议和部分生命周期实现，尚不能把该方案的所有底层统一目标视为完成。
 
+## 通信能力与验收
+
+`src/shared/harnessCommunication.ts` 以 GUI runtime 为单位声明桥接方式、忙时邮箱打断、普通空闲唤醒、恢复和 waitFor 抢占策略。Core 和 Codex GUI 的抢占开关取自同一表。CLI 读取 Runtime Manifest、MCP 集成和 terminalResume，实际通道由本次启动绑定协商。相同产品的 GUI、CLI 分开报告。未知入口保守标记，安装、登录、桥接配置与实际成功调用分别验收。
+
+用 host.workers.options 的 harnesses 模式查声明，host.sessions.observe 的详情查当前连接。离线执行 `node test/run.mjs harness-communication-matrix builtin-native-communication host-tool-gateway-turn-binding acp-driver-replay claude-driver-replay codex-driver-replay pi-driver-replay`。宿主互通矩阵使用模拟端点，回放与本地 HTTP、WS、MCP 验证各自协议边界。
+
+每个真实版本按平台和表面记录版本、日期、启动、工具发现、发信、读信、打断、取消、重启恢复的结果。以隔离工作区的 Core 为对端，目标空闲及忙碌各寄一次，检查实际工具读到长信、分段还原、带 replyTo 的 handoff 和原信回执。换方向再测，确认无关会话打不开私信。重启后检查待收和不确定回执，停用或换代引擎后验证旧工具不再执行。不用真实模型做宿主保活。
+
 ## 产品身份与运行时
 
 | 入口 | GUI 身份和代码 | 关键边界 |

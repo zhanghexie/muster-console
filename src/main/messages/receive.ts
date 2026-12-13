@@ -1,7 +1,7 @@
 import type { AppContext } from '../context';
 import { initialAssignmentStatus, publicMailWakeReceipt, type AgentMessageLedgerEntry } from '../../shared/agentMessage';
 import { clipObservationText } from '../../shared/sessionObservation';
-import { readAgentMessageBody, markAgentMessagesReadInStore, readAgentMessageLedger, persistAgentMessageSourceAgentInStore } from '../metaAgent/messageStore';
+import { readAgentMessageBody, markAgentMessagesReadInStore, readAgentMessageEntry, persistAgentMessageSourceAgentInStore } from '../metaAgent/messageStore';
 import { canonicalMailboxId } from './deliver';
 import { decodeMailboxCursor, encodeMailboxCursor, type MailboxCursor } from './cursor';
 import { mailboxSender, type ReadMailboxArgs } from './mailbox';
@@ -35,7 +35,7 @@ function ordered(rows: MailboxRow[]) {
 }
 
 export async function receiveMailbox(ctx: AppContext, args: ReadMailboxArgs,
-  actor: { id: string; hostView: boolean; workspaceId: string }, snapshot: () => MailboxRow[], signal?: AbortSignal) {
+  actor: { id: string; hostView: boolean; workspaceId: string }, snapshot: (positions?: Record<string, number>) => MailboxRow[], signal?: AbortSignal) {
   if (args.offset !== undefined) throw new Error('批量收信用 cursor 续收；offset 仅用于旧列表或单封正文');
   if (args.cursor && args.since !== undefined) throw new Error('游标已记录 since，请勿在续收时重新指定');
   const box = args.box ?? 'inbox', scope = args.mailboxWorkspaceId ?? '';
@@ -56,7 +56,7 @@ export async function receiveMailbox(ctx: AppContext, args: ReadMailboxArgs,
     const inputCursor = encodeMailboxCursor(cursor);
     {
       check();
-      const all = snapshot().filter(e => accepts(e.workspaceId, e.message));
+      const all = snapshot(args.cursor ? cursor.positions : undefined).filter(e => accepts(e.workspaceId, e.message));
       const next: MailboxCursor = { ...cursor, positions: { ...cursor.positions } };
       const rows = ordered(all.filter(e => e.message.sequence! > (cursor.positions[e.workspaceId] ?? 0) &&
         (cursor.since === undefined || e.message.ts > cursor.since) &&
@@ -65,7 +65,13 @@ export async function receiveMailbox(ctx: AppContext, args: ReadMailboxArgs,
       if (cursor.body) {
         const index = rows.findIndex(e => e.workspaceId === cursor.body!.workspaceId && e.message.id === cursor.body!.id);
         if (index < 0) throw new Error('游标对应的正文不存在，请保留原游标并检查邮箱存储');
-        rows.unshift(...rows.splice(index, 1));
+        const partial = rows.splice(index, 1)[0]!;
+        // A first unread-only page may have skipped older, already read rows.
+        // Do not put those rows behind a later partial item on cursor replay.
+        for (let i = index - 1; i >= 0; i--) {
+          if (rows[i]!.workspaceId === partial.workspaceId) rows.splice(i, 1);
+        }
+        rows.unshift(partial);
       }
       type Page = ReturnType<typeof header> & { text?: string; preview?: string; offset?: number; nextOffset?: number | null; truncated?: boolean };
       const messages: Page[] = [];
@@ -81,7 +87,7 @@ export async function receiveMailbox(ctx: AppContext, args: ReadMailboxArgs,
         const m = e.message;
         const body = args.includeBody ? readAgentMessageBody(e.root, e.workspaceId, m) : undefined;
         const offset = cursor.body?.id === m.id && cursor.body.workspaceId === e.workspaceId ? cursor.body.offset : 0;
-        if (body !== undefined && offset > body.length) throw new Error('正文游标偏移超出原信范围');
+        if (body !== undefined && offset >= body.length && body.length > 0) throw new Error('正文游标偏移超出原信范围');
         const oldPosition = next.positions[e.workspaceId], oldBody = next.body;
         const page: Page = header(e, body !== undefined && !actor.hostView && canonicalMailboxId(m.to, e.workspaceId) === actor.id, ctx, persistJobs);
         messages.push(page);
@@ -91,12 +97,13 @@ export async function receiveMailbox(ctx: AppContext, args: ReadMailboxArgs,
             nextOffset: end < body.length ? end : null, truncated: offset > 0 || end < body.length });
           else page.preview = clipObservationText(m.text, 160).text;
           if (body !== undefined && end < body.length) {
-            if (oldPosition === undefined) delete next.positions[e.workspaceId]; else next.positions[e.workspaceId] = oldPosition;
+            next.positions[e.workspaceId] = m.sequence! - 1;
             next.body = { workspaceId: e.workspaceId, id: m.id, offset: end };
           }
           else { next.positions[e.workspaceId] = m.sequence!; delete next.body; }
         };
         let take = body === undefined ? 0 : Math.min(pageLength, body.length - offset);
+        if (body && take && /[\uD800-\uDBFF]/.test(body[offset + take - 1]!)) take--;
         plan(take);
         if (!fits() && body !== undefined) {
           let lo = 0, hi = take;
@@ -126,22 +133,23 @@ export async function receiveMailbox(ctx: AppContext, args: ReadMailboxArgs,
           check();
           await markAgentMessagesReadInStore(opened[0]!.root, ws, opened.map(e => e.message.id), signal);
           check();
-          const updated = new Map(readAgentMessageLedger(opened[0]!.root, ws).messages.map(message => [message.id, message]));
-          for (const e of all.filter(e => e.workspaceId === ws)) {
-            // Unopened letters can expire while the selected receipts are written.
-            const m = updated.get(e.message.id);
-            if (!m) continue;
+          const updated = new Map(selected.filter(e => e.workspaceId === ws)
+            .map(e => [e.message.id, readAgentMessageEntry(ws, e.message.id)!]));
+          for (const e of opened) {
+            const m = updated.get(e.message.id)!;
             e.message.read = m.read; e.message.readAt = m.readAt;
           }
           for (const page of messages.filter(m => m.mailboxWorkspaceId === ws)) {
             const m = updated.get(page.id)!;
             page.read = m.read; page.readAt = m.readAt ?? null;
             if (page.read) {
+              page.deliveryState = 'read';
               delete page.notifiedAt;
               delete page.deliveryMethod;
               delete page.wakeDeferred;
               delete page.wakeError;
               delete page.wakeUncertain;
+              delete page.wakePaused;
             }
           }
           ctx.sessions.broadcastMessagesChanged();

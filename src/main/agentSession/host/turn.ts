@@ -68,6 +68,7 @@ function sendEngineTurn(host: HostCore, entry: SessionEntry, conn: GuiRuntimeCon
       if (entry.forkGuardInFlight) entry.forkGuardToken = continuationId;
     } };
   }
+  if (entry.mailboxTurn) entry.mailboxTurn.submitted = true;
   return conn.send(text, images, entry.turnModelParameters?.values, authority);
 }
 
@@ -114,6 +115,8 @@ export async function startTurn(
   entry: SessionEntry,
   input: { text: string; images?: GuiSendImage[]; insertAt?: number; userText?: string; userMessageId?: string; desktopUserInstruction?: boolean;
     hostInput?: boolean;
+    mailboxNeeded?: () => boolean;
+    mailboxReceipt?: NonNullable<SessionEntry['mailboxTurn']>['settle'];
     desktopContinuation?: import('../../../shared/hostNotification').HostDesktopContinuation; messagingAssistantId?: string; workflowAssistantMessageId?: string;
     retryInitialDelivery?: true }
 ): Promise<void> {
@@ -138,6 +141,10 @@ export async function startTurn(
   entry.assistant = assistant;
   entry.busy = true;
   entry.activeExecutionTurnId = randomUUID();
+  if (input.mailboxReceipt && input.userMessageId) {
+    entry.mailboxTurn = { executionTurnId: entry.activeExecutionTurnId, messageId: input.userMessageId,
+      submitted: false, settle: input.mailboxReceipt };
+  }
   entry.preparedBgDigest = undefined;
   entry.activeDesktopTurnId = messagingInput ? undefined : randomUUID();
   entry.execution = undefined;
@@ -312,6 +319,15 @@ export async function startTurn(
     try {
       assertWorkspaceExecutionContextCurrent(host.ctx.config.get(), entry.turnWorkspaceContext);
       assertConnectionConfigurationCurrent(conn);
+      // Cold startup may outlive the unread letter or its recipient.
+      if (input.mailboxNeeded && !input.mailboxNeeded()) {
+        await assignment?.rejectBeforeSubmission();
+        if (entry.assistant === assistant) {
+          assistant.aborted = true;
+          finishTurn(host, entry);
+        }
+        return;
+      }
       if (route && routeTarget) assertWorkerRouteCurrent(host.ctx, routeTarget, route.plan);
       host.modelAdmission.assert(entry.runtimeId, host.ctx.sessions.get(entry.sessionId)?.piModeId, entry.connectionAdmissionModel);
     } catch (error) {
@@ -446,6 +462,7 @@ export function handleTurnFailure(host: HostCore, entry: SessionEntry, message: 
     void stopBeforeDispatch(host, entry);
     return;
   }
+  if (entry.mailboxTurn && workerBoundary === 'not-submitted') entry.mailboxTurn.submitted = false;
   if (handleWorkerRouteFailure(host, entry, message, workerFailure, workerBoundary)) return;
   if (entry.assignmentDelivery) {
     if (workerBoundary === 'not-submitted') void rejectWorkerAssignment(host, entry);
@@ -490,7 +507,7 @@ export function handleTurnFailure(host: HostCore, entry: SessionEntry, message: 
     hasProgress: guiTurnHasProgress(entry.assistant),
     config: cfg
   });
-  if (plan.action === 'retry') {
+  if (plan.action === 'retry' && !entry.mailboxTurn) {
     entry.turnRetryAttempt = plan.attempt;
     const delayLabel =
       plan.delayMs < 1000 ? `${plan.delayMs}ms` : `${Math.round(plan.delayMs / 1000)}s`;
@@ -521,7 +538,7 @@ export function handleTurnFailure(host: HostCore, entry: SessionEntry, message: 
     return;
   }
   if (entry.assistant) delete entry.assistant.retryHint;
-  if (plan.report === 'network_error') {
+  if (plan.action !== 'retry' && plan.report === 'network_error') {
     push(host, { kind: 'error', sessionId: entry.sessionId, message });
     finishTurn(host, entry, { outcome: 'network_error' });
     return;
@@ -626,6 +643,10 @@ export function finishTurn(host: HostCore, entry: SessionEntry, opts?: { outcome
     if (entry.forkDeliveryState === 'sending') markForkUncertain(host, entry);
   }
   if (!entry.busy) return;
+  if (entry.mailboxTurn) {
+    entry.mailboxTurn.settle(entry.mailboxTurn.submitted ? 'unknown' : 'not-submitted');
+    entry.mailboxTurn = undefined;
+  }
   if (opts?.storageError && entry.assistant) {
     entry.assistant.error = opts.storageError;
     entry.assistant.aborted = true;

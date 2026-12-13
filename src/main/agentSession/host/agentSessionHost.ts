@@ -362,9 +362,9 @@ export class AgentSessionHost implements HostCore {
   }
 
   /** Trusted mailbox intent; active-turn mechanisms belong to the connection. */
-  async deliverMessage(sessionId: string, message: import('../../../shared/runtimeCommunication').RuntimeMessage) {
+  async deliverMessage(sessionId: string, message: import('../../../shared/runtimeCommunication').RuntimeMessage, mailbox?: { signal?: AbortSignal; stillNeeded(): boolean }) {
     return messaging.send(this, sessionId, message.text, undefined, {
-      host: true, messageId: message.messageId, nativeMessage: message, steerOnBusy: false
+      host: true, messageId: message.messageId, nativeMessage: message, steerOnBusy: false, mailbox
     });
   }
 
@@ -399,6 +399,7 @@ export class AgentSessionHost implements HostCore {
       workflowAssistantMessageId?: string;
       /** Host-only continuation evidence; never accepted from renderer or tool arguments. */
       desktopContinuation?: import('../../../shared/hostNotification').HostDesktopContinuation;
+      mailbox?: { signal?: AbortSignal; stillNeeded(): boolean };
       nativeMessage?: import('../../../shared/runtimeCommunication').RuntimeMessage;
     }
   ): Promise<{

@@ -1,7 +1,7 @@
 import type { AppContext } from '../context';
-import { deliverAgentMessage, readAgentLedgerFor, type DeliverAgentMessageInput } from './deliver';
+import { deliverAgentMessage, type DeliverAgentMessageInput } from './deliver';
 import { holdMailboxWake, flushMailboxWake } from './wake';
-import { updateAgentMessageWakeInStore } from '../metaAgent/messageStore';
+import { readAgentMessageEntry, updateAgentMessageWakeInStore } from '../metaAgent/messageStore';
 import { deliverMailboxNotice } from './communication';
 import { assertInterruptPermission } from './interruptAuthorization';
 import { captureGuiWorkContext } from '../agentSession/workSnapshot';
@@ -22,8 +22,9 @@ export async function sendInterruptMail(ctx: AppContext, input: DeliverAgentMess
     if (!pending) { pending = new Map(); active.set(ctx, pending); }
     const root = ctx.workspaces.list().find(workspace => workspace.id === saved.mailboxWorkspaceId)?.path;
     if (!root) throw new Error(`信件 ${saved.messageId} 已保存，但收件工作区已关闭。`);
-    const entryBefore = readAgentLedgerFor(ctx, saved.mailboxWorkspaceId).messages.find(mail => mail.id === saved.messageId)!;
-    const nativeHandled = entryBefore.interruption === 'accepted' ||
+    const entryBefore = readAgentMessageEntry(saved.mailboxWorkspaceId, saved.messageId)!;
+    const nativeHandled = entryBefore.read || entryBefore.notifiedAt !== undefined || entryBefore.wakeAtIdle ||
+      entryBefore.interruption === 'accepted' ||
       entryBefore.interruption !== 'stopped' && entryBefore.interruption !== 'requested' &&
       await tryNativeDelivery(ctx, input.from, target.id, saved.mailboxWorkspaceId, saved.messageId, signal);
     if (!nativeHandled && entryBefore.interruption !== 'stopped') {
@@ -51,7 +52,7 @@ export async function sendInterruptMail(ctx: AppContext, input: DeliverAgentMess
     }
     release();
     await flushMailboxWake(ctx, target.id, workspaceId);
-    const entry = readAgentLedgerFor(ctx, saved.mailboxWorkspaceId).messages.find(mail => mail.id === saved.messageId)!;
+    const entry = readAgentMessageEntry(saved.mailboxWorkspaceId, saved.messageId)!;
     const { wake: _wake, wakeDeferred: _deferred, wakeError: _error, wakeUncertain: _uncertain,
       notifiedAt: _notified, deliveryMethod: _delivery, ...savedMail } = saved;
     const wakeReceipt = publicMailWakeReceipt(entry);
@@ -70,7 +71,7 @@ async function tryNativeDelivery(ctx: AppContext, parentId: string, targetId: st
   const job = (async () => {
     const root = ctx.workspaces.list().find(w => w.id === workspaceId)?.path;
     if (!root) throw new Error('收件工作区已关闭');
-    const entry = () => readAgentLedgerFor(ctx, workspaceId).messages.find(mail => mail.id === messageId)!;
+    const entry = () => readAgentMessageEntry(workspaceId, messageId)!;
     if (entry().interruption === 'accepted') return true;
     if (entry().interruption === 'delivering') throw new Error(`信件 ${messageId} 已保存；原生投递状态未知，未重复插话或中断`);
     if (signal?.aborted) throw new Error(`信件 ${messageId} 已保存；通信已取消`);
@@ -92,7 +93,7 @@ async function tryNativeDelivery(ctx: AppContext, parentId: string, targetId: st
       // Deferred is a deliberate native decision, not permission to stop the engine instead.
       return result.status === 'deferred';
     } catch (error) {
-      await updateAgentMessageWakeInStore(root, workspaceId, [messageId], { error: (error as Error).message });
+      await updateAgentMessageWakeInStore(root, workspaceId, [messageId], { error: (error as Error).message, uncertain: true });
       throw new Error(`信件 ${messageId} 已保存；原生投递未确认：${(error as Error).message}`);
     }
   })().finally(() => jobs!.delete(key));
@@ -103,7 +104,7 @@ async function tryNativeDelivery(ctx: AppContext, parentId: string, targetId: st
 async function stopSavedMail(ctx: AppContext, parentId: string, targetId: string, workspaceId: string, messageId: string, signal?: AbortSignal) {
   const root = ctx.workspaces.list().find(workspace => workspace.id === workspaceId)?.path;
   if (!root) throw new Error(`信件 ${messageId} 已保存，但收件工作区已关闭。`);
-  const entry = readAgentLedgerFor(ctx, workspaceId).messages.find(mail => mail.id === messageId)!;
+  const entry = readAgentMessageEntry(workspaceId, messageId)!;
   if (entry.interruption === 'stopped') return;
   assertInterruptPermission(ctx, parentId, targetId);
   const stopped = () => {

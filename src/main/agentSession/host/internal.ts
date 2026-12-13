@@ -97,6 +97,12 @@ export interface SessionEntry {
   nativeConfigIdentity?: import('../../../shared/nativeSessionConfig').NativeConfigIdentity;
   nativeConfigPending?: boolean;
   permissionStrategySwitch?: boolean;
+  mailboxTurn?: {
+    executionTurnId: string;
+    messageId: string;
+    submitted: boolean;
+    settle(outcome: 'confirmed' | 'not-submitted' | 'unknown'): void;
+  };
   assignmentDelivery?: { executionTurnId: string; userMessageId?: string; handle: import('../../messages/assignment').InitialAssignmentDelivery };
   workerSwitch?: symbol;
   workerSwitchAbort?: AbortController;
