@@ -181,7 +181,10 @@ export async function readHarnessPickerCatalog(ctx: AppContext, request: Harness
     if (refresh && !native.cleanupFailed) revision = workerCatalogRevision(ctx, harness, source.sourceRoot.cwd);
     if (native.cleanupFailed) { assertCurrent(false); return { native, preview: undefined }; }
     assertCurrent();
-    const preview = model === undefined ? undefined : coreDispatch && 'dispatch' in request
+    // Keep the catalog (and retry action) reachable when a saved model has
+    // no row yet. The commit path still validates the model independently.
+    const missingRow = model && !native.items.some(row => sameModel(row, model));
+    const preview = model === undefined || missingRow ? undefined : coreDispatch && 'dispatch' in request
       ? ctx.orchestrator?.getPickerConfiguration(request.dispatch.workspaceId, model) : await pickerParameters(ctx, harness, source, native, model, current?.session);
     assertCurrent();
     return { native, preview };
@@ -216,6 +219,7 @@ export async function readHarnessPickerCatalog(ctx: AppContext, request: Harness
     parameterState: preview ? parameterWarning ? 'unknown' : 'ready' : 'not-requested', parameters: preview?.parameters, parameterWarning,
     ...(discoveryTarget ? { canDiscoverReasoning: true } : {}), ...(reasoningDiscoveryWarning ? { reasoningDiscoveryWarning } : {}),
     canRefresh: !!native.catalogRuntime && native.catalogRuntime !== 'pi',
+    ...(native.catalogRuntime ? { catalogAdapter: { runtimeId: native.catalogRuntime, agentId: native.catalogPreset } } : {}),
     canSetModel: current ? (ctx.agentSessions?.getDriver(harness.runtimeId)?.modelOverridePolicy ?? getChatCapabilities(harness.runtimeId).modelOverridePolicy) !== 'unsupported'
       : native.state !== 'unsupported',
     ...(session ? { currentHarness: session.harness, selectedModel: identity(current?.session.modelOverride),

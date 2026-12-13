@@ -2,6 +2,7 @@ import { usePendingDecision } from '../hooks/usePendingDecision';
 import { composerFileReference, composerSkillReference } from '../../../shared/noteAnnotations';
 import { ErrorTip } from './ErrorTip';
 import React, { useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import type { GuiWorkerMode } from '../../../shared/types';
 import type { Props } from './agentComposer/composerTypes';
@@ -420,6 +421,14 @@ function AgentComposerInner({
       />
   </>;
 
+  const taskSubmit = creation && <button type="button" className="ui-btn primary task-composer-submit"
+    aria-keyshortcuts="Control+Enter Meta+Enter"
+    disabled={inputLocked || creation.submitDisabled || !!qip.cmdMode || imgs.loading || send.submitting || (!draft.hasText && !imgs.images.length && !creation.allowEmpty)}
+    onClick={() => void send.submit()}>
+    {creation.submitLabel}
+    <kbd className="new-task-shortcut" aria-hidden="true">{/Mac/i.test(navigator.platform) ? '⌘ Enter' : 'Ctrl + Enter'}</kbd>
+  </button>;
+
   return (
     <>
     <div className="agent-composer" ref={qip.composerRef}
@@ -582,9 +591,8 @@ function AgentComposerInner({
                 />
               ) : null}
               {creation?.targetButton}
-              {creation ? <button type="button" className="git-btn primary task-composer-submit"
-                disabled={inputLocked || creation.submitDisabled || !!qip.cmdMode || imgs.loading || send.submitting || (!draft.hasText && !imgs.images.length && !creation.allowEmpty)}
-                onClick={() => void send.submit()}>{creation.submitLabel}</button> : <div className="composer-send-actions" role="group" aria-label={t('发送操作')}>
+              {creation ? (creation.submitContainer === undefined && taskSubmit)
+                : <div className="composer-send-actions" role="group" aria-label={t('发送操作')}>
                 <ComposerDraftCapsules
                   hasText={draft.hasText}
                   hasImages={imgs.images.length > 0}
@@ -635,6 +643,7 @@ function AgentComposerInner({
         </div>
       </div>
       </div>
+      {creation?.submitContainer && createPortal(taskSubmit, creation.submitContainer)}
       <SteerFallbackDialog
         text={fallbackText === null ? null : summarizeComposerObjectReferences(summarizeWorkerModelMentions(fallbackText))}
         onCancel={() => settleFallback('cancelled')}

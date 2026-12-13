@@ -3,7 +3,7 @@ import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { useOverlayDismiss } from '../keybindings/KeybindingHost';
-import { IconChevronDown } from './icons';
+import { IconBranch, IconChevronDown } from './icons';
 import { MOTION, usePresence } from './motion';
 import type { useWorktreeSelection } from './useWorktreeSelection';
 import { WorktreeSelectionFields } from './WorktreeSelectionFields';
@@ -84,7 +84,7 @@ export function NewTaskIsolationPicker({
   }, [visible, presence.mounted, !!position, place]);
 
   return <div className="new-task-field">
-    <span>{t('工作区隔离')}</span>
+    <span><IconBranch size={14} />{t('工作区隔离')}</span>
     <button ref={trigger} type="button" className="c-select-trigger" disabled={disabled || !dialogOpen}
       aria-label={t('工作区隔离')} aria-haspopup="dialog" aria-expanded={visible} aria-controls={visible ? id : undefined}
       onClick={() => setOpen(value => !value)}>

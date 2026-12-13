@@ -49,7 +49,10 @@ it('名称置顶、模式与运行方式同组，重要字段直接显示且全�
   expect(screen.queryByRole('button', { name: '会话模型' })).toBeNull();
   expect(document.querySelector('.new-task-dialog select')).toBeNull();
   expect(screen.queryByRole('button', { name: '更多选项' })).toBeNull();
-  expect(screen.getByRole('button', { name: '开始任务' }).closest('.agent-composer-toolbar')).toBe(trigger.closest('.agent-composer-toolbar'));
+  const start = screen.getByRole('button', { name: '开始任务' });
+  expect(start.closest('.new-task-actions')).toBeTruthy();
+  expect(start.querySelector('kbd')?.textContent).toMatch(/^(⌘|Ctrl \+) Enter$/);
+  expect(start.closest('.agent-composer-toolbar')).toBeNull();
   expect(currentApiMock().mockOf('agentSession.readHarnessPickerCatalog'), '表单态不提前读取 picker 目录').not.toHaveBeenCalled();
   fireEvent.click(trigger);
   await waitFor(() => expect(currentApiMock().mockOf('agentSession.readHarnessPickerCatalog'))
@@ -107,7 +110,9 @@ it('切换模型时保留参数列，迟到的旧参数不能覆盖新模型', a
   expect(old.closest('[data-picker-column="parameters"]')).toBe(column);
   expect(column?.isConnected).toBe(true);
   expect(old.disabled).toBe(true);
-  expect(column?.querySelector('[aria-busy="true"]')?.textContent).toContain('读取中…');
+  const pendingGroup = column?.querySelector('[aria-busy="true"]');
+  expect(pendingGroup?.textContent).toContain('思考强度');
+  expect(pendingGroup?.textContent).not.toContain('读取中…');
   expect(column?.querySelector('[aria-checked="true"]')).toBeNull();
   expect(screen.getByRole<HTMLButtonElement>('button', { name: '模型参数' }).disabled).toBe(true);
   expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Confirm' }).disabled).toBe(true);

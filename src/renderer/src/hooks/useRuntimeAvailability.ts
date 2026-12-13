@@ -52,7 +52,7 @@ export function useRuntimeAvailability(active: boolean): AvailabilityState & { r
   useEffect(() => {
     if (!active) return;
     live.current = true;
-    // These events only reread the main-process snapshot, never run a new probe.
+    // Reread without forcing a scan. Main rechecks only when probe inputs changed.
     const onSnapshotChanged = (): void => { void reload(); };
     const onAvailabilityChanged = (): void => {
       if (forcedRequests.current) deferredBroadcast.current = true;

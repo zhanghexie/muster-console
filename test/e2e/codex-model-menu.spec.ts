@@ -197,10 +197,24 @@ rl.on('line', line => {
     await expect(trigger).toContainText('CLI Default');
     await expect.poll(() => fs.readFileSync(discoveryLedger, 'utf8')).toBe('list\nlist\n');
     await trigger.click();
+    await expect(menu.getByRole('radio', { name: 'high', exact: true })).toBeVisible();
+    const pickerBounds = () => menu.evaluate(async el => {
+      await Promise.all(el.getAnimations().map(animation => animation.finished));
+      return [el, ...el.querySelectorAll('[data-picker-column], .harness-picker-actions')].map(node => {
+        const { x, y, width, height } = node.getBoundingClientRect();
+        return [x, y, width, height].map(Math.round);
+      });
+    });
+    const initialBounds = await pickerBounds();
+    await menu.getByRole('searchbox').fill('does-not-exist');
+    await expect(menu.getByText('没有匹配的已读取模型')).toBeVisible();
+    expect(await pickerBounds()).toEqual(initialBounds);
+    await menu.getByRole('searchbox').clear();
     fs.writeFileSync(degradedCatalog, '');
     await menu.getByRole('button', { name: '刷新模型目录' }).click();
     await expect(menu.getByText(/已保留上次成功的目录/)).toBeVisible();
     await expect(menu.getByRole('radio', { name: 'high', exact: true })).toBeVisible();
+    expect(await pickerBounds()).toEqual(initialBounds);
     await menu.screenshot({ path: testInfo.outputPath('codex-catalog-retained-after-refresh.png'), animations: 'disabled' });
     fs.unlinkSync(degradedCatalog);
     await menu.getByRole('option', { name: 'Selected Codex', exact: true }).click();

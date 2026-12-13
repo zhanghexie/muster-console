@@ -68,8 +68,11 @@ it('opens the GUI/CLI picker above the Harness button and confirms without start
   expect(original.closest('[inert]')).toBeNull();
   expect(dialog.closest('[data-flyout=harness]')).toBeTruthy();
   expect(dialog.hasAttribute('aria-modal')).toBe(false);
-  const unavailable = await within(dialog).findByRole<HTMLButtonElement>('tab', { name: /Cursor.*Sign in required/ });
-  expect(unavailable.disabled).toBe(true);
+  await within(dialog).findByRole('tab', { name: 'Codex' });
+  expect(within(dialog).queryByText('Cursor')).toBeNull();
+  fireEvent.click(within(dialog).getByText(/不可用.*1/));
+  expect(within(dialog).getByText('Sign in required')).toBeTruthy();
+  expect(within(dialog).queryByRole('tab', { name: /Cursor/ })).toBeNull();
   expect(within(dialog).queryByRole('tab', { name: /Gemini/ })).toBeNull();
   fireEvent.change(within(dialog).getByRole('searchbox'), { target: { value: 'Claude' } });
   fireEvent.click(within(dialog).getByRole('tab', { name: 'Claude Code' }));
@@ -152,7 +155,9 @@ it('holds the same parameter column while model previews load and confirms only 
   expect(old.closest('[data-picker-column="parameters"]')).toBe(column);
   expect(column?.isConnected).toBe(true);
   expect(old.disabled).toBe(true);
-  expect(column?.querySelector('[aria-busy="true"]')?.textContent).toContain('读取中…');
+  const pendingGroup = column?.querySelector('[aria-busy="true"]');
+  expect(pendingGroup?.textContent).toContain('Effort');
+  expect(pendingGroup?.textContent).not.toContain('读取中…');
   expect(column?.querySelector('[aria-checked="true"]')).toBeNull();
   expect(screen.getByRole<HTMLButtonElement>('button', { name: '模型参数' }).disabled).toBe(true);
   expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Confirm' }).disabled).toBe(true);
@@ -203,4 +208,119 @@ it('drops the held column on a Harness change or a completed preview with no par
   row.focus();
   fireEvent.keyDown(row, { key: 'Enter' });
   expect(confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ model: expect.objectContaining({ modelId: 'sonnet' }), parameters: {} }));
+});
+
+it('does not replace an unavailable selection, and recovers when the engine becomes available', async () => {
+  const api = currentApiMock();
+  const confirm = vi.fn(() => ({ ok: true }));
+  render(<HarnessModelPicker target={{ source: { workspaceId: 'picker-ws', rootId: 'root' }, surface: 'cli' }}
+    initial={{ harness: choices[2], model: null }} confirmLabel="Confirm" onCancel={vi.fn()} onConfirm={confirm} />);
+  await screen.findByRole('tab', { name: 'Codex' });
+  expect(screen.queryByRole('tab', { name: /Cursor/ })).toBeNull();
+  expect(screen.getByText(/所选 Agent 当前不可用/)).toBeTruthy();
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Confirm' }).disabled).toBe(true);
+  expect(api.mockOf('agentSession.readHarnessPickerCatalog')).not.toHaveBeenCalled();
+  api.override('agentSession.listHarnessPickerChoices', async () => ({ checkedAt: 2,
+    choices: [...choices.slice(0, 2), { ...choices[2], available: true, warning: undefined, status: 'available' }] }));
+  act(() => api.emit('runtimes:availabilityChanged', {}));
+  expect(await screen.findByRole('tab', { name: 'Cursor', selected: true })).toBeTruthy();
+  await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Confirm' }).disabled).toBe(false));
+  expect(confirm).not.toHaveBeenCalled();
+});
+
+it('keeps all three panes through empty results, preview and a same-model refresh without flashing the active choice', async () => {
+  const api = currentApiMock();
+  const controls = resolveModelParameters({ runtimeId: 'claude', providerId: 'claude', modelId: 'sonnet',
+    parameters: [{ id: 'effort', label: 'Effort', apply: 'next-turn', supportsDefault: true, options: [{ value: 'high', label: 'High' }] }] }, []).controls;
+  let finish!: () => void;
+  api.override('agentSession.readHarnessPickerCatalog', async request => {
+    if (request.refresh) await new Promise<void>(resolve => { finish = resolve; });
+    return pickerCatalog(request, { models, canRefresh: true, controls: request.harness?.runtimeId === 'codex' ? controls : [] });
+  });
+  const { container } = render(<HarnessModelPicker target={{ source: { workspaceId: 'picker-ws', rootId: 'root' }, surface: 'cli' }}
+    initial={{ harness: choices[0], model: null }} confirmLabel="Confirm" onCancel={vi.fn()} onConfirm={vi.fn()} />);
+  const high = await screen.findByRole<HTMLButtonElement>('radio', { name: 'High' });
+  const panes = () => [...container.querySelectorAll('[data-picker-column]')];
+  const original = panes();
+  expect(original).toHaveLength(3);
+  fireEvent.click(high);
+  fireEvent.click(screen.getByRole('button', { name: '刷新模型目录' }));
+  expect(high.disabled).toBe(true);
+  expect(high.getAttribute('aria-checked')).toBe('true');
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Confirm' }).disabled).toBe(true);
+  await act(async () => finish());
+  expect(high.disabled).toBe(false);
+  fireEvent.click(screen.getByRole('tab', { name: 'Claude Code' }));
+  await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Confirm' }).disabled).toBe(false));
+  expect(screen.queryByRole('radio', { name: 'High' })).toBeNull();
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'missing' } });
+  expect(screen.getByText('没有匹配的 Harness')).toBeTruthy();
+  expect(panes()).toHaveLength(3);
+  panes().forEach((pane, i) => expect(pane).toBe(original[i]));
+});
+
+it('follows the CLI catalog adapter and coalesces outside updates during refresh without clearing the draft', async () => {
+  const api = currentApiMock();
+  const source = { workspaceId: 'picker-ws', rootId: 'root', cwd: 'E:/fixture' };
+  const event = { ...source, runtimeId: 'codex-gui' };
+  let finish!: () => void;
+  const reads: HarnessPickerRequest[] = [];
+  api.override('agentSession.readHarnessPickerCatalog', async request => {
+    reads.push(request);
+    if (request.refresh) await new Promise<void>(resolve => { finish = resolve; });
+    const result = pickerCatalog(request, { canRefresh: true, models: [{ ...models[0], label: 'Model ' + reads.length }] });
+    if (result.ok) result.catalog.catalogAdapter = { runtimeId: 'codex-gui' };
+    return result;
+  });
+  render(<HarnessModelPicker target={{ source, surface: 'cli' }} initial={{ harness: choices[0], model: null }}
+    confirmLabel="Confirm" onCancel={vi.fn()} onConfirm={vi.fn()} />);
+  await screen.findByRole('option', { name: 'Model 1' });
+  act(() => {
+    api.emit('agentSession:modelCatalogUpdated', { ...event, cwd: 'E:/different' });
+    api.emit('agentSession:modelCatalogUpdated', { ...event, runtimeId: 'claude' });
+    api.emit('agentSession:harnessModelSelectionsChanged', { key: 'runtime:claude', selections: {} });
+  });
+  expect(reads).toHaveLength(1);
+  act(() => api.emit('agentSession:modelCatalogUpdated', event));
+  await screen.findByRole('option', { name: 'Model 2' });
+  fireEvent.click(screen.getByRole('button', { name: '刷新模型目录' }));
+  act(() => {
+    api.emit('agentSession:modelCatalogUpdated', { ...event, requestId: reads[2].requestId });
+    api.emit('agentSession:modelCatalogUpdated', { ...event, requestId: 'second-window' });
+    api.emit('agentSession:harnessModelSelectionsChanged', { key: 'runtime:codex-gui', selections: {} });
+  });
+  expect(reads).toHaveLength(3);
+  expect(screen.getByRole('option', { name: 'Model 2' })).toBeTruthy();
+  await act(async () => finish());
+  await screen.findByRole('option', { name: 'Model 4' });
+  expect(reads.map(read => read.refresh)).toEqual([false, false, true, false]);
+  expect(api.mockOf('agentSession.cancelHarnessModels')).not.toHaveBeenCalled();
+});
+
+it('displays previously read rows on return until the model-specific read lands, without trusting the old ticket', async () => {
+  const api = currentApiMock();
+  const source = { workspaceId: 'picker-ws', rootId: 'root' };
+  let returning = false;
+  let finish!: () => void;
+  api.override('agentSession.readHarnessPickerCatalog', async request => {
+    if (request.harness?.runtimeId !== 'codex') return pickerCatalog(request, { state: 'missing', canRefresh: true, warning: '尚未读取模型目录，请手动刷新' });
+    if (returning && request.model === null) await new Promise<void>(resolve => { finish = resolve; });
+    return pickerCatalog(request, { models: [{ ...models[0], label: returning ? 'New list' : 'Old list' }] });
+  });
+  render(<HarnessModelPicker target={{ source, surface: 'cli' }} initial={{ harness: choices[0], model: null }}
+    confirmLabel="Confirm" onCancel={vi.fn()} onConfirm={vi.fn()} />);
+  await screen.findByRole('option', { name: 'Old list' });
+  fireEvent.click(screen.getByRole('tab', { name: 'Claude Code' }));
+  await screen.findByRole('button', { name: '读取模型目录' });
+  expect(screen.queryByRole('option', { name: 'Old list' })).toBeNull();
+  returning = true;
+  fireEvent.click(screen.getByRole('tab', { name: 'Codex' }));
+  expect(screen.getByRole('option', { name: 'Old list' })).toBeTruthy();
+  await waitFor(() => expect(finish).toBeTypeOf('function'));
+  expect(screen.getByRole('option', { name: 'Old list' })).toBeTruthy();
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Confirm' }).disabled).toBe(true);
+  await act(async () => finish());
+  await screen.findByRole('option', { name: 'New list' });
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Confirm' }).disabled).toBe(false);
+  expect(api.mockOf('agentSession.readHarnessPickerCatalog')).not.toHaveBeenCalledWith(expect.objectContaining({ refresh: true }));
 });

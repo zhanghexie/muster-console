@@ -6,7 +6,7 @@ import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
 import type { GuiWorkerMode } from '../../../../shared/types';
 import { isCreativePreset } from './composerHelpers';
 import type { Props as AgentComposerProps, ComposerPreset, ComposerPresetItem } from './composerTypes';
-import { IconBolt, IconCheck, IconEye, IconInfo, IconPencil, IconPlan, IconPlus, IconShield, IconSliders, IconSparkle, IconUnlock } from '../icons';
+import { IconBolt, IconCheck, IconChevronDown, IconEye, IconInfo, IconPencil, IconPlan, IconPlus, IconShield, IconSliders, IconSparkle, IconUnlock } from '../icons';
 import type { Presence } from '../motion';
 import { useSystemShortcuts } from './useSystemShortcuts';
 import { formatSystemShortcut } from '../../../../shared/systemShortcuts';
@@ -287,7 +287,9 @@ export function ComposerToolbarLeft({
             {!iconOnly && <>
               <span className="agent-mode-chip-label">{modeName}</span>
               {presetSuffix ? <span className="agent-mode-chip-suffix">· {presetSuffix}</span> : null}
-              <span className="agent-mode-caret" aria-hidden>▾</span>
+              {flyoutAnchor
+                ? <IconChevronDown size={12} className={`c-select-caret${showModeMenu ? ' is-open' : ''}`} />
+                : <span className="agent-mode-caret" aria-hidden>▾</span>}
             </>}
           </button>
           {modeMenuPresence.mounted && portalWhenRequested(

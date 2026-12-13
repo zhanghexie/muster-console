@@ -37,6 +37,7 @@ import { useTaskModelParameterState } from './TaskSessionFields';
 import { CustomSelect } from './CustomSelect';
 import { HarnessModelPicker, type PickerSelection } from './HarnessModelPicker';
 import { HarnessIcon } from './HarnessIcon';
+import { IconBookmark, IconChat, IconChevronDown, IconClose, IconFolder, IconPencil, IconTrash } from './icons';
 import { useOverlayDismiss } from '../keybindings/KeybindingHost';
 import { usePresence, MOTION } from './motion';
 import { ComposerFlyout } from './agentComposer/ComposerFlyout';
@@ -204,6 +205,8 @@ export function NewTaskDialog({
   const operationOwner = useRequestOwner(null);
   const feedbackRef = useRef<HTMLDivElement | null>(null);
   const taskRef = useRef<HTMLDivElement | null>(null);
+  const [submitHost, setSubmitHost] = useState<HTMLDivElement | null>(null);
+  const titleId = React.useId();
 
   // ── 会话态字段（GUI chat runtime）──
   const [guiMode, setGuiMode] = useState('');
@@ -769,7 +772,7 @@ export function NewTaskDialog({
 
   return createPortal(<>
     <div
-      className="new-task-overlay mp-scrim"
+      className="new-task-overlay context-dialog-overlay mp-scrim"
       data-mp-stage={presence.stage}
       aria-hidden={!open || undefined}
       {...(!open ? { inert: '' } : {})}
@@ -778,25 +781,25 @@ export function NewTaskDialog({
       }}
     >
       <div
-        className={`new-task-dialog mp-panel${isChat ? '' : ' is-cli'}${lockedTask ? ' is-handover' : ''}`}
+        className={`new-task-dialog new-task-form mp-panel${isChat ? '' : ' is-cli'}${lockedTask ? ' is-handover' : ''}`}
         data-mp-stage={presence.stage}
         role="dialog"
         data-overlay-root=""
         aria-modal="true"
-        aria-labelledby="new-task-title"
+        aria-labelledby={titleId}
       >
         <div className="new-task-head">
-          <div className="new-task-title" id="new-task-title">{todo ? t('编辑代办') : scheduledEdit ? t('编辑任务') : t('新建任务')}</div>
-          <button type="button" className="modal-close" disabled={busy} aria-label={t('关闭新建任务')} onClick={onClose}>×</button>
+          <h2 className="new-task-title" id={titleId}>{todo ? t('编辑代办') : scheduledEdit ? t('编辑任务') : t('新建任务')}</h2>
+          <button type="button" className="modal-close" disabled={busy} aria-label={t('关闭新建任务')} onClick={onClose}><IconClose size={16} /></button>
         </div>
         <div className="new-task-content">
         <div className="new-task-row new-task-environment">
-          <TaskSourceField source={source} disabled={disabled || extensionSource?.scope === 'project'} showError={false} />
+          <TaskSourceField source={source} disabled={disabled || extensionSource?.scope === 'project'} showError={false} labelIcon={<IconFolder size={14} />} />
           {!scheduledEdit && <NewTaskIsolationPicker dialogOpen={open} disabled={disabled || !source.target} isolate={isolate}
             hasUncommittedChanges={precheckReady && repoDirty === true}
             onChange={setIsolate} selection={repositories} scopeLabel={scopeLabel} />}
           <label className="new-task-field new-task-field-name">
-            <span>{scheduledEdit ? t('任务名称') : <>{t('会话名称')} <span className="new-task-optional">{t('可选')}</span></>}</span>
+            <span><IconPencil size={14} />{scheduledEdit ? t('任务名称') : <>{t('会话名称')} <span className="new-task-optional">{t('可选')}</span></>}</span>
             <input value={name} disabled={disabled} placeholder={t('自动命名')} onChange={e => setName(e.target.value)} />
           </label>
         </div>
@@ -830,7 +833,8 @@ export function NewTaskDialog({
             </>}
             creation={{ initialText: task, attachments: { images: attachments, loading: readingAttachments, setImages: setAttachments, setLoading: setReadingAttachments },
               label: t(lockedTask ? '本次任务' : '任务'), placeholder: t(lockedTask ? '输入交接后的任务，交接信息会自动补充' : '想让 Agent 做什么？'),
-              submitLabel: t(scheduledEdit ? '保存' : '开始任务'), allowEmpty: !!lockedTask, rootId: source.target?.rootId,
+              submitLabel: t(scheduledEdit ? '保存' : '开始任务'), submitContainer: submitHost,
+              allowEmpty: !!lockedTask, rootId: source.target?.rootId,
               cli: !isChat, skillFileReference: !isChat || !nativeSkillTarget,
               submitDisabled: !!cliOptionError || cliParameterPending || (!!scheduledEdit && !name.trim()) ||
                 (!runtimeReady && !preservedScheduledSelection) || !permissionReady || !selectedModelAllowed ||
@@ -840,8 +844,9 @@ export function NewTaskDialog({
                   style={{ anchorName: pickerAnchor } as React.CSSProperties} aria-controls={showPicker ? pickerId : undefined}
                   aria-label={t('选择 Harness 和模型')} aria-haspopup="dialog" aria-expanded={showPicker} aria-description={targetSummary} title={targetSummary}
                   disabled={disabled || !source.target} onClick={() => setShowPicker(current => !current)}>
-                  {harnessIcon ? <HarnessIcon harnessId={harnessIcon} size={18} /> : null}
+                  {harnessIcon ? <HarnessIcon harnessId={harnessIcon} size={16} /> : null}
                   <span className="c-select-value">{targetSummary}</span>
+                  <IconChevronDown size={12} className={`c-select-caret${showPicker ? ' is-open' : ''}`} />
                 </button>
               ) }} />}
         </div>
@@ -901,27 +906,24 @@ export function NewTaskDialog({
         {busy ? <BrandLoading>{t('处理中…')}</BrandLoading> : null}
         </div>
         <div className="new-task-actions">
-          <span className="new-task-shortcut">{/Mac/i.test(navigator.platform) ? '⌘ Enter' : 'Ctrl + Enter'}</span>
-          <div className="new-task-actions-spacer" />
-          <button type="button" className="git-btn ghost" disabled={busy} onClick={onClose}>
-            {queued ? t('关闭') : t('取消')}
-          </button>
-          <div className="new-task-primary-actions">
-          {todo ? <button type="button" className="git-btn ghost" disabled={busy} onClick={() => void deleteTodo()}>{t('删除代办')}</button> : null}
-          {!lockedTask && !scheduledEdit ? <button type="button" className="git-btn" disabled={disabled || waitingForFiles || readingAttachments || (!task.trim() && !attachments.length)}
-            title={t('保存到全局看板，双击继续编辑')} onClick={() => void saveTodo()}>
-            {todo ? t('保存代办') : t('添加代办')}
-          </button> : null}
-          {!lockedTask && !scheduledEdit && !todo ? <button
-            type="button"
-            className="git-btn"
-            disabled={disabled || !!cliOptionError || cliParameterPending || !runtimeReady || !permissionReady || !selectedModelAllowed || !source.target || !repositories.ready}
-            title={t('先建一个空会话并发送简短的宿主介绍，稍后再派活')}
-            onClick={() => void blank()}
-          >
-            {t('新建空白')}
-          </button> : null}
-
+          {!lockedTask && !scheduledEdit && <div className="new-task-secondary-actions">
+            {todo && <button type="button" className="ui-btn danger" disabled={busy} onClick={() => void deleteTodo()}>
+              <IconTrash size={16} />{t('删除代办')}
+            </button>}
+            <button type="button" className="ui-btn ghost" disabled={disabled || waitingForFiles || readingAttachments || (!task.trim() && !attachments.length)}
+              title={t('保存到全局看板，双击继续编辑')} onClick={() => void saveTodo()}>
+              <IconBookmark size={16} />{todo ? t('保存代办') : t('添加代办')}
+            </button>
+            {!todo && <button type="button" className="ui-btn ghost"
+              disabled={disabled || !!cliOptionError || cliParameterPending || !runtimeReady || !permissionReady || !selectedModelAllowed || !source.target || !repositories.ready}
+              title={t('先建一个空会话并发送简短的宿主介绍，稍后再派活')} onClick={() => void blank()}>
+              <IconChat size={16} />{t('新建空白')}
+            </button>}
+          </div>}
+          <div className="new-task-primary-actions" ref={setSubmitHost}>
+            <button type="button" className="ui-btn ghost" disabled={busy} onClick={onClose}>
+              {queued ? t('关闭') : t('取消')}
+            </button>
           </div>
         </div>
       </div>

@@ -637,17 +637,29 @@ button.prompt-task-row > * {
   /* 看板浮层是 --z-menu(200)；从看板打开时必须压在其上，与 AppConfirmDialog 同档 */
   z-index: var(--z-confirm);
   display: flex;
-  align-items: flex-start;
   justify-content: center;
   padding: 16px;
   align-items: center;
   background: var(--scrim);
 }
 
+/* 两个关联弹窗都挂到 body。单开时加强一次主题遮罩，叠开时由上层
+   接替这一次压暗，工作台的最终亮度不变。跟随 mp-scrim 的减弱动效设置。 */
+.context-dialog-overlay::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: var(--scrim);
+  transition: inherit;
+}
+.context-dialog-overlay ~ .context-dialog-overlay::before { content: none; }
+.context-dialog-overlay:has(~ .context-dialog-overlay[data-mp-stage='in'])::before { opacity: 0; }
+
 .new-task-dialog {
   width: min(800px, calc(100vw - 32px));
   height: auto;
-  min-height: min(540px, calc(100dvh - 32px));
   max-height: calc(100dvh - 32px);
   flex: none;
   min-width: 0;
@@ -665,39 +677,109 @@ button.prompt-task-row > * {
 }
 
 .new-task-head { display: flex; flex: none; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 12px; }
-.new-task-dialog.is-cli, .new-task-dialog.is-handover { height: auto; max-height: calc(100dvh - 32px); }
+.new-task-form { container: task-form / inline-size; }
+.new-task-form .new-task-head { margin-block-end: 20px; }
+.new-task-form .new-task-title { margin: 0; }
 .new-task-optional { color: var(--fg-muted); }
 .new-task-dialog .new-task-field { min-width: 0; color: var(--fg-secondary); }
 .new-task-dialog .new-task-row,
 .new-task-dialog .native-config-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .new-task-dialog .native-config-fields > .agent-mode-chip { justify-self: start; align-self: end; }
 .new-task-dialog .c-select-trigger { padding-inline: 12px; }
-.new-task-content { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; min-width: 0; gap: 14px; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: auto; }
+.new-task-content {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  gap: 16px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  /* Keep the outer focus ring inside the scroller without moving the field edges. */
+  margin: -4px;
+  padding: 4px;
+  scroll-padding: 4px;
+}
 .new-task-content > * { flex-shrink: 0; }
-.new-task-dialog .new-task-environment { grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); }
-.new-task-composer { min-width: 0; container: task-composer / inline-size; }
-.new-task-composer .composer-editable { min-height: 5lh; }
-.new-task-composer .chat-input-row { padding: 0; }
+.new-task-environment { align-items: end; }
+/* Scheduled edits have two fields. Reserve the widest column for paths in the three-field form. */
+@container task-form (width > 600px) {
+  .new-task-environment:has(> :nth-child(3)) {
+    grid-template-columns: minmax(0, 1.9fr) minmax(160px, 1fr) minmax(184px, 1.1fr);
+  }
+}
+@container task-form (320px < width <= 600px) {
+  .new-task-environment .task-source-field,
+  .new-task-environment .task-source-field + .new-task-field-name { grid-column: 1 / -1; }
+}
+@container task-form (width <= 320px) {
+  .new-task-form .new-task-environment { grid-template-columns: minmax(0, 1fr); }
+}
 .new-task-dialog .new-task-environment > * {
   display: grid;
-  grid-template-rows: auto 28px;
-  gap: 4px;
+  grid-template-rows: auto 32px;
+  gap: 6px;
   align-content: start;
 }
 .new-task-environment > * > span:first-child {
-  font-size: var(--font-caption);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--font-ui);
   line-height: 18px;
   color: var(--fg-secondary);
+}
+.new-task-environment > * > span:first-child svg { flex: none; }
+@container task-form (width <= 360px) {
+  .new-task-environment > * > span:first-child { gap: 4px; font-size: var(--font-caption); }
 }
 .new-task-environment :is(.c-select-trigger, input) {
   align-self: stretch;
   box-sizing: border-box;
   width: 100%;
-  height: 28px;
+  height: 32px;
   margin: 0;
 }
+.new-task-composer { min-width: 0; container: task-composer / inline-size; }
+.new-task-composer .chat-input-row { padding: 0; }
+.new-task-composer .chat-input-shell { border-radius: var(--radius-card); }
+.new-task-composer .composer-editable {
+  min-height: clamp(4lh, 22dvh, 7lh);
+  padding: 14px 16px 4px;
+}
+.new-task-composer .agent-composer-toolbar {
+  --composer-control-size: 28px;
+  --composer-icon-size: 16px;
+  align-items: center;
+  padding: 8px 8px 8px 10px;
+}
+.new-task-composer :is(.agent-composer-tb-left, .agent-composer-tb-right) {
+  align-items: center;
+  gap: 4px;
+}
+.new-task-composer .agent-composer-tb-left { flex-shrink: 0; max-width: 55%; }
+.new-task-composer .agent-composer-toolbar .agent-mode-chip { font-size: var(--font-ui); }
+.new-task-composer .agent-mode-chip > .c-select-caret { width: 12px; height: 12px; margin-inline-start: 6px; }
 .new-task-composer .agent-mode-chip .agent-mode-chip-label { display: inline; }
-.new-task-composer .task-composer-mode { width: auto; max-width: 14ch; min-width: 0; }
+.new-task-composer .c-select-trigger {
+  background: transparent;
+  border-color: transparent;
+  padding-inline: 8px;
+  width: auto;
+  min-width: 0;
+  gap: 6px;
+  font-size: var(--font-ui);
+}
+.new-task-composer .task-composer-mode { max-width: 16ch; }
+.new-task-composer .new-task-harness-trigger { max-width: 100%; }
+.new-task-composer .c-select-trigger:is([aria-expanded='true'], :focus-visible) { background: var(--interaction-hover); }
+@container task-composer (max-width: 580px) {
+  .new-task-composer .composer-editable { max-height: min(26dvh, 240px); }
+  .new-task-composer .agent-composer-toolbar { flex-wrap: wrap; row-gap: 4px; }
+  .new-task-composer .agent-composer-tb-left { max-width: 100%; }
+  .new-task-composer .agent-composer-tb-right { flex: 1 1 100%; }
+  .new-task-composer .new-task-harness-trigger { flex: 1; }
+}
 .task-composer-flyout {
   position: fixed;
   inset: auto;
@@ -759,19 +841,24 @@ button.prompt-task-row > * {
 .task-permission-fields .native-config-fields { display: grid; align-items: start; }
 .task-composer-mode-menu:not(.c-select-native) { width: max-content; max-width: min(320px, calc(100vw - 16px)); }
 .task-composer-flyout .agent-composer-qip-title { margin-inline-end: auto; }
-.new-task-composer .task-composer-submit { flex: none; white-space: nowrap; }
-.new-task-composer .new-task-harness-trigger { width: auto; min-width: 0; max-width: min(38cqi, 280px); }
-.new-task-composer .agent-composer-tb-right { min-width: 0; }
-@container task-composer (max-width: 440px) {
-  .new-task-composer .agent-composer-toolbar { flex-wrap: wrap; }
-  .new-task-composer .agent-composer-tb-right { flex: 1 1 100%; }
-  .new-task-composer .new-task-harness-trigger { flex: 1; max-width: none; }
-}
 .new-task-feedback:empty { display: none; }
-.launch-picker-panel { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: auto; }
+.launch-picker-panel { display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; min-height: 0; overflow: auto; }
 .new-task-dialog .new-task-field-name input { box-sizing: border-box; width: 100%; min-width: 0; min-height: 28px; padding: 4px 12px; font-size: var(--font-control); }
 .new-task-dialog .new-task-field-name input:focus { outline: none; border-color: var(--border-focus); }
-.new-task-feedback { display: flex; flex: 0 0 48px; flex-direction: column; gap: 4px; box-sizing: border-box; min-height: 0; overflow-y: auto; overflow-wrap: anywhere; padding: 6px 4px; scrollbar-gutter: stable; }
+.new-task-feedback {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 4px;
+  max-height: min(96px, 20dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  margin-block-start: 12px;
+  scrollbar-gutter: stable;
+}
+.new-task-feedback > * { flex-shrink: 0; }
+.new-task-feedback > button { align-self: flex-start; }
 .new-task-feedback:focus-visible { outline: 1px solid var(--border-focus); outline-offset: -1px; }
 .new-task-feedback.has-disk-space-error { flex: 0 1 auto; max-height: 40dvh; }
 .new-task-disk-space { display: grid; gap: 4px; font-size: var(--font-caption); color: var(--fg-secondary); }
@@ -787,8 +874,6 @@ button.prompt-task-row > * {
 .new-task-isolation-option.is-selected { background: var(--interaction-selected); color: var(--fg-selected-primary); }
 .new-task-isolation-option:focus-visible { outline: 1px solid var(--border-focus); outline-offset: -1px; }
 .new-task-isolation-repositories { padding: 12px 4px 4px; }
-.new-task-primary-actions { display: flex; gap: 8px; margin-left: auto; }
-.new-task-shortcut { color: var(--fg-secondary); font-size: var(--font-caption); }
 .task-path-select .c-select-value { white-space: normal; overflow-wrap: anywhere; }
 .new-task-dialog .task-path-select .c-select-value { white-space: nowrap; overflow-wrap: normal; }
 .worktree-selection-path { overflow-wrap: anywhere; font-size: var(--font-control); color: var(--fg-primary); }
@@ -810,11 +895,6 @@ button.prompt-task-row > * {
 .task-permission-menu .c-select-option-check { flex: none; }
 .new-task-dialog .c-select-option-icon, .task-permission-menu .c-select-option-icon { display: inline-flex; flex: none; align-items: center; justify-content: center; }
 .new-task-dialog .c-select-trigger > .c-select-option-icon { margin-right: 8px; }
-.new-task-surfaces { display: flex; flex: none; gap: 4px; margin-bottom: 14px; border-bottom: 1px solid var(--border-subtle); }
-.new-task-surfaces button { border: 0; border-bottom: 2px solid transparent; padding: 8px 14px; background: transparent; color: var(--fg-secondary); font: inherit; cursor: pointer; }
-.new-task-surfaces button[aria-selected='true'] { color: var(--fg-primary); border-bottom-color: var(--border-focus); }
-.new-task-surfaces button:disabled { cursor: default; color: var(--fg-disabled); }
-.new-task-harness-trigger { gap: 8px; width: 100%; }
 .task-composer-flyout > .agent-composer-model-menu.model-picker-popup {
   position: relative;
   inset: auto;
@@ -824,12 +904,10 @@ button.prompt-task-row > * {
   overflow: auto;
   overscroll-behavior: contain;
 }
-.model-picker-popup .new-task-surfaces { margin: 0; padding-inline: 6px; }
+.model-picker-popup > .new-task-note { flex: none; margin: 0 10px 8px; }
 @media (max-width: 480px) {
   .new-task-dialog { padding: 16px; }
-  .new-task-dialog .new-task-row,
   .new-task-dialog .native-config-fields { grid-template-columns: minmax(0, 1fr); }
-  .new-task-shortcut { display: none; }
 }
 
 .new-task-title {
@@ -924,16 +1002,29 @@ button.prompt-task-row > * {
   white-space: normal;
 }
 
-.new-task-actions {
+.new-task-actions,
+.new-task-primary-actions,
+.new-task-secondary-actions {
   display: flex;
-  flex: 0 0 38px;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  height: 38px;
-  overflow-x: auto;
-  overflow-y: hidden;
 }
-.new-task-actions .git-btn { flex: none; white-space: nowrap; }
+.new-task-actions { margin-block-start: 16px; flex: none; }
+.new-task-actions .ui-btn { min-height: 32px; white-space: nowrap; }
+.new-task-secondary-actions { gap: 4px; }
+.new-task-secondary-actions .ui-btn { padding-inline: 8px; }
+.new-task-secondary-actions .ghost:not(:disabled, :hover, :focus-visible) { color: var(--fg-secondary); }
+.new-task-primary-actions { margin-inline-start: auto; justify-content: flex-end; }
+.new-task-primary-actions .task-composer-submit { gap: 12px; padding-inline: 16px; }
+.new-task-primary-actions .task-composer-submit:disabled { background: var(--interaction-hover); }
+.new-task-shortcut { font: inherit; font-size: var(--font-caption); font-weight: 400; }
+@container task-form (max-width: 600px) {
+  .new-task-form .new-task-head { margin-block-end: 16px; }
+}
+@container task-form (max-width: 440px) {
+  .new-task-shortcut { display: none; }
+}
 
 .task-source-field {
   display: flex;
@@ -965,9 +1056,6 @@ button.prompt-task-row > * {
   .new-task-check { flex-wrap: wrap; white-space: normal; }
 }
 
-.new-task-actions-spacer {
-  flex: 1;
-}
 
 /* ---------- 占位面板空态（design.md §9 空态：居中 --text-3 + mono 装饰符）---------- */
 .utility-placeholder-empty {

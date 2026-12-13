@@ -2,6 +2,7 @@ import { t } from './i18n';
 
 /** Translate only recognized host diagnostics at their UI display sites. */
 export const GUI_HOST_ERROR_KEYS = [
+  '尚未读取模型目录，请手动刷新',
   'DeepSeek 模型探测未确认临时存储，请检查 DSH 版本与自定义配置后重试',
   '外部 Pi 模型身份无效', '外部 Pi 未返回完整有效的模型目录', '外部 Pi 模型目录包含无效身份',
   '外部 Pi 旧模型名称与其他模型身份冲突，请重新选择', '外部 Pi 旧模型名称对应多个模型，请刷新目录并重新选择',

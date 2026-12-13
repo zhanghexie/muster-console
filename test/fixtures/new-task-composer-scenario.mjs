@@ -15,6 +15,7 @@ export default async function ({ page, capture, assert }) {
     return [x, y, width, height].map(Math.round);
   });
   await editor.click();
+  await form.evaluate(el => Promise.all(el.getAnimations().map(animation => animation.finished)));
   const before = await bounds();
   const shell = form.locator('.chat-input-shell');
   const aboveButton = async (panel, button, align = 'left') => {
@@ -96,8 +97,10 @@ export default async function ({ page, capture, assert }) {
   const flyout = page.locator('.task-composer-flyout:visible');
   assert.equal(await form.locator('.agent-composer-menu').count(), 0);
   const popup = await flyout.boundingBox();
-  const list = flyout.getByRole('listbox');
-  const listBox = await list.boundingBox();
+  // The listbox contains every option. Its parent is the visible scrollport.
+  const menu = flyout.locator('.agent-composer-menu');
+  const list = menu.getByRole('listbox');
+  const listBox = await menu.boundingBox();
   const shellBox = await shell.boundingBox();
   assert.ok(await list.getByRole('option').count() >= 16);
   await capture('commands');
@@ -108,7 +111,9 @@ export default async function ({ page, capture, assert }) {
   assert.ok(popup.x >= 0 && popup.y >= 0 && popup.x + popup.width <= viewport.width + 1 && popup.y + popup.height <= viewport.height + 1);
   assert.equal(await editor.evaluate(el => el === document.activeElement), true);
   for (let i = 0; i < 12; i++) await editor.press('ArrowDown');
-  assert.ok(await list.evaluate(el => el.scrollTop > 0 && el.scrollHeight > el.clientHeight));
+  assert.ok(await menu.evaluate(el => el.scrollTop > 0 && el.scrollHeight > el.clientHeight));
+  const active = await list.locator('[role="option"].is-active').boundingBox();
+  assert.ok(active.y >= listBox.y && active.y + active.height <= listBottom + 1);
   assert.deepEqual(await bounds(), before);
   await skill.click();
   assert.equal(await editor.locator('.composer-token-label').innerText(), '/skill:review');
@@ -125,7 +130,7 @@ export default async function ({ page, capture, assert }) {
   assert.deepEqual(await bounds(), before);
   await page.keyboard.press('Escape');
   await flyout.waitFor({ state: 'hidden' });
-  await editor.fill('/harness');
+  await editor.fill('@harness');
   await page.getByRole('option', { name: /harness/i }).click();
   const reference = page.getByRole('dialog', { name: '插入模型引用' });
   await reference.waitFor();
@@ -138,6 +143,8 @@ export default async function ({ page, capture, assert }) {
   await page.keyboard.insertText('列出需要验证的交互');
   await dialog.locator('input[type=file]').setInputFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('sample') });
   await dialog.getByText('notes.txt', { exact: true }).first().waitFor();
+  await form.evaluate(el => Promise.all(el.getAnimations({ subtree: true })
+    .filter(animation => animation.effect?.getTiming().iterations !== Infinity).map(animation => animation.finished.catch(() => {}))));
   const draft = await editor.innerText();
   const submit = dialog.getByRole('button', { name: '开始任务' });
   assert.equal(await submit.isEnabled(), true);
@@ -145,15 +152,22 @@ export default async function ({ page, capture, assert }) {
     const rect = el => { const { left, right, top, bottom } = el.getBoundingClientRect(); return { left, right, top, bottom }; };
     const fields = [...el.querySelector('.new-task-environment').children];
     return { captions: fields.map(f => rect(f.firstElementChild)), controls: fields.map(f => rect(f.querySelector('input,select,button'))),
-      editor: rect(el.querySelector('.chat-input-shell')) };
+      editor: rect(el.querySelector('.chat-input-shell')),
+      footer: rect(el.querySelector('.new-task-actions')), submit: rect(el.querySelector('.task-composer-submit')) };
   });
-  const { captions, controls, editor: editorRect } = geometry;
-  if (controls[0].left !== controls[2].left) {
-    for (const row of [captions, controls]) for (const field of row) {
-      assert.ok(Math.abs(field.top - row[0].top) < 1 && Math.abs(field.bottom - row[0].bottom) < 1, JSON.stringify(row));
+  const { captions, controls, editor: editorRect, footer, submit: submitRect } = geometry;
+  for (let i = 1; i < controls.length; i++) {
+    if (controls[i].left === controls[0].left) {
+      assert.ok(captions[i].top > controls[i - 1].bottom, JSON.stringify(geometry));
+      continue;
+    }
+    for (const row of [captions, controls]) {
+      assert.ok(Math.abs(row[i].top - row[i - 1].top) < 1 && Math.abs(row[i].bottom - row[i - 1].bottom) < 1, JSON.stringify(row));
     }
   }
   assert.ok(Math.abs(controls[0].left - editorRect.left) < 1 && Math.abs(controls[2].right - editorRect.right) < 1, JSON.stringify(geometry));
+  assert.ok(submitRect.top >= footer.top && submitRect.bottom <= footer.bottom && footer.bottom <= viewport.height, JSON.stringify(geometry));
+  assert.ok(Math.abs(submitRect.right - editorRect.right) < 1, JSON.stringify(geometry));
   await capture('composer');
   assert.equal(await dialog.getByRole('tab', { name: 'CLI' }).count(), 0);
   const target = dialog.getByRole('button', { name: '选择 Harness 和模型' });
@@ -163,6 +177,7 @@ export default async function ({ page, capture, assert }) {
   const gui = picker.getByRole('tab', { name: 'GUI', exact: true });
   await picker.getByRole('tab', { name: 'Muster Core' }).waitFor();
   await aboveButton(picker, target, 'right');
+  const pickerBounds = await picker.boundingBox();
   await capture('harness-gui');
   const cli = picker.getByRole('tab', { name: 'CLI', exact: true });
   await gui.focus();
@@ -172,6 +187,7 @@ export default async function ({ page, capture, assert }) {
   assert.equal(await cli.evaluate(tab => document.activeElement === tab), true);
   assert.deepEqual(await bounds(), beforePicker);
   await aboveButton(picker, target, 'right');
+  assert.deepEqual(await picker.boundingBox(), pickerBounds);
   await capture('harness-cli');
   const modelId = picker.getByRole('textbox', { name: '模型 ID' });
   const modelStep = picker.getByRole('button', { name: '模型', exact: true });
@@ -186,5 +202,17 @@ export default async function ({ page, capture, assert }) {
   assert.equal(await editor.innerText(), draft);
   assert.equal(await dialog.getByText('notes.txt', { exact: true }).count(), 1);
   assert.equal(await target.isVisible(), true);
+  // Long drafts should scroll inside the editor, leaving the model and submit controls reachable.
+  await page.setViewportSize({ width: 390, height: 620 });
+  await editor.click();
+  await page.keyboard.insertText('整理修改建议并核对附件内容。'.repeat(40));
+  assert.ok(await editor.evaluate(el => el.scrollHeight > el.clientHeight));
+  for (const button of [target, submit]) {
+    assert.ok(await button.evaluate(el => {
+      const box = el.getBoundingClientRect();
+      return el.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+    }), '窄窗口长正文和附件不应遮挡模型或提交按钮');
+  }
+  await page.setViewportSize(viewport);
   assert.equal(await page.evaluate(() => window.__uiFixture.taskStarts), 0);
 }

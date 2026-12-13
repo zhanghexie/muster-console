@@ -6,7 +6,8 @@ import type { WorkerRoutingScope, WorkerTargetConfig, WorkerTargetReference } fr
 import { workerModelInvocation } from '../../../../shared/workerModelMention';
 import { useOverlayDismiss } from '../../keybindings/KeybindingHost';
 import { AnimatedDetails } from '../AnimatedDetails';
-import { HarnessModelPicker, type PickerInitialSelection, type PickerSelection } from '../HarnessModelPicker';
+import { HarnessModelPicker, PickerSurfaceTabs, type PickerInitialSelection, type PickerSelection } from '../HarnessModelPicker';
+import { IconClose } from '../icons';
 import { usePresenceValue } from '../motion';
 import { workerRoutingScopeKey } from './workerRoutingScope';
 import { useRequestOwner } from '../../hooks/useRequestOwner';
@@ -36,18 +37,23 @@ export function WorkerTargetDialog({ request, onClose, onSelect, mention = false
   const titleId = useId();
   useOverlayDismiss(!!request && presence.stage !== 'out', onClose);
   if (!value) return null;
-  return createPortal(<div className="new-task-overlay mp-scrim" {...presence.spread}
+  return createPortal(<div className="new-task-overlay context-dialog-overlay mp-scrim" {...presence.spread}
     {...(!request ? { inert: '' } : {})} onPointerDown={event => { if (event.target === event.currentTarget) onClose(); }}>
     <div className="new-task-dialog worker-target-dialog mp-panel" {...presence.spread} data-overlay-root=""
       role="dialog" aria-modal="true" aria-labelledby={titleId} aria-hidden={!request || undefined}
       onKeyDown={event => { if (event.key === 'Escape' && !event.nativeEvent.isComposing && event.keyCode !== 229) { event.preventDefault(); event.stopPropagation(); onClose(); } }}>
       <div className="new-task-head">
         <h2 id={titleId} className="new-task-title">{title ?? (mention ? t(value.editing ? '编辑模型引用' : '插入模型引用') : t(value.editing ? '编辑候选配置' : '添加候选配置'))}</h2>
-        <button type="button" className="modal-close" autoFocus={value.restoring} aria-label={t('关闭')} onClick={onClose}>×</button>
+        <button type="button" className="modal-close" autoFocus={value.restoring} aria-label={t('关闭')} onClick={onClose}><IconClose size={16} /></button>
       </div>
-      {value.restoring ? <p className="settings-hint" role="status">{t('正在校验模型配置…')}</p> :
+      {value.restoring ? <div className="worker-target-picker"><p className="settings-hint" role="status">{t('正在校验模型配置…')}</p></div> :
         <WorkerTargetForm key={JSON.stringify([workerRoutingScopeKey(value.scope), value.currentRef, value.initial])}
           request={value} active={!!request} onClose={onClose} onSelect={onSelect} mention={mention} />}
+      {value.currentRef ? <AnimatedDetails key={value.currentRef} className="worker-target-reference"
+        summaryDisabled={value.restoring} summary={t('查看调用方法')}>
+        {value.currentLabel ? <p>{value.currentLabel}</p> : null}
+        <code>{workerModelInvocation(value.currentRef)}</code>
+      </AnimatedDetails> : null}
     </div>
   </div>, document.body);
 }
@@ -97,22 +103,12 @@ function WorkerTargetForm({ request, active, onClose, onSelect, mention }: Omit<
   };
 
   return <>
-    <div className="new-task-surfaces" role="tablist" aria-label={t('会话类型')} onKeyDown={event => {
-      if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
-      const tabs = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button'));
-      event.preventDefault();
-      const next = tabs.find(tab => tab !== event.target);
-      next?.focus(); next?.click();
-    }}>
-      {(['gui', 'cli'] as const).map(kind => <button key={kind} type="button" role="tab" aria-selected={kind === surface}
-        onClick={() => setSurface(kind)}>{kind.toUpperCase()}</button>)}
-    </div>
     {request.stale ? <ErrorTip message={t('此模型引用已失效，请重新选择。')} /> : null}
-    <HarnessModelPicker key={surface} target={{ source: scope, surface }} initial={initialSelection} active={active} exact
-      confirmLabel={t(mention && !request.editing ? '插入引用' : '确认配置')} onCancel={onClose} onConfirm={choose} />
-    {request.currentRef ? <AnimatedDetails className="worker-target-reference" summary={t('查看调用方法')}>
-      {request.currentLabel ? <p>{request.currentLabel}</p> : null}
-      <code>{workerModelInvocation(request.currentRef)}</code>
-    </AnimatedDetails> : null}
+    <div className="worker-target-picker">
+      <PickerSurfaceTabs surface={surface} onChange={setSurface}>
+        <HarnessModelPicker target={{ source: scope, surface }} initial={initialSelection} active={active} exact
+          confirmLabel={t(mention && !request.editing ? '插入引用' : '确认配置')} onCancel={onClose} onConfirm={choose} />
+      </PickerSurfaceTabs>
+    </div>
   </>;
 }

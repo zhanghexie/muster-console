@@ -43,6 +43,8 @@ export interface Props {
     label: string;
     placeholder: string;
     submitLabel: string;
+    /** Keep submission in the editor while placing the button in the dialog footer. */
+    submitContainer?: HTMLElement | null;
     submitDisabled: boolean;
     allowEmpty: boolean;
     rootId?: string;
