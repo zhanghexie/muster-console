@@ -11,7 +11,8 @@ import { StatusBadge } from '../components/StatusBadge';
 import { WorkflowAskForm } from './WorkflowAskForm';
 import { WorkflowApprovalDialog, type WorkflowApprovalReview } from './WorkflowApprovalDialog';
 import { WorkflowGraphRun } from './WorkflowGraphRun';
-import { workflowRunTiming } from './workflowRunTiming';
+import { WorkflowSessionDialog } from './WorkflowSessionDialog';
+import { useInterval } from '../hooks/useInterval';
 
 function RunStatus({ run }: { run: WorkflowRunView }): React.JSX.Element {
   const labels = {
@@ -25,21 +26,23 @@ function RunStatus({ run }: { run: WorkflowRunView }): React.JSX.Element {
   />;
 }
 
-export function WorkflowRunWorkspace({ workspaceId, runId, sessions, onOpenSession, visible = true, refreshKey = 0 }: {
+export function WorkflowRunWorkspace({ workspaceId, runId, sessions, renderSession, visible = true, refreshKey = 0 }: {
   workspaceId: string;
   runId: string;
   sessions: readonly SessionMeta[];
-  onOpenSession: (sessionId: string, runName: string) => void;
+  renderSession: (session: SessionMeta) => React.ReactNode;
   visible?: boolean;
   refreshKey?: number;
 }): React.JSX.Element {
   const [revision, setRevision] = useState(0);
   const [selection, setSelection] = useState({ workspaceId, runId, selected: runId });
   const [review, setReview] = useState<{ scope: string; snapshot: WorkflowApprovalReview } | null>(null);
+  const [sessionView, setSessionView] = useState<{ scope: string; id: string; trigger: HTMLElement | null } | null>(null);
   const [answered, setAnswered] = useState<ReadonlySet<string>>(() => new Set());
   const reviewScope = `${workspaceId}/${runId}`;
   const answerKey = (askedRunId: string, askId: string) => JSON.stringify([workspaceId, askedRunId, askId]);
   if (review && (!visible || review.scope !== reviewScope)) setReview(null);
+  if (sessionView && (!visible || sessionView.scope !== reviewScope)) setSessionView(null);
   const reload = useCallback(() => setRevision(value => value + 1), []);
   useIpcEvent('workflow:changed', payload => {
     if (payload?.workspaceId === workspaceId) reload();
@@ -68,11 +71,15 @@ export function WorkflowRunWorkspace({ workspaceId, runId, sessions, onOpenSessi
   }, [received]);
   const selectedId = selection.workspaceId === workspaceId && selection.runId === runId ? selection.selected : runId;
   const selected = runs.find(run => run.runId === selectedId) ?? details?.run;
-  const runName = details?.run.graph?.definition.name ?? details?.run.name ?? t('工作流运行');
-  const openSession = (sessionId: string): void => onOpenSession(sessionId, runName);
+  useInterval(visible && runs.some(run => run.graph?.status === 'running') ? 5000 : null, reload);
   const questions = runs.filter(item => item.pendingAsk?.to === 'human' && !answered.has(answerKey(item.runId, item.pendingAsk.askId)));
   const knownSessions = useMemo(() => new Map(sessions.filter(session => session.workspaceId === workspaceId)
     .map(session => [session.id, session])), [sessions, workspaceId]);
+  const currentSession = visible && sessionView?.scope === reviewScope ? knownSessions.get(sessionView.id) ?? null : null;
+  const openSession = (id: string): void => {
+    if (!visible || !knownSessions.has(id)) return;
+    setSessionView({ scope: reviewScope, id, trigger: document.activeElement instanceof HTMLElement ? document.activeElement : null });
+  };
   const approvals = new Map(questions.map(item => [item.runId, pendingWorkflowApprovalNodeId(item)]));
   const approvalFor = (item: WorkflowRunView | undefined, nodeId: string): WorkflowApprovalReview | null => {
     const graph = item?.graph;
@@ -148,28 +155,25 @@ export function WorkflowRunWorkspace({ workspaceId, runId, sessions, onOpenSessi
               : t('子运行 {{runId}} 的记录不存在。', { runId: item.runId })}</li>)}
           </ul>}
           <section className="workflow-run-record" data-run-kind="graph" aria-label={selected.name}>
-            <div className="workflow-run-meta">
-              <code title={selected.runId}>{selected.runId}</code>
-              {selected.graphVersionId && <code>{t('定义版本')} · {selected.graphVersionId}</code>}
-              <span>{workflowRunTiming(selected)}</span>
-            </div>
             {selected.pendingAsk?.to === 'scheduler' && <p>{t('等调度判断')} · {selected.pendingAsk.question}</p>}
             {selected.error && <p className="workflow-run-error" role="alert">{workflowGraphErrorMessage(selected.error)}</p>}
             {selected.graph && <WorkflowGraphRun key={`${workspaceId}/${selected.runId}`} workspaceId={workspaceId} graph={selected.graph}
-              sessions={knownSessions} onOpenSession={openSession} onChanged={reload} visible={visible}
+              sessions={knownSessions} run={selected} report={selected.report} onOpenSession={openSession} onChanged={reload} visible={visible}
               onOpenApproval={nodeId => openApproval(selected, nodeId)} />}
 
           </section>
         </>}
       </div>
-      <WorkflowApprovalDialog key={reviewScope} review={activeReview()} workspaceId={workspaceId} sessions={knownSessions} onChanged={reload}
+      <WorkflowApprovalDialog key={reviewScope} review={activeReview()} suspended={!!currentSession} workspaceId={workspaceId} sessions={knownSessions} onChanged={reload}
         onClose={() => setReview(current => current === review ? null : current)}
         onAnswered={(askId, answeredRunId) => {
           setAnswered(previous => new Set(previous).add(answerKey(answeredRunId, askId)));
           setReview(current => current === review ? null : current);
           reload();
         }}
-        onOpenSession={sessionId => { setReview(null); openSession(sessionId); }} />
+        onOpenSession={openSession} />
+      <WorkflowSessionDialog session={currentSession} trigger={sessionView?.trigger ?? null} renderSession={renderSession}
+        onClose={() => setSessionView(null)} />
     </section>
   );
 }

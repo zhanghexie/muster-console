@@ -104,11 +104,7 @@
 .workflow-review-material > .btn { margin-block-start: 8px; }
 .workflow-review-material pre { margin: 0; padding: 8px; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-mono); }
 .workflow-review-material :where(table, .katex-display) { display: block; max-inline-size: 100%; overflow: auto; }
-.workflow-review-fields { display: grid; gap: 8px; margin: 0; }
-.workflow-review-fields dd { margin: 0; }
-.workflow-review-fields dt, .workflow-review-heading .status-badge { font-size: var(--font-caption); }
-.workflow-review-fields dt { margin-block-end: 2px; color: var(--fg-secondary); }
-.workflow-review-list { display: grid; gap: 4px; margin: 0; padding-inline-start: 20px; }
+.workflow-review-heading .status-badge { font-size: var(--font-caption); }
 
 .workflow-review-upstream { display: grid; gap: 4px; }
 .workflow-review-details { min-width: 0; border: 1px solid var(--border-subtle); border-radius: var(--radius-control); }

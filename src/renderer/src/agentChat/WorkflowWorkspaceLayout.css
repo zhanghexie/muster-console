@@ -95,11 +95,11 @@
   box-shadow: var(--shadow-pop);
 }
 
-.workflow-side-card.mp-panel:is([data-mp-stage='enter'], [data-mp-stage='out']) { transform: translateX(24px); }
-:root[data-ui-motion='subtle'] .workflow-side-card.mp-panel:is([data-mp-stage='enter'], [data-mp-stage='out']) { transform: translateX(3px); }
-:root[data-ui-motion='reduced'] .workflow-side-card.mp-panel:is([data-mp-stage='enter'], [data-mp-stage='out']) { transform: none; }
+.workflow-side-card.mp-panel:not(.mp-panel-top):is([data-mp-stage='enter'], [data-mp-stage='out']) { transform: translateX(24px); }
+:root[data-ui-motion='subtle'] .workflow-side-card.mp-panel:not(.mp-panel-top):is([data-mp-stage='enter'], [data-mp-stage='out']) { transform: translateX(3px); }
+:root[data-ui-motion='reduced'] .workflow-side-card.mp-panel:not(.mp-panel-top):is([data-mp-stage='enter'], [data-mp-stage='out']) { transform: none; }
 @media (prefers-reduced-motion: reduce) {
-  .workflow-side-card.mp-panel:is([data-mp-stage='enter'], [data-mp-stage='out']) { transform: none; }
+  .workflow-side-card.mp-panel:not(.mp-panel-top):is([data-mp-stage='enter'], [data-mp-stage='out']) { transform: none; }
 }
 
 .workflow-side-card-header {

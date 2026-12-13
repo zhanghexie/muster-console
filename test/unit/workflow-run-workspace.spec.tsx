@@ -65,7 +65,7 @@ it('keeps actual descendant navigation visible between graph parent and subgraph
   currentApiMock().override('workflow.runDetails', () => Promise.resolve({ run: { ...run, graph: parentGraph }, descendants: [
     { ...run, runId: 'r2', parentRunId: 'r1', name: 'Child graph', graph: childGraph }
   ] }));
-  render(<WorkflowRunWorkspace workspaceId="ws-a" runId="r1" sessions={[]} onOpenSession={() => {}} />);
+  render(<WorkflowRunWorkspace workspaceId="ws-a" runId="r1" sessions={[]} renderSession={() => null} />);
   const selector = await screen.findByRole('navigation', { name: '关联运行' });
   expect(within(selector).getByRole('button', { name: /Parent graph/ }).getAttribute('aria-pressed')).toBe('true');
   await user.click(within(selector).getByRole('button', { name: /Child graph/ }));
@@ -79,7 +79,7 @@ it('keeps actual descendant navigation visible between graph parent and subgraph
 it('replaces a scheduler decision with the latest human question on workflow changes', async () => {
   const waiting = { ...run, graph: parentGraph, pendingAsk: { askId: 'decision', to: 'scheduler', question: 'Review passed?', options: ['Yes', 'No'] } };
   currentApiMock().override('workflow.runDetails', () => Promise.resolve({ run: waiting, descendants: [] }));
-  render(<WorkflowRunWorkspace workspaceId="ws-a" runId="r1" sessions={[]} onOpenSession={() => {}} />);
+  render(<WorkflowRunWorkspace workspaceId="ws-a" runId="r1" sessions={[]} renderSession={() => null} />);
   expect(await screen.findByText(/等调度判断.*Review passed/)).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Yes' })).toBeNull();
   currentApiMock().override('workflow.runDetails', () => Promise.resolve({ run: { ...waiting,
@@ -97,7 +97,9 @@ it('lets the reviewer read the chair verdict, the original reviewer output and t
   currentApiMock().override('workflow.runDetails', () => Promise.resolve({ run, descendants: [{ ...approvalRun,
     pendingAsk: { ...approvalRun.pendingAsk, options: ['再想想', '批准'] }
   }] }));
-  render(<WorkflowRunWorkspace workspaceId="ws-a" runId="r1" sessions={[]} onOpenSession={() => {}} />);
+  render(<WorkflowRunWorkspace workspaceId="ws-a" runId="r1" sessions={[
+    { id: 'reviewer', name: 'reviewer session', type: 'terminal', workspaceId: 'ws-a', createdAt: 1 }
+  ]} renderSession={() => <p>Reviewer transcript</p>} />);
   const entry = await screen.findByRole('button', { name: '查看评审材料' });
   expect(screen.queryByRole('button', { name: '批准' })).toBeNull();
   await user.click(entry);
@@ -108,6 +110,13 @@ it('lets the reviewer read the chair verdict, the original reviewer output and t
   expect(within(materials).getByText('加密').tagName).toBe('STRONG');
   expect(within(materials).queryByText('先加密本地草稿。')).toBeNull();
   await user.click(within(materials).getByText('安全评审'));
+  expect(within(materials).getByText('先加密本地草稿。')).toBeTruthy();
+  await user.click(within(materials).getByRole('button', { name: '打开会话 reviewer session' }));
+  const conversation = await screen.findByRole('dialog', { name: 'reviewer session' });
+  expect(within(conversation).getByText('Reviewer transcript')).toBeTruthy();
+  expect(screen.queryByRole('dialog', { name: '你确认裁决' })).toBeNull();
+  await user.click(conversation.parentElement!);
+  expect(screen.getByRole('dialog', { name: '你确认裁决' })).toBe(review.getByRole('region', { name: '评审材料' }).closest('dialog'));
   expect(within(materials).getByText('先加密本地草稿。')).toBeTruthy();
   await user.click(within(materials).getByText('运行输入'));
   expect(within(materials).getByText('Keep drafts available offline')).toBeTruthy();
@@ -127,7 +136,7 @@ it.each([
   const user = userEvent.setup();
   const graph = { ...approvalGraph, nodes: { ...approvalGraph.nodes, chair: { ...approvalGraph.nodes.chair, output } } };
   currentApiMock().override('workflow.runDetails', () => Promise.resolve({ run, descendants: [{ ...approvalRun, graph }] }));
-  render(<WorkflowRunWorkspace workspaceId="ws-a" runId="r1" sessions={[]} onOpenSession={() => {}} />);
+  render(<WorkflowRunWorkspace workspaceId="ws-a" runId="r1" sessions={[]} renderSession={() => null} />);
   await user.click(await screen.findByRole('button', { name: '查看评审材料' }));
   const review = within(await screen.findByRole('dialog', { name: '你确认裁决' }));
   const material = within(review.getByRole('article'));
@@ -144,7 +153,7 @@ it('keeps a Markdown reply readable when it contains an invalid JSON code block'
   const output = { text: '~~~json\n{需要人工核对}\n~~~' };
   const graph = { ...approvalGraph, nodes: { ...approvalGraph.nodes, chair: { ...approvalGraph.nodes.chair, output } } };
   currentApiMock().override('workflow.runDetails', () => Promise.resolve({ run, descendants: [{ ...approvalRun, graph }] }));
-  render(<WorkflowRunWorkspace workspaceId="ws-a" runId="r1" sessions={[]} onOpenSession={() => {}} />);
+  render(<WorkflowRunWorkspace workspaceId="ws-a" runId="r1" sessions={[]} renderSession={() => null} />);
   await user.click(await screen.findByRole('button', { name: '查看评审材料' }));
   const review = within(await screen.findByRole('dialog', { name: '你确认裁决' }));
   expect(review.getByText('{需要人工核对}').tagName).toBe('CODE');
@@ -153,7 +162,7 @@ it('keeps a Markdown reply readable when it contains an invalid JSON code block'
 it('explains when an open approval is replaced and never submits the stale decision', async () => {
   const user = userEvent.setup();
   currentApiMock().override('workflow.runDetails', () => Promise.resolve({ run, descendants: [approvalRun] }));
-  render(<WorkflowRunWorkspace workspaceId="ws-a" runId="r1" sessions={[]} onOpenSession={() => {}} />);
+  render(<WorkflowRunWorkspace workspaceId="ws-a" runId="r1" sessions={[]} renderSession={() => null} />);
   await user.click(await screen.findByRole('button', { name: /Team review/ }));
   await user.click(screen.getByRole('tab', { name: /你确认裁决/ }));
   const initialDialog = await screen.findByRole('dialog', { name: '你确认裁决' });
@@ -184,7 +193,7 @@ it.each([
 ] as const)('keeps the review open for an external %s result', async (errorCode, outcome, notice) => {
   const user = userEvent.setup();
   currentApiMock().override('workflow.runDetails', () => Promise.resolve({ run, descendants: [approvalRun] }));
-  render(<WorkflowRunWorkspace workspaceId="ws-a" runId="r1" sessions={[]} onOpenSession={() => {}} />);
+  render(<WorkflowRunWorkspace workspaceId="ws-a" runId="r1" sessions={[]} renderSession={() => null} />);
   await user.click(await screen.findByRole('button', { name: '查看评审材料' }));
   const review = await screen.findByRole('dialog', { name: '你确认裁决' });
   const graph: WorkflowGraphSnapshot = { ...approvalGraph, status: 'failed', nodes: { ...approvalGraph.nodes,
@@ -210,7 +219,7 @@ it('keeps recorded material and the outcome readable from a settled approval nod
   currentApiMock().override('workflow.runDetails', () => Promise.resolve({ run, descendants: [{
     ...approvalRun, status: 'completed', pendingAsk: undefined, graph: doneGraph
   }] }));
-  render(<WorkflowRunWorkspace workspaceId="ws-a" runId="r1" sessions={[]} onOpenSession={() => {}} />);
+  render(<WorkflowRunWorkspace workspaceId="ws-a" runId="r1" sessions={[]} renderSession={() => null} />);
   await user.click(await screen.findByRole('button', { name: /Team review/ }));
   await user.click(screen.getByRole('tab', { name: /你确认裁决/ }));
   const review = within(await screen.findByRole('dialog', { name: '你确认裁决' }));
@@ -220,29 +229,37 @@ it('keeps recorded material and the outcome readable from a settled approval nod
   expect(currentApiMock().mockOf('workflow.answer')).not.toHaveBeenCalled();
 });
 it('renders graph activity without script phase or wait fallback', async () => {
-  currentApiMock().override('workflow.runDetails', () => Promise.resolve({ run: { ...run, elapsedMs: 52_702, activeMinutes: 2 }, descendants: [] }));
-  render(<WorkflowRunWorkspace workspaceId="ws-a" runId="r1" sessions={[]} onOpenSession={() => {}} />);
+  const user = userEvent.setup();
+  currentApiMock().override('workflow.runDetails', () => Promise.resolve({ run: { ...run, graphVersionId: 'example-version', elapsedMs: 52_702, activeMinutes: 2 }, descendants: [] }));
+  render(<WorkflowRunWorkspace workspaceId="ws-a" runId="r1" sessions={[]} renderSession={() => null} />);
   expect(await screen.findByText('actual-event')).toBeTruthy();
-  expect(screen.getByText(/派活 1\/2 · 耗时 53\s*秒/)).toBeTruthy();
+  const map = within(screen.getByRole('region', { name: '执行地图' }));
+  const summary = map.getByRole('button', { name: /运行详情 运行中 · 53\s*秒/ });
+  expect(screen.queryByText('example-version')).toBeNull();
+  expect(screen.queryByText('1/2')).toBeNull();
+  await user.click(summary);
+  const overview = within(screen.getByRole('dialog', { name: '运行详情' }));
+  expect(overview.getByText('example-version')).toBeTruthy();
+  expect(overview.getByText('1/2')).toBeTruthy();
   expect(screen.queryByText(/worker-result/)).toBeNull();
   expect(screen.queryByText(/阶段：review/)).toBeNull();
 });
 it('does not expose previous workspace data after identity changes', async () => {
   currentApiMock().override('workflow.runDetails', (ws: string) => ws === 'ws-a' ? Promise.resolve({ run, descendants: [] }) : new Promise(() => {}));
-  const view = render(<WorkflowRunWorkspace workspaceId="ws-a" runId="r1" sessions={[]} onOpenSession={() => {}} />);
+  const view = render(<WorkflowRunWorkspace workspaceId="ws-a" runId="r1" sessions={[]} renderSession={() => null} />);
   await screen.findByText('actual-event');
-  view.rerender(<WorkflowRunWorkspace workspaceId="ws-b" runId="r1" sessions={[]} onOpenSession={() => {}} />);
+  view.rerender(<WorkflowRunWorkspace workspaceId="ws-b" runId="r1" sessions={[]} renderSession={() => null} />);
   expect(screen.queryByText('actual-event')).toBeNull();
 });
 it('renders a missing record explicitly', async () => {
   currentApiMock().override('workflow.runDetails', () => Promise.resolve(null));
-  render(<WorkflowRunWorkspace workspaceId="ws-a" runId="missing" sessions={[]} onOpenSession={() => {}} />);
+  render(<WorkflowRunWorkspace workspaceId="ws-a" runId="missing" sessions={[]} renderSession={() => null} />);
   expect(await screen.findByText('运行记录不存在')).toBeTruthy();
 });
 
 it('distinguishes unreadable records from missing ones', async () => {
   currentApiMock().override('workflow.runDetails', () => Promise.resolve({ status: 'corrupt' }));
-  render(<WorkflowRunWorkspace workspaceId="ws-a" runId="r1" sessions={[]} onOpenSession={() => {}} />);
+  render(<WorkflowRunWorkspace workspaceId="ws-a" runId="r1" sessions={[]} renderSession={() => null} />);
   expect(await screen.findByText('运行记录已损坏，无法读取。')).toBeTruthy();
   expect(screen.queryByText('运行记录不存在')).toBeNull();
 });
@@ -252,7 +269,7 @@ it('keeps a readable parent open while identifying missing and corrupt child rec
     { runId: 'damaged-child', parentRunId: 'r1', reason: 'corrupt' },
     { runId: 'missing-child', parentRunId: 'r1', reason: 'missing' }
   ] }));
-  render(<WorkflowRunWorkspace workspaceId="ws-a" runId="r1" sessions={[]} onOpenSession={() => {}} />);
+  render(<WorkflowRunWorkspace workspaceId="ws-a" runId="r1" sessions={[]} renderSession={() => null} />);
   expect(await screen.findByText('子运行 damaged-child 的记录已损坏。')).toBeTruthy();
   expect(screen.getByText('子运行 missing-child 的记录不存在。')).toBeTruthy();
   expect(screen.getByText('actual-event')).toBeTruthy();
@@ -260,40 +277,61 @@ it('keeps a readable parent open while identifying missing and corrupt child rec
 
 it('reloads the current run on a pane toolbar refresh', async () => {
   currentApiMock().override('workflow.runDetails', () => Promise.resolve({ run, descendants: [] }));
-  const view = render(<WorkflowRunWorkspace workspaceId="ws-a" runId="r1" sessions={[]} onOpenSession={() => {}} />);
+  const view = render(<WorkflowRunWorkspace workspaceId="ws-a" runId="r1" sessions={[]} renderSession={() => null} />);
   await screen.findByText('actual-event');
   currentApiMock().override('workflow.runDetails', () => Promise.resolve({
     run: { ...run, graph: { ...parentGraph, events: [{ seq: 2, at: 2, type: 'node-completed', detail: 'refreshed-event' }] } }, descendants: []
   }));
-  view.rerender(<WorkflowRunWorkspace workspaceId="ws-a" runId="r1" refreshKey={1} sessions={[]} onOpenSession={() => {}} />);
+  view.rerender(<WorkflowRunWorkspace workspaceId="ws-a" runId="r1" refreshKey={1} sessions={[]} renderSession={() => null} />);
   expect(await screen.findByText('refreshed-event')).toBeTruthy();
 });
 
-it('selects an actual descendant and opens only its available scoped Worker', async () => {
+it('reads the scoped Worker report and opens the exact session over the current run', async () => {
   const user = userEvent.setup();
-  const onOpenSession = vi.fn();
+  const renderSession = vi.fn((session: { id: string }) => <p>{session.id} transcript</p>);
   currentApiMock().override('workflow.runDetails', () => Promise.resolve({
     run,
-    descendants: [{ ...run, runId: 'r2', parentRunId: 'r1', name: 'Child graph', graph: childGraph }]
+    descendants: [{ ...run, runId: 'r2', parentRunId: 'r1', name: 'Child graph', graph: childGraph,
+      report: { preview: { node: 'Child Worker', text: 'Waiting on validator' }, turns: { a1: [{ sessionId: 'worker-a', messageId: 'exact',
+        finished: false, reply: 'Validated three records', commands: [{ id: 'check', command: 'npm test', status: 'ok', output: '3 passed' }] }] } } }]
   }));
-  render(<WorkflowRunWorkspace workspaceId="ws-a" runId="r1" onOpenSession={onOpenSession} sessions={[
+  render(<WorkflowRunWorkspace workspaceId="ws-a" runId="r1" renderSession={renderSession} sessions={[
     { id: 'worker-a', name: 'reachable-worker', type: 'terminal', workspaceId: 'ws-a', createdAt: 1 },
     { id: 'worker-b', name: 'other-workspace-worker', type: 'terminal', workspaceId: 'ws-b', createdAt: 1 }
   ]} />);
   await user.click(await screen.findByRole('button', { name: /Child graph/ }));
   expect(screen.queryByText('actual-event')).toBeNull();
   expect(screen.getByText('child-event')).toBeTruthy();
+  const report = within(screen.getByRole('region', { name: '执行记录' }));
+  await user.click(report.getByText('Validated three records'));
+  await user.click(report.getByText('npm test'));
+  expect(await report.findByText('3 passed')).toBeTruthy();
   await user.click(screen.getByRole('tab', { name: /Child Worker/ }));
   const details = screen.getByRole('tabpanel', { name: '节点详情' });
   expect(within(details).queryByRole('button', { name: '打开会话 other-workspace-worker' })).toBeNull();
-  await user.click(within(details).getByRole('button', { name: '打开会话 reachable-worker' }));
-  expect(onOpenSession).toHaveBeenCalledExactlyOnceWith('worker-a', 'Parent graph');
+  const openWorker = within(details).getByRole('button', { name: '打开会话 reachable-worker' });
+  await user.click(openWorker);
+  const dialog = await screen.findByRole('dialog', { name: 'reachable-worker' });
+  const transcript = within(dialog).getByText('worker-a transcript');
+  const backdrop = dialog.parentElement!;
+  expect(dialog.querySelector('header, [role="toolbar"]')).toBeNull();
+  expect(document.activeElement).toBe(dialog);
+  await user.click(transcript);
+  await user.pointer([
+    { target: transcript, keys: '[MouseLeft>]' },
+    { target: backdrop, keys: '[/MouseLeft]' }
+  ]);
+  expect(screen.getByRole('dialog', { name: 'reachable-worker' })).toBe(dialog);
+  await user.click(backdrop);
+  expect(screen.queryByRole('dialog', { name: 'reachable-worker' })).toBeNull();
+  expect(document.activeElement).toBe(openWorker);
+  expect(screen.getByRole('tab', { name: /Child Worker/ }).getAttribute('aria-selected')).toBe('true');
 });
 
 
 it.each([undefined, { ...parentGraph, version: 'script.v1' }])('reports a malformed graph payload as corrupt', async graph => {
   currentApiMock().override('workflow.runDetails', () => Promise.resolve({ run: { ...baseRun, graph }, descendants: [] }));
-  render(<WorkflowRunWorkspace workspaceId="ws-a" runId="r1" sessions={[]} onOpenSession={() => {}} />);
+  render(<WorkflowRunWorkspace workspaceId="ws-a" runId="r1" sessions={[]} renderSession={() => null} />);
   expect(await screen.findByText('运行记录已损坏，无法读取。')).toBeTruthy();
   expect(screen.queryByText('actual-event')).toBeNull();
   expect(screen.queryByRole('region', { name: '图工作流运行' })).toBeNull();

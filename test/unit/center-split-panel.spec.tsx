@@ -19,6 +19,7 @@ import { currentApiMock } from './helpers/api-mock';
 import { touchSessionView } from '../../src/renderer/src/sessionViewLru';
 import { getChatFindShared, patchChatFindShared, resetChatFindSharedForTest } from '../../src/renderer/src/chatSurface/chatFindRegistry';
 import { workflowRunSelection } from '../../src/renderer/src/workflowRunNavigation';
+import { WorkflowSessionDialog } from '../../src/renderer/src/agentChat/WorkflowSessionDialog';
 import { RightDockHost, onRightPinRequest, publishRightPins, type RightPinRequest } from '../../src/renderer/src/rightDock';
 
 function Content({ sessionId, visible, style, chat = false }: {
@@ -32,11 +33,17 @@ function Content({ sessionId, visible, style, chat = false }: {
   </div>;
 }
 vi.mock('../../src/renderer/src/agentChat/WorkflowRunWorkspace', () => ({
-  WorkflowRunWorkspace: ({ workspaceId, runId, onOpenSession }: { workspaceId: string; runId: string; onOpenSession: (id: string, name: string) => void }) => {
+  WorkflowRunWorkspace: ({ workspaceId, runId, sessions, renderSession }: {
+    workspaceId: string; runId: string; sessions: SessionMeta[];
+    renderSession: (session: SessionMeta) => React.ReactNode;
+  }) => {
     const [node, setNode] = React.useState('初始节点');
+    const [opened, setOpened] = React.useState(false);
     return <section data-testid="workflow-workspace" data-workspace={workspaceId} data-run={runId}>
       <button onClick={() => setNode('保留节点')}>{node}</button>
-      <button onClick={() => onOpenSession('a', '候选版本复核')}>打开实际 Worker</button>
+      <button onClick={() => setOpened(true)}>打开实际 Worker</button>
+      <WorkflowSessionDialog session={opened ? sessions.find(session => session.id === 'b') ?? null : null}
+        trigger={null} renderSession={renderSession} onClose={() => setOpened(false)} />
     </section>;
   }
 }));
@@ -1674,9 +1681,9 @@ describe('固定到右侧', () => {
 });
 
 
-it('工作流 Worker 顶栏默认隐藏，悬停可返回并保留节点选择', async () => {
+it('工作流 Worker 在原地复用普通会话正文和输入，点击遮罩回到原节点', async () => {
   const workspace = { id: 'workflow-test', name: '运行导航', path: 'E:/workflow-test' };
-  rows = rows.map(row => ({ ...row, workspaceId: workspace.id }));
+  rows = rows.map(row => ({ ...row, workspaceId: workspace.id, ...(row.id === 'b' ? { runtime: 'gui', meta: { workflowRunId: 'r1' } } : {}) }));
   currentApiMock().override('workspaces.list', async () => ({ workspaces: [workspace], activeWorkspaceId: workspace.id }));
   currentApiMock().override('config.get', async () => ({ locale: 'zh-CN', workspaces: [workspace], activeWorkspaceId: workspace.id }));
   currentApiMock().override('sessions.select', async (id: string) => { selectPrimary({ kind: 'session', sessionId: id }); });
@@ -1693,23 +1700,16 @@ it('工作流 Worker 顶栏默认隐藏，悬停可返回并保留节点选择',
   fireEvent.pointerLeave(runToolbarHost);
   fireEvent.click(within(page).getByRole('button', { name: '初始节点' }));
   fireEvent.click(within(page).getByRole('button', { name: '打开实际 Worker' }));
-  await waitFor(() => expect(currentApiMock().mockOf('sessions.select')).toHaveBeenCalledWith('a'));
-  await waitFor(() => expect(page.closest<HTMLElement>('.center-utility-layer')?.style.display).toBe('none'));
-  expect(content('a').style.top).toBe('');
-  expect(content('a').style.height).toBe('');
-  const parent = await screen.findByRole('button', { name: '返回工作流运行' });
-  expect(parent.textContent).toContain('候选版本复核');
-  const toolbar = parent.closest<HTMLElement>('[role="toolbar"]')!;
-  const host = toolbar.closest('.center-pane-toolbar-host')!;
-  expect(toolbar.dataset.mpStage).toBe('out');
-  fireEvent.pointerEnter(host);
-  expect(toolbar.dataset.mpStage).not.toBe('out');
-  fireEvent.pointerLeave(host);
-  expect(toolbar.dataset.mpStage).toBe('out');
-  fireEvent.pointerEnter(host);
-  expect(parent.closest('ol')?.querySelector('[aria-current="page"]')?.textContent).toContain('会话甲');
-  fireEvent.click(parent);
+  const dialog = await screen.findByRole('dialog', { name: '会话乙' });
+  const overlay = within(dialog);
+  expect(overlay.getByTestId('content-b').classList.contains('agent-chat-view')).toBe(true);
+  expect(currentApiMock().mockOf('sessions.select')).not.toHaveBeenCalled();
+  expect(overlay.queryByRole('toolbar')).toBeNull();
+  expect(overlay.getByRole('textbox', { name: '输入 b' })).toBeTruthy();
+  fireEvent.pointerDown(dialog.parentElement!);
+  fireEvent.click(dialog.parentElement!);
   await waitFor(() => {
+    expect(screen.queryByRole('dialog', { name: '会话乙' })).toBeNull();
     expect(within(page).getByRole('button', { name: '保留节点' })).toBeTruthy();
     expect(page.closest<HTMLElement>('.center-utility-layer')?.style.display).not.toBe('none');
   });

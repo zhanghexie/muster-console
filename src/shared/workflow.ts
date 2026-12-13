@@ -4,6 +4,7 @@ import type { CursorAskQuestionMapped } from './cursorAskQuestion';
 import type { TaskSchedule } from './types';
 import { parseWorkflowGraphSnapshot, type WorkflowGraphDefinition, type WorkflowGraphEdge, type WorkflowGraphNode, type WorkflowGraphRole, type WorkflowGraphSnapshot, type WorkflowGraphWorkerRouting, type WorkflowScheduleSessionMode } from './workflowGraph';
 import { waitingWorkflowApprovals, workflowApprovalAskKey } from './workflowApprovalReview';
+import type { WorkflowRunReport } from './workflowReport';
 
 export { WORKFLOWS_DIR } from './workflowCommand';
 export type { WorkflowScheduleSessionMode } from './workflowGraph';
@@ -194,6 +195,9 @@ export interface WorkflowNavigationRun {
   startedAt: number;
   endedAt?: number;
   needsInput: boolean;
+  preview?: WorkflowRunReport['preview'];
+  completedNodes?: number;
+  totalNodes?: number;
 }
 export interface WorkflowNavigationDefinition {
   workflowId: string;
@@ -802,6 +806,7 @@ export interface WorkflowRunView {
   graph?: WorkflowGraphSnapshot;
   graphStatus?: WorkflowGraphSnapshot['status'];
   graphVersionId?: string;
+  report?: WorkflowRunReport;
 }
 
 export type WorkflowUnavailableDescendant = { runId: string; parentRunId: string; reason: 'corrupt' | 'missing' };

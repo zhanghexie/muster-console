@@ -13,13 +13,10 @@ import { captureWorkerRoute } from '../tasks/workerRouting';
 import { shouldQueueDelegate } from '../tasks/delegateQueue';
 import type { WorkflowDelegateResult } from './runtime';
 import { workflowOutputHarnessIssue } from './workerOutputHarness';
+import { workflowAssistantMessageId } from './graphWorker';
 
 function failure(message: string): Error {
   return new Error(`${message}。请处理原会话后重试，或将定时会话改为每次新建。`);
-}
-
-export function scheduledWorkflowAssistantMessageId(creationKey: string): string {
-  return `workflow-assistant-${creationKey}`;
 }
 
 function checkSession(ctx: AppContext, workspaceId: string, input: WorkflowDelegateRequest): SessionMeta {
@@ -47,7 +44,7 @@ export async function reuseScheduledWorkflowWorker(
   const prior = checkSession(ctx, workspaceId, input);
   const sessionId = prior.id;
   const taskId = `workflow-task-${input.creationKey}`;
-  const assistantId = scheduledWorkflowAssistantMessageId(input.creationKey);
+  const assistantId = workflowAssistantMessageId(input.creationKey);
   const assignment = {
     creationKey: input.creationKey,
     workflowRunId: input.runId,

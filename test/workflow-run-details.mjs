@@ -11,13 +11,13 @@ try {
   const compile = createSharedCompiler(repo, tmp);
   const { WorkflowRuntime } = await import(pathToFileURL(compile('main/workflow/runtime.ts')).href);
   const { WorkflowGraphEngine } = await import(pathToFileURL(compile('main/workflow/graphEngine.ts')).href);
-  const { workflowRunView } = await import(pathToFileURL(compile('shared/workflow.ts')).href);
+  const { workflowRunView, workflowDelegateTaskId } = await import(pathToFileURL(compile('shared/workflow.ts')).href);
   const { pendingWorkflowApprovalNodeId, workflowApprovalEvidence } = await import(pathToFileURL(compile('shared/workflowApprovalReview.ts')).href);
   const { workflowRunsDir, writeRunRecord } = await import(pathToFileURL(compile('main/workflow/store.ts')).href);
   const root = path.join(tmp, 'fixture');
   fs.mkdirSync(root);
   const rt = new WorkflowRuntime({ workspaceRoot: ws => ws === 'w1' ? root : undefined, now: () => 1000 });
-  const put = (runId, extra = {}) => writeRunRecord(root, {
+  const put = (runId, extra = {}, target = root) => writeRunRecord(target, {
     graph: new WorkflowGraphEngine({ version: 'graph.v1', id: 'fixture', name: 'Fixture', architecture: 'single',
       nodes: [{ id: 'done', type: 'condition', name: 'done', config: { predicate: { path: 'input.ok', equals: true } } }], edges: [],
       budget: { maxNodes: 1, maxConcurrency: 1, maxDurationMs: 60000, maxExpansions: 0 } }, { runId, persist: async () => {}, executeAgent: async () => ({}) }).snapshot,
@@ -72,6 +72,33 @@ try {
   assert.ok(navigation.runs.every(run => !Object.hasOwn(run, 'log') && !Object.hasOwn(run, 'pendingAsk')));
   assert.throws(() => rt.navigation('w2'), /w2/);
   assert.deepEqual(fs.readdirSync(path.join(root, '.muster/scheduler/workflow-runs')).map(n => fs.readFileSync(path.join(root, '.muster/scheduler/workflow-runs', n), 'utf8')), before);
+
+  const turnReads = [];
+  const reportRoot = path.join(tmp, 'report-fixture');
+  fs.mkdirSync(reportRoot);
+  const reporting = new WorkflowRuntime({ workspaceRoot: () => reportRoot, now: () => 1000,
+    workerTurnEvidence: (workspaceId, sessionId, messageId) => {
+      turnReads.push({ workspaceId, sessionId, messageId });
+      return { sessionId, messageId, reply: 'Validated the generated report.', finished: true };
+    } });
+  for (const runId of ['reused-first', 'reused-second']) {
+    const graph = new WorkflowGraphEngine({ version: 'graph.v1', id: 'fixture', name: 'Fixture', architecture: 'single',
+      nodes: [{ id: 'agent', type: 'agent', name: 'Report agent', task: 'Generate report', isolate: false }], edges: [],
+      budget: { maxNodes: 1, maxConcurrency: 1, maxDurationMs: 60000, maxExpansions: 0 } },
+    { runId, persist: async () => {}, executeAgent: async () => ({}) }).snapshot;
+    const output = { summary: `Report for ${runId}` };
+    graph.status = 'succeeded';
+    graph.nodes.agent = { id: 'agent', status: 'succeeded', output,
+      attempts: [{ id: `${runId}:attempt`, creationKey: `${runId}:agent:1`, startedAt: 1, endedAt: 2,
+        status: 'succeeded', sessionId: 'same-session', output }] };
+    put(runId, { graph, workerOutputProtocol: 'explicit-v1' }, reportRoot);
+    const view = reporting.runDetails('w1', runId).run;
+    const turn = view.report.turns[`${runId}:attempt`][0];
+    assert.equal(turn.messageId, `workflow-assistant-${workflowDelegateTaskId(runId, `graph:delegate:${runId}:agent:1`)}`);
+  }
+  assert.equal(new Set(turnReads.map(read => read.sessionId)).size, 1);
+  assert.equal(new Set(turnReads.map(read => read.messageId)).size, 2);
+  assert.equal(reporting.definitionDetails('w1', 'fixture').runs.find(run => run.runId === 'reused-first').preview.text, 'Report for reused-first');
 
   const completed = (id, output, { status = 'succeeded', endedAt = 2, sessionId, error } = {}) => ({ id, status, output, error, endedAt,
     attempts: [{ id: `${id}:1`, creationKey: `review:${id}:1`, status, startedAt: 1, endedAt, sessionId }] });

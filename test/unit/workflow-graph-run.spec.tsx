@@ -189,20 +189,38 @@ it('opens the node once when the second native click lands on the newly visible 
   expect(screen.getByRole('tabpanel').hasAttribute('inert')).toBe(false);
 });
 
-it('shows actual conditional edges, filters events, selects nodes and opens the scoped Worker', async () => {
+it('shows each step history under its result, locates its node and opens the scoped Worker', async () => {
   const user = userEvent.setup(), snapshot = graph(), onOpenSession = vi.fn();
+  snapshot.nodes.choose.startedAt = 1_000;
+  snapshot.nodes.choose.endedAt = 2_000;
+  snapshot.nodes.worker.attempts[0].startedAt = 4_000;
+  snapshot.events = [
+    { ...snapshot.events[0], at: 2_000 },
+    { seq: 2, at: 3_000, type: 'run.paused' },
+    { ...snapshot.events[1], seq: 3, at: 4_000 }
+  ];
   expect(graphEdgeState(snapshot, snapshot.definition.edges[0])).toBe('selected');
   expect(graphEdgeState(snapshot, snapshot.definition.edges[1])).toBe('skipped');
   render(<WorkflowGraphRun workspaceId="ws-a" graph={snapshot} sessions={new Map([['session', { id: 'session', name: 'Actual worker', workspaceId: 'ws-a', createdAt: 1, type: 'terminal' }]])} onOpenSession={onOpenSession} onChanged={() => {}} />);
-  expect(screen.getByText('selected-evidence')).toBeTruthy();
-  expect(screen.getByText('worker-evidence')).toBeTruthy();
-  const filter = screen.getByRole('button', { name: '仅选中节点', pressed: false });
-  await user.click(filter);
-  expect(filter.getAttribute('aria-pressed')).toBe('true');
-  expect(screen.queryByText('worker-evidence')).toBeNull();
+  const report = within(screen.getByRole('region', { name: '执行记录' }));
+  const order = report.getByRole('list', { name: '执行顺序' });
+  expect(Array.from(order.children).slice(0, 3).map(entry => entry.querySelector('time')?.dateTime)).toEqual(
+    [1000, 3000, 4000].map(time => new Date(time).toISOString())
+  );
+  const choose = report.getByText('Choose path').closest('details')!;
+  expect(within(choose).getByTitle(/耗时/)).toBeTruthy();
+  expect(report.getByText('本次运行 · 已暂停')).toBeTruthy();
+  expect(report.queryByText('selected-evidence', { exact: false })).toBeNull();
+  await user.click(within(choose).getByText('Choose path'));
+  await user.click(within(choose).getByText('步骤经过 · 1'));
+  expect(within(choose).getByText('selected-evidence', { exact: false })).toBeTruthy();
+  const worker = report.getByText('Execute work', { selector: 'strong' }).closest('details')!;
+  await user.click(within(worker).getByText('Execute work'));
+  expect(screen.getByRole('tab', { name: /Execute work/ }).getAttribute('aria-selected')).toBe('true');
+  await user.click(within(worker).getByText('步骤经过 · 1'));
+  expect(within(worker).getByText('worker-evidence', { exact: false })).toBeTruthy();
+  expect(within(worker).queryByText('selected-evidence', { exact: false })).toBeNull();
   await user.click(screen.getByRole('tab', { name: /Execute work/ }));
-  expect(screen.queryByText('selected-evidence')).toBeNull();
-  expect(screen.getByText('worker-evidence')).toBeTruthy();
   const panel = screen.getByRole('tabpanel');
   expect(screen.getByRole('tab', { name: /Execute work/ }).getAttribute('aria-controls')).toBe(panel.id);
   expect(screen.getByRole('tab', { name: /Choose path/ }).hasAttribute('aria-controls')).toBe(false);
@@ -212,11 +230,59 @@ it('shows actual conditional edges, filters events, selects nodes and opens the 
   expect(card.getByText(/actual-input/)).toBeTruthy();
   await user.click(card.getByRole('button', { name: '打开会话 Actual worker' }));
   expect(onOpenSession).toHaveBeenCalledWith('session');
-  await user.click(filter);
-  expect(filter.getAttribute('aria-pressed')).toBe('false');
-  expect(screen.getByText('selected-evidence')).toBeTruthy();
-  await user.click(screen.getByRole('button', { name: /branch-selected/ }));
+});
+
+it('omits routine node transitions from the report while keeping their timing and meaningful events', async () => {
+  const user = userEvent.setup(), snapshot = graph();
+  snapshot.nodes.choose.output = { matched: true };
+  snapshot.definition.edges[0].condition = { path: 'matched', equals: true };
+  snapshot.events = [
+    { seq: 1, at: 1_000, type: 'node.ready', nodeId: 'choose' },
+    { seq: 2, at: 1_001, type: 'node.running', nodeId: 'choose' },
+    { seq: 3, at: 1_002, type: 'node.succeeded', nodeId: 'choose' },
+    { seq: 4, at: 2_000, type: 'node.ready', nodeId: 'worker' },
+    { seq: 5, at: 2_001, type: 'node.running', nodeId: 'worker', detail: '检查了候选文件' },
+    { seq: 6, at: 2_002, type: 'node.retry-requested', nodeId: 'worker' }
+  ];
+  render(<WorkflowGraphRun workspaceId="ws-activity" graph={snapshot} sessions={new Map()} onOpenSession={() => {}} onChanged={() => {}} />);
+  const report = within(screen.getByRole('region', { name: '执行记录' }));
+  const choose = report.getByRole('button', { name: /Choose path/ });
+  expect(choose.querySelector('time')?.dateTime).toBe(new Date(1_000).toISOString());
+  await user.click(within(choose).getByText('Choose path'));
+  expect(within(choose).getByText('条件满足')).toBeTruthy();
   expect(screen.getByRole('tab', { name: /Choose path/ }).getAttribute('aria-selected')).toBe('true');
+  expect(report.queryByText('后续分支')).toBeNull();
+  expect(report.queryByText(/^步骤经过/)).toBeNull();
+
+  const worker = report.getByText('Execute work', { selector: 'strong' }).closest('details')!;
+  await user.click(within(worker).getByText('Execute work'));
+  await user.click(within(worker).getByText('步骤经过 · 2'));
+  const events = within(within(worker).getByRole('list', { name: '运行事件' }));
+  expect(events.getByText('检查了候选文件')).toBeTruthy();
+  expect(events.getByText('重试节点')).toBeTruthy();
+  expect(events.queryByText('节点就绪')).toBeNull();
+});
+
+it('keeps a scalar Worker result inline and leaves the report detail focused on the reply', async () => {
+  const user = userEvent.setup(), snapshot = graph();
+  snapshot.nodes.worker.status = 'succeeded';
+  snapshot.nodes.worker.output = { value: 4 };
+  snapshot.events = [{ seq: 1, at: 2, type: 'node.session-associated', nodeId: 'worker' }];
+  snapshot.definition.edges.push({ from: 'worker', to: 'skip' });
+  render(<WorkflowGraphRun workspaceId="ws-inline-result" graph={snapshot}
+    sessions={new Map([['session', { id: 'session', name: 'Worker A', workspaceId: 'ws-inline-result', createdAt: 1, type: 'terminal' }]])}
+    report={{ turns: { attempt: [{ sessionId: 'session', messageId: 'answer', finished: true, reply: '已提交 `{"value":4}`。' }] } }}
+    onOpenSession={() => {}} onChanged={() => {}} />);
+  const report = within(screen.getByRole('region', { name: '执行记录' }));
+  const row = report.getByText('Execute work', { selector: 'strong' }).closest('details')!;
+  await user.click(within(row).getByText('Execute work'));
+  expect(within(row).queryByText('后续分支')).toBeNull();
+  expect(within(row).queryByText(/^步骤经过/)).toBeNull();
+  expect(row.querySelector('.workflow-output')).toBeNull();
+  expect(within(row).queryByText('原始数据')).toBeNull();
+  expect(row.querySelector('.workflow-report-excerpt')?.textContent).toBe('4');
+  expect(within(row).getByText('本轮回复')).toBeTruthy();
+  expect(within(row).getByRole('button', { name: '打开会话 Worker A' })).toBeTruthy();
 });
 
 it('puts readable results first and keeps structured payloads, dependency links and secondary details available', async () => {
@@ -228,7 +294,10 @@ it('puts readable results first and keeps structured payloads, dependency links 
   await user.click(screen.getByRole('tab', { name: /Choose path/ }));
   const card = within(screen.getByRole('tabpanel', { name: '节点详情' }));
   const structured = card.getByRole('region', { name: '节点产物' });
-  expect(structured.querySelector('pre.workflow-node-json')?.textContent).toBe(JSON.stringify(payload, null, 2));
+  expect(within(structured).getByText('证据')).toBeTruthy();
+  expect(within(structured).getByText('README.md')).toBeTruthy();
+  expect(within(structured).getByText('是')).toBeTruthy();
+  expect(structured.querySelector('pre.workflow-node-json')).toBeNull();
   expect(card.queryByText(/actual-input/)).toBeNull();
   await user.click(card.getByRole('button', { name: 'Execute work' }));
   const readable = within(card.getByRole('region', { name: '节点产物' }));
@@ -237,13 +306,77 @@ it('puts readable results first and keeps structured payloads, dependency links 
   await user.click(readable.getByText('原始数据'));
   expect(card.getByRole('region', { name: '节点产物' }).querySelector('pre')?.textContent).toBe(JSON.stringify(snapshot.nodes.worker.output, null, 2));
   await user.click(card.getByRole('button', { name: 'Choose path' }));
-  expect(card.getByRole('region', { name: '节点产物' }).querySelector('pre')?.textContent).toBe(JSON.stringify(payload, null, 2));
+  expect(within(card.getByRole('region', { name: '节点产物' })).getByText('README.md')).toBeTruthy();
+});
+
+it('adds a node to the execution report once it starts and keeps earlier attempts visible during a retry', () => {
+  const snapshot = graph();
+  snapshot.nodes = {
+    choose: { id: 'choose', status: 'pending', attempts: [] },
+    worker: { id: 'worker', status: 'pending', attempts: [] },
+    skip: { id: 'skip', status: 'skipped', attempts: [], endedAt: 2 }
+  };
+  snapshot.events = [{ seq: 1, at: 2, type: 'node.skipped', nodeId: 'skip' }];
+  const props = { workspaceId: 'ws-started-steps', sessions: new Map(), onOpenSession: vi.fn(), onChanged: vi.fn() };
+  const view = render(<WorkflowGraphRun {...props} graph={snapshot} />);
+  const record = within(screen.getByRole('region', { name: '执行记录' }));
+  expect(screen.getByRole('tab', { name: /Execute work.*待执行/ })).toBeTruthy();
+  expect(screen.getByRole('tab', { name: /Skipped work.*已跳过/ })).toBeTruthy();
+  expect(record.queryByText('Choose path')).toBeNull();
+  expect(record.queryByText('Execute work')).toBeNull();
+  expect(record.queryByText('Skipped work')).toBeNull();
+  expect(record.getByText('尚无执行记录')).toBeTruthy();
+
+  const started = { ...snapshot.nodes.worker, status: 'running' as const, attempts: [
+    { id: 'work:1', creationKey: 'work:1', startedAt: 3, status: 'running' as const }
+  ] };
+  view.rerender(<WorkflowGraphRun {...props} graph={{ ...snapshot, nodes: { ...snapshot.nodes, worker: started } }} />);
+  const entry = record.getByRole('button', { name: /Execute work.*运行中/ });
+  expect(entry.querySelector('time')?.dateTime).toBe(new Date(3).toISOString());
+  expect(record.queryByText('Choose path')).toBeNull();
+  expect(record.queryByText('尚无执行记录')).toBeNull();
+  const retrying = { ...started, status: 'pending' as const, attempts: [{ ...started.attempts[0], status: 'failed' as const }] };
+  view.rerender(<WorkflowGraphRun {...props} graph={{ ...snapshot, nodes: { ...snapshot.nodes, worker: retrying } }} />);
+  expect(record.getByText('Execute work')).toBeTruthy();
+});
+
+it('locates the canvas on row activation and displays built-in results without JSON', async () => {
+  const user = userEvent.setup(), snapshot = graph();
+  snapshot.definition.nodes.push({ id: 'timer', type: 'wait', name: 'Wait for final vote', config: { match: { topic: 'vote' } } });
+  snapshot.nodes.choose.output = { matched: true };
+  snapshot.definition.edges[0].condition = { path: 'matched', equals: true };
+  snapshot.nodes.timer = { id: 'timer', status: 'succeeded', output: { timedOut: true }, attempts: [
+    { id: 'one-attempt', creationKey: 'timer:1', status: 'succeeded', startedAt: 2, endedAt: 3 }
+  ] };
+  render(<WorkflowGraphRun workspaceId="ws-record" graph={snapshot} sessions={new Map()} onOpenSession={() => {}} onChanged={() => {}} />);
+  const report = within(screen.getByRole('region', { name: '执行记录' }));
+  expect(report.getByText('条件满足')).toBeTruthy();
+  expect(report.getByText('等待超时')).toBeTruthy();
+  await user.click(report.getByText('Wait for final vote'));
+  expect(screen.getByRole('tab', { name: /Wait for final vote/ }).getAttribute('aria-selected')).toBe('true');
+  expect(report.queryByRole('button', { name: '在图上定位' })).toBeNull();
+  expect(report.queryByText(/第 1 次尝试/)).toBeNull();
+  expect(report.queryByText(/"timedOut"/)).toBeNull();
+  expect(report.queryByText('原始数据')).toBeNull();
+  expect(report.queryByText('Skipped work')).toBeNull();
+  await user.click(report.getByText('Choose path', { selector: 'strong' }));
+  const timer = report.getByRole('button', { name: /Wait for final vote/ });
+  timer.focus();
+  await user.keyboard('{Enter}');
+  expect(screen.getByRole('tab', { name: /Wait for final vote/ }).getAttribute('aria-selected')).toBe('true');
+  expect(document.activeElement).toBe(timer);
+  expect(screen.queryByRole('tabpanel', { name: '节点详情' })).toBeNull();
+  await user.click(screen.getByRole('tab', { name: /Wait for final vote/ }));
+  const inspector = within(screen.getByRole('tabpanel', { name: '节点详情' }));
+  await user.click(inspector.getByText('原始数据'));
+  expect(inspector.getByText(/"timedOut": true/)).toBeTruthy();
 });
 
 it('routes pause, resume, retry and cancellation to the actual run and reports failures', async () => {
   const user = userEvent.setup(), snapshot = graph(), onChanged = vi.fn();
   const props = { workspaceId: 'ws-a', graph: snapshot, sessions: new Map(), onOpenSession: vi.fn(), onChanged };
   const view = render(<WorkflowGraphRun {...props} />);
+  await user.click(screen.getByRole('button', { name: /^运行详情/ }));
   await user.click(screen.getByRole('button', { name: '暂停运行' }));
   expect(currentApiMock().mockOf('workflow.graphControl')).toHaveBeenCalledWith('ws-a', snapshot.runId, 'pause', undefined);
   view.rerender(<WorkflowGraphRun {...props} graph={{ ...snapshot, status: 'paused' }} />);
@@ -260,6 +393,7 @@ it('routes pause, resume, retry and cancellation to the actual run and reports f
   await user.click(screen.getByRole('tab', { name: /Execute work/ }));
   expect(screen.queryByText('stale revision')).toBeNull();
   view.rerender(<WorkflowGraphRun {...props} />);
+  await user.click(screen.getByRole('button', { name: /^运行详情/ }));
   await user.click(screen.getByRole('button', { name: '取消运行' }));
   expect(currentApiMock().mockOf('workflow.graphControl').mock.calls.some(call => call[2] === 'cancel')).toBe(false);
   await user.click(within(screen.getByRole('dialog', { name: '取消运行' })).getByRole('button', { name: '确认' }));
@@ -272,6 +406,7 @@ it('shows a blocked dependency and links to a retryable failed upstream node', a
   snapshot.nodes.choose = { id: 'choose', status: 'failed', attempts: [] };
   snapshot.nodes.worker = { id: 'worker', status: 'blocked', error: 'Dependency delivery condition cannot be satisfied', errorCode: 'dependency_unsatisfied', attempts: [] };
   render(<WorkflowGraphRun workspaceId="ws-blocked" graph={snapshot} sessions={new Map()} onOpenSession={() => {}} onChanged={() => {}} />);
+  await user.click(screen.getByRole('button', { name: /^运行详情 已阻塞/ }));
   expect(screen.queryByRole('button', { name: '暂停运行' })).toBeNull();
   await user.click(screen.getByRole('button', { name: '查看阻塞节点' }));
   const card = within(screen.getByRole('tabpanel'));
@@ -285,6 +420,9 @@ it('bounds the mounted timeline and keeps older events accessible', async () => 
   const user = userEvent.setup(), snapshot = graph();
   snapshot.events = Array.from({ length: 205 }, (_, index) => ({ seq: index + 1, at: index + 1, type: 'node.running', nodeId: 'choose', detail: `event ${index + 1}` }));
   render(<WorkflowGraphRun workspaceId="ws-timeline" graph={snapshot} sessions={new Map()} onOpenSession={() => {}} onChanged={() => {}} />);
+  const report = within(screen.getByRole('region', { name: '执行记录' }));
+  await user.click(report.getByText('Choose path'));
+  await user.click(report.getByText('步骤经过 · 205'));
   const list = within(screen.getByRole('list', { name: '运行事件' }));
   expect(list.getAllByRole('listitem')).toHaveLength(5);
   expect(list.getByText('event 205')).toBeTruthy();
@@ -296,26 +434,103 @@ it('bounds the mounted timeline and keeps older events accessible', async () => 
   expect(list.queryByText('event 205')).toBeNull();
 });
 
-it('keeps a scrolled timeline page in place when newer events fill another page', () => {
+it('keeps an open step event page in place when newer events fill another page', () => {
   const snapshot = graph();
   const events = Array.from({ length: 101 }, (_, index) => ({ seq: index + 1, at: index + 1, type: 'node.running', nodeId: 'choose', detail: `event ${index + 1}` }));
   const props = { workspaceId: 'ws-live-events', sessions: new Map(), onOpenSession: vi.fn(), onChanged: vi.fn() };
   const view = render(<WorkflowGraphRun {...props} graph={{ ...snapshot, events: events.slice(0, 100) }} />);
+  const report = within(screen.getByRole('region', { name: '执行记录' }));
+  fireEvent.click(report.getByText('Choose path'));
+  fireEvent.click(report.getByText('步骤经过 · 100'));
   const timeline = screen.getByRole('list', { name: '运行事件' });
-  fireEvent.scroll(timeline, { target: { scrollTop: 500 } });
   view.rerender(<WorkflowGraphRun {...props} graph={{ ...snapshot, events }} />);
-  expect(timeline.scrollTop).toBe(500);
   expect(within(timeline).getByText('event 100')).toBeTruthy();
   expect(within(timeline).queryByText('event 101')).toBeNull();
   expect(screen.getByRole('button', { name: '下一页运行事件' }).hasAttribute('disabled')).toBe(false);
 });
 
-it('does not offer manual run definition revision, including while paused', () => {
+it('keeps run-wide history accessible when it exceeds the inline event limit', async () => {
+  const user = userEvent.setup(), snapshot = graph();
+  snapshot.events = Array.from({ length: 103 }, (_, index) => ({
+    seq: index + 1, at: index + 1, type: 'run.paused', detail: `pause ${index + 1}`
+  }));
+  render(<WorkflowGraphRun workspaceId="ws-long-run" graph={snapshot} sessions={new Map()} onOpenSession={() => {}} onChanged={() => {}} />);
+  const report = within(screen.getByRole('region', { name: '执行记录' }));
+  expect(report.getByText('pause 103')).toBeTruthy();
+  expect(report.queryByText('pause 1')).toBeNull();
+  await user.click(report.getByText('更早的运行事件 · 3'));
+  expect(within(report.getByRole('list', { name: '运行事件' })).getByText('pause 1')).toBeTruthy();
+});
+
+it('does not offer manual run definition revision, including while paused', async () => {
+  const user = userEvent.setup();
   const snapshot = graph();
   render(<WorkflowGraphRun workspaceId="ws-a" graph={{ ...snapshot, status: 'paused' }} sessions={new Map()} onOpenSession={() => {}} onChanged={() => {}} />);
+  await user.click(screen.getByRole('button', { name: /^运行详情/ }));
   expect(screen.queryByRole('button', { name: '调整运行计划' })).toBeNull();
   expect(screen.queryByRole('textbox', { name: '运行图定义 JSON' })).toBeNull();
   expect(screen.getByRole('button', { name: '继续运行' })).toBeTruthy();
+});
+
+it('reveals run metadata from the map toolbar and returns keyboard focus when dismissed', async () => {
+  const user = userEvent.setup(), snapshot = graph();
+  render(<KeybindingProvider><WorkflowGraphRun workspaceId="ws-overview" graph={snapshot} sessions={new Map()}
+    report={{ turns: {}, preview: { text: 'Report result' } }} onOpenSession={() => {}} onChanged={() => {}} /></KeybindingProvider>);
+  const map = screen.getByRole('region', { name: '执行地图' });
+  const trigger = within(map).getByRole('button', { name: /^运行详情 运行中/ });
+  expect(trigger.getAttribute('aria-expanded')).toBe('false');
+  expect(screen.queryByText(snapshot.runId)).toBeNull();
+  expect(screen.queryByText('Report result', { exact: false })).toBeNull();
+  const matches = trigger.matches.bind(trigger);
+  vi.spyOn(trigger, 'matches').mockImplementation(selector => selector === ':focus-visible' || matches(selector));
+  trigger.focus();
+  await user.keyboard('{Enter}');
+  const card = screen.getByRole('dialog', { name: '运行详情' });
+  expect(card.classList.contains('mp-panel-top')).toBe(true);
+  const overview = within(card);
+  expect(overview.getByText(snapshot.runId)).toBeTruthy();
+  expect(overview.getByText('Report result', { exact: false })).toBeTruthy();
+  expect(overview.getByText('已完成 1 / 当前已知 3')).toBeTruthy();
+  expect(trigger.getAttribute('aria-expanded')).toBe('true');
+  expect(document.activeElement).toBe(overview.getByRole('button', { name: '关闭' }));
+  await user.keyboard('{Escape}');
+  expect(screen.queryByRole('dialog', { name: '运行详情' })).toBeNull();
+  expect(document.activeElement).toBe(trigger);
+});
+
+it('reads command results inline and keeps diagnostics available without empty output rows', async () => {
+  const user = userEvent.setup(), snapshot = graph();
+  snapshot.definition.nodes = [
+    { id: 'sum', type: 'command', name: '计算 4 + 6', config: { command: 'calculate' } },
+    { id: 'verify', type: 'command', name: '检查结果', config: { command: 'verify' } }
+  ];
+  snapshot.definition.edges = [];
+  snapshot.nodes = {
+    sum: { id: 'sum', status: 'succeeded', attempts: [], output: { code: 0, stdout: '10\n', stderr: '' } },
+    verify: { id: 'verify', status: 'succeeded', attempts: [], output: { code: 2, stdout: 'line 1\nline 2\n', stderr: 'item missing\n' } }
+  };
+  render(<WorkflowGraphRun workspaceId="ws-command" graph={snapshot} sessions={new Map()} onOpenSession={() => {}} onChanged={() => {}} />);
+  const report = within(screen.getByRole('region', { name: '执行记录' }));
+  const sum = report.getByText('计算 4 + 6').closest('details')!;
+  expect(sum.querySelector('summary')?.textContent).toContain('10');
+  expect(sum.textContent).not.toContain('退出码');
+  await user.click(within(sum).getByText('计算 4 + 6'));
+  expect(screen.getByRole('tab', { name: /计算 4 \+ 6/ }).getAttribute('aria-selected')).toBe('true');
+  expect(sum.querySelector('pre')?.textContent).toBe('10');
+  expect(within(sum).queryByText('标准错误')).toBeNull();
+  expect(within(sum).queryByText('标准输出')).toBeNull();
+  expect(within(sum).queryByText('退出码')).toBeNull();
+  await user.click(within(sum).getByText('命令详情'));
+  expect(within(sum).getByText('退出码')).toBeTruthy();
+  expect(within(sum).getByText('0')).toBeTruthy();
+  expect(within(sum).queryByText('原始数据')).toBeNull();
+  expect(within(sum).queryByText(/"stdout"/)).toBeNull();
+
+  const failed = report.getByText('检查结果').closest('details')!;
+  expect(failed.querySelector('summary')?.textContent).toContain('退出码 2 · item missing');
+  await user.click(within(failed).getByText('检查结果'));
+  expect([...failed.querySelectorAll('pre')].map(pre => pre.textContent)).toEqual(['line 1\nline 2', 'item missing']);
+  expect(within(failed).getByText('标准错误')).toBeTruthy();
 });
 
 it('collapses large native groups with summaries and removes their member focus targets', async () => {
@@ -344,6 +559,11 @@ it('bounds large graph DOM and locates a new dynamic node without stealing focus
   const props = { workspaceId: 'ws-a', graph: snapshot, sessions: new Map(), onOpenSession: vi.fn(), onChanged: vi.fn() };
   const view = render(<WorkflowGraphRun {...props} />);
   expect(screen.getAllByRole('tab')).toHaveLength(80);
+  await user.click(screen.getByRole('button', { name: '全图概览' }));
+  const overview = screen.getByRole('img', { name: '全图概览' });
+  expect(overview.querySelectorAll('rect')).toHaveLength(90);
+  await user.click(screen.getByRole('button', { name: '返回节点视图' }));
+  expect(screen.getAllByRole('tab')).toHaveLength(80);
   await user.click(screen.getByRole('button', { name: '下一组节点' }));
   expect(screen.getAllByRole('tab')).toHaveLength(10);
   const next = structuredClone(snapshot);
@@ -357,16 +577,33 @@ it('bounds large graph DOM and locates a new dynamic node without stealing focus
   expect(screen.getAllByRole('tab').length).toBeLessThanOrEqual(80);
 });
 
-it('keeps the selected node and zoom on Worker return, and never moves existing siblings when a branch is appended', async () => {
+it('starts with the execution record expanded, centers the selected node at 100%, and keeps the view on return', async () => {
   const user = userEvent.setup(), snapshot = graph();
-  const props = { workspaceId: 'ws-a', graph: snapshot, sessions: new Map(), onOpenSession: vi.fn(), onChanged: vi.fn() };
+  const props = { workspaceId: 'ws-centered-run', graph: snapshot, sessions: new Map(), onOpenSession: vi.fn(), onChanged: vi.fn() };
   const view = render(<WorkflowGraphRun {...props} />);
-  await user.click(screen.getByRole('tab', { name: /Execute work/ }));
-  await user.click(screen.getByRole('button', { name: '放大' }));
+  const collapse = screen.getByRole('button', { name: '还原执行记录' });
+  await user.click(collapse);
+  await user.click(screen.getByRole('button', { name: '展开执行记录' }));
+  expect(screen.getByText('100%', { exact: true })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: '放大' })).toBeNull();
+  const node = screen.getByRole('tab', { name: /Execute work/ });
+  Object.defineProperties(node, {
+    offsetLeft: { value: 272 }, offsetTop: { value: 28 }, offsetWidth: { value: 204 }, offsetHeight: { value: 88 }
+  });
+  const viewport = node.closest<HTMLElement>('.workflow-graph-viewport')!;
+  const entry = within(screen.getByRole('region', { name: '执行记录' })).getByText('Execute work');
+  await user.click(entry);
+  expect([viewport.scrollLeft, viewport.scrollTop]).toEqual([374, 72]);
+  expect(document.activeElement).toBe(entry.closest('summary') ?? entry.closest('button'));
+  viewport.scrollLeft = 25;
+  await user.click(node);
+  expect([viewport.scrollLeft, viewport.scrollTop]).toEqual([374, 72]);
+  fireEvent.scroll(viewport);
   view.unmount();
   render(<WorkflowGraphRun {...props} />);
-  expect(screen.getByRole('tab', { name: /Execute work/ }).getAttribute('aria-selected')).toBe('true');
-  expect(screen.getByRole('button', { name: '重置缩放' }).textContent).toContain('110%');
+  const restored = screen.getByRole('tab', { name: /Execute work/ });
+  expect(restored.getAttribute('aria-selected')).toBe('true');
+  expect(restored.closest('.workflow-graph-viewport')?.scrollLeft).toBe(374);
   const previous = graphLayout(snapshot);
   snapshot.definition.nodes.push({ id: 'new', type: 'agent', name: 'New task', isolate: false, task: 'Task' });
   snapshot.definition.edges.push({ from: 'choose', to: 'new' });
@@ -380,11 +617,11 @@ it('uses live geometry for directional navigation and preserves native scrolling
   first.getBoundingClientRect = () => ({ left: 24, right: 228, top: 28, bottom: 116, width: 204, height: 88 } as DOMRect);
   next.getBoundingClientRect = () => ({ left: 272, right: 476, top: 28, bottom: 116, width: 204, height: 88 } as DOMRect);
   const viewport = next.closest('.workflow-graph-viewport') as HTMLElement;
-  next.scrollIntoView = () => { viewport.scrollLeft = 200; };
+  Object.defineProperties(next, { offsetLeft: { value: 272 }, offsetWidth: { value: 204 } });
   first.focus();
   fireEvent.keyDown(first, { key: 'ArrowRight' });
   expect(document.activeElement).toBe(next);
-  expect(viewport.scrollLeft).toBe(200);
+  expect(viewport.scrollLeft).toBe(374);
   expect(screen.queryByRole('tabpanel')).toBeNull();
   fireEvent.click(next, { detail: 0 });
   expect(screen.getByRole('tabpanel')).toBeTruthy();

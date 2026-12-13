@@ -1435,6 +1435,8 @@ export interface ConfirmRequest {
   requestId: string;
   title: string;
   detail: string;
+  /** This confirmation was initiated from the current workbench view. */
+  keepCurrentView?: boolean;
   desktopEvidence?: import('./confirmDialog').DesktopEvidencePreview;
   /** CLI 入站 MCP 写引擎配置的 TOFU 审查 */
   inboundMcpReview?: import('./inboundMcp').InboundMcpReview;

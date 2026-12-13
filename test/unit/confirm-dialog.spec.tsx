@@ -6,7 +6,7 @@
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { StoreProvider, useUiStore } from '../../src/renderer/src/store';
+import { StoreProvider, useConfirmQueueOpened, useUiStore } from '../../src/renderer/src/store';
 import { ConfirmDialog } from '../../src/renderer/src/components/ConfirmDialog';
 import { MOTION } from '../../src/renderer/src/components/motion';
 import { closeTopOverlay } from '../../src/renderer/src/keybindings/overlayStack';
@@ -33,17 +33,18 @@ const DANGEROUS: ConfirmRequest = {
 } as ConfirmRequest;
 
 /** ConfirmDialog 的 request 由 App 从 store confirms 驱动——测试同样走真实链路 */
-function Harness() {
+function Harness({ onQueueOpened }: { onQueueOpened: (workspaceId: string) => void }) {
   const { confirms } = useUiStore();
+  useConfirmQueueOpened(onQueueOpened);
   return <ConfirmDialog request={confirms[confirms.length - 1] ?? null} />;
 }
 
-async function renderApp() {
+async function renderApp(onQueueOpened = (_workspaceId: string) => {}) {
   // StoreProvider 首挂会异步拉取工作区、运行时等数据；等 hydration 提交后再推送 IPC。
   await act(async () => {
     render(
       <StoreProvider>
-        <Harness />
+        <Harness onQueueOpened={onQueueOpened} />
       </StoreProvider>
     );
   });
@@ -58,6 +59,22 @@ function closeConfirm(requestId: string) {
 }
 
 describe('ConfirmDialog 危险操作确认门（组件级）', () => {
+  it('keeps a foreground confirmation in place and still reveals the scheduler for a queued scheduler confirmation', async () => {
+    const onQueueOpened = vi.fn();
+    await renderApp(onQueueOpened);
+    act(() => currentApiMock().emit('workspaces:changed', {
+      workspaces: [{ id: 'ws-review', name: 'Review workspace', path: '/review', openedAt: 1 }],
+      activeWorkspaceId: 'ws-review'
+    }));
+    emitConfirm({ ...REQ, requestId: 'workflow-review', keepCurrentView: true });
+    expect(await screen.findByRole('dialog')).toBeTruthy();
+    expect(onQueueOpened).not.toHaveBeenCalled();
+
+    emitConfirm(REQ);
+    emitConfirm(DANGEROUS);
+    expect(onQueueOpened).toHaveBeenCalledExactlyOnceWith('ws-review');
+  });
+
   it('可见确认框切换队列请求时将焦点从旧批准按钮退回取消', async () => {
     const user = userEvent.setup();
     await renderApp();
