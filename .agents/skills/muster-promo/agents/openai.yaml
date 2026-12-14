@@ -1,0 +1,4 @@
+interface:
+  display_name: "集序宣传片与官网同步"
+  short_description: "补拍集序真实操作，统一更新中英文宣传片、官网和 README"
+  default_prompt: "用 $muster-promo 为本次新增功能补拍演示，同步中英文宣传片、官网和 README，完成本地验证。"

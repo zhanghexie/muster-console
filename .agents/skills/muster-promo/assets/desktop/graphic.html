@@ -1,0 +1,24 @@
+<style>
+*{box-sizing:border-box}body{font-family:system-ui;background:#16191f;color:#f1f4f6;margin:0;padding:22px 23px;font-size:15px}header{display:flex;align-items:center;justify-content:space-between;margin-bottom:26px}b{font-size:20px;letter-spacing:-.4px}button{cursor:pointer;background:#252a32;color:#dce3ee;font:inherit;border:0;border-radius:8px;padding:9px 16px;margin-left:6px}.on{color:#0d2723;background:#91ebd3}
+.axis,.lane{margin:0 18px 0 140px;position:relative}
+.axis{display:flex;justify-content:space-between;color:#aebcca;margin-bottom:12px;font-variant-numeric:tabular-nums}
+.lane{height:114px;background:repeating-linear-gradient(to right,#ffffff14 0 1px,transparent 1px 12.5%);border-right:1px solid #ffffff14}
+i{font-style:normal;position:absolute;left:-140px;top:17px}i+i{top:72px}
+.set{position:absolute;background:#99ded1;color:#0f2d29;top:8px;width:50%;border-radius:7px;padding:10px 12px;font-weight:630}.set+.set{top:64px;left:50%;color:#1c1943;background:#b8b0ff}
+#mark{position:absolute;left:50%;border-left:2px dashed #ecf6ff;height:100%;background:#ff985734}
+footer{background:#252a34;border-radius:9px;padding:15px;margin-top:21px;color:#dfe3ec}strong{font-size:17px;color:#a1f5d9;margin-right:24px}
+</style><header><b>Afterglow　 /　{{title}}</b><div><button id="a" class="on">{{adjacent}}</button><button id="b">{{cross}}</button></div></header>
+<div class="axis"><span>15:00</span><span>15:30</span><span>16:00</span><span>16:30</span><span>17:00</span></div>
+<div class="lane"><i>Echo Harbor</i><i id="artist">Soft Current</i><div class="set">15:00 – 16:00</div><div class="set" id="set">16:00 – 17:00</div><div id="mark"></div></div>
+<footer><strong id="min">0 min</strong><span id="status">{{ok}}</span></footer>
+<script>
+const $=id=>document.getElementById(id);
+function swap(b){
+$('a').classList.toggle('on',!b);$('b').classList.toggle('on',b);
+$('artist').textContent=b?'Velvet Pines':'Soft Current';
+$('set').style.left=b?'37.5%':'50%';$('set').style.width=b?'37.5%':'50%';$('set').textContent=b?'15:45 – 16:30':'16:00 – 17:00';
+$('mark').style.left=b?'37.5%':'50%';$('mark').style.width=b?'12.5%':'0%';
+$('min').textContent=b?'15 min':'0 min';$('status').textContent=b?'{{warn}}':'{{ok}}';
+}
+$('a').onclick=()=>swap(false);$('b').onclick=()=>swap(true);
+</script>
