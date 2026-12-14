@@ -625,9 +625,10 @@
 }
 
 .chat-body {
+  --chat-item-gap: 6px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--chat-item-gap);
 }
 
 /* 通用消息正文。带头像的气泡共用下方的圆角和描边。 */
@@ -1047,7 +1048,12 @@
 .turn-fold-body .acc-body {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--chat-item-gap);
+}
+
+/* 工具折起后相邻的两段 Worker 正文延续 Markdown 段距，工具卡和折叠头仍用紧凑间距。 */
+:where(.agent-chat-view .assistant.is-avatarless) .turn-fold-item:has(> .chat-text) + .turn-fold-item > .chat-text {
+  margin-block-start: calc(1em - var(--chat-item-gap));
 }
 
 /* 退场中的折叠体不截点击（summary 仍可点，支持反向打断回弹）；AnimatedDetails 同款 */

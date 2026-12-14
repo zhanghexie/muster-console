@@ -42,6 +42,15 @@
   line-height: 1.7;
 }
 
+/* Worker 回复只限制连续阅读的行长。代码、表格、图和部件沿用完整会话列。 */
+:where(.agent-chat-view .assistant.is-avatarless) .md-body.chat-text > :is(p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6, hr) {
+  max-inline-size: calc(52 * var(--font-body));
+}
+
+:where(.agent-chat-view .assistant.is-avatarless) .chat-text.is-intermediate > :is(p, ul, ol) {
+  color: var(--fg-secondary);
+}
+
 .chat-markdown-image {
   display: inline-flex;
   flex-direction: column;
@@ -514,6 +523,42 @@
 .md-body tbody tr:last-child th,
 .md-body tbody tr:last-child td {
   border-bottom: none;
+}
+
+/* Worker 表格与正文左对齐，横线区分行。保留列头词组及长标识符的局部横滚。 */
+:where(.agent-chat-view .assistant.is-avatarless) .md-body.chat-text p:has(+ .md-table-scroll) {
+  margin-bottom: 0.5em;
+}
+
+:where(.agent-chat-view .assistant.is-avatarless) .chat-text .md-table-scroll > table {
+  border: none;
+  border-radius: 0;
+  font-size: var(--font-control);
+}
+
+:where(.agent-chat-view .assistant.is-avatarless) .chat-text .md-table-scroll :is(th, td) {
+  padding: 7px 10px;
+  min-inline-size: 5em;
+  vertical-align: top;
+  border-right: none;
+}
+
+:where(.agent-chat-view .assistant.is-avatarless) .chat-text .md-table-scroll th {
+  font-weight: 500;
+  border-bottom-color: var(--border-control);
+}
+
+:where(.agent-chat-view .assistant.is-avatarless) .chat-text .md-table-scroll td {
+  word-break: normal;
+}
+
+:where(.agent-chat-view .assistant.is-avatarless) .chat-text .md-table-scroll :is(th, td):first-child {
+  padding-inline-start: 0;
+  text-wrap: balance;
+}
+
+:where(.agent-chat-view .assistant.is-avatarless) .chat-text .md-table-scroll :is(th, td):last-child {
+  padding-inline-end: 0;
 }
 
 .md-body input[type='checkbox'] {
