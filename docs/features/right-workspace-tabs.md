@@ -62,7 +62,7 @@ Ctrl+P 可在「已打开」中聚焦原标签，也可从书签、文件和右�
 
 切到已显示的标签只更改焦点，选择其他标签会填入当前焦点格。每个分屏包含该标签自己的位置和内容工具栏，编辑、保存、查找与网页地址等控件作用于所在格。右侧资源树跟随焦点标签。每格「收起此侧」保留对应标签，余下两格按位置转为左右或上下，剩一格时回到单屏。标签菜单的「解散分屏（保留此侧）」直接回到当前标签。关闭标签沿用保存、关闭和撤销流程，分屏组合与比例在当前工作区和会话内保留，切换作用域或重启后从单屏开始。全屏期间只显示选中标签，退出后恢复分屏。
 
-`useRightWorkspaceSplit.ts` 按可见标签 ID 管理槽位，复用 `shared/centerSplit.ts` 的预设和落点计算。右侧预览与中央区共用 `CenterSnapBar` 与 `SnapDividers`。编辑器、停靠视图、扩展和网页仍在原有宿主，槽位只改变几何和可见性。多个网页继续由唯一的 `BrowserPage` 管理，每个原生 guest 使用自己的槽位边界。宿主通过 `browser:guest-click` 报告真实 guest 点击，渲染层只聚焦当前右侧可见分屏中的匹配标签。
+`useRightWorkspaceSplit.ts` 按可见标签 ID 管理槽位，复用 `shared/centerSplit.ts` 的预设和落点计算。右侧预览与中央区共用 `CenterSnapBar` 与 `SnapDividers`。`.right-snap-preview` 挂在内容区内，预览在场时各内容页独立堆叠，停靠会话的输入条等悬浮控件随页面一起位于预览下方。编辑器、停靠视图、扩展和网页仍在原有宿主，槽位只改变几何和可见性。多个网页继续由唯一的 `BrowserPage` 管理，每个原生 guest 使用自己的槽位边界。宿主通过 `browser:guest-click` 报告真实 guest 点击，渲染层只聚焦当前右侧可见分屏中的匹配标签。
 
 AI 通过 `host.panel.run` 的 `list` 读取 `snapshot.right.split` 和 `selectedTabId`。单屏时 `split` 为 `null`，分屏时返回预设、物理格位顺序和比例。用 `split` 加 `placement: "right"`、`layoutId` 和现有标签 ID 排布各格，传 `ratio` 或 `ratios` 可同时调整分隔线。已有选中标签在目标格位中时保留焦点。用 `focus` 的 `tabId` 切焦点，用 `close` 加右侧位置和格位索引收起单格。省略索引会保留当前标签并解散分屏，标签条保留原标签。
 

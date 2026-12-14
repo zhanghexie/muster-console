@@ -1324,23 +1324,27 @@ export class BrowserTabService {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 5000); timer.unref?.();
     try {
-      const response = await browserSession().fetch(icon.href, { signal: controller.signal, credentials: 'omit', redirect: 'manual' });
-      if (!response.ok || !response.body) throw new Error('icon request failed');
-      const size = Number(response.headers.get('content-length'));
-      if (Number.isFinite(size) && size > 256 * 1024) throw new Error('icon is too large');
+      // A favicon is a hint. Sites may return a 404 or their HTML shell for /favicon.ico.
+      const response = await browserSession().fetch(icon.href, { signal: controller.signal, credentials: 'omit', redirect: 'manual' }).catch(() => null);
+      if (!response?.body) return null;
       const reader = response.body.getReader(), chunks: Buffer[] = [];
+      const maxBytes = 256 * 1024;
       let total = 0;
       try {
+        if (!response.ok || /^text\/html\b/i.test(response.headers.get('content-type') ?? '')) return null;
+        if (Number(response.headers.get('content-length')) > maxBytes) return null;
         for (;;) {
-          const part = await reader.read(); if (part.done) break;
+          const part = await reader.read().catch(() => null);
+          if (!part) return null;
+          if (part.done) break;
           total += part.value.byteLength;
-          if (total > 256 * 1024) throw new Error('icon is too large');
+          if (total > maxBytes) return null;
           chunks.push(Buffer.from(part.value));
         }
       } finally { await reader.cancel().catch(() => {}); }
-      if (this.tabs.get(tabId) !== tab || tab.url !== pageUrl || tab.favicon !== iconUrl) return null;
+      if (!total || this.tabs.get(tabId) !== tab || tab.url !== pageUrl || tab.favicon !== iconUrl) return null;
       const image = nativeImage.createFromBuffer(Buffer.concat(chunks));
-      if (image.isEmpty()) throw new Error('unsupported icon image');
+      if (image.isEmpty()) return null;
       const data = image.resize({ width: 32, height: 32, quality: 'best' }).toDataURL();
       return data.length <= 65_536 ? data : null;
     } finally { clearTimeout(timer); }

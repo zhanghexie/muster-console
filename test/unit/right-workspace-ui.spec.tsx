@@ -1,4 +1,5 @@
 import React from 'react';
+import { readFileSync } from 'node:fs';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { EditorView } from '@codemirror/view';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -176,6 +177,19 @@ async function editCurrent(): Promise<EditorView> { const button = await screen.
 describe('right workspace split', () => {
   const splitButton = () => screen.getByRole('button', { name: '选择分屏布局' });
   const shownFiles = () => [...document.querySelectorAll<HTMLElement>('.right-workspace-content .files-panel.is-shown')];
+
+  it('右侧布局预览将单屏内容页内的悬浮控件限制在预览层下', async () => {
+    render(tree());
+    await openFile('a.txt');
+    const [editor] = shownFiles();
+    fireEvent.click(splitButton());
+    fireEvent.pointerEnter(await screen.findByTestId('right-snap-cell-halves-0'));
+    const preview = editor.closest('.right-workspace-content')!.querySelector('.right-snap-preview')!;
+    render(<style>{readFileSync('src/renderer/src/styles/right-workspace.css', 'utf8')}</style>);
+    expect(getComputedStyle(editor).zIndex).toBe('0');
+    expect(Number(getComputedStyle(preview).zIndex)).toBeGreaterThan(0);
+    expect(screen.queryByText('松开后应用布局')).toBeNull();
+  });
 
   it('fills a second pane, changes focus and geometry, and returns to single view without replacing editors', async () => {
     render(tree());

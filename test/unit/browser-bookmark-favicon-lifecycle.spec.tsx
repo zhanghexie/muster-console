@@ -1,11 +1,29 @@
 import React from 'react';
-import { act, render } from '@testing-library/react';
+import { act, render, renderHook } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import { useBookmarkFavicon } from '../../src/renderer/src/browser/useBookmarkFavicon';
 import { initialRightWorkspace } from '../../src/shared/rightWorkspace';
 import type { RightWorkspaceBridge } from '../../src/renderer/src/rightWorkspace';
 import type { BrowserTabInfo } from '../../src/shared/browser';
 import { currentApiMock } from './helpers/api-mock';
+
+it('keeps the local bookmark icon silently on a cache miss and still reports IPC errors', async () => {
+  const ipcError = new Error('IPC disconnected');
+  const fetchIcon = vi.fn().mockResolvedValueOnce({ dataUrl: null }).mockRejectedValueOnce(ipcError);
+  currentApiMock().override('browser.bookmarkFavicon', fetchIcon);
+  const dispatch = vi.fn(), onError = vi.fn();
+  const bridge = { model: initialRightWorkspace('ws', 'session'), dispatch } as unknown as RightWorkspaceBridge;
+  const nodes = [{ id: 'site', label: 'Site', url: 'https://site.test/' }];
+  const tab = { id: 'tab', url: nodes[0].url, favicon: 'https://site.test/favicon.ico' } as BrowserTabInfo;
+  const view = renderHook(({ id }) => useBookmarkFavicon({ ...tab, id }, nodes, bridge, onError), { initialProps: { id: 'one' } });
+  await act(async () => {});
+  expect(fetchIcon).toHaveBeenCalledWith({ id: 'one' });
+  expect(onError).not.toHaveBeenCalled();
+  expect(dispatch).not.toHaveBeenCalled();
+  await act(async () => view.rerender({ id: 'two' }));
+  expect(onError).toHaveBeenCalledWith(ipcError);
+  expect(dispatch).not.toHaveBeenCalled();
+});
 
 it('does not assign a late favicon to the bookmark for a previous navigation', async () => {
   const api = currentApiMock();

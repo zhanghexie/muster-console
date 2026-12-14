@@ -198,6 +198,8 @@ a.right-bookmark-row { text-decoration: none; }
 .right-pane-title > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .right-pane-picker { padding: 8px; margin: 0; pointer-events: auto; }
 .right-snap-overlay { position: absolute; inset: 0; z-index: calc(var(--z-sticky) + 4); pointer-events: none; container: right-snap / inline-size; }
+/* Include file pages inside DockSurface as well as directly hosted tabs. */
+.right-workspace-content:has(> .right-snap-preview) .right-content-page { z-index: 0; }
 .right-snap-preview { position: absolute; z-index: 5; pointer-events: none; border-radius: var(--radius-card); }
 .right-snap-position { position: absolute; top: 38px; left: 50%; width: min(560px, calc(100% - 20px)); transform: translateX(-50%); }
 @container right-snap (width < 520px) { .right-snap-position .center-snap-bar { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; padding: 12px; }

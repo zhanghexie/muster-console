@@ -336,13 +336,37 @@ try {
     assert.equal(await svc.bookmarkFavicon(id), null); assert.equal(requests.length, 1);
   });
 
-  await check('bookmark icon fetch rejects redirects and oversized responses and ignores stale tabs', async () => {
+  await check('bookmark icons fall back locally for an HTML route or an undecodable image', async () => {
+    const { svc, id, guest } = await nativePage('https://native.test/page');
+    guest.emit('page-favicon-updated', {}, ['https://native.test/favicon.ico']);
+    const decode = mock.method(globalThis[key].nativeImage, 'createFromBuffer', () => ({ isEmpty: () => true }));
+    try {
+      browserSession.fetch = async () => new Response('<!doctype html><title>Site</title>', { headers: { 'content-type': 'text/html;charset=utf-8' } });
+      assert.equal(await svc.bookmarkFavicon(id), null);
+      assert.equal(decode.mock.callCount(), 0);
+      browserSession.fetch = async () => new Response('bad image', { headers: { 'content-type': 'image/x-icon' } });
+      assert.equal(await svc.bookmarkFavicon(id), null);
+      assert.equal(decode.mock.callCount(), 1);
+    } finally { decode.mock.restore(); }
+  });
+
+  await check('bookmark icon fetch skips unavailable sites, redirects, oversized responses and stale tabs', async () => {
     const { svc, id, guest } = await nativePage('https://native.test/page');
     guest.emit('page-favicon-updated', {}, ['https://native.test/favicon.png']);
-    browserSession.fetch = async () => new Response(null, { status: 302, headers: { location: 'https://other.test/icon.png' } });
-    await assert.rejects(svc.bookmarkFavicon(id), /icon request failed/);
+    browserSession.fetch = async () => { throw new Error('offline'); };
+    assert.equal(await svc.bookmarkFavicon(id), null);
+    browserSession.fetch = async () => new Response(new ReadableStream({ start(controller) { controller.error(new Error('interrupted')); } }));
+    assert.equal(await svc.bookmarkFavicon(id), null);
+    browserSession.fetch = async () => new Response('');
+    assert.equal(await svc.bookmarkFavicon(id), null);
+    browserSession.fetch = async () => new Response('missing', { status: 404 });
+    assert.equal(await svc.bookmarkFavicon(id), null);
+    browserSession.fetch = async () => new Response('redirect', { status: 302, headers: { location: 'https://other.test/icon.png' } });
+    assert.equal(await svc.bookmarkFavicon(id), null);
+    browserSession.fetch = async () => new Response('icon', { headers: { 'content-length': String(256 * 1024 + 1) } });
+    assert.equal(await svc.bookmarkFavicon(id), null);
     browserSession.fetch = async () => new Response(new Uint8Array(256 * 1024 + 1));
-    await assert.rejects(svc.bookmarkFavicon(id), /icon is too large/);
+    assert.equal(await svc.bookmarkFavicon(id), null);
     const pending = deferred();
     browserSession.fetch = () => pending.promise;
     const result = svc.bookmarkFavicon(id);
