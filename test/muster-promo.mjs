@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { writeSearchIndex } from '../apps/website/search-index.mjs';
 import {
   copyInputs,
   jobPath,
@@ -101,4 +102,18 @@ test('the recording setup actually assigns two workers to each demo project', as
   assert.deepEqual(team.works, ['schedule', 'map', 'tickets']);
   assert.deepEqual(owners, ['schedule', 'schedule', 'map', 'map', 'tickets', 'tickets']);
   assert.deepEqual(team.workers, ['w1', 'w2', 'w3', 'w4', 'w5', 'w6']);
+});
+
+test('a clean site build writes both crawler files before any assets exist', (t) => {
+  const { root } = fixture(t);
+  const dist = path.join(root, 'dist');
+  assert.equal(fs.existsSync(dist), false);
+  const site = 'https://muster.example';
+  writeSearchIndex(dist, site);
+  const read = file => fs.readFileSync(path.join(dist, file), 'utf8');
+  assert.match(read('robots.txt'), /^Sitemap: https:\/\/muster\.example\/sitemap\.xml$/m);
+  assert.deepEqual([...read('sitemap.xml').matchAll(/<loc>(.*?)<\/loc>/g)].map(match => match[1]),
+    ['/', '/en/', '/hosting', '/en/hosting'].map(route => site + route));
+  writeSearchIndex(dist, 'https://updated.example');
+  assert.doesNotMatch(read('sitemap.xml') + read('robots.txt'), /muster\.example/);
 });

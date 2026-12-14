@@ -38,4 +38,4 @@
 
 ## 海外发布
 
-[构建与部署说明](../../apps/website/README.md#海外部署)列出所需权限与变量。构建器生成双语规范链接、分享卡元数据、站点地图和 robots.txt。[分享图脚本](../../apps/website/share.mjs)直接使用各语言的工作区实拍。[网页转码](../../apps/website/web-video.mjs)在构建后按片长计算码率，做两遍 H.264 编码，校验静态资源大小。部署只读取 dist，使用独立的 [Worker 配置](../../apps/website/wrangler.jsonc)。未配置 Web Analytics 站点标识时不向站点注入统计脚本。内地部署、域名解析和远程连接服务独立管理。
+[构建与部署说明](../../apps/website/README.md#海外部署)列出所需权限与变量。构建器在素材校验通过后调用 [search-index.mjs](../../apps/website/search-index.mjs) 创建输出目录并写入站点地图和 robots.txt，再生成带双语规范链接和分享卡元数据的页面。[分享图脚本](../../apps/website/share.mjs)直接使用各语言的工作区实拍。[网页转码](../../apps/website/web-video.mjs)在构建后按片长计算码率，做两遍 H.264 编码，校验静态资源大小。部署只读取 dist，使用独立的 [Worker 配置](../../apps/website/wrangler.jsonc)。未配置 Web Analytics 站点标识时不向站点注入统计脚本。内地部署、域名解析和远程连接服务独立管理。

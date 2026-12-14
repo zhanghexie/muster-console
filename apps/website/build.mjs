@@ -8,6 +8,7 @@ import Markdown from 'react-markdown';
 import gfm from 'remark-gfm';
 import sharp from 'sharp';
 import { engines, sky } from './art.mjs';
+import { writeSearchIndex } from './search-index.mjs';
 import { features } from './features.mjs';
 import { timeline, chapters, duration, timecode } from './film/timeline.mjs';
 import { checkCanvasLayout, checkMacFrame } from './capture-check.mjs';
@@ -72,11 +73,7 @@ for (const lang of ['zh', 'en']) {
   await checkMacFrame(join(here, 'media', lang, 'preview.png'));
 }
 
-const urls = ['/','/en/','/hosting','/en/hosting'].map(page=>origin+page);
-writeFileSync(join(dist,'robots.txt'), 'User-agent: *\nAllow: /\nSitemap: '+origin+'/sitemap.xml\n');
-writeFileSync(join(dist,'sitemap.xml'), '<?xml version="1.0" encoding="UTF-8"?>\n' +
-  '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'+
-  urls.map(url=>'<url><loc>'+url+'</loc></url>').join('\n')+'\n</urlset>\n');
+writeSearchIndex(dist, origin);
 mkdirSync(join(dist,'marks'), {recursive:true});
 for (const [file] of engines) {
   copyFileSync(join(root,'src/renderer/src/assets/harness-brands',file),join(dist,'marks',file));
