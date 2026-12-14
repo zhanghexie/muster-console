@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Animated, Image, PanResponder, Pressable, StyleSheet, Text, View } from 'react-native';
 import { MOBILE_WORKSPACE_AVATAR_PREFIX, type MobileImageRef } from '@muster/mobile-protocol';
+import { t } from '../i18n';
 import type { MobileModel, MobileThreadRef } from '../model';
 import { mobileWorkspaceIconSource } from '../workspaceIcons';
 import { Glyph, IconButton, Identity } from './Primitives';
@@ -36,7 +37,7 @@ export function WorkspaceIdentity({ title, glyph, kind, colors, hostId, workspac
 }) {
   const imageId = glyph?.startsWith(MOBILE_WORKSPACE_AVATAR_PREFIX) ? glyph.slice(MOBILE_WORKSPACE_AVATAR_PREFIX.length) : undefined;
   const load = useCallback(async () => {
-    if (!loadAvatar || !hostId || !workspaceId || !imageId) throw new Error('没有可用的头像');
+    if (!loadAvatar || !hostId || !workspaceId || !imageId) throw new Error(t('没有可用的头像'));
     return loadAvatar(hostId, workspaceId, imageId);
   }, [hostId, imageId, loadAvatar, workspaceId]);
   const key = imageId ? JSON.stringify([hostId, mediaVersion, workspaceId, imageId]) : undefined;
@@ -53,12 +54,12 @@ export function MessageImage({ image, reference, messageId, mediaVersion, loadIm
   const { hostId, kind, id: targetId } = reference;
   const key = JSON.stringify([hostId, mediaVersion, kind, targetId, messageId, id]);
   const load = useCallback(async () => {
-    if (!loadImage) throw new Error('电脑版本不支持图片预览');
+    if (!loadImage) throw new Error(t('电脑版本不支持图片预览'));
     return loadImage({ hostId, kind, id: targetId }, messageId, id);
   }, [hostId, id, kind, loadImage, messageId, targetId]);
   const { uri, failed, retry } = useResolvedImage(key, loadImage ? load : undefined, online);
-  return <ImageCard key={key} title={name || '会话图片'} uri={uri} loading={!!loadImage && !uri && !failed} onOpen={onOpen}
-    action={failed ? (online ? '点按重试' : '电脑离线，图片暂时不可用') : undefined}
+  return <ImageCard key={key} title={name || t('会话图片')} uri={uri} loading={!!loadImage && !uri && !failed} onOpen={onOpen}
+    action={failed ? (online ? t('点按重试') : t('电脑离线，图片暂时不可用')) : undefined}
     onLoad={loadImage && (uri || (failed && online)) ? retry : undefined}
     colors={colors} testID={`message-image-${id}`} />;
 }
@@ -68,8 +69,8 @@ export function LinkedImage({ source, alt, colors, onOpen }: {
 }) {
   const supported = /^https:\/\/[^\s\p{Cc}]+$/iu.test(source);
   const [shown, setShown] = useState(false);
-  return <ImageCard key={source} title={alt || '网络图片'} uri={shown && supported ? source : undefined} colors={colors} onOpen={onOpen}
-    action={!shown && supported ? '点按加载网络图片' : !supported ? '图片源不可用' : undefined}
+  return <ImageCard key={source} title={alt || t('网络图片')} uri={shown && supported ? source : undefined} colors={colors} onOpen={onOpen}
+    action={!shown && supported ? t('点按加载网络图片') : !supported ? t('图片源不可用') : undefined}
     onLoad={supported ? () => setShown(true) : undefined} testID="linked-image" />;
 }
 
@@ -97,7 +98,7 @@ function ImageCard({ title, uri, loading, action, onLoad, onOpen, colors, testID
   }
   return (
     <Pressable testID={testID} disabled={!canOpen} onPress={canOpen ? press : undefined} accessibilityRole={canOpen ? 'button' : 'image'}
-      accessibilityLabel={title} accessibilityHint={ready ? '打开图片预览' : action}
+      accessibilityLabel={title} accessibilityHint={ready ? t('打开图片预览') : action}
       style={[styles.card, { backgroundColor: colors.raised, borderColor: colors.line }]}>
       {ready ? <Image source={{ uri: ready }} accessibilityLabel={title} resizeMode="contain"
         onError={() => setBadUri(ready)} style={styles.image} /> : (
@@ -105,7 +106,7 @@ function ImageCard({ title, uri, loading, action, onLoad, onOpen, colors, testID
           {loading ? <ActivityIndicator size="small" color={colors.accent} /> : <Glyph name="image-outline" color={colors.muted} />}
           <View style={styles.labels}>
             <Text numberOfLines={2} style={[styles.title, { color: colors.text }]}>{title}</Text>
-            {action || badUri ? <Text style={[styles.hint, { color: colors.muted }]}>{action || '图片暂时无法显示'}</Text> : null}
+            {action || badUri ? <Text style={[styles.hint, { color: colors.muted }]}>{action || t('图片暂时无法显示')}</Text> : null}
           </View>
         </View>
       )}
@@ -149,10 +150,10 @@ export function ThreadImageViewer({ image, colors, close }: { image: ImagePrevie
   return <View testID="thread-image-preview" style={[layout.fill, { backgroundColor: colors.page }]}>
     <View style={styles.viewerHeader}>
       <Text accessibilityRole="header" numberOfLines={1} style={[styles.viewerTitle, { color: colors.text }]}>{image.title}</Text>
-      <IconButton colors={colors} label="关闭图片预览" icon="close" onPress={close} />
+      <IconButton colors={colors} label={t('关闭图片预览')} icon="close" onPress={close} />
     </View>
     <View {...drag.panHandlers} style={styles.viewport} onLayout={({ nativeEvent }) => setViewport(nativeEvent.layout)}>
-      {failed ? <Text accessibilityRole="alert" style={[styles.previewError, { color: colors.secondary }]}>图片暂时无法显示</Text>
+      {failed ? <Text accessibilityRole="alert" style={[styles.previewError, { color: colors.secondary }]}>{t('图片暂时无法显示')}</Text>
         : <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, { transform: [
           { translateX: translation.x }, { translateY: translation.y }, { scale: zoom },
         ] }]}>
@@ -161,10 +162,10 @@ export function ThreadImageViewer({ image, colors, close }: { image: ImagePrevie
         </Animated.View>}
     </View>
     {!failed ? <View style={[styles.zoom, { borderColor: colors.line }]}>
-      <Pressable accessibilityRole="button" accessibilityLabel="缩小" accessibilityState={{ disabled: zoom <= 1 }} disabled={zoom <= 1}
+      <Pressable accessibilityRole="button" accessibilityLabel={t('缩小')} accessibilityState={{ disabled: zoom <= 1 }} disabled={zoom <= 1}
         style={styles.zoomButton} onPress={() => changeZoom(-1)}><Glyph name="remove" size={23} color={zoom <= 1 ? colors.disabled : colors.text} /></Pressable>
       <Text accessibilityLiveRegion="polite" style={[styles.zoomValue, { color: colors.text }]}>{zoom * 100}%</Text>
-      <Pressable accessibilityRole="button" accessibilityLabel="放大" accessibilityState={{ disabled: zoom >= 4 }} disabled={zoom >= 4}
+      <Pressable accessibilityRole="button" accessibilityLabel={t('放大')} accessibilityState={{ disabled: zoom >= 4 }} disabled={zoom >= 4}
         style={styles.zoomButton} onPress={() => changeZoom(1)}><Glyph name="add" size={23} color={zoom >= 4 ? colors.disabled : colors.text} /></Pressable>
     </View> : null}
   </View>;

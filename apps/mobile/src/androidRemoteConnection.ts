@@ -1,5 +1,6 @@
 import { requireOptionalNativeModule } from 'expo';
 import { AppRegistry, AppState, PermissionsAndroid, Platform } from 'react-native';
+import { t } from './i18n';
 
 export interface AndroidRemoteConnectionStatus {
   available: boolean;
@@ -55,18 +56,18 @@ export async function getAndroidRemoteConnectionStatus(): Promise<AndroidRemoteC
 
 export async function startAndroidRemoteConnection(): Promise<void> {
   const module = nativeConnection();
-  if (!module) throw new Error('此安装版本不支持 Android 锁屏连接。');
-  if (AppState.currentState !== 'active') throw new Error('请返回 Muster 后启用锁屏连接。');
+  if (!module) throw new Error(t('此安装版本不支持 Android 锁屏连接。'));
+  if (AppState.currentState !== 'active') throw new Error(t('请返回 Muster 后启用锁屏连接。'));
   if (Number(Platform.Version) >= 33) {
     const permission = PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS;
     if (!await PermissionsAndroid.check(permission) && await PermissionsAndroid.request(permission) !== PermissionsAndroid.RESULTS.GRANTED) {
-      throw new AndroidRemoteNotificationsError('锁屏连接需要显示状态通知。请在系统设置中允许 Muster 发送通知。');
+      throw new AndroidRemoteNotificationsError(t('锁屏连接需要显示状态通知。请在系统设置中允许 Muster 发送通知。'));
     }
   }
   try { await module.start(); }
   catch (error) {
     if (module.notificationsAllowed() === false) {
-      throw new AndroidRemoteNotificationsError('请在系统设置中允许 Muster 远程连接通知。');
+      throw new AndroidRemoteNotificationsError(t('请在系统设置中允许 Muster 远程连接通知。'));
     }
     throw error;
   }
@@ -74,9 +75,9 @@ export async function startAndroidRemoteConnection(): Promise<void> {
 
 export async function openAndroidRemoteNotificationSettings(): Promise<void> {
   const module = nativeConnection();
-  if (!module) throw new Error('此安装版本不支持 Android 锁屏连接。');
+  if (!module) throw new Error(t('此安装版本不支持 Android 锁屏连接。'));
   try { await module.openNotificationSettings(); }
-  catch { throw new Error('无法打开通知设置。请在系统设置的应用列表中打开 Muster 的通知设置。'); }
+  catch { throw new Error(t('无法打开通知设置。请在系统设置的应用列表中打开 Muster 的通知设置。')); }
 }
 
 export async function stopAndroidRemoteConnection(): Promise<void> {

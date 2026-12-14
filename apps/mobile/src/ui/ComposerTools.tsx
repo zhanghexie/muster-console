@@ -1,5 +1,6 @@
 import { Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { MobileModelOption } from '@muster/mobile-protocol';
+import { t } from '../i18n';
 import type { AttachmentSource } from '../attachments';
 import { attachmentSizeLabel } from '../attachments';
 import type { MobileDraftAttachment } from '../model';
@@ -34,14 +35,14 @@ export function AttachmentTray({ open, canAddFiles, canAddImages, pick, colors }
       {attachmentOptions.map(({ source, label, icon, testID }) => {
         const disabled = source === 'files' ? !canAddFiles : !canAddImages;
         return (
-          <Pressable key={source} testID={testID} accessibilityRole="button" accessibilityLabel={label}
-            accessibilityState={{ disabled }} accessibilityHint={source !== 'files' && canAddFiles && disabled ? '切换到支持图片的模型后可添加' : undefined}
+          <Pressable key={source} testID={testID} accessibilityRole="button" accessibilityLabel={t(label)}
+            accessibilityState={{ disabled }} accessibilityHint={source !== 'files' && canAddFiles && disabled ? t('切换到支持图片的模型后可添加') : undefined}
             disabled={disabled} onPress={() => pick(source)}
             style={({ pressed }) => [styles.attachmentAction, { backgroundColor: pressed ? colors.pressed : colors.raised }]}>
             <View style={[styles.attachmentIcon, { backgroundColor: disabled ? colors.raised : colors.tint }]}>
               <Glyph name={icon} size={22} color={disabled ? colors.disabled : colors.accent} />
             </View>
-            <Text style={[styles.attachmentLabel, { color: disabled ? colors.disabled : colors.text }]}>{label}</Text>
+            <Text style={[styles.attachmentLabel, { color: disabled ? colors.disabled : colors.text }]}>{t(label)}</Text>
           </Pressable>
         );
       })}
@@ -65,7 +66,7 @@ export function DraftAttachments({ attachments, disabled, remove, colors }: {
             <Text numberOfLines={1} ellipsizeMode="middle" style={[styles.fileName, { color: colors.text }]}>{file.name}</Text>
             <Text numberOfLines={1} style={[styles.fileSize, { color: colors.muted }]}>{attachmentSizeLabel(file.size)}</Text>
           </View>
-          <Pressable testID={`composer-remove-${file.id}`} accessibilityRole="button" accessibilityLabel={`移除附件 ${file.name}`}
+          <Pressable testID={`composer-remove-${file.id}`} accessibilityRole="button" accessibilityLabel={t('移除附件 {{name}}', { name: file.name })}
             disabled={disabled} accessibilityState={{ disabled }} onPress={() => remove(file.id)} hitSlop={6}
             style={({ pressed }) => [styles.remove, { backgroundColor: pressed ? colors.pressed : 'transparent' }]}>
             <Glyph name="close" size={17} color={disabled ? colors.disabled : colors.secondary} />
@@ -85,8 +86,8 @@ export function ModelChooser({ open, close, select, options, selectedId, changin
       <Pressable style={styles.scrim} onPress={close} accessible={false} />
       <View accessibilityViewIsModal style={[styles.sheet, layout.hairline, { backgroundColor: colors.page, borderColor: colors.line }]}>
         <View style={styles.sheetHead}>
-          <Text accessibilityRole="header" style={[styles.sheetTitle, { color: colors.text }]}>选择模型</Text>
-          <IconButton colors={colors} label="关闭模型选择" icon="close" onPress={close} flat testID="composer-model-close" />
+          <Text accessibilityRole="header" style={[styles.sheetTitle, { color: colors.text }]}>{t('选择模型')}</Text>
+          <IconButton colors={colors} label={t('关闭模型选择')} icon="close" onPress={close} flat testID="composer-model-close" />
         </View>
         {error ? <Notice text={error} colors={colors} error /> : null}
         <ScrollView accessibilityRole="radiogroup" overScrollMode="never" bounces={false} style={styles.optionList} keyboardShouldPersistTaps="handled">
@@ -96,12 +97,12 @@ export function ModelChooser({ open, close, select, options, selectedId, changin
             return (
               <Pressable key={option.id} testID={`composer-model-${option.id}`} disabled={!!changing}
                 accessibilityRole="radio" accessibilityState={{ checked: selected, busy, disabled: !!changing }}
-                accessibilityLabel={[option.label, option.provider, option.acceptsImages ? '支持图片' : undefined].filter(Boolean).join('，')}
+                accessibilityLabel={[option.label, option.provider, option.acceptsImages ? t('支持图片') : undefined].filter(Boolean).join(t('，'))}
                 style={({ pressed }) => [styles.modelRow, { backgroundColor: pressed ? colors.pressed : selected ? colors.tint : colors.page }]}
                 onPress={() => select(option.id)}>
                 <View style={styles.optionLabels}>
                   <Text numberOfLines={1} style={[styles.optionName, { color: colors.text }]}>{option.label}</Text>
-                  {option.provider || busy ? <Text numberOfLines={1} style={[styles.optionMeta, { color: colors.muted }]}>{busy ? '正在切换…' : option.provider}</Text> : null}
+                  {option.provider || busy ? <Text numberOfLines={1} style={[styles.optionMeta, { color: colors.muted }]}>{busy ? t('正在切换…') : option.provider}</Text> : null}
                 </View>
                 {option.acceptsImages ? <Glyph name="image-outline" size={16} color={colors.secondary} /> : null}
                 {selected ? <Glyph name="checkmark" size={19} color={colors.accent} /> : null}

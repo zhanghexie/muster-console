@@ -2,6 +2,7 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import { useState, type ComponentProps, type ReactNode } from 'react';
 import { Alert, Clipboard, Image, Pressable, StyleSheet, Text, View, type ImageSourcePropType, type StyleProp, type ViewStyle } from 'react-native';
 import type { MobilePhase, MobilePlatform } from '@muster/mobile-protocol';
+import { t } from '../i18n';
 import type { MobileDevice } from '../model';
 import { layout, type MobileColors } from './theme';
 
@@ -23,14 +24,14 @@ export const phasePresentation = {
   error: { label: '失败', tone: 'attention', icon: 'warning-outline' },
   done: { label: '已完成', tone: 'active', icon: 'checkmark-circle-outline' },
   idle: { label: '空闲', tone: 'plain', icon: 'time-outline' },
-} satisfies Record<MobilePhase, { label: string; tone: Tone; icon: IconName }>;
+} as const satisfies Record<MobilePhase, { label: string; tone: Tone; icon: IconName }>;
 
 export const connectionPresentation = {
   online: { label: '在线', tone: 'active' },
   connecting: { label: '连接中', tone: 'plain' },
   offline: { label: '离线', tone: 'plain' },
   revoked: { label: '需重新配对', tone: 'attention' },
-} satisfies Record<MobileDevice['state'], { label: string; tone: Tone }>;
+} as const satisfies Record<MobileDevice['state'], { label: string; tone: Tone }>;
 
 export const platforms = {
   darwin: 'macOS',
@@ -111,9 +112,9 @@ export function IconButton({ label, icon, onPress, colors, testID, flat }: {
 export function CopyButton({ value, label, colors }: { value: string; label: string; colors: MobileColors }) {
   const [copied, setCopied] = useState<string>();
   return (
-    <Pressable accessibilityRole="button" accessibilityLabel={copied === value ? '已复制' : label} onPress={() => {
+    <Pressable accessibilityRole="button" accessibilityLabel={copied === value ? t('已复制') : label} onPress={() => {
       try { Clipboard.setString(value); setCopied(value); }
-      catch { Alert.alert('无法复制', '请稍后重试。'); }
+      catch { Alert.alert(t('无法复制'), t('请稍后重试。')); }
     }} style={({ pressed }) => [styles.copy, { backgroundColor: pressed ? colors.pressed : 'transparent' }]}>
       <Glyph name={copied === value ? 'checkmark' : 'copy-outline'} size={17} color={colors.secondary} />
     </Pressable>
@@ -135,7 +136,7 @@ export function PageHeading({ title, detail, colors, action }: { title: string; 
 export function DetailHeader({ title, detail, colors, close, action }: { title: string; detail?: string; colors: MobileColors; close: () => void; action?: ReactNode }) {
   return (
     <View style={[styles.detailHeader, { borderColor: colors.line }]}>
-      <IconButton colors={colors} label="返回" icon="chevron-back" onPress={close} testID="detail-back" flat />
+      <IconButton colors={colors} label={t('返回')} icon="chevron-back" onPress={close} testID="detail-back" flat />
       <View style={styles.headingText}>
         <Text accessibilityRole="header" numberOfLines={2} style={[styles.detailTitle, { color: colors.text }]}>{title}</Text>
         {detail ? <Text numberOfLines={2} style={[styles.detailText, { color: colors.muted }]}>{detail}</Text> : null}

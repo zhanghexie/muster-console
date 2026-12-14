@@ -2,6 +2,8 @@ import { memo, useMemo, useState, type ReactElement } from 'react';
 import { ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native';
 import { render } from 'pele';
 import { SvgCss } from 'react-native-svg/css';
+import { t } from '../i18n';
+import { useMobileLocale } from './language';
 import type { MobileColors } from './theme';
 
 const FONT_SIZE = 15;
@@ -59,6 +61,7 @@ export function renderNativeMermaid(source: string, colors: MobileColors): { xml
 }
 
 export const NativeMermaid = memo(function NativeMermaid({ source, colors, fallback }: { source: string; colors: MobileColors; fallback?: ReactElement }) {
+  useMobileLocale();
   const picture = useMemo(() => renderNativeMermaid(source, colors), [source, colors]);
   const [measured, setMeasured] = useState(0);
   const { width } = useWindowDimensions();
@@ -72,7 +75,7 @@ export const NativeMermaid = memo(function NativeMermaid({ source, colors, fallb
     <View style={[styles.frame, { borderColor: colors.line, backgroundColor: colors.page }]}
       onLayout={event => setMeasured(event.nativeEvent.layout.width)}>
       <ScrollView testID="markdown-mermaid" horizontal nestedScrollEnabled overScrollMode="never" bounces={false} showsHorizontalScrollIndicator
-        accessibilityLabel="Mermaid 图表" keyboardShouldPersistTaps="handled" style={styles.scroll}
+        accessibilityLabel={t('Mermaid 图表')} keyboardShouldPersistTaps="handled" style={styles.scroll}
         contentContainerStyle={styles.content}>
         <SvgCss xml={picture.xml} width={Math.ceil(picture.width * scale)} height={Math.ceil(picture.height * scale)} fallback={fallback} />
       </ScrollView>

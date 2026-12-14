@@ -5,6 +5,8 @@ import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import remarkParse from 'remark-parse';
 import { unified } from 'unified';
+import { t } from '../i18n';
+import { useMobileLocale } from './language';
 import { remarkStripCjkEmphasisZwsp, softenCjkMarkdownEmphasis } from '../../../../src/shared/cjkMarkdownEmphasis';
 import { guardInlineMathCurrency } from '../../../../src/shared/markdownMathGuard';
 import { NativeMath } from './NativeMath';
@@ -66,7 +68,7 @@ function openableUrl(value: string | undefined): string | undefined {
 }
 
 function openLink(url: string): void {
-  void Linking.openURL(url).catch(() => Alert.alert('链接无法打开', '请检查链接地址后重试。'));
+  void Linking.openURL(url).catch(() => Alert.alert(t('链接无法打开'), t('请检查链接地址后重试。')));
 }
 
 function imageRef(node: PhrasingContent, context: RenderContext) {
@@ -107,7 +109,7 @@ function RichText({ nodes, style, ctx, heading }: {
   const flush = () => {
     if (!line.length) return;
     items.push(<Text key={items.length} accessibilityRole={heading ? 'header' : undefined}
-      accessibilityActions={ctx.onActions ? [{ name: 'messageActions', label: '消息操作' }] : undefined}
+      accessibilityActions={ctx.onActions ? [{ name: 'messageActions', label: t('消息操作') }] : undefined}
       onAccessibilityAction={ctx.onActions ? event => {
         if (event.nativeEvent.actionName === 'messageActions') ctx.onActions?.();
       } : undefined}
@@ -141,7 +143,7 @@ function MarkdownTable({ node, ctx }: { node: Table; ctx: RenderContext }) {
     return Math.min(216, Math.max(102, greatest * 8 + 26));
   });
   return (
-    <ScrollView horizontal nestedScrollEnabled overScrollMode="never" bounces={false} accessibilityLabel="Markdown 表格"
+    <ScrollView horizontal nestedScrollEnabled overScrollMode="never" bounces={false} accessibilityLabel={t('Markdown 表格')}
       showsHorizontalScrollIndicator style={styles.scroll} keyboardShouldPersistTaps="handled">
       <View testID="markdown-table" style={[styles.table, { borderColor: ctx.colors.line }]}>
         {node.children.map((row, index) => (
@@ -168,7 +170,7 @@ function CodeBlock({ value, lang, colors }: { value: string; lang?: string | nul
     <View testID="markdown-code" style={[styles.code, { backgroundColor: colors.raised, borderColor: colors.line }]}>
       <View style={styles.codeActions}>
         {lang ? <Text style={[styles.codeLabel, { color: colors.muted }]}>{lang}</Text> : null}
-        <CopyButton label="复制代码" value={value} colors={colors} />
+        <CopyButton label={t('复制代码')} value={value} colors={colors} />
       </View>
       <ScrollView horizontal nestedScrollEnabled overScrollMode="never" bounces={false} keyboardShouldPersistTaps="handled" style={styles.scroll}>
         <Text style={[styles.codeText, { color: colors.text }]}>{value}</Text>
@@ -197,7 +199,7 @@ function blocks(nodes: RootContent[], ctx: RenderContext): ReactNode[] {
           const checked = typeof item.checked === 'boolean';
           const marker = checked ? item.checked ? '✓' : '□' : node.ordered ? `${(node.start ?? 1) + index}.` : '•';
           return <View key={index} style={styles.listItem}>
-            <Text accessibilityLabel={checked ? item.checked ? '已完成' : '待完成' : undefined}
+            <Text accessibilityLabel={checked ? item.checked ? t('已完成') : t('待完成') : undefined}
               style={[styles.text, styles.marker, { color: checked && item.checked ? ctx.colors.accent : ctx.foreground }]}>{marker}</Text>
             <View style={styles.itemBody}>{blocks(item.children, ctx)}</View>
           </View>;
@@ -215,6 +217,7 @@ function blocks(nodes: RootContent[], ctx: RenderContext): ReactNode[] {
 }
 
 export const NativeMarkdown = memo(function NativeMarkdown({ text, colors, foreground = colors.text, renderImage, onActions }: NativeMarkdownProps) {
+  useMobileLocale();
   const tree = useMemo(() => parse(text), [text]);
   const { definitions, footnotes } = useMemo(() => {
     const definitions = new Map<string, Definition>();

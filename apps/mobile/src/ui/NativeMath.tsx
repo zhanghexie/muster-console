@@ -8,6 +8,8 @@ import { mathjax } from 'mathjax-full/js/mathjax.js';
 import { TeX } from 'mathjax-full/js/input/tex.js';
 import 'mathjax-full/js/input/tex/ams/AmsConfiguration.js';
 import { SVG } from 'mathjax-full/js/output/svg.js';
+import { t } from '../i18n';
+import { useMobileLocale } from './language';
 
 const MAX_SOURCE_LENGTH = 8_192;
 const adaptor = liteAdaptor();
@@ -32,6 +34,7 @@ function renderFormula(source: string, block: boolean): { xml: string; width: nu
 }
 
 export const NativeMath = memo(function NativeMath({ source, color, block = false }: { source: string; color: string; block?: boolean }) {
+  useMobileLocale();
   const expression = useMemo(() => renderFormula(source, block), [source, block]);
   const window = useWindowDimensions();
   const fallback = <Text style={[styles.source, { color }]}>{source}</Text>;
@@ -42,7 +45,7 @@ export const NativeMath = memo(function NativeMath({ source, color, block = fals
   const scale = Math.min(ex, Math.max(95, capWidth) / expression.width, 450 / expression.height);
   const width = Math.ceil(expression.width * scale);
   const height = Math.ceil(expression.height * scale);
-  const label = `公式 ${source}`;
+  const label = t('公式 {{source}}', { source });
   const svg = <SvgXml xml={expression.xml} width={width} height={height} color={color} fallback={fallback} />;
   // Inline views in native Text require an explicit pixel size on both axes.
   return block ? <ScrollView horizontal nestedScrollEnabled overScrollMode="never" bounces={false} style={styles.block}

@@ -2,10 +2,12 @@
 
 import { act, fireEvent, render, renderAsync, screen, waitFor, within } from '@testing-library/react-native';
 import * as SecureStore from 'expo-secure-store';
-import { AccessibilityInfo, Alert, Animated, Appearance, DeviceEventEmitter, Dimensions, FlatList, Image, Keyboard, KeyboardAvoidingView, Modal, Platform, Text } from 'react-native';
+import { AccessibilityInfo, Alert, Animated, Appearance, AppState, DeviceEventEmitter, Dimensions, FlatList, Image, Keyboard, KeyboardAvoidingView, Modal, Platform, Text } from 'react-native';
 import { MOBILE_WORKSPACE_AVATAR_PREFIX, type MobileConversation, type MobileMessage } from '@muster/mobile-protocol';
 import type { MobileDevice, MobileModel, MobileOpenThread, MobileThreadRef } from '../../model';
 import { mobileWorkspaceIconSource } from '../../workspaceIcons';
+import { applyMobileLanguage } from '../../i18n';
+import { systemLocale } from '../../systemLocale';
 import { MobileRoot } from '../MobileRoot';
 
 jest.mock('@expo/vector-icons/Ionicons', () => () => null);
@@ -285,6 +287,97 @@ test('board clears workspace and device choices removed by a full device refresh
   expect(screen.getByRole('checkbox', { name: '产品，工作电脑' })).not.toBeChecked();
 });
 
+describe('phone language preference', () => {
+  const languageKey = 'muster.mobile.language.v1';
+  afterEach(() => {
+    jest.mocked(systemLocale).mockReturnValue('zh-CN');
+    act(() => applyMobileLanguage('system'));
+  });
+
+  test('changing the language preserves navigation, persists across launches and leaves desktop data alone', async () => {
+    const values = new Map<string, string>();
+    jest.spyOn(SecureStore, 'getItemAsync').mockImplementation(async key => values.get(key) ?? null);
+    jest.spyOn(SecureStore, 'setItemAsync').mockImplementation(async (key, value) => { values.set(key, value); });
+    const device = { ...hosts[0], agents: [{ ...recent, title: '安装更新', preview: '需要你' }] };
+    const model = makeModel({ devices: [device] });
+    const first = await renderAsync(<MobileRoot model={model} />);
+    fireEvent.press(screen.getByTestId('open-settings'));
+    expect(screen.getByTestId('language-system')).toBeChecked();
+    await act(async () => fireEvent.press(screen.getByRole('radio', { name: 'English' })));
+    expect(screen.getByRole('header', { name: 'Settings' })).toBeOnTheScreen();
+    expect(screen.getByRole('radio', { name: 'Dark' })).toBeEnabled();
+    expect(screen.getByTestId('language-en')).toBeChecked();
+    expect(values.get(languageKey)).toBe('en');
+    fireEvent.press(screen.getByTestId('detail-back'));
+    expect(screen.getByRole('tab', { name: 'Recent chats' })).toBeSelected();
+    expect(screen.getByText('Dispatchers · 1 device online')).toBeOnTheScreen();
+    expect(screen.getByText('安装更新')).toBeOnTheScreen();
+    expect(screen.getByText('需要你')).toBeOnTheScreen();
+    await first.unmountAsync();
+
+    applyMobileLanguage('system');
+    const restored = await renderAsync(<MobileRoot model={model} />);
+    fireEvent.press(screen.getByTestId('nav-board'));
+    expect(screen.getByRole('header', { name: 'Global board' })).toBeOnTheScreen();
+    expect(screen.getByText('2 sessions · 1 device')).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: 'Needs you, 1 session' })).toBeOnTheScreen();
+    fireEvent.press(screen.getByTestId('board-scope-open'));
+    expect(screen.getByRole('header', { name: 'Filter board' })).toBeOnTheScreen();
+    fireEvent.press(screen.getByTestId('board-scope-close'));
+    fireEvent.press(screen.getByTestId('nav-contacts'));
+    expect(screen.getByRole('button', { name: 'Add device' })).toBeOnTheScreen();
+    fireEvent.press(screen.getByTestId('add-device'));
+    expect(screen.getByText('Connect your computer')).toBeOnTheScreen();
+    expect(screen.getByTestId('pair-paste-input')).toHaveProp('placeholder', 'Paste the link from your computer');
+    fireEvent.press(screen.getByTestId('detail-back'));
+    fireEvent.press(screen.getByTestId('nav-recent'));
+    fireEvent.press(screen.getByTestId('open-settings'));
+    await act(async () => fireEvent.press(screen.getByTestId('language-system')));
+    expect(values.get(languageKey)).toBe('system');
+    expect(screen.getByRole('header', { name: '设置' })).toBeOnTheScreen();
+    await restored.unmountAsync();
+  });
+
+  test('a system locale change updates an open thread without losing the draft or translating agent text', async () => {
+    const subscriptions = jest.spyOn(AppState, 'addEventListener').mockClear();
+    jest.mocked(systemLocale).mockReturnValue('en-US');
+    jest.spyOn(SecureStore, 'getItemAsync').mockResolvedValue(null);
+    const thread = opened('desk', 'worker', [
+      { id: 'reply', role: 'assistant', text: '加载更早消息', createdAt: updatedAt },
+      { id: 'ask', role: 'assistant', text: '', createdAt: updatedAt,
+        question: { id: 'overlap', text: '可以保留两场吗？', status: 'pending', options: [{ label: '允许', value: 'allow' }] } },
+    ]);
+    const model = makeModel({ thread });
+    await renderAsync(<MobileRoot model={model} />);
+    expect(screen.getByText('Online')).toBeOnTheScreen();
+    expect(screen.getByText('Your agent has a question')).toBeOnTheScreen();
+    expect(screen.getByText('加载更早消息')).toBeOnTheScreen();
+    expect(screen.getByText('允许')).toBeOnTheScreen();
+    expect(screen.getByText('Send answer')).toBeOnTheScreen();
+    fireEvent.changeText(screen.getByTestId('composer-input'), 'Draft {{name}}');
+    jest.mocked(systemLocale).mockReturnValue('zh-Hans');
+    act(() => {
+      for (const [event, listener] of subscriptions.mock.calls) if (event === 'change') listener('active');
+    });
+    expect(screen.getByText('提交回答')).toBeOnTheScreen();
+    expect(screen.getByTestId('composer-input')).toHaveProp('value', 'Draft {{name}}');
+  });
+
+  test('a failed save leaves the persisted language selected and a failed read uses the system locale', async () => {
+    jest.mocked(systemLocale).mockReturnValue('en-GB');
+    jest.spyOn(SecureStore, 'getItemAsync').mockRejectedValue(new Error('Unavailable'));
+    jest.spyOn(SecureStore, 'setItemAsync').mockRejectedValue(new Error('Unavailable'));
+    await renderAsync(<MobileRoot model={makeModel({ devices: [] })} />);
+    expect(screen.getByText('Add your first device')).toBeOnTheScreen();
+    fireEvent.press(screen.getByTestId('open-settings'));
+    expect(screen.getByText('Couldn’t load your saved language.')).toBeOnTheScreen();
+    await act(async () => fireEvent.press(screen.getByTestId('language-zh-CN')));
+    expect(screen.getByText('Couldn’t save your language. Try again.')).toBeOnTheScreen();
+    expect(screen.getByTestId('language-system')).toBeChecked();
+    expect(screen.getByTestId('language-zh-CN')).toBeEnabled();
+  });
+});
+
 test('the Settings entry persists explicit appearance and resumes live system appearance', async () => {
   const preferences = new Map<string, string>();
   const setNative = jest.spyOn(Appearance, 'setColorScheme').mockImplementation(() => {});
@@ -528,7 +621,7 @@ test('contacts after pairing exposes the Android lock-screen connection controls
   fireEvent.press(screen.getByRole('button', { name: '锁屏保持连接，未开启' }));
   const settings = within(screen.getByTestId('mobile-settings'));
   expect(settings.getByRole('button', { name: '开启锁屏连接' })).toBeEnabled();
-  expect(settings.getAllByRole('header').map(header => header.props.children)).toEqual(['设置', '锁屏保持连接', '外观']);
+  expect(settings.getAllByRole('header').map(header => header.props.children)).toEqual(['设置', '锁屏保持连接', '外观', '语言']);
 
   view.rerender(<MobileRoot model={paired} androidConnection={{ available: true, running: true }} />);
   expect(settings.getByRole('button', { name: '停止保持连接' })).toBeEnabled();

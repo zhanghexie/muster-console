@@ -28,6 +28,7 @@ import {
   nativeSdp, readDial, withDial, validMobileTransport, parseTurnGrant, turnKeyInput, type MobileTurnGrant,
   type MobileInvite, type MobileSignalRoutes
 } from '@muster/mobile-protocol/wire';
+import { t } from './i18n';
 
 const GATHER_MS = 5_000;
 const CONNECT_MS = 20_000;
@@ -106,7 +107,7 @@ function matchesProof(actual: string, expected: string): boolean {
 function validateSdp(sdp: string, relay: boolean): void {
   if (sdp.length > 65_536 || !sdp.startsWith('v=0') || !validMobileTransport(sdp) ||
       (!relay && (readDial(sdp)?.relay || /[ \t]typ[ \t]+relay\b/i.test(sdp)))) {
-    throw new MobileConnectionError('连接提供了不受支持的传输路径，请在电脑上重新生成配对码。', 'protocol');
+    throw new MobileConnectionError(t('连接提供了不受支持的传输路径，请在电脑上重新生成配对码。'), 'protocol');
   }
 }
 
@@ -128,7 +129,7 @@ function waitForGathering(pc: RTCPeerConnection, signal: AbortSignal): Promise<v
   return new Promise((resolve, reject) => {
     const events = webRtcEvents(pc);
     const onState = () => { if (pc.iceGatheringState === 'complete') finish(); };
-    const onAbort = () => finish(new MobileConnectionError('连接已取消。'));
+    const onAbort = () => finish(new MobileConnectionError(t('连接已取消。')));
     const timer = setTimeout(() => finish(), GATHER_MS);
     function finish(error?: Error): void {
       clearTimeout(timer);
@@ -168,7 +169,7 @@ function scopedTimeout(parent: AbortSignal, duration: number, shouldExpire = () 
 async function waitForNativeStep<T>(operation: () => Promise<T>, deadline: ReturnType<typeof scopedTimeout>,
   timeoutMessage: string): Promise<T> {
   const { signal } = deadline;
-  const interrupted = () => new MobileConnectionError(deadline.expired ? timeoutMessage : '连接已取消。');
+  const interrupted = () => new MobileConnectionError(deadline.expired ? timeoutMessage : t('连接已取消。'));
   if (signal.aborted) throw interrupted();
   let onAbort!: () => void;
   try {
@@ -230,7 +231,7 @@ async function rankRegions(routes: SignalAttempt[], signal: AbortSignal): Promis
       const reply = await fetch(route.endpoint, { method: 'HEAD', signal: controller.signal, redirect: 'error', credentials: 'omit' });
       if (reply.status !== 405 && reply.status !== 204) throw new Error('unavailable');
       return route;
-    })), scope, '节点探测超时。');
+    })), scope, t('节点探测超时。'));
     if (first !== regions[0]) {
       [regions[0]!.endpoint, first.endpoint] = [first.endpoint, regions[0]!.endpoint];
     }
@@ -296,7 +297,7 @@ async function signalHost(invite: MobileDialInvite, sdp: string, plan: SignalPla
     const nonce = challenge + prove(revocationKey, revocationChallengeInput(proposal, challenge)).slice(0, challenge.length);
     const input: Omit<MobileConnectOffer, 'proof'> = { ...proposal, nonce };
     const offer: MobileConnectOffer = { ...input, proof: prove(invite.secret, offerProofInput(input)) };
-    if (proposal.sdp.length > 65_536) throw new MobileConnectionError('连接描述过长，请重试。', 'protocol');
+    if (proposal.sdp.length > 65_536) throw new MobileConnectionError(t('连接描述过长，请重试。'), 'protocol');
     const request = scopedTimeout(signal, timeout);
     try {
       const response = await waitForNativeStep(() => fetch(endpoint, {
@@ -304,16 +305,16 @@ async function signalHost(invite: MobileDialInvite, sdp: string, plan: SignalPla
         redirect: 'error', credentials: 'omit',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify(offer)
-      }), request, '信令请求超时。');
+      }), request, t('信令请求超时。'));
       if (request.signal.aborted) continue;
       if (response.url && response.url !== endpoint) {
-        throw new MobileConnectionError('配对信令尝试重定向。请在电脑上重新生成配对码。', 'protocol');
+        throw new MobileConnectionError(t('配对信令尝试重定向。请在电脑上重新生成配对码。'), 'protocol');
       }
       if (publicSignal && Number.isInteger(response.status) && response.status >= 200 && response.status <= 599) {
         publicHttpStatus = response.status;
       }
       if (response.status === 401) {
-        const body = await waitForNativeStep(() => signalBody(response), request, '信令应答超时。');
+        const body = await waitForNativeStep(() => signalBody(response), request, t('信令应答超时。'));
         if (!request.signal.aborted && body?.error === 'pairing') {
           if (publicSignal) publicRejected = true;
           else localRejected = true;
@@ -323,38 +324,38 @@ async function signalHost(invite: MobileDialInvite, sdp: string, plan: SignalPla
       if (!response.ok) {
         const failure = publicSignal && publicBrokerFailures.find(failure => failure.status === response.status);
         if (failure) {
-          const body = await waitForNativeStep(() => signalBody(response), request, '信令应答超时。');
+          const body = await waitForNativeStep(() => signalBody(response), request, t('信令应答超时。'));
           if (!request.signal.aborted && body?.error === failure.error) confirmedBrokerFailures.add(failure.status);
         }
         continue;
       }
-      const answer = await waitForNativeStep(() => signalBody(response), request, '信令应答超时。');
+      const answer = await waitForNativeStep(() => signalBody(response), request, t('信令应答超时。'));
       if (request.signal.aborted) continue;
       const host = ownObject(answer?.host);
       if (publicSignal && !host && answer?.proof === undefined && answer?.sdp === undefined) continue;
       if (!answer || answer.v !== MOBILE_PROTOCOL_VERSION || host?.id !== invite.host.id ||
           typeof host.name !== 'string' || !host.name.trim() || host.name.length > 96 ||
           !mobilePlatform(host.platform) || typeof answer.proof !== 'string' || typeof answer.sdp !== 'string') {
-        throw new MobileConnectionError('电脑身份与配对码不匹配，请重新配对。', 'protocol');
+        throw new MobileConnectionError(t('电脑身份与配对码不匹配，请重新配对。'), 'protocol');
       }
       const signed: Omit<MobileConnectAnswer, 'proof'> = {
         v: MOBILE_PROTOCOL_VERSION, sdp: answer.sdp, host: { id: host.id, name: host.name, platform: host.platform }
       };
       if (signed.sdp === revokedSdp) {
         if (matchesProof(answer.proof, prove(revocationKey, revocationAnswerProofInput(offer, signed)))) {
-          throw new MobileConnectionError('电脑已撤销这台手机的授权，请重新配对。', 'pairing');
+          throw new MobileConnectionError(t('电脑已撤销这台手机的授权，请重新配对。'), 'pairing');
         }
-        throw new MobileConnectionError('电脑提供的连接证明无法验证，请重新配对。', 'protocol');
+        throw new MobileConnectionError(t('电脑提供的连接证明无法验证，请重新配对。'), 'protocol');
       }
       validateSdp(answer.sdp, dial.relay);
       if (dial.relay) {
         const echo = readDial(answer.sdp);
         if (!echo?.relay || echo.id !== dial.id || echo.sequence !== dial.sequence) {
-          throw new MobileConnectionError('电脑没有确认加密中继。', 'protocol');
+          throw new MobileConnectionError(t('电脑没有确认加密中继。'), 'protocol');
         }
       }
       if (!matchesProof(answer.proof, prove(invite.secret, answerProofInput(offer, signed)))) {
-        throw new MobileConnectionError('电脑提供的连接证明无法验证，请重新配对。', 'protocol');
+        throw new MobileConnectionError(t('电脑提供的连接证明无法验证，请重新配对。'), 'protocol');
       }
       return { answer: { ...signed, proof: answer.proof }, route: attempt, offer };
     } catch (error) {
@@ -369,22 +370,22 @@ async function signalHost(invite: MobileDialInvite, sdp: string, plan: SignalPla
       request.dispose();
     }
   }
-  if (signal.aborted && !deadline.expired) throw new MobileConnectionError('连接已取消。');
+  if (signal.aborted && !deadline.expired) throw new MobileConnectionError(t('连接已取消。'));
   // A stale LAN response may belong to a different device. Keep the diagnosis
   // from the configured public route when it actually responded.
   if (publicRejected || (!plan.hasPublic && localRejected)) {
-    throw new MobileConnectionError('电脑拒绝了配对请求。请检查电脑上的授权，或重新生成配对码。', 'pairing-rejected');
+    throw new MobileConnectionError(t('电脑拒绝了配对请求。请检查电脑上的授权，或重新生成配对码。'), 'pairing-rejected');
   }
   if (invalidPublicAnswer) throw invalidPublicAnswer;
   const failure = publicBrokerFailures.find(failure => confirmedBrokerFailures.has(failure.status));
-  if (failure) throw new MobileConnectionError(failure.message);
+  if (failure) throw new MobileConnectionError(t(failure.message));
   if (publicHttpStatus !== undefined) {
-    throw new MobileConnectionError(`公网地址已返回 HTTP ${publicHttpStatus}，但未提供有效的信令应答。请检查手机网络和电脑端的公网信令配置。`);
+    throw new MobileConnectionError(t('公网地址已返回 HTTP {{status}}，但未提供有效的信令应答。请检查手机网络和电脑端的公网信令配置。', { status: publicHttpStatus }));
   }
   if (!plan.hasPublic && invalidLocalAnswer) throw invalidLocalAnswer;
   throw new MobileConnectionError(plan.hasPublic
-    ? '手机未收到公网信令的 HTTP 响应。请检查手机网络后重试。'
-    : '找不到这台电脑。请确认 Muster 已打开、手机能访问电脑所在网络，并检查局域网权限。');
+    ? t('手机未收到公网信令的 HTTP 响应。请检查手机网络后重试。')
+    : t('找不到这台电脑。请确认 Muster 已打开、手机能访问电脑所在网络，并检查局域网权限。'));
 }
 
 interface Pending {
@@ -440,16 +441,16 @@ export class MobileConnection {
   get signalRoutes(): MobileSignalRoutes | undefined { return this.latestSignalRoutes; }
 
   private get handshakeError(): string {
-    return this.relay ? RELAY_CONNECTION_FAILURE : DIRECT_CONNECTION_FAILURE;
+    return this.relay ? t(RELAY_CONNECTION_FAILURE) : t(DIRECT_CONNECTION_FAILURE);
   }
 
   private get transportError(): string {
-    return this.relay ? '与电脑的加密中继已中断，请等待重新连接。' : '与电脑的直连已中断，请等待重新连接。';
+    return this.relay ? t('与电脑的加密中继已中断，请等待重新连接。') : t('与电脑的直连已中断，请等待重新连接。');
   }
 
   async waitReady(signal: AbortSignal, approval?: AbortSignal): Promise<string | undefined> {
     const expire = () => this.close(new MobileConnectionError(this.dataChannelOpened && approval
-      ? '等待电脑确认配对超时，请重新生成配对码。' : this.handshakeError));
+      ? t('等待电脑确认配对超时，请重新生成配对码。') : this.handshakeError));
     const fail = () => { if (!approval || !this.dataChannelOpened) expire(); };
     approval?.addEventListener('abort', expire, { once: true });
     if (approval?.aborted) expire();
@@ -457,16 +458,16 @@ export class MobileConnection {
     if (signal.aborted) fail();
     try {
       const pairedSecret = await this.ready;
-      if (!this.online) throw new MobileConnectionError('远程连接已关闭，请重新连接。');
+      if (!this.online) throw new MobileConnectionError(t('远程连接已关闭，请重新连接。'));
       return pairedSecret;
     } finally { signal.removeEventListener('abort', fail); approval?.removeEventListener('abort', expire); }
   }
 
   async request(action: MobileAction, id = randomHex(16), options?: PassiveRequest): Promise<MobilePayload> {
     const signal = options?.signal;
-    if (signal?.aborted) throw new MobileConnectionError('同步已取消。');
-    if (!this.online) throw new MobileConnectionError('远程连接已关闭，请重新连接。');
-    if (this.pending.has(id)) throw new MobileActionError('同一操作正在等待电脑确认。', 'busy');
+    if (signal?.aborted) throw new MobileConnectionError(t('同步已取消。'));
+    if (!this.online) throw new MobileConnectionError(t('远程连接已关闭，请重新连接。'));
+    if (this.pending.has(id)) throw new MobileActionError(t('同一操作正在等待电脑确认。'), 'busy');
     const timeout = action.type === 'upload' || action.type === 'image' || action.type === 'workspaceAvatar' ? UPLOAD_REQUEST_MS
       : action.type === 'send' && action.attachmentIds?.length ? ATTACHMENT_SEND_MS : REQUEST_MS;
     return new Promise((resolve, reject) => {
@@ -476,9 +477,9 @@ export class MobileConnection {
         result.dispose();
         reject(error);
       };
-      const cancel = () => stopWaiting(new MobileConnectionError('同步已取消。'));
+      const cancel = () => stopWaiting(new MobileConnectionError(t('同步已取消。')));
       const timer = setTimeout(() => {
-        const error = new MobileConnectionError('电脑暂时没有回应，已停止等待。');
+        const error = new MobileConnectionError(t('电脑暂时没有回应，已停止等待。'));
         // An optional cache refresh must not reset the connection used for live work.
         stopWaiting(error);
         if (!options?.passive && !this.closed) {
@@ -499,12 +500,12 @@ export class MobileConnection {
       try {
         for (const frame of packMobileFrames({ ...action, id })) this.channel.send(frame);
       } catch {
-        this.close(new MobileConnectionError('无法将消息发给电脑，请重新连接。'));
+        this.close(new MobileConnectionError(t('无法将消息发给电脑，请重新连接。')));
       }
     });
   }
 
-  close(error: Error = new MobileConnectionError(this.relay ? '已断开和电脑的加密中继。' : '已断开和电脑的直连。')): void {
+  close(error: Error = new MobileConnectionError(this.relay ? t('已断开和电脑的加密中继。') : t('已断开和电脑的直连。'))): void {
     if (this.closed) return;
     this.observedChannelOpen = this.dataChannelOpened;
     this.closed = true;
@@ -537,7 +538,7 @@ export class MobileConnection {
     if (value?.type === 'ready') {
       if (this.hostReady || (value.pairedSecret !== undefined &&
           (typeof value.pairedSecret !== 'string' || !MOBILE_SECRET.test(value.pairedSecret)))) {
-        this.close(new MobileConnectionError('电脑提供的授权凭据无效，请更新两端版本后重新配对。', 'protocol'));
+        this.close(new MobileConnectionError(t('电脑提供的授权凭据无效，请更新两端版本后重新配对。'), 'protocol'));
         return;
       }
       this.pairedSecret = value.pairedSecret;
@@ -571,7 +572,7 @@ export class MobileConnection {
     } else if (response.ok === false && typeof response.error?.message === 'string') {
       waiter.reject(new MobileActionError(response.error.message, response.error.code));
     } else {
-      waiter.reject(new MobileConnectionError('电脑返回了不受支持的消息，请更新双方版本。', 'protocol'));
+      waiter.reject(new MobileConnectionError(t('电脑返回了不受支持的消息，请更新双方版本。'), 'protocol'));
     }
   }
 
@@ -648,7 +649,7 @@ export async function connectMobileHost(invite: MobileDialInvite, signal: AbortS
       let connected = false;
       let relayAnswer: { sdp: string; offer: MobileConnectOffer } | undefined;
       try {
-        if (deadline.signal.aborted) throw new MobileConnectionError('连接已取消。');
+        if (deadline.signal.aborted) throw new MobileConnectionError(t('连接已取消。'));
         stage('收集候选');
         const turn = plan.relay;
         const peer = new RTCPeerConnection({
@@ -659,13 +660,13 @@ export async function connectMobileHost(invite: MobileDialInvite, signal: AbortS
         pc = peer;
         const current = new MobileConnection(peer, peer.createDataChannel(MOBILE_CHANNEL_LABEL, { ordered: true }), !!turn);
         connection = current;
-        const preparationTimeout = '连接准备超时，请重试。';
+        const preparationTimeout = t('连接准备超时，请重试。');
         const offer = await waitForNativeStep(() => peer.createOffer(), deadline, preparationTimeout);
         await waitForNativeStep(() => peer.setLocalDescription(offer), deadline, preparationTimeout);
         await waitForGathering(peer, deadline.signal);
         const sdp = peer.localDescription?.sdp ?? '';
         if (turn && !/^a=candidate:.*[ \t]typ[ \t]+relay\b/im.test(sdp)) {
-          throw new MobileConnectionError('无法取得中继地址，请检查网络或中继服务。');
+          throw new MobileConnectionError(t('无法取得中继地址，请检查网络或中继服务。'));
         }
         if (!turn) validateSdp(sdp, false);
         diagnostics.mapped ||= /[ \t]typ[ \t]+srflx\b/i.test(sdp);
@@ -680,7 +681,7 @@ export async function connectMobileHost(invite: MobileDialInvite, signal: AbortS
           probe = scopedTimeout(deadline.signal, relayAnswer ? TURN_DIRECT_PROBE_MS : DIRECT_ROUTE_PROBE_MS, () => !current.dataChannelOpened);
         }
         const transportDeadline = probe ?? deadline;
-        await waitForNativeStep(() => peer.setRemoteDescription({ type: 'answer', sdp: nativeSdp(answer.sdp) }), transportDeadline, turn ? RELAY_CONNECTION_FAILURE : DIRECT_CONNECTION_FAILURE);
+        await waitForNativeStep(() => peer.setRemoteDescription({ type: 'answer', sdp: nativeSdp(answer.sdp) }), transportDeadline, turn ? t(RELAY_CONNECTION_FAILURE) : t(DIRECT_CONNECTION_FAILURE));
         const pairedSecret = await current.waitReady(transportDeadline.signal, approvalDeadline?.signal);
         stage('已连接');
         diagnostics.path = turn ? '加密中继' : '直连';
@@ -692,7 +693,7 @@ export async function connectMobileHost(invite: MobileDialInvite, signal: AbortS
           connection?.close();
           triedGrant = true;
           const grant = await waitForNativeStep(() => openTurnGrant(relayAnswer!.sdp, relayAnswer!.offer, invite.secret),
-            deadline, '中继凭据验证超时。');
+            deadline, t('中继凭据验证超时。'));
           if (grant) {
             diagnostics.fallback = true;
             plan.relay = grant;
@@ -730,7 +731,7 @@ export async function connectMobileHost(invite: MobileDialInvite, signal: AbortS
   } catch (error) {
     stage(diagnostics.stage);
     const failure = error instanceof MobileConnectionError ? error :
-      new MobileConnectionError(plan.relay ? RELAY_CONNECTION_FAILURE : '无法完成连接协商，请稍后重试。');
+      new MobileConnectionError(plan.relay ? t(RELAY_CONNECTION_FAILURE) : t('无法完成连接协商，请稍后重试。'));
     failure.diagnostics = { ...diagnostics };
     throw failure;
   } finally {

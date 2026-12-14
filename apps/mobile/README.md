@@ -139,6 +139,14 @@ HTTPS 端点支持完整下载 APK 和清单，响应直接提供原始字节。
 
 用包含手机配对功能的桌面工作台打开「设置 → 远程访问 → Muster 手机 App」，生成配对码。手机到「工作区 → 添加设备」扫码或粘贴链接。一台手机可绑定多个独立宿主。
 
+### 选择语言 / Language
+
+在「最近对话」点右上角的设置图标，在「语言」里选择「跟随系统语言」「简体中文」或「English」。默认跟随系统，中文系统显示简体中文，其他语言显示英文。选择立即生效，重启后保留，仅影响这台手机。设备名、工作区、聊天内容和电脑返回的消息保留原文。
+
+Open **Recent chats → Settings → Language** and choose **Use system language**, **简体中文**, or **English**. Your choice takes effect immediately and stays on this phone. The app defaults to Simplified Chinese on Chinese-language devices and English on other devices. Device names, workspace names, conversations, and messages from your computer keep their original text.
+
+To pair, open **Settings → Remote access → Muster mobile app** on your computer. On your phone, open **Workspaces → Add device**, then scan the code or paste the pairing link. Approve the connection on your computer.
+
 ## Android 真机验收记录
 
 用 USB 连接开启了调试的实体手机，在手机上确认授权。准备已安装的候选 APK、桌面端正在运行的完整 Git 提交号和演示会话。从手机工程目录运行以下命令，将 APK 路径和提交号换成实际值。接多部手机时用 `--serial` 选中本次测试设备。ADB 位于自定义目录或使用其他端口时，分别用 `--adb` 或 `--adb-port` 指定。
@@ -163,5 +171,7 @@ node scripts/android-device-acceptance.mjs --apk "android/app/build/outputs/apk/
 
     npm run typecheck
     npm test -- --watch=false
+
+只验证语言切换时，可运行 `npm test -- --watch=false --runTestsByPath src/__tests__/i18n.test.ts src/ui/__tests__/MobileRoot.test.tsx src/ui/__tests__/AndroidSettings.test.tsx`。系统权限提示和 Android 常驻通知采用系统语言。更新 iOS 权限说明后，需重新生成并构建原生工程。
 
 用 `npm run test:update-release` 验证直装更新、启动图标和真机验收脚本，ELF 检查使用 JDK 17 或更高版本。Expo 生成 Android 工程后，用 `./gradlew :android-updater:testReleaseUnitTest` 验证原生更新，Windows 使用 `gradlew.bat`。需要检查工作台真实链路时，在仓库根运行 `npm run test:e2e -- test/e2e/native-mobile-access.spec.ts`。

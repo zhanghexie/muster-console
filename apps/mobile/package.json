@@ -71,6 +71,7 @@
   },
   "jest": {
     "preset": "jest-expo",
+    "setupFilesAfterEnv": ["<rootDir>/scripts/test-locale.cjs"],
     "modulePaths": ["<rootDir>/node_modules"],
     "roots": [
       "<rootDir>/src"
