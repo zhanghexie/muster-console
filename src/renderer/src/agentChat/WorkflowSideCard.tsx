@@ -9,11 +9,12 @@ import { isInsideOverlay } from '../keybindings/overlayStack';
 import './WorkflowWorkspaceLayout.css';
 
 export function WorkflowSideCard({
-  open, visible = true, title, label, labelledBy, subtitle, actions, footer, children, onClose, closeLabel, className, id, contentKey, role = 'dialog'
+  open, visible = true, title, heading, label, labelledBy, subtitle, actions, footer, children, onClose, closeLabel, className, id, contentKey, role = 'dialog'
 }: {
   open: boolean;
   visible?: boolean;
   title: string;
+  heading?: React.ReactNode;
   label?: string;
   labelledBy?: string;
   subtitle?: React.ReactNode;
@@ -74,7 +75,7 @@ export function WorkflowSideCard({
     data-overlay-root="" aria-hidden={!interactive || undefined} {...presence.spread} {...(!interactive ? { inert: '' } : {})}>
     <header className="workflow-side-card-header">
       <div className="workflow-side-card-heading">
-        <h2 id={headingId} title={title}>{title}</h2>
+        {heading ?? <h2 id={headingId} title={title}>{title}</h2>}
         {subtitle && <div className="workflow-side-card-subtitle">{subtitle}</div>}
       </div>
       <div className="workflow-side-card-actions">

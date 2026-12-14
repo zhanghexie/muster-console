@@ -22,6 +22,7 @@
 
 ## 任务与工作区
 
+- [工作流定义与配置](workflow-workspace/index.html) · [重设计方案](../plans/workflow-workspace-redesign.md)。用算分分支示例体验右侧配置、草稿、单次参数和路径预览，离线模拟，不执行工作流。
 - [工作区软件分类图标](workspace-icons/README.md)：已批准的 36 个软件/游戏符号原图、裁切坐标与透明资源重建脚本；[正式实现](../features/workspace-icons.md)。
 - [任务与工作区简洁原型](task-workspace-simplification/task-workspace-simplification.html)：两页可点击预览；源文件夹收为紧凑列表，逐项展开操作，低频选项折叠。[设计与验证说明](task-workspace-simplification/task-workspace-simplification.md)。
 

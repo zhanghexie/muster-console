@@ -1,5 +1,6 @@
 .workflow-definition-workspace {
   box-sizing: border-box;
+  container: workflow-definition / inline-size;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -24,27 +25,74 @@
 .workflow-definition-header > div { min-inline-size: 0; }
 .workflow-definition-identity { flex: 1 1 240px; }
 .workflow-definition-header > .workflow-definition-actions { margin-inline-start: auto; justify-content: flex-end; }
-.workflow-definition-header .status-badge { max-width: none; }
-.workflow-definition-header h2 {
-  margin: 0 0 2px;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  font-size: var(--font-title);
-  font-weight: 500;
+.workflow-definition-header h2 { margin: 0; font-size: var(--font-title); font-weight: 500; }
+.workflow-definition-header h2 button, .workflow-definition-summary button, .workflow-definition-tabs button {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  padding: 0;
+  cursor: pointer;
+  border-radius: var(--radius-small);
 }
-.workflow-definition-header code { color: var(--fg-secondary); font: var(--font-caption) var(--font-mono); overflow-wrap: anywhere; }
-.workflow-definition-topology .workflow-graph-node { align-content: center; }
+.workflow-definition-header h2 button, .workflow-definition-summary button span {
+  display: block;
+  max-inline-size: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: start;
+}
+.workflow-definition-summary { display: flex; flex-wrap: wrap; gap: 2px 8px; margin-block-start: 2px; margin-inline-start: -4px; }
+.workflow-definition-summary button {
+  display: inline-flex; align-items: center; gap: 5px; max-inline-size: 100%; min-inline-size: 0;
+  min-block-size: 24px; color: var(--fg-secondary); font-size: var(--font-caption); padding-inline: 4px;
+}
+.workflow-definition-summary button :is(svg, small) { flex: none; font-size: inherit; }
+.workflow-definition-summary .is-trusted svg { color: var(--status-success-fg); }
+.workflow-definition-summary .is-untrusted svg { color: var(--status-warning-fg); }
+.workflow-definition-summary button:hover, .workflow-definition-header h2 button:hover { background: var(--interaction-hover); color: var(--fg-primary); }
+.workflow-definition-actions .btn { display: inline-flex; gap: 6px; align-items: center; }
+.workflow-definition-pending { justify-content: flex-end; font-size: var(--font-caption); }
+.workflow-definition-pending > span { margin-inline-end: auto; flex: 1 1 120px; }
+.workflow-definition-inspector.workflow-side-card { inline-size: min(360px, calc(100% - 16px)); inset-block-start: 8px; }
+.workflow-definition-inspector.is-wide { inline-size: min(460px, calc(100% - 16px)); }
+.workflow-definition-inspector .workflow-side-card-header { border: 0; padding-bottom: 4px; }
+.workflow-definition-tabs { display: flex; gap: 16px; }
+.workflow-definition-tabs button {
+  font-size: var(--font-control); font-weight: 500; color: var(--fg-secondary);
+  border-radius: 0; padding-block: 6px; border-bottom: 2px solid transparent;
+}
+.workflow-definition-tabs button:hover { color: var(--fg-primary); }
+.workflow-definition-tabs button[aria-pressed=true] { color: var(--fg-primary); border-color: currentColor; }
+.workflow-definition-id { display: flex; align-items: center; gap: 6px; color: var(--fg-secondary); font-size: var(--font-caption); overflow-wrap: anywhere; }
+.workflow-definition-id code { font-family: var(--font-mono); user-select: all; }
+.workflow-definition-links { display: grid; gap: 4px; margin-block-start: 8px; min-inline-size: 0; }
+.workflow-definition-links code { font-family: var(--font-mono); overflow-wrap: anywhere; user-select: text; }
+.workflow-definition-links h3 { margin: 0; font-size: var(--font-ui); font-weight: 500; }
+.workflow-definition-links .bg-btn { display: flex; align-items: center; justify-content: start; gap: 8px; white-space: normal; text-align: start; overflow-wrap: anywhere; }
+.workflow-definition-links svg { margin-inline-start: auto; flex: none; }
+.workflow-definition-links small { color: var(--fg-secondary); font-size: var(--font-caption); }
+@container workflow-definition (max-width: 580px) {
+  .workflow-definition-header { gap: 4px; }
+  .workflow-definition-identity { flex-basis: 100%; }
+  .workflow-definition-workspace > .workflow-definition-form { gap: 6px; }
+  .workflow-definition-inspector.workflow-side-card { inset: 2px 2px 4px auto; inline-size: calc(100% - 4px); }
+}
 .workflow-definition-muted, .workflow-definition-trigger, .workflow-definition-field small { color: var(--fg-secondary); }
 .workflow-definition-warning { color: var(--status-warning-fg); }
 .workflow-definition-error, .workflow-definition-field .workflow-definition-error { color: var(--status-danger-fg); }
 .workflow-definition-workspace p { margin: 0; overflow-wrap: anywhere; }
 
 .workflow-definition-form { display: flex; flex: 1 1 0; flex-direction: column; gap: 12px; min-block-size: 0; min-inline-size: 0; }
-.workflow-definition-settings { flex: none; max-block-size: min(45%, 420px); }
-.workflow-definition-settings-body { display: grid; align-content: start; gap: 8px; padding: 10px 12px 12px; }
-.workflow-definition-settings-body:focus-visible { outline: 1px solid var(--border-focus); outline-offset: -2px; }
-.workflow-definition-settings-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); align-items: start; gap: 12px 20px; }
+.workflow-definition-settings { display: grid; gap: 20px; grid-template-columns: minmax(0, 1fr); }
+.workflow-definition-settings .workflow-schedule-fields + .workflow-definition-trigger { margin-block-start: -8px; }
+.workflow-definition-settings .workflow-definition-fields,
+.workflow-definition-execution { grid-template-columns: minmax(0, 1fr); }
+.workflow-definition-label-row .workflow-parameter-type { margin-inline-end: auto; }
+.workflow-schedule-fields .s-seg { display: flex; min-inline-size: 0; }
+.workflow-schedule-fields .s-seg button { flex: 1 1 auto; min-inline-size: 0; height: auto; min-height: 28px; padding: 3px 4px; white-space: normal; overflow-wrap: anywhere; }
 .workflow-definition-fields { display: grid; gap: 10px; }
 .workflow-definition-field { display: grid; gap: 4px; min-width: 0; }
 .workflow-definition-label-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
@@ -62,24 +110,26 @@
   color: var(--input-fg-primary);
   font: var(--font-ui) / 1.5 var(--font-sans);
 }
-.workflow-definition-field textarea { resize: vertical; font-family: var(--font-mono); }
+.workflow-definition-field textarea { resize: none; font-family: var(--font-mono); }
 .workflow-definition-field :is(input, textarea)::placeholder { color: var(--input-fg-muted); }
 .workflow-definition-field :is(input, textarea):focus-visible { border-color: var(--input-border-focus); }
 .workflow-definition-field :is(input, textarea)[aria-invalid='true'] { border-color: var(--input-status-danger-border); }
-.workflow-definition-form fieldset { min-width: 0; margin: 0; padding: 6px 0 0; border: 0; }
+.workflow-definition-form fieldset { min-width: 0; margin: 0; padding: 8px 0 0; border: 0; }
 .workflow-schedule-fields { display: grid; gap: 10px; }
-.workflow-schedule-fields > legend { color: var(--fg-secondary); }
+.workflow-definition-settings > fieldset > legend { color: var(--fg-primary); font-size: var(--font-control); padding: 0; }
+.workflow-schedule-fields fieldset > legend { padding: 0; color: var(--fg-secondary); }
 .workflow-schedule-pair { display: flex; align-items: center; gap: 6px; }
 .workflow-schedule-pair > :is(.workflow-definition-field, .c-select-trigger) { flex: 1; min-inline-size: 0; }
 .workflow-schedule-pair > span { color: var(--fg-secondary); }
-.workflow-schedule-weekdays { display: flex; flex-wrap: wrap; gap: 5px; }
+.workflow-schedule-weekdays { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 3px; }
 .workflow-schedule-weekday { position: relative; }
 .workflow-schedule-weekday > span {
   display: grid;
   place-items: center;
   min-height: 28px;
   box-sizing: border-box;
-  padding: 2px 7px;
+  padding: 2px 0;
+  white-space: nowrap;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-control);
   color: var(--fg-secondary);
@@ -104,15 +154,14 @@
 .workflow-definition-execution .workflow-definition-label-row { flex-wrap: wrap; }
 .workflow-definition-execution .workflow-definition-label-row .btn { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .workflow-definition-isolation { display: inline-flex; align-items: center; justify-self: start; gap: 8px; }
-.workflow-definition-save-messages { display: grid; flex: none; gap: 4px; padding: 6px 12px 0; }
+.workflow-definition-save-messages { display: grid; flex: none; gap: 4px; max-block-size: 22%; overflow: auto; }
 .workflow-definition-save-messages > .workflow-definition-error {
   display: -webkit-box;
   overflow: hidden;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
 }
-.workflow-definition-settings .workflow-definition-actions { justify-content: flex-end; margin-inline-start: auto; gap: 4px; }
-.workflow-definition-trigger { display: grid; gap: 4px; font-size: var(--font-caption); }
+.workflow-definition-trigger { display: grid; gap: 6px; font-size: var(--font-caption); }
 .workflow-definition-trigger p { margin: 0; }
 .workflow-definition-trigger button { justify-self: start; margin-block-start: 4px; }
 .workflow-definition-start-dialog .confirm-modal { min-width: 0; width: min(440px, calc(100% - 32px)); box-sizing: border-box; max-height: calc(100dvh - 32px); overflow: auto; }

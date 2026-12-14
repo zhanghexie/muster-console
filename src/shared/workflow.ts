@@ -697,7 +697,8 @@ export interface WorkflowOverviewItem {
 }
 
 export interface WorkflowDefinitionTopology {
-  nodes: Pick<WorkflowGraphNode, 'id' | 'name' | 'type' | 'roleId' | 'groupId'>[];
+  nodes: Array<Pick<WorkflowGraphNode, 'id' | 'name' | 'type' | 'roleId' | 'groupId'> &
+    Pick<NonNullable<WorkflowGraphNode['config']>, 'predicate' | 'policy' | 'quorum'>>;
   edges: WorkflowGraphEdge[];
   roles: Pick<WorkflowGraphRole, 'id' | 'name'>[];
 }

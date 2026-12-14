@@ -48,6 +48,7 @@ import { runtimeSurface } from '../../../shared/types';
 import { sessionAncestry, sessionDepthLabel } from '../../../shared/sessionTree';
 import { jumpToSession } from '../sessionJump';
 import { WorkflowRunWorkspace } from '../agentChat/WorkflowRunWorkspace';
+import { WorkflowDrafts } from '../agentChat/workflowDefinitionDraft';
 import { WorkflowDefinitionWorkspace } from '../agentChat/WorkflowDefinitionWorkspace';
 import { isWorkflowBoardSession } from '../../../shared/boardStatus';
 import { parseWorkflowDefinitionSelection, parseWorkflowRunSelection, workflowDefinitionSelection, workflowRunOwner, workflowRunSelection } from '../workflowRunNavigation';
@@ -445,6 +446,7 @@ function CenterPanelInner({
   const split = useCenterSplit();
   const active = sessions.find((s) => s.id === displayActiveId);
   const workflowNavigation = useWorkflowNavigation(activeWorkspaceId);
+  const [workflowDrafts] = useState(() => new WorkflowDrafts());
   const [workflowRefreshes, setWorkflowRefreshes] = useScopedState<ReadonlyMap<string, number>>([activeWorkspaceId], () => new Map());
   const terminals = sessions.filter((s) => s.type === 'terminal');
   const [agentControls, setAgentControls] = useState<Record<string, AgentPaneControl>>({});
@@ -706,7 +708,7 @@ function CenterPanelInner({
         if (sel.startsWith('workflow-definition:')) {
           const route = parseWorkflowDefinitionSelection(sel);
           if (!route || route.workspaceId !== activeWorkspaceId) return <div className="empty-hint">{t('工作流不可用')}</div>;
-          return <WorkflowDefinitionWorkspace key={sel} workspaceId={route.workspaceId} workflowId={route.workflowId}
+          return <WorkflowDefinitionWorkspace key={sel} drafts={workflowDrafts} workspaceId={route.workspaceId} workflowId={route.workflowId}
             visible={layerOpen(sel as UtilityId)} refreshKey={workflowRefreshes.get(sel) ?? 0}
             onOpenRun={runId => onSelectUtilityPanel?.(workflowRunSelection(route.workspaceId, runId))} />;
         }

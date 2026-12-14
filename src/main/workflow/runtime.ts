@@ -576,7 +576,9 @@ export class WorkflowRuntime {
         return editable ? [editable] : [];
       }) ?? [],
       ...(graph ? { topology: {
-        nodes: graph.nodes.map(({ id, name, type, roleId, groupId }) => ({ id, name, type,
+        nodes: graph.nodes.map(({ id, name, type, roleId, groupId, config }) => ({ id, name, type,
+          ...(type === 'condition' && config?.predicate ? { predicate: { path: config.predicate.path, equals: config.predicate.equals } } : {}),
+          ...(type === 'join' && config?.policy ? { policy: config.policy, ...(config.policy === 'quorum' ? { quorum: config.quorum } : {}) } : {}),
           ...(roleId === undefined ? {} : { roleId }), ...(groupId === undefined ? {} : { groupId }) })),
         edges: graph.edges,
         roles: graph.roles?.map(({ id, name }) => ({ id, name })) ?? [],

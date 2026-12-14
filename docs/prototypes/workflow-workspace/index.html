@@ -1,0 +1,488 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>工作流定义与配置 · 离线交互原型</title>
+<style>
+:root {
+  color-scheme:dark;
+  --surface-canvas:#141416;--surface-raised:#232326;--surface-overlay:#262629;
+  --fg-primary:#ededee;--fg-secondary:#a3a3a8;--fg-muted:#98989d;
+  --status-info-fg:#6cc2ff;--status-success-fg:#45d0a0;--status-warning-fg:#e8c65a;--status-danger-fg:#f3687b;
+  --primary-bg:#ededee;--primary-fg:#141416;--interaction-selected:#353536;--interaction-hover:#202022;
+  --border-subtle:#2a2a2d;--border-control:#363639;
+  --font-title:17px;--font-control:14px;--font-ui:13px;--font-caption:12px;
+  --font-sans:"OPPO Sans","Microsoft YaHei UI","PingFang SC",system-ui,sans-serif;
+}
+@media (prefers-color-scheme:light) {
+  :root{
+    color-scheme:light;--surface-canvas:#f8f8fa;--surface-raised:#fff;--surface-overlay:#fff;
+    --fg-primary:#1a1b1f;--fg-secondary:#606169;--fg-muted:#70717a;
+    --status-info-fg:#196aaf;--status-success-fg:#10724f;--status-warning-fg:#905704;--status-danger-fg:#b72337;
+    --primary-bg:#222327;--primary-fg:white;--interaction-selected:#e2e6eb;--interaction-hover:#f0f1f4;
+    --border-subtle:#e2e3e7;--border-control:#d3d5dc;
+  }
+}
+body{margin:0;background:var(--surface-canvas)}
+body #wf{height:100dvh;min-height:480px}
+</style>
+</head>
+<body>
+<style>
+#wf {
+  --paper:var(--bg-card,var(--surface-canvas));
+  --fg:var(--ink,var(--fg-primary));
+  --sub:var(--text-2,var(--fg-secondary));
+  --muted:var(--text-3,var(--fg-muted));
+  --line:var(--hairline,var(--border-subtle));
+  --tile:var(--surface-raised,var(--bg-input));
+  --ui:var(--fs-ui,var(--font-ui));
+  --sm:var(--fs-caption,var(--font-caption));
+  --body:var(--fs-control,var(--font-control));
+  --heading:var(--fs-title,var(--font-title));
+  --hover:var(--interaction-hover,var(--hover-fill));
+  --on:var(--interaction-selected,var(--hover-fill-strong));
+  --info:var(--status-info-fg,var(--blue));
+  --good:var(--status-success-fg,var(--green));
+  --warn:var(--status-warning-fg,var(--yellow));
+  --bad:var(--status-danger-fg,var(--red));
+  --panel:var(--surface-overlay,var(--tile));
+  --card:var(--radius-card,12px);
+  --rad:var(--radius-control,8px);
+  --mono:var(--font-mono,Consolas,monospace);
+  display:flex; flex-direction:column; color:var(--fg); background:var(--paper);
+  height:clamp(560px,calc(100dvh - 36px),1040px); min-width:0; overflow:hidden;
+  font:400 var(--ui)/1.5 var(--font-sans,system-ui,sans-serif); container-type:inline-size;
+  text-align:left;
+}
+#wf *,#wf { box-sizing:border-box; }
+#wf [hidden]{display:none!important}
+#wf svg {display:block;flex:none}
+#wf :is(h1,h2,h3,p){margin:0;color:inherit;line-height:1.5}
+#wf h1,#wf h2{font-size:var(--heading);font-weight:500}
+#wf h3{font-size:var(--body);font-weight:500}
+#wf button,#wf input {font:inherit;color:inherit;border:0;min-width:0;margin:0;box-shadow:none}
+#wf button {background:transparent;border-radius:var(--rad);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:6px;white-space:nowrap;padding:0 9px;min-height:30px;font-weight:400}
+#wf button:hover {background:var(--hover);color:var(--fg)}
+#wf :is(button,input):focus-visible {outline:2px solid var(--info);outline-offset:2px}
+#wf button:disabled{color:var(--muted);cursor:default}
+#wf button.soft {background:var(--tile)}
+#wf button[aria-pressed=true],#wf button.soft:hover {background:var(--on);color:var(--fg)}
+#wf button.primary {background:var(--action-bg,var(--primary-bg));color:var(--action-fg,var(--primary-fg));font-weight:500;padding:0 13px;min-height:32px}
+#wf button.primary:hover {opacity:.88}
+#wf .icon {width:30px;padding:0;flex:none}
+#wf .row {display:flex;align-items:center;gap:8px;min-width:0}
+#wf .between {justify-content:space-between}
+#wf .stack {display:grid;gap:8px;min-width:0}
+#wf .minor {font-size:var(--sm);color:var(--sub)}
+#wf .good {color:var(--good)}
+#wf .warn {color:var(--warn)}
+#wf .bad {color:var(--bad)}
+#wf .title {display:flex;align-items:center;gap:16px;padding:12px 16px 14px;flex:none}
+#wf .who {flex:1;min-width:0}
+#wf .name {font-size:var(--heading);font-weight:500;text-overflow:ellipsis;display:block;overflow:hidden;max-width:100%;padding:0;text-align:left;min-height:26px}
+#wf .meta {display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:3px 0 0 -4px;font-size:var(--sm);color:var(--sub)}
+#wf .meta button {min-height:24px;padding:0 4px;max-width:100%}
+#wf .meta span,#wf .ellipsis{display:block;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#wf .actions {flex-wrap:wrap;justify-content:flex-end;gap:6px}
+#wf .board {flex:1;min-height:0;overflow:hidden;position:relative;isolation:isolate;border-radius:var(--card);border:1px solid var(--line);margin:0 8px 8px}
+#wf .board:before {content:"";position:absolute;inset:0;background:radial-gradient(circle,var(--muted) .8px,transparent 1px) center/22px 22px;opacity:.21;pointer-events:none}
+#wf .space {position:absolute;inset:0 0 50px;touch-action:none;cursor:grab;overflow:hidden;user-select:none}
+#wf .space:active {cursor:grabbing}
+#wf .space:focus-visible {outline:1px solid var(--info);outline-offset:-2px}
+#wf .plane {position:absolute;transform-origin:0 0}
+#wf .wires {position:absolute;inset:0;overflow:visible;color:var(--muted)}
+#wf .node {position:absolute;display:flex;gap:8px;justify-content:flex-start;text-align:left;white-space:normal;background:var(--tile);border:1px solid var(--border-control);border-radius:var(--card);padding:0 10px;line-height:1.35}
+#wf .plane.across .node {display:grid;grid-template-columns:auto 1fr;align-content:center;gap:4px 6px;padding:0 9px}
+#wf .plane.across .node > span {display:contents}
+#wf .plane.across .node b {grid-row:2;grid-column:1/-1;font-size:var(--ui);text-wrap:balance}
+#wf .plane.across .node small {margin:0}
+#wf .plane.compact .node {padding:0 6px;gap:5px;justify-content:center}
+#wf .plane.compact .node b {font-size:var(--ui);text-wrap:balance}
+#wf .plane.compact .node small {display:none}
+#wf .plane.compact .node svg {width:14px}
+#wf .node:hover {border-color:var(--muted);background:var(--tile)}
+#wf .node.selected {border-color:var(--info);background:var(--on)}
+#wf .node b {display:block;font-size:var(--body);font-weight:500}
+#wf .node small {display:block;font-size:var(--sm);color:var(--sub);margin-top:2px}
+#wf .node i {color:var(--sub)}
+#wf .node[data-t="1"] i,#wf .node[data-t="2"] i {color:var(--info)}
+#wf .node.done i {color:var(--good)}
+#wf .node.skipped {border-style:dashed;color:var(--muted);background:var(--paper)}
+#wf .edge {position:absolute;background:var(--paper);color:var(--sub);transform:translate(-50%,-50%);font-size:var(--sm);padding:0 5px;white-space:nowrap}
+#wf .tools {position:absolute;left:12px;bottom:12px;gap:2px;padding:3px;background:var(--tile);border:1px solid var(--line);border-radius:var(--card);color:var(--sub);font-size:var(--sm)}
+#wf .tools button{min-height:26px;padding:0 7px}
+#wf .stamp {position:absolute;left:16px;top:12px;color:var(--muted);font-size:var(--sm);pointer-events:none}
+#wf .inspector {position:absolute;right:10px;top:10px;bottom:10px;width:min(360px,calc(100% - 20px));border:1px solid var(--border-control);border-radius:var(--card);background:var(--panel);color:var(--overlay-fg-primary,var(--fg));box-shadow:var(--shadow-pop,0 8px 28px #0002);display:flex;flex-direction:column;overflow:hidden}
+#wf .bar {padding:12px 14px 0 18px;flex:none}
+#wf .tabs {display:flex;gap:18px}
+#wf .tabs button {color:var(--sub);padding:0;min-height:34px;position:relative;font-size:var(--body)}
+#wf .tabs button[aria-pressed=true] {color:var(--fg);font-weight:500;background:transparent}
+#wf .tabs button[aria-pressed=true]:after{content:"";background:currentColor;height:2px;position:absolute;inset:auto 0 0;border-radius:2px}
+#wf .inner {overflow:auto;overscroll-behavior:contain;padding:22px 18px;flex:1;scrollbar-width:thin;overflow-wrap:anywhere}
+#wf .inner section + section {margin-top:26px}
+#wf .inner .stack {gap:10px}
+#wf .inner label {display:grid;gap:6px;min-width:0}
+#wf .inner input:not([type=checkbox]) {background:var(--paper);border:1px solid var(--border-control);height:34px;padding:0 10px;border-radius:var(--rad);width:100%;font-size:var(--body)}
+#wf .inner .mono,#wf .mono {font-family:var(--mono)}
+#wf .inner input[type=checkbox]{width:15px;height:15px;accent-color:var(--info)}
+#wf .inner .check {display:flex;align-items:center;gap:8px;min-height:28px}
+#wf .inner .pills{display:flex;gap:3px;padding:3px;border-radius:var(--rad);background:var(--paper)}
+#wf .pills button {flex:1 0 auto;color:var(--sub);min-height:28px;padding:0 6px;border-radius:calc(var(--rad) - 3px)}
+#wf .pills button[aria-pressed=true] {background:var(--on);color:var(--fg);font-weight:500}
+#wf .days{display:flex;gap:3px}
+#wf .days button {flex:1;background:var(--paper);padding:0}
+#wf .days button[aria-pressed=true] {background:var(--on);outline:1px solid var(--info)}
+#wf .inner .link {min-height:24px;padding:0 4px;font-size:var(--sm);color:var(--sub)}
+#wf .inner .full {justify-content:flex-start;width:100%;padding:5px 6px;white-space:normal;text-align:left}
+#wf .inner .full svg:last-child {margin-left:auto}
+#wf .inner .note {font-size:var(--sm);line-height:1.65;color:var(--sub)}
+#wf .inner .period {display:grid;grid-template-columns:1fr 1fr;gap:8px;align-items:center}
+#wf .inner .end {justify-content:flex-end;gap:6px;flex-wrap:wrap}
+#wf .tail {padding:0 18px 16px;font-size:var(--sm)}
+#wf .count {font:var(--sm) var(--mono);color:var(--muted)}
+#wf .strip {padding:0 16px 10px;font-size:var(--sm);gap:10px;flex-wrap:wrap;justify-content:flex-end}
+#wf .strip span {margin-right:auto}
+#wf .strip button {min-height:26px}
+@container (max-width:720px) {
+  #wf .title{flex-wrap:wrap;gap:6px;padding:8px 10px}
+  #wf .who {flex:1 0 100%}
+  #wf .actions {margin-left:auto}
+  #wf .board{margin:0 2px 2px}
+  #wf .meta{gap:5px}
+  #wf .inspector{top:4px;bottom:4px;right:4px;width:min(360px,calc(100% - 8px))}
+  #wf .strip{padding:0 10px 8px}
+}
+@container (max-width:410px){
+  #wf .inner{padding:14px 12px}
+  #wf .pills button{padding:0 3px;font-size:var(--sm)}
+  #wf .meta{gap:2px}
+  #wf .meta button{max-width:38%}
+  #wf .bar{padding:6px 10px 0}
+  #wf .actions button{padding:0 6px}
+  #wf .tools{left:4px;bottom:4px}
+  #wf .strip{gap:4px}
+  #wf .strip span {max-width:45%}
+}
+</style>
+<div id="wf" aria-label="工作流定义交互原型">
+  <div class="title">
+    <div class="who">
+      <button class="name" data-a="rename" aria-label="编辑显示名称"></button>
+      <div class="meta"></div>
+    </div>
+    <div class="row actions"></div>
+  </div>
+  <div class="row strip" hidden></div>
+  <div class="board">
+    <div class="space" tabindex="0" aria-label="工作流示意图，可拖动空白处平移"><div class="plane"></div></div>
+    <div class="stamp"></div>
+    <div class="row tools"></div>
+    <aside class="inspector" hidden aria-label="工作流配置">
+      <div class="row bar between"></div>
+      <div class="inner"></div>
+      <div class="tail" aria-live="polite" hidden></div>
+    </aside>
+  </div>
+</div>
+<script>
+(() => {
+  const root = document.getElementById('wf')
+  const $ = q => root.querySelector(q)
+  const esc = v => String(v ?? '').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
+  const shapes = {
+    play:'M4 2l9 6-9 6z', more:'M3 8h.1M8 8h.1M13 8h.1',
+    clock:'M14.5 8a6.5 6.5 0 1 1-13 0 6.5 6.5 0 0 1 13 0M8 4v4l2.5 1.5',
+    params:'M6 2H5Q3.5 2 3.5 4V6Q3.5 8 1.5 8Q3.5 8 3.5 10V12Q3.5 14 5 14H6M10 2h1Q12.5 2 12.5 4V6Q12.5 8 14.5 8Q12.5 8 12.5 10V12Q12.5 14 11 14H10',
+    trust:'M8 1l6 2.5v4Q14 12 8 15Q2 12 2 7.5v-4zM5.5 7.8l1.8 1.8 3.4-3.5',
+    settings:'M1.5 4.5h3m4 0h6M6.5 2.5a2 2 0 1 1 0 4 2 2 0 1 1 0-4M1.5 11.5h6m4 0h3M9.5 9.5a2 2 0 1 1 0 4 2 2 0 1 1 0-4',
+    close:'M4 4l8 8M4 12l8-8',plus:'M3 8h10M8 3v10', minus:'M3 8h10',
+    fit:'M2 6V2h4m4 0h4v4m0 4v4h-4m-4 0H2v-4',
+    cmd:'M3 2.5h10q1.5 0 1.5 1.5v8q0 1.5-1.5 1.5H3q-1.5 0-1.5-1.5V4q0-1.5 1.5-1.5ZM4 6l2.3 2L4 10m4 .2h3',
+    branch:'M4 2.5v11M4 9Q12 9 12 4M9 4l3-2 2 3M2 11.5l2 2 2-2',
+    join:'M2 4l6-3 6 3-6 3zM2 8l6 3 6-3M2 12l6 3 6-3',
+    arrow:'M6 3l5 5-5 5',check:'M2.5 8l3.5 3.5L13.5 4', back:'M7 3L2 8l5 5M2 8h12',
+    trash:'M2 4h12M6 2h4M4 4l.8 10h6.4L12 4M7 7v4M9 7v4',axis:'M2 6V2h12m-3 3 3-3M2 2v12m3-3-3 3'
+  }
+  const icon = (name,w=15) => `<svg width="${w}" height="${w}" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="${name==='more'?2.6:1.4}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${shapes[name]}"/></svg>`
+  const btn = (a,content,cls='',label='',extra='') => `<button type="button" data-a="${a}" class="${cls}" ${label?'aria-label="'+esc(label)+'"':''} ${extra}>${content}</button>`
+  const press = b => `aria-pressed="${b}"`
+  const group = (field,options,value,label) => `<div role="group" aria-label="${label}" class="pills">${options.map((s,i)=>btn(field+':'+i,s,'','',press(i===value))).join('')}</div>`
+  const row = (s,t) => `<div class="row between">${s}${t}</div>`
+  const section = (title,s) => `<section class="stack"><h3>${title}</h3>${s}</section>`
+  const note = s => `<p class="note">${s}</p>`
+  const input = (field,v,label,more='') => `<input data-field="${field}" aria-label="${label}" value="${esc(v)}" autocomplete="off" spellcheck="false" ${more}>`
+  // Illustrative subgraph based on the visible steps in the supplied image.
+  const nodes = [
+    ['计算 4 + 6',0,0,0],['核对总分为 10',1,1,-1],['数出 2 个加数',0,1,0],['生成批次标记',0,1,1],
+    ['核对加数数量',1,2,0],['等待三路检查',2,3,0],['判断是否走快速路径',1,4,0],
+    ['标准路径登记',0,5,-.66],['快速路径登记',0,5,.66],['标准路径复核',1,6,-.66],['汇合已选路径',2,7,0]
+  ]
+  const types = ['执行命令','条件','汇合']
+  const kinds = ['cmd','branch','join']
+  const edges = [[0,1],[0,2],[0,3],[2,4],[1,5],[4,5],[3,5],[5,6],[6,7,'不满足'],[6,8,'满足'],[7,9],[9,10],[8,10]]
+  const initial = {name:'测试 01 · 算分与双路径汇合',mode:'standard',freq:0,time:'09:00',week:[],every:'30',unit:0,reuse:false}
+  const frequencies = ['不定时','每天','每周','固定间隔']
+  const days = Array.from('一二三四五六日')
+  let saved={...initial}, draft={...saved}, trusted=true, run=null, once=null, choice=6
+  let page=root.clientWidth>=900?'settings':'', origin=null, issue='', scale=1, dx=0, dy=0, drag=null
+  let horizontal=root.clientWidth-(page?378:0)>=1260
+  const panel=$('.inspector'), plane=$('.plane'), space=$('.space'), inner=$('.inner')
+  const schedule = d => !d.freq?'手动触发':d.freq===1?'每天 '+d.time:d.freq===2?'每周'+d.week.map(i=>days[i]).join('、')+' '+d.time:'每 '+d.every+(d.unit?' 小时':' 分钟')
+  const comparable = d => JSON.stringify([d.name.trim(),d.mode,d.freq,d.freq&&d.reuse,d.freq===2&&d.week,d.freq===3?[d.every,d.unit]:d.freq?d.time:null])
+  const dirty = () => comparable(saved)!==comparable(draft)
+  const used = i => !run || (run.fast ? ![7,9].includes(i) : i!==8)
+  const showChanges = () => {
+    const pending=dirty()
+    $('.strip').hidden=!pending||!!run
+    $('.strip').innerHTML=pending?`<span class="warn">尚未保存 · 新版本需重新信任</span>${btn('discard','放弃修改')}${btn('save','保存全部','primary')}`:''
+    $('.actions').innerHTML=run?btn('resetRun',icon('back')+'返回定义','soft'):
+      btn('settings',icon('settings')+'配置','','',press(['settings','node','list'].includes(page)))+
+      btn('more',icon('more'),'icon','更多操作',press(page==='more'))+
+      btn('launch',icon('play',14)+'启动运行',pending?'soft':'primary')
+    $('.stamp').textContent=(run?'模拟运行 · '+(run.fast?'快速路径':'标准路径'):'交互原型')+'  /  11 个示例节点'
+  }
+  function header(){
+    $('.name').textContent=saved.name
+    $('.name').disabled=!!run
+    const title=trusted?'已信任':'待信任'
+    $('.meta').innerHTML=run?`<div class="row">${icon('check')}模拟完成　·　本次 mode = ${esc(run.mode)}</div>`:
+      btn('trust',`<i class="${trusted?'good':'warn'}">${icon('trust',14)}</i>${title}`)+
+      btn('trigger',icon('clock',14)+'<span>'+esc(schedule(saved))+(saved.freq&&!trusted?' · 未生效':'')+'</span>')+
+      btn('params',icon('params',14)+'<span class="mono">mode = '+(saved.mode===null?'未设置':esc(saved.mode||'""'))+'</span>')
+    showChanges()
+  }
+  function settings(){
+    const d=draft
+    let timing=group('freq',frequencies,d.freq,'定时频率')
+    if(d.freq===2)timing+=`<div class="days">${days.map((s,i)=>btn('day:'+i,s,'','周'+s,press(d.week.includes(i)))).join('')}</div>`
+    if(d.freq===3)timing+=`<div class="period">${input('every',d.every,'间隔','inputmode="numeric"')}${group('unit',['分钟','小时'],d.unit,'间隔单位')}</div>`+note('最短间隔为 5 分钟。')
+    else if(d.freq)timing+=`<div class="period"><span>执行时间 <span class="minor">本地</span></span>${input('time',d.time,'执行时间','type="time"')}</div>`
+    if(d.freq)timing+=`<label class="check"><input type="checkbox" data-field="reuse" ${d.reuse?'checked':''}>继续上次会话</label>`
+    else timing+=note('仅手动启动，不会定时运行。')
+    const removed=d.mode===null
+    const params=row('<div class="row"><span class="mono">mode</span><span class="minor">文本</span></div>',btn('clear',removed?'恢复默认值':'移除默认值','link'))+
+      (removed?note('未设置默认值。'):input('mode',d.mode,'mode 默认值','class="mono"'))+note('只想改这一次？启动运行时可以临时填写。')
+    return section('定时触发',timing)+section('默认参数',params)+
+      section('基本信息','<label>显示名称'+input('name',d.name,'显示名称')+'</label><div class="minor">工作流 ID　<span class="mono">test-score-branches</span></div>')
+  }
+  const nodeLink=i=>btn('node:'+i,icon(kinds[nodes[i][1]])+esc(nodes[i][0])+icon('arrow',13),'full')
+  function details(){
+    const [name,t]=nodes[choice]
+    const pre=edges.filter(e=>e[1]===choice).map(e=>nodeLink(e[0])).join('')
+    const next=edges.filter(e=>e[0]===choice).map(e=>(e[2]?`<div class="minor">${e[2]}</div>`:'')+nodeLink(e[1])).join('')
+    return section(name,run?`<div class="row ${used(choice)?'good':'minor'}">${used(choice)?'模拟完成':'已跳过'} · ${types[t]}</div>`:
+      note(types[t]+' · 只读。可查看依赖及后续步骤。'))+
+      (pre?section('上游依赖',pre):'')+(next?section('后续步骤',next):'')+
+      section('导航',btn('list',icon('back')+'所有节点','soft'))
+  }
+  function content(){
+    if(page==='settings')return settings()
+    if(page==='node')return details()
+    if(page==='list')return section('节点 · 11',nodes.map((_,i)=>nodeLink(i)).join(''))+section('角色',note('这个示例没有角色。'))
+    if(page==='more')return section('当前版本',btn('trust',icon('trust')+(trusted?'撤销信任':'查看信任范围'),'full'))+
+      section('管理',btn('delete',icon('trash')+'删除工作流…','full bad'))
+    if(page==='delete')return section('删除工作流？',note('正式操作将把「'+esc(saved.name)+'」的目录移到回收站。原型不执行删除。')+btn('more','返回','soft'))
+    if(page==='discard')return section('放弃所有未保存的修改？',note('这会恢复到上次保存的配置。')+`<div class="row end">${btn('backEdit','继续编辑')}${btn('drop','放弃修改','soft')}</div>`)
+    if(page==='trust')return section( trusted?'撤销当前版本的信任？':'信任工作流版本',
+      note('正式版在授权前列出版本指纹、命令、工具、子流程和自动触发。这里只演示状态，不授予真实权限。')+
+      note('当前设置 · '+esc(schedule(saved)))+btn('toggleTrust',trusted?'模拟撤销信任':'模拟确认信任','soft'))
+    if(page==='dirtyRun')return section('使用哪个版本？',note('草稿里有尚未保存的修改。使用已保存版本时，草稿仍会保留。')+
+      btn('runSaved','使用已保存版本','soft')+btn('saveRun','保存全部并继续','primary'))
+    if(page==='launch')return section('本次参数',row('<span class="mono">mode</span>',btn('fast','试试 fast','link'))+
+      input('once',once,'本次 mode','class="mono"')+note('此处只影响本次运行。示例中 fast 走快速路径，其余值走标准路径。')+
+      (trusted?'':note('当前版本待信任。正式启动前需要审核该版本。')))+
+      section('路径演示',note('使用已保存版本，仅预览分支，不执行命令。')+btn('preview',icon('play')+'预览路径','primary'))
+    return ''
+  }
+  function refreshPanel(){
+    panel.hidden=!page
+    if(!page)return
+    const editing=['settings','node','list'].includes(page)
+    const tabs=btn('general','工作流','','',press(page==='settings'))+btn('list','节点与角色','','',press(page!=='settings'))
+    const titles={launch:'启动运行',dirtyRun:'启动运行',trust:'版本信任',more:'更多操作',delete:'管理工作流',discard:'放弃修改'}
+    $('.bar').innerHTML=(!run&&editing?`<div class="tabs">${tabs}</div>`:'<h3>'+ (titles[page]||'运行步骤')+'</h3>')+btn('close',icon('close',17),'icon','关闭面板')
+    inner.innerHTML=content()
+    $('.tail').hidden=!issue
+    $('.tail').textContent=issue
+    $('.tail').className='tail bad'
+  }
+  let coords=[],boxW=0,boxH=0,cardW=0,cardH=0,padX=0,padY=0
+  function room(){
+    const w=space.clientWidth
+    return page&&w>730?w-panel.offsetWidth-18:w
+  }
+  function move(){
+    padX=(room()-boxW*scale)/2
+    padY=Math.max(32,(space.clientHeight+20-boxH*scale)/2)
+    plane.style.transform=`translate(${Math.round(padX+dx)}px,${Math.round(padY+dy)}px) scale(${scale})`
+  }
+  function fit(){
+    scale=Math.min(1,(room()-30)/boxW,(space.clientHeight-44)/boxH)
+    dx=dy=0
+  }
+  function geometry(){
+    const w=space.clientWidth,h=space.clientHeight
+    const available=w>=900?w-378:w
+    const spacing=available<620?12:32
+    cardW=horizontal?134:Math.max(103,Math.min(184,Math.floor((available-32-spacing*2)/3)))
+    const compact=!horizontal&&(cardW<176||h<622)
+    plane.classList.toggle('compact',compact)
+    plane.classList.toggle('across',horizontal)
+    cardH=horizontal?78:compact?44:h>740?58:50
+    const along=horizontal?Math.max(172,Math.min(208,(w-cardW-52)/7)):Math.max(cardH+24,Math.min(122,Math.floor((h-cardH-42)/7)))
+    const across=horizontal?Math.min(178,Math.max(118,h*.22)):cardW+spacing
+    boxW=horizontal?along*7+cardW:across*2+cardW
+    boxH=horizontal?across*2+cardH:along*7+cardH
+    coords=nodes.map(([,,a,b])=>horizontal?[a*along,(b+1)*across]:[(b+1)*across,a*along])
+  }
+  function draw(){
+    geometry()
+    let labels=''
+    const wires=edges.map(([a,b,tag])=>{
+      const [ax,ay]=coords[a],[bx,by]=coords[b]
+      const startPort=(a===0||a===6)?Math.sign(nodes[b][3])*(horizontal?16:cardW*.23):0
+      const endPort=(b===5||b===10)?Math.sign(nodes[a][3])*(horizontal?18:cardW*.28):0
+      const x=ax+(horizontal?cardW:cardW/2+startPort), y=ay+(horizontal?cardH/2+startPort:cardH)
+      const toX=bx+(horizontal?0:cardW/2+endPort), toY=by+(horizontal?cardH/2+endPort:0)
+      const distance=nodes[b][2]-nodes[a][2]
+      const kneeX=horizontal?bx-(bx-ax)/distance+cardW:x
+      const kneeY=horizontal?y:by-(by-ay)/distance+cardH
+      const mx=(kneeX+toX)/2,my=(kneeY+toY)/2
+      const high=run?used(a)&&used(b):page==='node'&&(choice===a||choice===b)
+      const color=high? (run?'var(--good)':'var(--info)'):'currentColor'
+      const d=horizontal?`M${x} ${y} L${kneeX} ${kneeY} C${mx} ${y},${mx} ${toY},${toX-3} ${toY}`:
+        `M${x} ${y} L${kneeX} ${kneeY} C${x} ${my},${toX} ${my},${toX} ${toY-3}`
+      if(tag)labels+=`<span class="edge" style="left:${mx}px;top:${my}px">${tag}</span>`
+      const arrow=horizontal?`M${toX-6} ${toY-3}l5 3-5 3Z`:`M${toX-3} ${toY-6}l3 5 3-5Z`
+      return `<g opacity="${high?1:run ? .45 : .83}"><path d="${d}" stroke="${color}" stroke-width="${high?2:1.4}" fill="none" ${run&&!high?'stroke-dasharray="4 4"':''}/><path d="${arrow}" fill="${color}"/></g>`
+    }).join('')
+    plane.innerHTML=`<svg class="wires" aria-hidden="true" width="${boxW}" height="${boxH}">${wires}</svg>`+labels+
+      nodes.map(([name,t],i)=>{
+        const [x,y]=coords[i]
+        const status=run?(used(i)?'模拟完成':'已跳过'):types[t]
+        return btn('node:'+i,`<i>${icon(run&&used(i)?'check':kinds[t],17)}</i><span><b>${name}</b><small>${status}</small></span>`,
+          'node'+(page==='node'&&choice===i?' selected':'')+(run?(used(i)?' done':' skipped'):''),
+          name+' '+status,`data-t="${t}" style="left:${x}px;top:${y}px;width:${cardW}px;height:${cardH}px"`)
+      }).join('')
+    $('.tools').innerHTML=btn('minus',icon('minus'),'icon','缩小')+btn('one',Math.round(scale*100)+'%','','重置为 100%')+
+      btn('plus',icon('plus'),'icon','放大')+btn('fit',icon('fit',14)+'全图')+btn('axis',icon('axis',14)+(horizontal?'竖排':'横排'))
+    move()
+  }
+  const focusTo = target => {
+    if(!target)return
+    target.focus({preventScroll:true})
+    if(inner.contains(target))target.scrollIntoView({block:'nearest'})
+  }
+  function reveal(i){
+    const [x,y]=coords[i], width=room()
+    const left=padX+dx+x*scale,top=padY+dy+y*scale
+    if(left<10||left+cardW*scale>width-10)dx+=width/2-left-cardW*scale/2
+    if(top<26||top+cardH*scale>space.clientHeight-5)dy+=(space.clientHeight-cardH*scale+20)/2-top
+    move()
+  }
+  function open(next,field){
+    issue=''
+    page=next
+    header()
+    refreshPanel()
+    inner.scrollTop=0
+    draw()
+    if(page==='node')reveal(choice)
+    if(!page){focusTo(origin?$(origin):null);origin=null;return}
+    focusTo((field&&$('[data-field="'+field+'"]'))||$('.bar [aria-pressed=true]')||$('.bar .icon'))
+  }
+  function save(launch){
+    issue=''
+    if(!draft.name.trim())issue='请填写显示名称。'
+    else if([1,2].includes(draft.freq)&&!draft.time)issue='请填写执行时间。'
+    else if(draft.freq===2&&!draft.week.length)issue='请至少选择一天。'
+    else if(draft.freq===3&&(!/^\d+$/.test(draft.every)||+draft.every<(draft.unit?1:5)))issue='请输入有效的整数，间隔至少为 5 分钟。'
+    if(issue){
+      page='settings';refreshPanel();header();draw()
+      focusTo(!draft.name.trim()?$('[data-field=name]'):draft.freq===3?$('[data-field=every]'):$('.days button')||$('[data-field=time]'))
+      return
+    }
+    saved={...draft,name:draft.name.trim()}
+    draft={...saved}
+    trusted=false
+    if(launch)beginRun()
+    else open('settings')
+  }
+  function beginRun(){once=saved.mode??'';open('launch','once')}
+  root.addEventListener('input',e=>{
+    const f=e.target.dataset.field
+    if(!f)return
+    if(f==='once'){once=e.target.value;return}
+    draft[f]=f==='reuse'?e.target.checked:e.target.value
+    issue='';$('.tail').hidden=true
+    showChanges()
+  })
+  root.addEventListener('click',e=>{
+    const b=e.target.closest('[data-a]')
+    if(!b)return
+    const key=b.dataset.a,[a,arg]=key.split(':'),i=Number(arg)
+    if(!panel.contains(b)&&!$('.strip').contains(b)&&!$('.tools').contains(b))origin='[data-a="'+key+'"]'
+    if(['day','freq','unit','clear'].includes(a)){
+      const top=inner.scrollTop
+      if(a==='day')draft.week=draft.week.includes(i)?draft.week.filter(n=>n!==i):[...draft.week,i].sort()
+      else if(a==='clear')draft.mode=draft.mode===null?saved.mode??'standard':null
+      else draft[a]=i
+      issue='';refreshPanel();inner.scrollTop=top;showChanges();focusTo($('[data-a="'+key+'"]'));return
+    }
+    if(['fit','plus','minus','one','axis'].includes(a)){
+      if(a==='axis'){horizontal=!horizontal;scale=1;dx=dy=0;geometry()}
+      if(a==='fit')fit()
+      if(a==='one'){scale=1;dx=dy=0}
+      if(a==='minus'||a==='plus')scale=Math.max(.2,Math.min(1.5,scale+(a==='plus' ? .1 : -.1)))
+      draw();focusTo($('[data-a="'+a+'"]'));return
+    }
+    switch(a){
+      case 'settings':open(['settings','list','node'].includes(page)?'':'settings');break
+      case 'rename':open('settings','name');break
+      case 'trigger':open('settings');focusTo($('.pills [aria-pressed=true]'));break
+      case 'params':open('settings','mode');if(draft.mode===null)focusTo($('[data-a=clear]'));break
+      case 'general':case 'backEdit':open('settings');break
+      case 'close':open('');break
+      case 'node':choice=i;open('node');break
+      case 'toggleTrust':trusted=!trusted;open('');break
+      case 'drop':draft={...saved};open('settings');break
+      case 'save':case 'saveRun':save(a==='saveRun');break
+      case 'launch':if(dirty())open('dirtyRun');else beginRun();break
+      case 'runSaved':beginRun();break
+      case 'fast':once='fast';open('launch','once');break
+      case 'preview':run={mode:once,fast:once==='fast'};open('');break
+      case 'resetRun':run=null;open('');break
+      default:open(a)
+    }
+  })
+  root.addEventListener('keydown',e=>{
+    if(e.key==='Escape'&&page){e.preventDefault();open('')}
+    const n=e.target.closest('.node')
+    if(n&&['ArrowLeft','ArrowUp','ArrowRight','ArrowDown'].includes(e.key)){
+      e.preventDefault()
+      const i=Math.max(0,Math.min(nodes.length-1,Number(n.dataset.a.split(':')[1])+(['ArrowLeft','ArrowUp'].includes(e.key)?-1:1)))
+      focusTo($('[data-a="node:'+i+'"]'));reveal(i)
+    }
+  })
+  space.addEventListener('pointerdown',e=>{
+    if(e.target.closest('button'))return
+    space.setPointerCapture(e.pointerId);drag={x:e.clientX,y:e.clientY,dx,dy}
+  })
+  space.addEventListener('pointermove',e=>{
+    if(!drag)return
+    dx=drag.dx+e.clientX-drag.x;dy=drag.dy+e.clientY-drag.y;move()
+  })
+  space.addEventListener('pointerup',e=>{
+    if(drag&&Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<4&&page)open('')
+    drag=null
+  })
+  space.addEventListener('pointercancel',()=>{drag=null})
+  const resize=new ResizeObserver(()=>{if(space.clientWidth)draw()})
+  resize.observe(space)
+  header();refreshPanel();draw()
+})()
+</script>
+</body>
+</html>

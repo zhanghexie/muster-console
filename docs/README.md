@@ -193,6 +193,7 @@
 - [会话审阅、分叉、旁问和分屏命令](plans/composer-session-slash-commands.md)
 - [Muster 安卓发布验收](plans/mobile-android-release-readiness.md)
 - [统一图运行时与运行工作台](plans/workflow-graph-runtime-and-visualization.md)
+- [工作流工作台重设计](plans/workflow-workspace-redesign.md) · [配置与画布交互原型](prototypes/workflow-workspace/index.html)
 - [渲染层 Effect 迁移](plans/implemented/renderer-effect-migration.md)
 
 计划状态和生命周期见[计划索引](plans/README.md)：活跃方案留在 `plans/` 根目录；已有实现证据的方案移入 `plans/implemented/`；待验收、部分实施与待决策方案仍留在活跃区；被取代或取消的方案进入 `plans/archive/`。

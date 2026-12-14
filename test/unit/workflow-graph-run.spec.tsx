@@ -629,3 +629,16 @@ it('uses live geometry for directional navigation and preserves native scrolling
   next.dispatchEvent(boundary);
   expect(boundary.defaultPrevented).toBe(false);
 });
+
+it('shows actual trigger metadata and jumps directly from the toolbar to the failed step', async () => {
+  const snapshot = graph();
+  snapshot.status = 'blocked';
+  snapshot.nodes.worker = { id: 'worker', status: 'failed', attempts: [] };
+  render(<WorkflowGraphRun workspaceId="ws-trigger" graph={snapshot} sessions={new Map()} onOpenSession={() => {}} onChanged={() => {}}
+    run={{ runId: snapshot.runId, name: 'daily', trigger: 'schedule', status: 'running', startedAt: 1, updatedAt: 2, delegates: '', activeMinutes: 0, log: [] }} />);
+  expect(screen.getByText('定时触发')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: '定位当前步骤' })).toBeNull();
+  await userEvent.click(screen.getByRole('button', { name: '定位失败节点' }));
+  expect(screen.getByRole('tab', { selected: true }).textContent).toContain('Execute work');
+  expect(within(screen.getByRole('tabpanel')).getByRole('button', { name: '重试节点' })).toBeTruthy();
+});
