@@ -1,0 +1,129 @@
+WEBVTT
+
+00:00:00.300 --> 00:00:03.300
+Muster Console
+Open-source multi-agent orchestration
+
+00:00:03.800 --> 00:00:09.300
+Run projects in parallel.
+Each project has its own dispatcher for scheduling, venue maps or ticketing.
+
+00:00:09.800 --> 00:00:14.300
+Focus on one project. Keep the rest in sight.
+Bring the schedule forward. Maps and ticketing stay live on the left.
+
+00:00:14.800 --> 00:00:19.800
+Switch workspaces. Pick up where you left off.
+After checking maps and tickets, return to the schedule to plan favorites.
+
+00:00:20.300 --> 00:00:25.800
+Set the goal. Let agents share the work.
+One agent builds favorites. Another checks for conflicts.
+
+00:00:26.300 --> 00:00:29.800
+Your favorite agents may already be here.
+Use Codex for favorites and Claude Code for the overlap tests.
+
+00:00:30.300 --> 00:00:33.800
+Or choose for yourself.
+Choose the agent and folder for a narrow-screen check.
+
+00:00:34.300 --> 00:00:38.300
+Mix and match split layouts.
+Compare the overlap tests on the left with the favorites UI on the right.
+
+00:00:38.800 --> 00:00:47.300
+Let sessions talk to each other.
+The test agent sends a false alarm. One set ends at 16:00, just as the next begins.
+
+00:00:47.800 --> 00:00:51.800
+Every session’s status, at a glance.
+Scheduling and maps need answers. Ticketing tests are still running.
+
+00:00:52.300 --> 00:00:56.800
+See how sessions connect. Hand off on the canvas.
+Drag from Saved sets to hand calendar export off to a new session.
+
+00:00:57.300 --> 00:01:02.800
+Build workflows with sequences, branches and approvals.
+Prepare the schedule, check timing and layout in parallel, then approve the release.
+
+00:01:03.300 --> 00:01:08.300
+Track progress and inspect results in one view.
+Open the run and review the timing checks before deciding whether to publish.
+
+00:01:08.800 --> 00:01:20.800
+The dispatcher coordinates. Experts follow through.
+The design expert delegates regression checks and reports back after each update.
+
+00:01:21.300 --> 00:01:24.300
+Give project decisions a lasting home.
+Save the rule for this project. Keep both favorites even when they overlap.
+
+00:01:24.800 --> 00:01:29.300
+Shared memory across agent harnesses.
+The CLI session finds the same rule and keeps both sets on export.
+
+00:01:29.800 --> 00:01:32.800
+Trace decisions in Memory Center.
+Search for “conflict” to review when fans should see a warning.
+
+00:01:33.300 --> 00:01:36.300
+And a thoughtfully crafted
+AI coding workspace.
+
+00:01:36.800 --> 00:01:43.300
+Interactive answers you can explore.
+Filter the false alarm, then compare back-to-back sets with a 15-minute overlap.
+
+00:01:43.800 --> 00:01:47.800
+Smart links in terminal output.
+Open the file from the test output, right at line 7.
+
+00:01:48.300 --> 00:01:54.300
+Paste text and send images to CLI agents.
+Send the checklist with a screenshot so the agent can check the warning.
+
+00:01:54.800 --> 00:01:58.800
+Keep your layout with a virtual screen.
+Slide over to the Git diff and back. The test results stay right where you left them.
+
+00:01:59.300 --> 00:02:05.300
+Navigate bookmarks from your keyboard.
+Browse folders with the arrow keys and press Enter to open the festival schedule.
+
+00:02:05.800 --> 00:02:12.800
+Let your agent use the browser.
+Ask the agent to save both sets and check the 15-minute overlap warning.
+
+00:02:13.300 --> 00:02:15.300
+Session reminders.
+Remember to check the warning on mobile.
+
+00:02:15.800 --> 00:02:18.800
+Queue messages. Send when ready.
+Check the 16:00 boundary, then try removing a favorite.
+
+00:02:19.300 --> 00:02:21.300
+Read Mermaid diagrams in chat.
+Map out when a saved set triggers a warning.
+
+00:02:21.800 --> 00:02:24.300
+Jump back with bookmarks.
+Bookmark the decision for the final review.
+
+00:02:24.800 --> 00:02:31.800
+Away from your desk? Pick up on mobile.
+Open the question on the board and choose to keep both sets.
+
+00:02:32.300 --> 00:02:36.800
+Your dispatcher has a phone. You can use it too.
+Your dispatcher adds a task. You test favorites on mobile and check it off.
+
+00:02:37.300 --> 00:02:43.800
+Extend your workspace with apps.
+Daily reports, cube practice, code animation and a media studio.
+
+00:02:44.300 --> 00:02:47.800
+Muster Console
+Open-source multi-agent orchestration

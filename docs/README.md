@@ -8,7 +8,7 @@
 
 按能力域分组；功能名即链接，详细说明见下方 features 表。
 
-- **演示与录屏**支持搭建独立场景，也可以用已有会话在可操作的工作台里重播回复和工具卡。[本地演示与回放](features/demo-mode.md) · [用真实会话回放聊天](features/session-replay.md)
+- **演示与录屏**支持搭建独立场景，也可以用已有会话在可操作的工作台里重播回复和工具卡。[本地演示与回放](features/demo-mode.md) · [用真实会话回放聊天](features/session-replay.md) · [双语官网与演示切换](features/product-website.md)
 - **工具入口**：[宿主工具面：常驻直调+域级 run](features/tool-discovery.md)（常驻清单与域级技能文档） · [GitHub Agent 工具](features/pr-loop.md#agent-调用) · [桌面控制基础设施（开发中）](features/desktop-control.md) · [反馈收集与逐条审核](features/feedback.md)
 - **会话通信**：[邮箱与宿主唤醒](features/session-mailbox.md)（持久寄信、批量正文、游标续收、打断读信与已读回执） · [会话续接与抢占投递](features/resume-wait.md)（一次性条件、回合边界、抢占与至少一次重投）
 - **子代理**：[职业角色与头像](features/subagent-characters.md)（24 个内置头像、宿主轮选、汇报身份）
@@ -46,6 +46,7 @@
 | [features/workspaces.md](features/workspaces.md) | **工作区管理**：源根模型/迁移、默认 cwd/固定管理根、路径身份/版本、创建/编辑/激活/关闭、推荐目录与零工作区恢复 |
 | [features/demo-mode.md](features/demo-mode.md) | 本地演示场景的搭建、运行副本、序列化回放、删除和项目文件保护 |
 | [features/session-replay.md](features/session-replay.md) | 用真实 GUI 会话或本地 JSON 在聊天面板重播流式文字与工具卡，同一素材可反复拍摄 |
+| [features/product-website.md](features/product-website.md) | 双语静态官网、功能场景切换、视频播放与 README 素材一致性检查 |
 | [features/workspace-icons.md](features/workspace-icons.md) | **工作区分类图标**：36 个透明软件/游戏预设，新建/编辑选择、稳定 ID、上传与旧数据兼容、各表面显示和头像取色 |
 | [features/virtual-screen.md](features/virtual-screen.md) | **虚拟屏 v2.1**：终端↔Git 横向 VS + Agent 悬浮；Git 仓列表/变更/Diff/轮询刷新 |
 | [features/focus-mode.md](features/focus-mode.md) | **专注模式**：分割条长按菜单「专注」落点开关（拖选式，顶栏按钮已删）——虚拟屏临时退出，会话+Git 页双栏并肩恒满全宽（混合手势：短按退出／长按弹菜单／长按拖调 `focusRatio`；快照恢复原布局，跨重启保持；**与侧边栏显隐解耦**） |
@@ -187,6 +188,7 @@
 
 ## 方案与计划（plans/）
 
+- [官网、README 与宣传片制作计划](plans/product-launch-media.md) · [录制与双语同步技能](../.agents/skills/muster-promo/SKILL.md) · [官网本地预览](../apps/website/README.md)
 - [Composer 引用与斜杠命令优化](plans/composer-mentions-and-commands.md)
 - [会话审阅、分叉、旁问和分屏命令](plans/composer-session-slash-commands.md)
 - [Muster 安卓发布验收](plans/mobile-android-release-readiness.md)
