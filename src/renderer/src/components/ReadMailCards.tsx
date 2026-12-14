@@ -1,11 +1,10 @@
 import { MarkdownBody } from './MarkdownBody';
 import { useTranslation } from 'react-i18next';
 import { distinctReadMail, EVENT_NOTIFICATION_SUBJECT_PREFIX, readMailBodyRef, type ReadMailPresentation } from '../../../shared/mailReadPresentation';
-import { DEFAULT_SUBAGENT_CHARACTER_ID } from '../../../shared/subagentCharacters';
+import { DEFAULT_SUBAGENT_CHARACTER_ID, getSubagentCharacter, type SourceAgentIdentity } from '../../../shared/subagentCharacters';
 import { ChatMessageAvatar } from './ChatMessageAvatar';
 import { subagentAvatarUrl } from '../subagentAvatars';
 import { mailActivityKey, type MailActivity, type MailBodyRef } from '../../../shared/mailActivity';
-import type { SourceAgentIdentity } from '../../../shared/subagentCharacters';
 import { useRef, useState } from 'react';
 import { useIntersectionVisibility } from '../hooks/useIntersectionVisibility';
 
@@ -73,11 +72,20 @@ function MailLetterCard({ identity, heading, text, readKey, sentKey, partial, so
 export function ReadMailCards({ pages }: { pages: ReadMailPresentation[] }) {
   const { t } = useTranslation();
   return <>{distinctReadMail(pages).map(page => {
+    const { sessionId, characterId, name } = page.sender;
+    const character = getSubagentCharacter(characterId);
+    // Only localize the built-in prefix of a composed Worker name. A bare name
+    // can be a user's choice even when it matches a character in the catalog.
+    let sender = name;
+    if (sessionId.startsWith('orchestrator:') && name === '调度') sender = t('调度');
+    else if (character && name.startsWith(character.name + ' · ')) {
+      sender = t(character.name) + name.slice(character.name.length);
+    }
     const subject = page.subject && page.hostEvent
       ? t('事件通知：{{kind}}', { kind: page.subject.slice(EVENT_NOTIFICATION_SUBJECT_PREFIX.length) }) : page.subject;
-    return <MailLetterCard key={page.key} readKey={page.key} identity={page.sender} text={page.text}
+    return <MailLetterCard key={page.key} readKey={page.key} identity={{ ...page.sender, name: sender }} text={page.text}
       partial={page.offset > 0 || page.nextOffset != null} source={readMailBodyRef(page)}
-      heading={[page.sender.name, t('来信'), subject].filter(Boolean).join(' · ')} />;
+      heading={[sender, t('来信'), subject].filter(Boolean).join(' · ')} />;
   })}</>;
 }
 

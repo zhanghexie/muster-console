@@ -21,6 +21,26 @@ const letter = { id: 'mail-one', mailboxWorkspaceId: 'ws', from: 'child', fromNa
   sourceAgent: { sessionId: 'child', name: '星探', characterId: 'scout' } };
 const call = (data: unknown): ToolCallRecord => ({ id: 'read', name: 'sessions.readMessages', arguments: '{}', status: 'ok', result: JSON.stringify(data) });
 describe('实际读信正文展示', () => {
+  it('切换语言时只翻译调度身份和匹配角色的任务名冠名', async () => {
+    const pages = readMailPresentations([call({ messages: [
+      { ...letter, id: 'dispatcher', from: 'orchestrator:ws', fromName: '调度', sourceAgent: undefined },
+      { ...letter, id: 'worker', sourceAgent: { sessionId: 'qa', characterId: 'pixel', name: '像素 · 收藏验收' } },
+      { ...letter, id: 'custom', sourceAgent: { sessionId: 'custom', name: '调度' } },
+      { ...letter, id: 'other', sourceAgent: { sessionId: 'other', characterId: 'scout', name: '像素 · 设计' } },
+    ] })]);
+    const original = structuredClone(pages);
+    render(<ReadMailCards pages={pages} />);
+    try {
+      act(() => { applyLocaleSetting('en'); });
+      expect(await screen.findByText('Dispatcher · Letter')).toBeTruthy();
+      expect(screen.getByText('Pixel · 收藏验收 · Letter')).toBeTruthy();
+      expect(screen.getByText('调度 · Letter')).toBeTruthy();
+      expect(screen.getByText('像素 · 设计 · Letter')).toBeTruthy();
+      act(() => { applyLocaleSetting('zh-CN'); });
+      expect(await screen.findByText('像素 · 收藏验收 · 来信')).toBeTruthy();
+      expect(pages).toEqual(original);
+    } finally { act(() => { applyLocaleSetting('zh-CN'); }); }
+  });
   it('宿主附加的来信不依赖 Harness 工具名称或结果，历史折叠不重复', async () => {
     const page = readMailPresentations([call({ messages: [letter] })]);
     const gui = { id: 'gui', role: 'assistant' as const, ts: 1,
