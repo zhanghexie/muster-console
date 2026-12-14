@@ -1,11 +1,15 @@
-import { getResolvedLocale, t } from '../../../shared/i18n';
+import { getResolvedLocale } from '../../../shared/i18n';
 import type { WorkflowRunView } from '../../../shared/workflow';
 
 type DurationUnit = 'hours' | 'minutes' | 'seconds' | 'milliseconds';
 type Duration = Partial<Record<DurationUnit, number>>;
 
-export function workflowRunTiming(run: WorkflowRunView): string {
-  const elapsedMs = Math.max(0, run.elapsedMs ?? (run.endedAt ?? run.updatedAt) - run.startedAt);
+export function workflowRunDuration(run: WorkflowRunView): string {
+  return workflowElapsedDuration(run.elapsedMs ?? (run.endedAt ?? run.updatedAt) - run.startedAt);
+}
+
+export function workflowElapsedDuration(milliseconds: number): string {
+  const elapsedMs = Math.max(0, milliseconds);
   const seconds = Math.round(elapsedMs / 1000);
   const hours = Math.floor(seconds / 3600);
   const minutes = Math.floor(seconds / 60) % 60;
@@ -18,11 +22,10 @@ export function workflowRunTiming(run: WorkflowRunView): string {
       format: (d: Duration) => string;
     };
   };
-  const elapsed = DurationFormat ? new DurationFormat(locale, {
+  return DurationFormat ? new DurationFormat(locale, {
     style: 'short', ...(elapsedMs < 1000 ? { millisecondsDisplay: 'always' } : {})
   }).format(duration) :
     Object.entries(duration).map(([unit, value]) => new Intl.NumberFormat(locale, {
       style: 'unit', unit: unit.slice(0, -1), unitDisplay: 'short'
     }).format(value)).join(' ');
-  return t('派活 {{d}} · 耗时 {{duration}}', { d: run.delegates, duration: elapsed });
 }

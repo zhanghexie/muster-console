@@ -126,12 +126,13 @@ try {
     ['dark', 534, 440, true, false],
     ['light', 390, 440, true, false],
     ['dark', 650, 710, true, true],
+    ['light', 390, 610, true, true],
     ['dark', 920, 440, false, false],
     ['dark', 920, 740, false, false, true],
     ['light', 390, 610, false, false, true]
   ]) {
     const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: 1 });
-    const label = `${theme}-${width}${approval ? '-approval' : ''}`;
+    const label = `${theme}-${width}${suggestions ? "-suggestion" : ""}${approval ? '-approval' : ''}`;
     await page.route('**/*', route => route.abort());
     await page.setContent('<div id="root"></div>');
     for (const name of ['base', 'float', 'agent-chat', 'markdown', 'chat']) {
@@ -170,10 +171,10 @@ try {
     if (output) {
       await page.screenshot({ path: path.join(output, label + '.png'), animations: 'disabled', caret: 'hide' });
     }
-    assert.equal(box.width, Math.min(772, view.width - 28), `${label}: composer keeps its existing width`);
+    assert.equal(box.width, Math.min(932, view.width - 28), `${label}: composer keeps its existing width`);
     assert.equal(view.y + view.height - box.y - box.height, 14, `${label}: composer keeps its 14px bottom inset`);
-    assert.equal(await page.locator('.composer-reply-suggestions').count(), suggestions ? 1 : 0, `${label}: suggestion row state`);
-    assert.equal(box.height, suggestions ? 150 : 112, `${label}: composer height follows its content`);
+    assert.equal(await page.locator('.composer-ghost-suggestion').count(), suggestions ? 1 : 0, `${label}: inline suggestion state`);
+    assert.equal(box.height, 112, `${label}: inline suggestion preserves composer height`);
     assert.equal(bounds.x + bounds.width / 2, box.x + box.width / 2, `${label}: the two columns share a center`);
     assert.ok(bounds.x - box.x >= 6, `${label}: composer must extend 6px past the transcript on both sides`);
 
@@ -189,6 +190,20 @@ try {
       for (const y of [top + 8, top + 35, Math.floor(box.y + box.height + 4)]) {
         assert.deepEqual(pixel(withInk, x, y), pixel(background, x, y), `${label}: transcript ink bled through at (${x}, ${y})`);
       }
+    }
+    if (suggestions) {
+      const editor = page.locator('.composer-ta-wrap .composer-editable');
+      const ghost = page.locator('.composer-ghost-suggestion');
+      assert.equal(await ghost.textContent(), '把第一个方案详细展开');
+      assert.equal(await page.locator('.composer-ta-wrap button, .composer-ta-wrap kbd, .suggestion-capsule').count(), 0);
+      await editor.click();
+      await editor.press('a');
+      await ghost.waitFor({ state: 'detached' });
+      await editor.press('Backspace');
+      await ghost.waitFor();
+      await editor.press('Tab');
+      assert.equal(await editor.innerText(), '把第一个方案详细展开');
+      assert.equal(await ghost.count(), 0);
     }
     await page.close();
   }

@@ -1,0 +1,1 @@
+{ "id": "visible-idle", "cacheState": "warm", "rounds": 5, "steps": [{ "name": "idle", "kind": "idle", "durationMs": 3000 }] }

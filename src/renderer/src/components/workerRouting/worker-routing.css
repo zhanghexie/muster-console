@@ -1,9 +1,38 @@
-.worker-target-dialog { width: min(720px, calc(100vw - 24px)); overflow-y: auto; }
+.new-task-dialog.worker-target-dialog {
+  --picker-inset: clamp(14px, 3vw, 20px);
+  width: min(720px, calc(100vw - 32px));
+  padding: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
 .worker-target-dialog .new-task-title { margin: 0; }
-.worker-target-dialog .new-task-head { margin-bottom: 4px; }
-.worker-target-dialog .new-task-surfaces { margin-bottom: 12px; }
-.worker-target-dialog .harness-picker { border: 1px solid var(--border-subtle); border-radius: var(--radius-control); }
-.worker-target-reference { margin-top: 12px; color: var(--fg-secondary); font-size: var(--font-caption); }
+.worker-target-dialog .new-task-head { margin: 0; padding: 18px var(--picker-inset) 4px; }
+.worker-target-picker {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  height: clamp(260px, 100dvh - 100px, 480px);
+}
+.worker-target-picker > [role='status'] { margin: auto; }
+.worker-target-picker .model-picker-toolbar { padding-block-end: 14px; }
+.worker-target-picker .harness-picker-column { padding: 8px calc(var(--picker-inset) - 8px) 12px; }
+@container harness-picker (width > 480px) {
+  .worker-target-picker [data-picker-column='models'] {
+    padding-block-start: 0;
+    scroll-padding-block-start: 38px;
+  }
+  .worker-target-picker [data-picker-column='models'] > .model-picker-heading {
+    position: sticky;
+    inset-block-start: 0;
+    min-height: 38px;
+    padding-block-start: 8px;
+    background: var(--surface-overlay);
+  }
+}
+.worker-target-picker .harness-picker-actions { padding: 12px var(--picker-inset); }
+.worker-target-reference { margin: 0 var(--picker-inset) 14px; color: var(--fg-secondary); font-size: var(--font-caption); }
+.worker-target-reference > summary[aria-disabled='true'] { visibility: hidden; }
 .worker-target-reference code { color: var(--fg-primary); display: block; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .worker-target-error { margin-top: 12px; overflow-wrap: anywhere; }
 .worker-routing-pane { container: worker-routing / inline-size; display: grid; gap: 16px; min-width: 0; }

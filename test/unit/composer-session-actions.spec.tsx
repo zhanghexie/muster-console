@@ -5,7 +5,7 @@ import userEvent from '@testing-library/user-event';
 import type { SessionMeta } from '../../src/shared/types';
 import { useComposerSessionActions, type ComposerSessionAction } from '../../src/renderer/src/components/agentComposer/useComposerSessionActions';
 import { currentApiMock } from './helpers/api-mock';
-import { AgentComposer } from '../../src/renderer/src/components/AgentComposer';
+import { SessionComposer } from '../../src/renderer/src/components/SessionComposer';
 import { StoreProvider } from '../../src/renderer/src/store';
 
 const row = (id: string, extra: Partial<SessionMeta> = {}): SessionMeta => ({
@@ -32,7 +32,7 @@ describe('Composer session actions', () => {
     const onSend = vi.fn(async () => true);
     if (!Element.prototype.scrollIntoView) Element.prototype.scrollIntoView = () => {};
     if (!document.execCommand) document.execCommand = () => false;
-    render(<StoreProvider><AgentComposer workspaceId="ws" sessionId="current" surfaceKind="gui-session"
+    render(<StoreProvider><SessionComposer workspaceId="ws" sessionId="current" surfaceKind="gui-session"
       busy={false} onSend={onSend} onClear={async () => {}} /></StoreProvider>);
     const editor = screen.getByRole('textbox');
     editor.focus();

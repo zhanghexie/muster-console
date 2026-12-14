@@ -213,33 +213,6 @@
 }
 
 .md-body code {
-  --fg-primary: var(--canvas-fg-primary);
-  --border-focus: var(--canvas-border-focus);
-  --fg-secondary: var(--canvas-fg-secondary);
-  --fg-muted: var(--canvas-fg-muted);
-  --fg-selected-primary: var(--canvas-fg-selected-primary);
-  --fg-selected-secondary: var(--canvas-fg-selected-secondary);
-  --fg-selected-muted: var(--canvas-fg-selected-muted);
-  --interaction-hover: var(--canvas-interaction-hover);
-  --interaction-selected: var(--canvas-interaction-selected);
-  --interaction-selected-hover: var(--canvas-interaction-selected-hover);
-  --interaction-pressed: var(--canvas-interaction-pressed);
-  --status-neutral-fg: var(--canvas-status-neutral-fg);
-  --status-neutral-bg: var(--canvas-status-neutral-bg);
-  --status-neutral-border: var(--canvas-status-neutral-border);
-  --status-success-fg: var(--canvas-status-success-fg);
-  --status-success-bg: var(--canvas-status-success-bg);
-  --status-success-border: var(--canvas-status-success-border);
-  --status-warning-fg: var(--canvas-status-warning-fg);
-  --status-warning-bg: var(--canvas-status-warning-bg);
-  --status-warning-border: var(--canvas-status-warning-border);
-  --status-danger-fg: var(--canvas-status-danger-fg);
-  --status-danger-bg: var(--canvas-status-danger-bg);
-  --status-danger-border: var(--canvas-status-danger-border);
-  --status-info-fg: var(--canvas-status-info-fg);
-  --status-info-bg: var(--canvas-status-info-bg);
-  --status-info-border: var(--canvas-status-info-border);
-
   font-family: var(--font-mono);
   font-size: 0.9em;
   padding: 0.1em 0.35em;
@@ -262,33 +235,6 @@
 
 /* 代码块：L0 贴地内容面 + hairline 描边（design.md §10） */
 .md-body pre {
-  --fg-primary: var(--canvas-fg-primary);
-  --border-focus: var(--canvas-border-focus);
-  --fg-secondary: var(--canvas-fg-secondary);
-  --fg-muted: var(--canvas-fg-muted);
-  --fg-selected-primary: var(--canvas-fg-selected-primary);
-  --fg-selected-secondary: var(--canvas-fg-selected-secondary);
-  --fg-selected-muted: var(--canvas-fg-selected-muted);
-  --interaction-hover: var(--canvas-interaction-hover);
-  --interaction-selected: var(--canvas-interaction-selected);
-  --interaction-selected-hover: var(--canvas-interaction-selected-hover);
-  --interaction-pressed: var(--canvas-interaction-pressed);
-  --status-neutral-fg: var(--canvas-status-neutral-fg);
-  --status-neutral-bg: var(--canvas-status-neutral-bg);
-  --status-neutral-border: var(--canvas-status-neutral-border);
-  --status-success-fg: var(--canvas-status-success-fg);
-  --status-success-bg: var(--canvas-status-success-bg);
-  --status-success-border: var(--canvas-status-success-border);
-  --status-warning-fg: var(--canvas-status-warning-fg);
-  --status-warning-bg: var(--canvas-status-warning-bg);
-  --status-warning-border: var(--canvas-status-warning-border);
-  --status-danger-fg: var(--canvas-status-danger-fg);
-  --status-danger-bg: var(--canvas-status-danger-bg);
-  --status-danger-border: var(--canvas-status-danger-border);
-  --status-info-fg: var(--canvas-status-info-fg);
-  --status-info-bg: var(--canvas-status-info-bg);
-  --status-info-border: var(--canvas-status-info-border);
-
   margin: 0 0 1em;
   padding: 8px 12px;
   border-radius: var(--radius-card);
@@ -299,34 +245,6 @@
 
 /* 复制钮：悬浮代码块（或键盘聚焦）才现身；已复制态常显并转绿 */
 .md-code-copy {
-  --fg-primary: var(--overlay-fg-primary);
-  --border-focus: var(--overlay-border-focus);
-  --fg-secondary: var(--overlay-fg-secondary);
-  --fg-muted: var(--overlay-fg-muted);
-  --fg-selected-primary: var(--overlay-fg-selected-primary);
-  --fg-selected-secondary: var(--overlay-fg-selected-secondary);
-  --fg-selected-muted: var(--overlay-fg-selected-muted);
-  --interaction-hover: var(--overlay-interaction-hover);
-  --interaction-selected: var(--overlay-interaction-selected);
-  --interaction-selected-hover: var(--overlay-interaction-selected-hover);
-  --interaction-pressed: var(--overlay-interaction-pressed);
-  --status-neutral-fg: var(--overlay-status-neutral-fg);
-  --status-neutral-bg: var(--overlay-status-neutral-bg);
-  --status-neutral-border: var(--overlay-status-neutral-border);
-  --status-success-fg: var(--overlay-status-success-fg);
-  --status-success-bg: var(--overlay-status-success-bg);
-  --status-success-border: var(--overlay-status-success-border);
-  --status-warning-fg: var(--overlay-status-warning-fg);
-  --status-warning-bg: var(--overlay-status-warning-bg);
-  --status-warning-border: var(--overlay-status-warning-border);
-  --status-danger-fg: var(--overlay-status-danger-fg);
-  --status-danger-bg: var(--overlay-status-danger-bg);
-  --status-danger-border: var(--overlay-status-danger-border);
-  --status-info-fg: var(--overlay-status-info-fg);
-  --status-info-bg: var(--overlay-status-info-bg);
-  --status-info-border: var(--overlay-status-info-border);
-
-
   position: absolute;
   top: 6px;
   right: 6px;
@@ -422,33 +340,6 @@
 
 /* mermaid：与代码块同壳；图过宽横向滚；失败/流式半成品回退源码 */
 .md-mermaid {
-  --fg-primary: var(--canvas-fg-primary);
-  --border-focus: var(--canvas-border-focus);
-  --fg-secondary: var(--canvas-fg-secondary);
-  --fg-muted: var(--canvas-fg-muted);
-  --fg-selected-primary: var(--canvas-fg-selected-primary);
-  --fg-selected-secondary: var(--canvas-fg-selected-secondary);
-  --fg-selected-muted: var(--canvas-fg-selected-muted);
-  --interaction-hover: var(--canvas-interaction-hover);
-  --interaction-selected: var(--canvas-interaction-selected);
-  --interaction-selected-hover: var(--canvas-interaction-selected-hover);
-  --interaction-pressed: var(--canvas-interaction-pressed);
-  --status-neutral-fg: var(--canvas-status-neutral-fg);
-  --status-neutral-bg: var(--canvas-status-neutral-bg);
-  --status-neutral-border: var(--canvas-status-neutral-border);
-  --status-success-fg: var(--canvas-status-success-fg);
-  --status-success-bg: var(--canvas-status-success-bg);
-  --status-success-border: var(--canvas-status-success-border);
-  --status-warning-fg: var(--canvas-status-warning-fg);
-  --status-warning-bg: var(--canvas-status-warning-bg);
-  --status-warning-border: var(--canvas-status-warning-border);
-  --status-danger-fg: var(--canvas-status-danger-fg);
-  --status-danger-bg: var(--canvas-status-danger-bg);
-  --status-danger-border: var(--canvas-status-danger-border);
-  --status-info-fg: var(--canvas-status-info-fg);
-  --status-info-bg: var(--canvas-status-info-bg);
-  --status-info-border: var(--canvas-status-info-border);
-
   margin: 0 0 1em;
   padding: 10px 12px;
   border-radius: var(--radius-card);
@@ -533,34 +424,6 @@
 }
 
 .md-mermaid-toolbar {
-  --fg-primary: var(--overlay-fg-primary);
-  --border-focus: var(--overlay-border-focus);
-  --fg-secondary: var(--overlay-fg-secondary);
-  --fg-muted: var(--overlay-fg-muted);
-  --fg-selected-primary: var(--overlay-fg-selected-primary);
-  --fg-selected-secondary: var(--overlay-fg-selected-secondary);
-  --fg-selected-muted: var(--overlay-fg-selected-muted);
-  --interaction-hover: var(--overlay-interaction-hover);
-  --interaction-selected: var(--overlay-interaction-selected);
-  --interaction-selected-hover: var(--overlay-interaction-selected-hover);
-  --interaction-pressed: var(--overlay-interaction-pressed);
-  --status-neutral-fg: var(--overlay-status-neutral-fg);
-  --status-neutral-bg: var(--overlay-status-neutral-bg);
-  --status-neutral-border: var(--overlay-status-neutral-border);
-  --status-success-fg: var(--overlay-status-success-fg);
-  --status-success-bg: var(--overlay-status-success-bg);
-  --status-success-border: var(--overlay-status-success-border);
-  --status-warning-fg: var(--overlay-status-warning-fg);
-  --status-warning-bg: var(--overlay-status-warning-bg);
-  --status-warning-border: var(--overlay-status-warning-border);
-  --status-danger-fg: var(--overlay-status-danger-fg);
-  --status-danger-bg: var(--overlay-status-danger-bg);
-  --status-danger-border: var(--overlay-status-danger-border);
-  --status-info-fg: var(--overlay-status-info-fg);
-  --status-info-bg: var(--overlay-status-info-bg);
-  --status-info-border: var(--overlay-status-info-border);
-
-
   position: absolute;
   left: 50%;
   bottom: 20px;

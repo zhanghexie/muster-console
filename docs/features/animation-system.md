@@ -97,7 +97,7 @@ transition 改目标值即从**当前插值位置**续走——退场中途重�
 - 首挂载 `open` 即 true 也播 enter→in（菜单类「挂载即入场」复用：`usePresence(true)`）。
 - 有效减少动态效果时直接进入 `in` 或卸载，不读 enter 起播布局、不等待退场兜底；偏好或系统在退场中切到减少时，订阅会立即取消旧计时器，快速重开不会被迟到计时器卸载。
 
-`usePresenceValue(value, exitMs)`：value 非空即打开；转空时返回最后一个非空值直到卸载（退场期内容不闪空）；非空→非空直接换内容不过场（队列换请求、面板换区）。ConfirmDialog、ExtensionUiDialog、EvidencePanel、PromptTaskPanel 详情、Tooltip、AgentFloat 对话面板都用它，不再手写 `snapRef`。
+`usePresenceValue(value, exitMs)`：value 非空即打开；转空时返回最后一个非空值直到卸载（退场期内容不闪空）；非空→非空直接换内容不过场（队列换请求、面板换区）。ConfirmDialog、ExtensionUiDialog、PromptTaskPanel 详情、Tooltip、AgentFloat 对话面板都用它，不再手写 `snapRef`。
 
 调用方挂法：`<div className="xxx mp-panel" {...presence.spread}>`（spread 即 `data-mp-stage`）。**退场层自动 `pointer-events:none`**，快照闭包悬空调用被天然免疫。
 
@@ -156,12 +156,12 @@ CenterPanel 以 selection 为 key 在同一父节点下渲染层列表（当前�
 
 ## 已接入清单
 
-- 弹窗族：设置、命令面板（QuickOpen）、ConfirmDialog（含入站 MCP TOFU 审查体）、AppConfirmDialog（含 6 调用点 open prop 化）、NewTaskDialog、CreateWorkspaceModal、ExtensionUiDialog、EvidencePanel、PrCreateDialog、FeedbackCenter（顶栏下方飞入 + 磨砂层）、ProcessMonitorPanel（与全局看板共用飞入/飞出和磨砂层节拍）
+- 弹窗族：设置、命令面板（QuickOpen）、ConfirmDialog（含入站 MCP TOFU 审查体）、AppConfirmDialog（含 6 调用点 open prop 化）、NewTaskDialog、CreateWorkspaceModal、ExtensionUiDialog、PrCreateDialog、FeedbackCenter（顶栏下方飞入 + 磨砂层）、ProcessMonitorPanel（与全局看板共用飞入/飞出和磨砂层节拍）
 - 菜单浮层：ContextMenu、顶栏工作区/扩展 overflow 菜单、GitBranchPopover、Composer plus/模型菜单、CustomSelect、聊天「滚动到底部」浮钮（mp-pop-up）、全局 Tooltip（退场可播，热身免延迟，见 [menus-and-tooltips.md](menus-and-tooltips.md)）
 - 虚拟屏把手、提示、加减号胶囊和长按调节菜单复用 `mp-pop`。菜单以把手为原点，在胶囊大小和完整菜单大小之间双向缩放和淡化，展开与收起共用 `--dur-micro` 和对称曲线 `--ease-loop`。横拖或退出时菜单立即释放命中。胶囊横拖期间独立保留，随分割线移动。轻微动态档缩小伸缩幅度，减少动态效果时即时切换。
 - 视图切换：Files↔Git 侧工具页、设置页签（滚动下放各页，含通知偏好免打扰 acc 手风琴）、对话↔轨迹、文件编辑↔预览（CM 保活）、Git 工作↔历史——均「先出后入」；**工作会话切换**（terminal-wrap/agent-chat-view）叠放保活 + `xfade-instant` 瞬切；Git PR 页签为常驻列表无独立进出场骨架
 - 调度对话浮窗（AgentFloat）：`usePresenceValue(chatWorkspaceId)` 驱动面板与公共磨砂遮罩，退场中再点头像可回弹，开着换区只换内容不重播，见 [sessions-dock.md](sessions-dock.md)
-- 调度并排对话与台前调度：`useSchedulerOverviewPresence` 分别以 `usePresence` 驱动磨砂和前景。实际磨砂淡入完成后，各列用 `mp-panel` 从工作区栏方向飞入，以 `--dur-stagger` 错峰并封顶三步。缩略图边框、标签与控制区跟随前景的在场阶段。收起时磨砂保持覆盖，等前景退完才淡出。退场冻结会话内容，中途重开沿当前透明度恢复，磨砂到位后才显示前景。减少动态效果时即时开合。[调度面板入口](scheduler-panel-entry.md#并排对话)
+- 调度并排对话与台前调度：`useSchedulerOverviewPresence` 分别以 `usePresence` 驱动磨砂和前景。磨砂与原生框色衬底用 `--dur-micro` 同步淡入。磨砂实际到位后，各列用 `mp-panel` 从工作区栏方向飞入。前景入场用 `--dur-panel` 的四分之三，筛选后的并排列或缩略图按 `--dur-stagger` 的一半错峰，最多三步。台前主面板和控制区不延迟，缩略图边框与标签和对应面板同步。收起时磨砂保持覆盖，等前景退完才淡出。退场冻结会话内容，中途重开沿当前透明度恢复，磨砂到位后才显示前景。减少动态效果时即时开合。[调度面板入口](scheduler-panel-entry.md#并排对话)
 - 工作区对话排序：长按标题或缩略图后，原槽位里的活面板以 `transform` 跟随指针，落点线指示目标。松手一次提交 DOM 顺序，按松手前的绘制位置平移补偿，使用 `--dur-panel` 和 `--ease-standard` 落位。取消返回原位，减少动态效果时立即落位。[台前调度](scheduler-stage-manager.md)
 - 图片查看器：用图片地址驱动 `usePresence`，让独立磨砂遮罩淡入淡出。关闭立即隐藏图片和工具条、释放 Esc 与命中，退场中重开沿当前遮罩透明度反转。
 - 调度面板整理：读取各槽位的原始边界，提交默认尺寸后通过 `transform` 把每列绘制回原边界，再以 `--dur-panel` / `--ease-standard` 同步平移与缩放到新布局。逻辑尺寸一次提交，滚动范围由槽位布局确定。整理使用外层槽位，开合继续由内层 `mp-panel` 驱动。再次拖拽接管布局，减少动态效果即时复位。

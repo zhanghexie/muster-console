@@ -9,7 +9,7 @@ param(
 $ErrorActionPreference = 'Stop'
 if (Test-Path -LiteralPath $OutputPath) { throw 'Output already exists; preserve the baseline and choose a new path' }
 $rootInfo = Get-CimInstance Win32_Process -Filter "ProcessId=$RootPid"
-if ($null -eq $rootInfo -or $rootInfo.Name -notin @('MetaAgent.exe', 'electron.exe') -or $rootInfo.CommandLine -match '--type=') { throw 'RootPid must identify the intended MetaAgent/Electron main process' }
+if ($null -eq $rootInfo -or $rootInfo.Name -notin @('MusterConsole.exe', 'MetaAgent.exe', 'electron.exe') -or !$rootInfo.CommandLine -or $rootInfo.CommandLine -match '--type=|--run-as-node') { throw 'RootPid must identify the intended Muster/Electron main process' }
 $creationTime = $rootInfo.CreationDate
 $resolvedOutput = [System.IO.Path]::GetFullPath($OutputPath)
 [System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($resolvedOutput)) | Out-Null

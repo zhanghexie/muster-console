@@ -139,6 +139,9 @@ try {
   }
   assert.throws(() => createSessionWithTask(ctx, { task: 'task', isolation: 'shared', target: { tierId: 'light' }, model: { providerId: 'first', modelId: 'same-id' } }), /raw model/);
   await assert.rejects(runAsSchedulerTool(async () => createSessionWithTask(ctx, { task: 'task', isolation: 'shared' })), /Choose a Worker tier/);
+  const { harnesses } = await workerOptionsHost['workers.options'](ctx, { mode: 'harnesses' });
+  assert.equal(harnesses.find(h => h.runtimeId === 'pi').communication.interrupt, 'steer');
+  assert.equal(harnesses.find(h => h.runtimeId === 'codex-gui').communication.waitPreempt, 'snapshot');
   const options = await workerOptionsHost['workers.options'](ctx, {});
   assert.deepEqual(options.tiers.map(t => [t.tierId, t.enabledCandidates]), [['light', 2], ['hard', 1]]);
   await assert.rejects(runAsAgentSession('deleted', () => workerOptionsHost['workers.options'](ctx, {})), /no longer exists/);

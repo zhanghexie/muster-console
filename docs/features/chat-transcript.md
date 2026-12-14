@@ -12,7 +12,7 @@
 
 聊天消息的 Markdown 图片支持 Windows 盘符、Unix 绝对路径、`file://` 和相对会话 cwd 的路径；本地路径经 `buildExternalFileUrl` 和 `filePreviewUrl` 使用既有只读媒体服务，Web 网关走对应 `/media/ext/` 路由。HTTP(S) 图片保持原地址；缺少 cwd、路径无效或图片加载失败时显示提示。图片以紧凑卡片按比例显示，宽度不超过消息区或 320px、高度不超过 220px；卡片展示 Markdown 标题，没有标题时展示替代文字。点击或键盘激活卡片打开 `ImageLightbox`，可缩放、拖动和关闭，点击不会触发消息的其他操作。不会复制或托管原文件，源文件被移走后历史消息无法显示。其他 Markdown 阅读场景保持原有行为。组件回归见 `test/unit/markdown-local-images.spec.tsx`。
 
-转写图片、输入区附件、队列预览和证据截图共用 `ImageLightbox`。查看器将全窗磨砂置于图片和工具条下方，关闭时立即释放交互并保留遮罩至淡出结束。嵌在调度对话上打开时，两层遮罩共用同一个 macOS 合成衬底。见 [窗口背景](frame-backdrop.md)。
+转写图片、输入区附件、队列预览和证据截图共用 `ImageLightbox`。它和 `MermaidBlock` 的大图层都使用 `components/ZoomContent.tsx` 处理初始适配、滚轮缩放、拖动、空白点击和工具条。图片读取自然尺寸，图表使用已处理的 SVG。各自的外层保留 Portal、Esc 关闭和进出场时序。查看器将全窗磨砂置于图片和工具条下方，关闭时立即释放交互并保留遮罩至淡出结束。嵌在调度对话上打开时，两层遮罩共用同一个 macOS 合成衬底。见 [窗口背景](frame-backdrop.md)。
 
 附件消息在 `ChatMessageView` 通过 `shared/attachmentDisplay.ts` 作展示投影：用户只看到正文和附件卡片（原生图片为缩略图），图片预览保持原有行为，模型专用的元信息和提取文字不直接渲染；原始消息保留完整上下文。详见 [multimodal-input.md](multimodal-input.md)。
 
@@ -28,7 +28,9 @@ GUI Worker 主动读到的来信正文是输出内容，折叠工具活动时继
 
 工作区的 `agent:schedulerBackground` 事件和首次打开时的 `chat:state` 提供后台状态及回合身份。调度转写末尾显示当前 [后台回合](scheduler-panel-entry.md#后台回合) 的折叠入口和排队提示。展开使用普通消息和工具卡，结束后撤下整个条目。空心方块按钮用于停止后台处理。前台转写、建议和未读预览使用前台生成状态。组件回归见 `test/unit/scheduler-background.spec.tsx`、`test/unit/mail-envelope.spec.tsx`。
 
-调度与 GUI 转写消息支持 `displayItems` 宿主展示记录（`shared/displayItems.ts`）：可信宿主捕获会话、消息和片段锚点，再附加带类型的数据。当前的 `mail` 记录由 GUI Worker 的主动读信生成。记录随展示历史保存和分叉复制，过滤历史思考时同步调整锚点；来源消息被清空或会话实例被替换后拒绝迟到写入。记录不写入模型消息、工具返回值、上下文或分叉种子；原有工具结果照常交给引擎。历史回放兼容既有展示记录和旧版读信工具结果。CLI/TUI 暂不通过本机制显示。支持新的数据类型时需明确来源、权限、渲染、去重和历史兼容，不能把任意模型输出当作可信宿主记录。
+调度与 GUI 转写消息支持 `displayItems` 宿主展示记录（`shared/displayItems.ts`）：可信宿主捕获会话、消息和片段锚点，再附加带类型的数据。GUI Worker 主动读信生成 `mail`，GUI Worker 与前台调度成功寄信生成 `sent-mail`。收发信纸在原片段位置使用同一组件渲染，靠近视口时从账本加载缺失的正文，工具折叠后保留。无片段锚点的旧桌面发信按时间插在消息之间。[会话邮箱](session-mailbox.md#桌面对话中的已发送邮件)
+
+记录随展示历史保存和分叉复制，过滤历史思考时同步调整锚点。来源消息被清空或会话实例被替换后拒绝迟到写入。记录只属于展示层，原有工具结果照常交给引擎。历史回放兼容既有展示记录和旧版读信工具结果。CLI/TUI 暂不通过本机制显示。
 
 > R-23 一期（2026-09-20）：长会话渲染的两条治理线——**时间衰减**（旧回合归档只读）与
 > **长转录窗口裁剪**（超长会话只挂尾部窗口 + 「加载更早」回填）。窗口裁剪仍是 display 层行为，
@@ -209,7 +211,7 @@ RO 补钉收敛（视觉上无感）；揭示重渲绕过 B1-6 行缓存（行�
   `tool-lite` 详情、思考卡（历史思考展开）、harness 注入卡/工具行/详情抽屉。
   计划卡全文此前已是 acc。
 - **输入条高度弹簧（`chatSurface/smoothComposerHeight.ts`，ChatSurfaceView 接线）**：
-  composer 悬浮层高度变化（多行/附件条/排队面板/建议胶囊）经弹簧（k=320/c=40）
+  composer 悬浮层高度变化（多行/附件条/排队面板）经弹簧（k=320/c=40）
   逐帧写 wrap 显式 height——wrap `justify-content:flex-end` 底锚、溢出可见
   （qip/菜单等向上弹的绝对定位浮层不受裁剪），增长瞬间的溢出落在转写让位
   同弹簧释放的padding 区上；既有 wrap RO → `--composer-overlay-h` 逐帧跟随，
@@ -288,7 +290,7 @@ RO 补钉收敛（视觉上无感）；揭示重渲绕过 B1-6 行缓存（行�
 - **生命周期**：预算随 sessionId 重算（切回重会话重新渐进）；隐藏活动期暂停扩批、重显续上。
   预算走满后恒挂满，流式/更新路径零差异。
 - **输入条重显**：会话隐藏时停止输入条高度弹簧并清除显式高度；重显前按当前自然高度直接定位，避免隐藏期的尺寸变化在打开时推动转写内容。会话可见时输入条变化仍使用平滑高度过渡。
-- **建议回复**：输入条在首次显示建议时直接取得完整高度；打开会话前测量自然高度并即时贴底，避免建议胶囊展开带动可见消息移动。退出状态仍保留原有过渡。
+- **建议回复**：建议以输入框内的独立灰字层显示，显隐不改变输入条高度或消息列表底部留白。
 - **文件卡首开**：已有快照的会话等待首次可用性检查，文件卡装入后再即时定位并显示消息；查询超时解除等待并提示。具体见 [turn-checkpoint.md](turn-checkpoint.md)。
 
 回归：`test/unit/chat-transcript-progressive.spec.tsx`；reveal 新断言验证目标同步放行、长跳只动画最后一屏、在控制器截止时间内落到 8px 停靠点，无旧 `scrollTo` 调用次数假设。`chat-transcript-initial-layout.spec.tsx` 覆盖首批不足一屏、超大单行、隐藏重显及分帧贴底；`node test/chat-opening-visual.mjs`（2026-11-29 随发布前套件瘦身退役，仅存历史结论） 使用真实 AgentFloat/ChatSurfaceView 与模拟 IPC，检查两表面深浅主题、1000/620px 窗口首开/重开的逐帧位置。2026-10-23 的重会话样本修复前漂移 165.50px，修复后八组均 0.00px（容许浮点误差 0.001px）；不等同于真实 Electron 或 macOS/Linux 验收。证据位于 `.tmp/chat-opening-visual/`。

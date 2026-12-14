@@ -8,14 +8,14 @@ export const UI_APP_EXTENSIONS_TOOL_DEFS: ToolDef[] = [
   // ---------- ui ----------
   {
     name: 'ui.suggestReplies',
-    summary: 'Suggest replies for the current conversation',
+    summary: 'Suggest one reply for the current conversation',
     description: `${SUGGESTED_REPLY_GUIDANCE} Use only for the current interactive conversation.`,
     dangerous: false,
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
-        replies: { type: 'array', minItems: 1, maxItems: 3, items: { type: 'string', minLength: 1, maxLength: 300 } }
+        replies: { type: 'array', minItems: 1, maxItems: 1, items: { type: 'string', minLength: 1, maxLength: 300 } }
       },
       required: ['replies']
     }

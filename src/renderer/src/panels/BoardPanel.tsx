@@ -37,7 +37,6 @@ import {
   setBoardFilterWorkspaceIds,
   setFilterActiveWorkspace,
   setFreeViewMode,
-  setIncludeWorkflowSessions,
   useFreeViewOptions
 } from './freeViewStore';
 import { BOARD_FILTER_PANEL_ORDER, type BoardFilterPanel } from './freeViewGeom';
@@ -54,7 +53,6 @@ import { useArchiveFlow } from '../components/sessionArchiveFlow';
 import { useSessionDeleteFlow } from '../components/sessionDeleteFlow';
 import { archivedWorktreeLabel, useSessionWorktreeFlow } from '../components/sessionWorktreeFlow';
 import { useHoverPinMenu } from '../hooks/useHoverPinMenu';
-import { openEvidenceView } from './evidenceViewStore';
 import { useChordLabel } from '../keybindings/KeybindingHost';
 import { forkSupportOf } from '../../../shared/forkCapability';
 import { runtimeSurface } from '../../../shared/types';
@@ -215,7 +213,6 @@ export function BoardPanel({ onClose, onOpenWorkerSettings, active = true, workf
   const workspaceFilterIds = freeLayout.filterWorkspaceIds ??
     (followsActiveWorkspace && activeWorkspaceId ? [activeWorkspaceId] : null);
   const panelFilterIds = freeLayout.filterPanelIds;
-  const { includeWorkflowSessions } = freeLayout;
   const workspaceMatches = (workspaceId?: string): boolean =>
     workspaceFilterIds === null || workspaceFilterIds.includes(workspaceId ?? '');
   const panelMatches = (panel: BoardFilterPanel): boolean =>
@@ -224,8 +221,8 @@ export function BoardPanel({ onClose, onOpenWorkerSettings, active = true, workf
   const globalBoardChord = useChordLabel('globalBoard.toggle');
   const scopedSessions = useMemo(() => {
     return sessions.filter(s => isGlobalBoardSession(s) && workspaceMatches(s.workspaceId) &&
-      (includeWorkflowSessions || !isWorkflowBoardSession(s, workflowSessionIds)));
-  }, [sessions, workspaceFilterIds, includeWorkflowSessions, workflowSessionIds]);
+      !isWorkflowBoardSession(s, workflowSessionIds));
+  }, [sessions, workspaceFilterIds, workflowSessionIds]);
   const scopedTodos = useMemo(() => todos.filter(todo => workspaceMatches(todo.workspaceId)), [todos, workspaceFilterIds]);
   const sessionsByWs = useMemo(() => {
     const grouped = new Map<string | undefined, SessionMeta[]>();
@@ -565,7 +562,7 @@ const renderCard = (item: CardItem): React.JSX.Element => {
     const next = current.includes(id) ? current.filter(value => value !== id) : [...current, id];
     setBoardFilterPanelIds(next.length === BOARD_FILTER_PANEL_ORDER.length ? null : next);
   }, [panelFilterIds]);
-  const filtersCustomized = workspaceFilterIds !== null || panelFilterIds !== null || includeWorkflowSessions;
+  const filtersCustomized = workspaceFilterIds !== null || panelFilterIds !== null;
 
   const unreadNeedsCount = useMemo(() => {
     return visibleBuckets.needsYou
@@ -790,8 +787,6 @@ const renderCard = (item: CardItem): React.JSX.Element => {
         selectedWorkspaceIds={workspaceFilterIds}
         panelOptions={panelFilterOptions}
         selectedPanelIds={panelFilterIds}
-        includeWorkflowSessions={includeWorkflowSessions}
-        onIncludeWorkflowSessionsChange={setIncludeWorkflowSessions}
         onToggleWorkspace={toggleWorkspaceFilter}
         onTogglePanel={togglePanelFilter}
         currentWorkspaceId={activeWorkspaceId}
@@ -898,7 +893,6 @@ const renderCard = (item: CardItem): React.JSX.Element => {
                   { id: 'gate-force', label: t('强制验收（跳过维度门）'), danger: true }
                 ]
               : []),
-            { id: 'evidence', label: t('查看证据') },
             ...sessionRestartActions(ctxMenu.session, runtimes, t),
             ...(ctxMenu.orphanWorktree
               ? [
@@ -955,8 +949,6 @@ const renderCard = (item: CardItem): React.JSX.Element => {
               requestArchive(ctxMenu.session, !ctxMenu.archived);
             } else if (id === 'respawn' || id === 'new-conversation') {
               void runSessionRestart(ctxMenu.sessionId, id).catch(reportError);
-            } else if (id === 'evidence') {
-              openEvidenceView({ sessionId: ctxMenu.sessionId, sessionName: ctxMenu.session.name });
             } else if (id === 'discard-worktree') {
               setDiscardConfirm({
                 sessionId: ctxMenu.sessionId,

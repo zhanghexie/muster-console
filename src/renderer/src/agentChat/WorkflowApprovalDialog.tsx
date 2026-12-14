@@ -5,10 +5,11 @@ import type { SessionMeta } from '../../../shared/types';
 import type { WorkflowRunView } from '../../../shared/workflow';
 import { workflowGraphRetryBlocker, type WorkflowGraphNode, type WorkflowGraphNodeInstance, type WorkflowGraphSnapshot } from '../../../shared/workflowGraph';
 import { workflowApprovalEvidence, type WorkflowApprovalEvidence } from '../../../shared/workflowApprovalReview';
+import { workflowStructuredOutput } from '../../../shared/workflowReport';
 import { legacyWorkflowGraphErrorCode, workflowActionErrorMessage, workflowGraphErrorMessage } from '../../../shared/workflowRunErrors';
 import { AnimatedDetails } from '../components/AnimatedDetails';
 import { IconChevronRight, IconClose } from '../components/icons';
-import { MarkdownBody } from '../components/MarkdownBody';
+import { WorkflowValue } from './WorkflowOutput';
 import { usePresenceValue } from '../components/motion';
 import { StatusBadge } from '../components/StatusBadge';
 import { useNativeDialog } from '../hooks/useNativeDialog';
@@ -27,17 +28,9 @@ export type WorkflowApprovalReview = {
 };
 
 function structuredReviewText(text: string): Record<string, unknown> | unknown[] | undefined {
-  const trimmed = text.trim();
-  const fenced = trimmed.match(/^(```|~~~)(?:json)?\s*\r?\n([\s\S]*?)\r?\n\1$/i);
-  const source = (fenced?.[2] ?? trimmed).trim();
-  if (!source.startsWith('{') && !source.startsWith('[')) return undefined;
-  try {
-    const parsed: Record<string, unknown> | unknown[] = JSON.parse(source);
-    if (!Array.isArray(parsed)) delete parsed.sessionId;
-    return parsed;
-  } catch {
-    return undefined;
-  }
+  const parsed = workflowStructuredOutput(text);
+  if (parsed && !Array.isArray(parsed)) delete parsed.sessionId;
+  return parsed;
 }
 
 function materialOutput(value: unknown): unknown {
@@ -54,20 +47,6 @@ function materialOutput(value: unknown): unknown {
   return { ...fields, text: structured ?? text };
 }
 
-function ReviewValue({ value, depth = 0 }: { value: unknown; depth?: number }): React.JSX.Element {
-  if (typeof value === 'string') return <MarkdownBody text={value} displayOnly />;
-  if (value === null || typeof value !== 'object') return <span>{String(value)}</span>;
-  if (depth >= 4 || !Object.keys(value).length) return <pre>{JSON.stringify(value, null, 2)}</pre>;
-  if (Array.isArray(value)) {
-    return <ul className="workflow-review-list">{value.map((item, index) => <li key={index}>
-      <ReviewValue value={item} depth={depth + 1} />
-    </li>)}</ul>;
-  }
-  return <dl className="workflow-review-fields">{Object.entries(value).map(([key, item]) => <div key={key}>
-    <dt>{key}</dt><dd><ReviewValue value={item} depth={depth + 1} /></dd>
-  </div>)}</dl>;
-}
-
 function ReviewMaterial({ evidence, sessions, onOpenSession }: {
   evidence: WorkflowApprovalEvidence;
   sessions: ReadonlyMap<string, SessionMeta>;
@@ -76,7 +55,7 @@ function ReviewMaterial({ evidence, sessions, onOpenSession }: {
   const sessionId = [...evidence.sessionIds].reverse().find(id => sessions.has(id));
   const session = sessionId ? sessions.get(sessionId) : undefined;
   return <div className="workflow-review-material">
-    {evidence.output !== undefined && <ReviewValue value={materialOutput(evidence.output)} />}
+    {evidence.output !== undefined && <WorkflowValue value={materialOutput(evidence.output)} />}
     {evidence.error && <p className="workflow-run-error">{workflowGraphErrorMessage(evidence.error)}</p>}
     {evidence.output === undefined && !evidence.error && <p className="workflow-review-muted">{t('此节点没有可查看的产物')}</p>}
     {session && <button type="button" className="btn" aria-label={t('打开会话 {{name}}', { name: session.name })}
@@ -175,7 +154,7 @@ function ApprovalContent({ review, live, workspaceId, sessions, onClose, onAnswe
       </section>}
       {hasInput && <AnimatedDetails className="workflow-review-details"
         summary={<><IconChevronRight size={14} /><span>{t('运行输入')}</span></>}>
-        <div className="workflow-review-material"><ReviewValue value={graph.input} /></div>
+        <div className="workflow-review-material"><WorkflowValue value={graph.input} /></div>
       </AnimatedDetails>}
     </div>
     {error && <p role="alert" className="workflow-run-error">{error}</p>}
@@ -196,8 +175,9 @@ function ApprovalContent({ review, live, workspaceId, sessions, onClose, onAnswe
   </div>;
 }
 
-export function WorkflowApprovalDialog({ review, ...props }: {
+export function WorkflowApprovalDialog({ review, suspended = false, ...props }: {
   review: WorkflowApprovalReview | null;
+  suspended?: boolean;
   workspaceId: string;
   sessions: ReadonlyMap<string, SessionMeta>;
   onClose: () => void;
@@ -211,8 +191,8 @@ export function WorkflowApprovalDialog({ review, ...props }: {
   const pressedOutside = useRef(false);
   const { presence, value } = usePresenceValue(review);
   const dismiss = () => { if (!working.current) props.onClose(); };
-  useOverlayDismiss(review !== null && presence.mounted && presence.stage !== 'out', dismiss);
-  useNativeDialog(dialog, presence.mounted, review !== null);
+  useOverlayDismiss(!suspended && review !== null && presence.mounted && presence.stage !== 'out', dismiss);
+  useNativeDialog(dialog, presence.mounted, review !== null, suspended);
 
   if (!value || !presence.mounted) return null;
   const fallbackLightDismiss = !('closedBy' in HTMLDialogElement.prototype);
@@ -223,7 +203,7 @@ export function WorkflowApprovalDialog({ review, ...props }: {
   };
   return createPortal(<dialog ref={dialog} className="workflow-review-dialog mp-panel" aria-labelledby={headingId} data-overlay-root
     {...presence.spread} closedby="any" onCancel={event => { event.preventDefault(); dismiss(); }}
-    onClose={event => { if (!event.currentTarget.open && review) props.onClose(); }}
+    onClose={event => { if (!event.currentTarget.open && review && !suspended) props.onClose(); }}
     onPointerDown={fallbackLightDismiss ? event => { pressedOutside.current = event.button === 0 && outside(event); } : undefined}
     onClick={fallbackLightDismiss ? event => { if (pressedOutside.current && outside(event)) dismiss(); pressedOutside.current = false; } : undefined}>
     <ApprovalContent key={`${props.workspaceId}/${value.graph.runId}/${value.node.id}/${value.instance.attempts.at(-1)?.id ?? ''}`}

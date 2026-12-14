@@ -40,7 +40,7 @@ export function workflowOutputOwner(ctx: AppContext, args: Record<string, unknow
     nodeId: workflowNodeId, attemptId: workflowAttemptId, creationKey };
   const assistantMessageId = ctx.agentSessions?.currentAssistantMessageId(actor.id) ?? undefined;
   if (expectedAssistant && assistantMessageId !== expectedAssistant && !requireWorkflowRuntime().isWorkerContinuationTurn(owner, assistantMessageId)) {
-    throw new Error('Workflow output tools are available to the current scheduled assignment turn.');
+    throw new Error('Workflow output tools require the current workflow assignment turn.');
   }
   return { ...owner, ...(assistantMessageId ? { assistantMessageId } : {}) };
 }

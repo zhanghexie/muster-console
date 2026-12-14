@@ -1,13 +1,14 @@
 import { Buffer } from 'buffer';
 import { sha256 } from '@noble/hashes/sha2.js';
 import {
-  MOBILE_DEFAULT_PUBLIC_STUN, MOBILE_SNAPSHOT_MAX_BYTES, MOBILE_SNAPSHOT_MAX_PAGES, MOBILE_SNAPSHOT_PAGE_BYTES,
+  MOBILE_CN_ORIGIN, MOBILE_CN_STUN, MOBILE_DEFAULT_PUBLIC_STUN, MOBILE_SNAPSHOT_MAX_BYTES, MOBILE_SNAPSHOT_MAX_PAGES, MOBILE_SNAPSHOT_PAGE_BYTES,
   type MobileAction, type MobileConversation, type MobileMessage, type MobileQuestionReply, type MobileSnapshot, type MobileTarget, type MobileThread
 } from '@muster/mobile-protocol';
 import {
   MOBILE_CREDENTIAL_ID, MOBILE_SNAPSHOT_REVISION, MOBILE_THREAD_REVISION, formatMobileInvite, parseMobileInvite, parseMobilePairingCode,
   type MobileInvite, type MobileSignalRoutes
 } from '@muster/mobile-protocol/wire';
+import { getMobileLocale, t } from './i18n';
 import { attachmentDraftPreviewsAvailable, uploadAttachment } from './attachments';
 import { connectMobileHost, MobileActionError, MobileConnection, MobileConnectionError, randomHex } from './connection';
 import {
@@ -86,6 +87,7 @@ interface DeviceSlot {
   connection?: MobileConnection;
   scan?: PendingRead;
   nextAttempt: number;
+  recovery?: ReturnType<typeof setTimeout>;
   failures: number;
   uncertain: Map<string, string>;
   mutations: Map<string, Promise<void>>;
@@ -294,7 +296,7 @@ function mergeMessages(older: MobileMessage[], newer: MobileMessage[]): MobileMe
 async function readDeviceSnapshot(connection: MobileConnection, knownRevision?: string, signal?: Pick<AbortSignal, 'aborted'>): Promise<{
   data?: MobileSnapshot; revision?: string;
 }> {
-  const unexpected = () => new MobileConnectionError('电脑返回了不受支持的设备资料。', 'protocol');
+  const unexpected = () => new MobileConnectionError(t('电脑返回了不受支持的设备资料。'), 'protocol');
   if (!connection.supportsSnapshotPages) {
     const data = await connection.request({ type: 'snapshot' });
     if (data.type !== 'snapshot') throw unexpected();
@@ -306,7 +308,7 @@ async function readDeviceSnapshot(connection: MobileConnection, knownRevision?: 
   let revision: string | undefined;
   const visited = new Set<string>();
   for (let index = 0; index < MOBILE_SNAPSHOT_MAX_PAGES; index++) {
-    if (signal?.aborted) throw new MobileConnectionError('同步已取消。');
+    if (signal?.aborted) throw new MobileConnectionError(t('同步已取消。'));
     const page = await connection.request(cursor ? { type: 'snapshotPage', cursor } : { type: 'snapshotPage', revision: knownRevision });
     if (page.type !== 'snapshotPage' || typeof page.revision !== 'string' || !MOBILE_SNAPSHOT_REVISION.test(page.revision) ||
         (revision !== undefined && page.revision !== revision)) throw unexpected();
@@ -397,14 +399,14 @@ export class MobileController {
 
   private receiveImage(hostId: string, action: Extract<MobileAction, { type: 'image' | 'workspaceAvatar' }>): Promise<string> {
     const slot = this.slots.get(hostId);
-    const unavailable = () => new Error('已无法访问这张图片。');
+    const unavailable = () => new Error(t('已无法访问这张图片。'));
     if (!slot) return Promise.reject(unavailable());
     const authorized = () => this.slots.get(hostId) === slot && slot.view.state !== 'revoked' && !slot.deniedThreads.has(targetKey(action.target));
     if (!authorized()) return Promise.reject(unavailable());
     const request = slot.connection?.online ? (part: typeof action) => {
       if (!authorized()) throw unavailable();
       const connection = slot.connection;
-      if (!connection?.online) throw new Error('电脑离线，请连接后重试。');
+      if (!connection?.online) throw new Error(t('电脑离线，请连接后重试。'));
       return connection.request(part);
     } : undefined;
     return this.images.load(slot.scope, action, request).then(uri => {
@@ -433,7 +435,11 @@ export class MobileController {
     this.schedulePolling();
     if (this.detail) this.publish();
     if (!active) {
-      for (const slot of this.slots.values()) for (const draft of slot.textDrafts.values()) this.flushDraft(slot, draft);
+      for (const slot of this.slots.values()) {
+        clearTimeout(slot.recovery);
+        slot.recovery = undefined;
+        for (const draft of slot.textDrafts.values()) this.flushDraft(slot, draft);
+      }
       return;
     }
     for (const slot of this.slots.values()) {
@@ -493,7 +499,7 @@ export class MobileController {
       slot.view = {
         ...slot.view,
         state: reconnecting && slot.invite.host.id === visibleHost ? 'connecting' : 'offline',
-        error: route === null ? '手机当前未连接网络。' : undefined,
+        error: route === null ? t('手机当前未连接网络。') : undefined,
       };
     }
     if (this.detail) {
@@ -553,7 +559,7 @@ export class MobileController {
         if (snapshot) this.setSnapshot(slot, snapshot, false);
       }));
     } catch {
-      this.error = '无法读取已配对的电脑。请解锁手机后重新打开 Muster。';
+      this.error = t('无法读取已配对的电脑。请解锁手机后重新打开 Muster。');
     } finally {
       this.ready = true;
       this.publish();
@@ -580,7 +586,7 @@ export class MobileController {
           pinned: state.pinned.has(key), unread: state.activity.get(key)?.[3] ?? false };
       }));
     recent.sort((a, b) => Number(b.pinned) - Number(a.pinned) ||
-      b.updatedAt - a.updatedAt || a.title.localeCompare(b.title, 'zh-CN'));
+      b.updatedAt - a.updatedAt || a.title.localeCompare(b.title, getMobileLocale()));
     return {
       ready: this.ready, refreshing: this.refreshing, error: this.error,
       devices: [...this.slots.values()].map(slot => slot.view), recent: recent.map(item => item.ref),
@@ -621,18 +627,21 @@ export class MobileController {
   private async pair(raw: string): Promise<void> {
     await this.start();
     const code = parseMobilePairingCode(raw);
-    if (!code) throw new Error('这个配对码不是此版本支持的 Muster 配对短码。请从更新后的电脑重新生成。');
+    if (!code) throw new Error(t('这个配对码不是此版本支持的 Muster 配对短码。请从更新后的电脑重新生成。'));
     const decode = (value: string) => Buffer.from(value.replace(/-/g, '+').replace(/_/g, '/'), 'base64');
     const ids = decode(code.pairingId).toString('hex');
+    const endpoints = [code.endpoint, ...(code.alternates ?? [])];
+    const regional = endpoints.some(endpoint => new URL(endpoint).origin === MOBILE_CN_ORIGIN);
     const invite = {
       host: { id: ids.slice(0, 32) },
       credentialId: ids.slice(32),
       secret: decode(code.exchangeToken).toString('hex'),
-      endpoints: [code.endpoint],
-      stunUrls: code.endpoint.startsWith('https://') ? [MOBILE_DEFAULT_PUBLIC_STUN] : []
+      endpoints,
+      stunUrls: regional ? [MOBILE_CN_STUN, MOBILE_DEFAULT_PUBLIC_STUN]
+        : endpoints.some(url => url.startsWith('https://')) ? [MOBILE_DEFAULT_PUBLIC_STUN] : []
     };
     const id = invite.host.id;
-    if (this.pairing.has(id)) throw new Error('正在配对这台电脑，请稍等。');
+    if (this.pairing.has(id)) throw new Error(t('正在配对这台电脑，请稍等。'));
     const attempt = new AbortController();
     const epoch = this.networkEpoch;
     this.pairing.set(id, attempt);
@@ -649,7 +658,7 @@ export class MobileController {
       const result = await connectMobileHost(invite, attempt.signal, true);
       connection = result.connection;
       if (!result.pairedSecret || result.pairedSecret === invite.secret) {
-        throw new MobileConnectionError('电脑未提供新的授权凭据，请更新电脑端并重新生成配对码。', 'protocol');
+        throw new MobileConnectionError(t('电脑未提供新的授权凭据，请更新电脑端并重新生成配对码。'), 'protocol');
       }
       const saved = withSignalRoutes({
         ...invite, host: result.host, secret: result.pairedSecret,
@@ -692,7 +701,7 @@ export class MobileController {
           await resumePairing();
           return;
         }
-        if (!data) throw new MobileConnectionError('电脑未返回初始列表。', 'protocol');
+        if (!data) throw new MobileConnectionError(t('电脑未返回初始列表。'), 'protocol');
         this.attach(slot, connection, data, revision);
         connection = undefined;
       } catch (error) {
@@ -711,7 +720,7 @@ export class MobileController {
   private async removeHost(id: string): Promise<void> {
     const slot = this.slots.get(id);
     if (!slot) return;
-    if (this.pairing.has(id)) throw new Error('电脑正在重新配对，请稍后移除。');
+    if (this.pairing.has(id)) throw new Error(t('电脑正在重新配对，请稍后移除。'));
     await forgetHost(id);
     if (this.slots.get(id) !== slot) return;
     this.slots.delete(id);
@@ -724,6 +733,8 @@ export class MobileController {
   }
 
   private detach(slot: DeviceSlot): void {
+    clearTimeout(slot.recovery);
+    slot.recovery = undefined;
     if (this.backgroundImage?.slot === slot) this.backgroundImage.attempt.abort();
     this.cancelQueuedHandshake(slot);
     this.cancelQueuedScan(slot);
@@ -737,6 +748,8 @@ export class MobileController {
   }
 
   private attach(slot: DeviceSlot, connection: MobileConnection, snapshot?: MobileSnapshot, revision?: string): void {
+    clearTimeout(slot.recovery);
+    slot.recovery = undefined;
     slot.connection = connection;
     slot.failures = 0;
     slot.nextAttempt = 0;
@@ -749,10 +762,10 @@ export class MobileController {
     connection.onClose = lost;
     this.applySignalRoutes(slot, connection.signalRoutes);
     if (!connection.online) {
-      lost(new MobileConnectionError('电脑已断开，请重新连接。'));
+      lost(new MobileConnectionError(t('电脑已断开，请重新连接。')));
       return;
     }
-    slot.view = { ...slot.view, ...slot.invite.host, state: 'online', error: undefined };
+    slot.view = { ...slot.view, ...slot.invite.host, state: 'online', error: undefined, diagnostics: connection.diagnostics };
     connection.onSignalRoutes = routes => {
       if (this.slots.get(slot.invite.host.id) === slot && slot.connection === connection && connection.online) {
         this.applySignalRoutes(slot, routes);
@@ -834,10 +847,23 @@ export class MobileController {
         this.detail.view = { ...this.detail.view, loading: false, data: undefined, draftDenied: true, draftSaveError: undefined, error: error.message };
       }
     }
-    slot.nextAttempt = revoked ? Infinity : Date.now() + Math.min(60_000, 2_000 * 2 ** Math.min(slot.failures, 5));
+    const backoff = this.active ? Math.min(12_000, 1_000 * 2 ** Math.min(slot.failures - 1, 4))
+      : Math.min(60_000, 2_000 * 2 ** Math.min(slot.failures, 5));
+    const delay = Math.round(backoff * (0.8 + Math.random() * 0.2));
+    slot.nextAttempt = revoked ? Infinity : Date.now() + delay;
+    clearTimeout(slot.recovery);
+    if (!revoked && this.active && this.networkRoute !== null && slot.failures <= 3) {
+      const epoch = this.networkEpoch;
+      slot.recovery = setTimeout(() => {
+        slot.recovery = undefined;
+        if (this.active && epoch === this.networkEpoch && this.slots.get(slot.invite.host.id) === slot &&
+            !slot.connection && !slot.handshake) void this.scan(slot, false);
+      }, delay);
+    }
     slot.view = {
       ...slot.view, state: revoked ? 'revoked' : 'offline',
-      error: messageFor(error, '电脑暂时无法连接。')
+      diagnostics: revoked ? undefined : error instanceof MobileConnectionError ? error.diagnostics : undefined,
+      error: messageFor(error, t('电脑暂时无法连接。'))
     };
     this.publish();
   }
@@ -859,6 +885,8 @@ export class MobileController {
     }
     if (slot.attempt && this.pairing.has(slot.invite.host.id)) return Promise.resolve();
     if (!force && Date.now() < slot.nextAttempt) return Promise.resolve();
+    clearTimeout(slot.recovery);
+    slot.recovery = undefined;
     const attempt = new AbortController();
     let finish!: () => void;
     const work = new Promise<void>(resolve => { finish = resolve; });
@@ -1008,7 +1036,7 @@ export class MobileController {
       } catch (error) {
         if (!lifetime.aborted && connection.online && slot.connection === connection) {
           slot.snapshotConnection = undefined;
-          slot.view = { ...slot.view, error: messageFor(error, '未能刷新电脑会话。') };
+          slot.view = { ...slot.view, error: messageFor(error, t('未能刷新电脑会话。')) };
           this.publish();
         }
       }
@@ -1169,7 +1197,7 @@ export class MobileController {
     round.lease.addEventListener('abort', cancel, { once: true });
     void this.images.prefetch(slot.scope, action, part => {
       if (part.type !== 'image' || backgroundImageKey(part) !== id || !current()) {
-        return Promise.reject(new MobileConnectionError('图片同步已取消。'));
+        return Promise.reject(new MobileConnectionError(t('图片同步已取消。')));
       }
       return connection.request(part, undefined, { passive: true, signal: attempt.signal });
     }, attempt.signal, current, { remainingBytes: BACKGROUND_IMAGE_MAX_BYTES }).catch(() => false).then(complete => {
@@ -1323,16 +1351,16 @@ export class MobileController {
 
   private async retryHost(id: string): Promise<void> {
     const slot = this.slots.get(id);
-    if (!slot) throw new Error('这台电脑已移除。');
-    if (this.networkRoute === null && slot.view.state !== 'revoked') throw new Error('手机当前未连接网络。');
+    if (!slot) throw new Error(t('这台电脑已移除。'));
+    if (this.networkRoute === null && slot.view.state !== 'revoked') throw new Error(t('手机当前未连接网络。'));
     await this.scan(slot, true, true);
-    if (!slot.connection?.online) throw new Error(slot.view.error ?? '电脑暂时无法连接。');
+    if (!slot.connection?.online) throw new Error(slot.view.error ?? t('电脑暂时无法连接。'));
   }
 
   private async openThread(ref: MobileThreadRef, fromBoard = false): Promise<void> {
     const slot = this.slots.get(ref.hostId);
-    if (!slot) throw new Error('这台电脑已移除。');
-    if (slot.view.state === 'revoked') throw new Error(slot.view.error ?? '电脑已撤销授权，请重新配对。');
+    if (!slot) throw new Error(t('这台电脑已移除。'));
+    if (slot.view.state === 'revoked') throw new Error(slot.view.error ?? t('电脑已撤销授权，请重新配对。'));
     this.cancelBackgroundImageFor(ref);
     for (const job of this.backgroundThreadRound?.jobs ?? []) {
       if (sameTarget(job.ref, ref)) job.attempt.abort();
@@ -1638,7 +1666,7 @@ export class MobileController {
         await this.connect(slot, force, true, owner.lease);
         if (!currentRead()) return;
         connection = slot.connection;
-        if (!connection?.online) throw new Error(slot.view.error ?? '请等待电脑重新上线。');
+        if (!connection?.online) throw new Error(slot.view.error ?? t('请等待电脑重新上线。'));
         const supportsRevisions = connection.supportsThreadRevisions;
         const knownPage = supportsRevisions && detail.latestPageRevision?.connection === connection ? detail.latestPageRevision : undefined;
         const knownRevision = knownPage?.value;
@@ -1648,7 +1676,7 @@ export class MobileController {
           type: 'thread', target: { id: ref.id, kind: ref.kind }, ...(knownRevision ? { revision: knownRevision } : {}),
         });
         if (!currentRead()) return;
-        const invalidRevision = () => new MobileConnectionError('电脑返回了不支持的会话版本。', 'protocol');
+        const invalidRevision = () => new MobileConnectionError(t('电脑返回了不支持的会话版本。'), 'protocol');
         if (data.type === 'threadUnchanged') {
           if (!knownPage || knownPage.value !== data.revision || !detail.view.data) throw invalidRevision();
           const activityChanged = this.updateThreadActivity(detail, connection, knownPage);
@@ -1659,7 +1687,7 @@ export class MobileController {
           this.markRecentRead(detail, activityBeforeRequest);
           return;
         }
-        if (data.type !== 'thread' || targetKey(data.target) !== key) throw new Error('电脑没有返回对应的会话。');
+        if (data.type !== 'thread' || targetKey(data.target) !== key) throw new Error(t('电脑没有返回对应的会话。'));
         const { revision, turnState, queuedCount, ...latest } = data;
         if (supportsRevisions && (typeof revision !== 'string' || !MOBILE_THREAD_REVISION.test(revision))) throw invalidRevision();
         if (this.updateThreadActivity(detail, connection, { turnState, queuedCount })) this.publish();
@@ -1710,7 +1738,7 @@ export class MobileController {
       } catch (error) {
         if (!currentRead()) return;
         if (this.denyThread(slot, ref, error)) return;
-        const text = messageFor(error, '会话未能加载，请检查电脑连接。');
+        const text = messageFor(error, t('会话未能加载，请检查电脑连接。'));
         if (detail.view.error !== text || detail.view.loading) {
           detail.view = { ...detail.view, error: text, loading: false };
           this.publish();
@@ -1766,7 +1794,7 @@ export class MobileController {
       if (!currentRead()) return;
       if (earlier.type !== 'thread' || targetKey(earlier.target) !== targetKey(live.target) ||
           (earlier.olderThan !== undefined && earlier.olderThan >= before)) {
-        throw new MobileConnectionError('电脑返回了不支持的会话分页。', 'protocol');
+        throw new MobileConnectionError(t('电脑返回了不支持的会话分页。'), 'protocol');
       }
       rememberHistoryCheckpoint(checkpoints, earlier);
       next = { ...next, olderThan: earlier.olderThan, messages: mergeMessages(earlier.messages, next.messages) };
@@ -1841,7 +1869,7 @@ export class MobileController {
       const received = await this.editTextSendAttempts(slot, ref, attempts => ({ result: attempts.filter(attempt => attempt.cleanup) }));
       for (const attempt of received) {
         if (!attempt.cleanup || !await this.clearReceivedDraft(slot, ref, attempt.cleanup)) {
-          throw new Error('电脑已确认收到消息。请重新打开会话，重试清除已发草稿。');
+          throw new Error(t('电脑已确认收到消息。请重新打开会话，重试清除已发草稿。'));
         }
         await this.clearTextSend(slot, ref, attempt.fingerprint, attempt.id);
       }
@@ -1849,7 +1877,7 @@ export class MobileController {
       detail.view = { ...detail.view, attachmentDraftReady: true, attachmentDraftError: undefined };
     } catch (error) {
       if (!current()) return;
-      detail.view = { ...detail.view, attachmentDraftError: messageFor(error, '附件草稿未能读取，请重新打开会话。') };
+      detail.view = { ...detail.view, attachmentDraftError: messageFor(error, t('附件草稿未能读取，请重新打开会话。')) };
     }
     this.publish();
   }
@@ -1900,7 +1928,7 @@ export class MobileController {
       if (draft.revision !== revision) this.flushDraft(slot, draft);
     };
     draft.writing = this.cache.writeDraft(slot.scope, draft.ref, draft.text).then(
-      () => finish(), () => finish('草稿未能保存到手机。'),
+      () => finish(), () => finish(t('草稿未能保存到手机。')),
     );
   }
 
@@ -1948,12 +1976,12 @@ export class MobileController {
     }
     const entry = draft;
     const work = (entry.pending ?? Promise.resolve()).then(async () => {
-      if (!this.currentAttachmentDraft(slot, ref, entry)) throw new Error(DRAFT_CONNECTION_ERROR);
+      if (!this.currentAttachmentDraft(slot, ref, entry)) throw new Error(t(DRAFT_CONNECTION_ERROR));
       if (!entry.files || !attachmentDraftPreviewsAvailable(entry.files)) {
         const previous = entry.files;
         const restored = await this.cache.readAttachmentDraft(slot.scope, ref);
-        if (!this.currentAttachmentDraft(slot, ref, entry)) throw new Error(DRAFT_CONNECTION_ERROR);
-        if (previous?.length && !restored?.length) throw new Error('无法恢复附件草稿。请重新打开会话重试，并保留原文件。');
+        if (!this.currentAttachmentDraft(slot, ref, entry)) throw new Error(t(DRAFT_CONNECTION_ERROR));
+        if (previous?.length && !restored?.length) throw new Error(t('无法恢复附件草稿。请重新打开会话重试，并保留原文件。'));
         entry.files = restored ?? NO_ATTACHMENTS;
         if (previous?.length) this.publishAttachmentDraft(slot, ref, entry);
       }
@@ -1968,14 +1996,14 @@ export class MobileController {
   private async writeAttachmentDraft(slot: DeviceSlot, ref: MobileThreadRef, draft: AttachmentDraft,
     attachments: readonly MobileDraftAttachment[]): Promise<void> {
     const saved = await this.cache.writeAttachmentDraft(slot.scope, ref, attachments);
-    if (!this.currentAttachmentDraft(slot, ref, draft)) throw new Error(DRAFT_CONNECTION_ERROR);
+    if (!this.currentAttachmentDraft(slot, ref, draft)) throw new Error(t(DRAFT_CONNECTION_ERROR));
     draft.files = saved;
     this.publishAttachmentDraft(slot, ref, draft);
   }
 
   private async rememberDraftAttachments(ref: MobileThreadRef, attachments: readonly MobileDraftAttachment[]): Promise<void> {
     const slot = this.slots.get(ref.hostId);
-    if (!slot) throw new Error(DRAFT_CONNECTION_ERROR);
+    if (!slot) throw new Error(t(DRAFT_CONNECTION_ERROR));
     await this.attachmentWork(slot, ref, draft => this.writeAttachmentDraft(slot, ref, draft, attachments));
   }
 
@@ -2005,7 +2033,7 @@ export class MobileController {
     const draft = slot?.textDrafts.get(targetKey(target));
     const sentRevision = draft?.text?.trim() === text.trim() ? draft?.revision : undefined;
     const attachmentIds = attachments.map(file => file.id);
-    if (!slot) throw new Error(DRAFT_CONNECTION_ERROR);
+    if (!slot) throw new Error(t(DRAFT_CONNECTION_ERROR));
     const acknowledgeDraft = async (attempt?: Pick<TextSendAttempt, 'fingerprint' | 'id'>): Promise<boolean> => {
       if (attachmentIds.length && attempt) {
         const textHash = draft && this.isCurrentDraft(slot, draft) && draft.revision === sentRevision && draft.text
@@ -2019,15 +2047,15 @@ export class MobileController {
             ...this.detail.view,
             attachmentDraftReady: recorded ? false : this.detail.view.attachmentDraftReady,
             attachmentDraftError: recorded
-              ? '电脑已确认收到消息。请重新打开会话，重试清除已发草稿。'
-              : '电脑已确认收到消息。草稿暂未清除，请重试同一次发送。',
+              ? t('电脑已确认收到消息。请重新打开会话，重试清除已发草稿。')
+              : t('电脑已确认收到消息。草稿暂未清除，请重试同一次发送。'),
           };
           this.publish();
         };
         try {
           await this.editTextSendAttempts(slot, ref, attempts => {
             const index = attempts.findIndex(item => item.id === attempt.id && item.fingerprint === attempt.fingerprint);
-            if (index < 0) throw new Error('无法保留已确认发送的清理记录。');
+            if (index < 0) throw new Error(t('无法保留已确认发送的清理记录。'));
             return { attempts: attempts.map((item, at) => at === index ? { ...item, cleanup } : item), result: undefined };
           });
           recorded = true;
@@ -2055,18 +2083,18 @@ export class MobileController {
     try {
       await this.mutate(ref, { type: 'send', target, text, ...(attachments.length ? { attachmentIds } : {}) }, attachments.length ? async connection => {
         if (draft && this.isCurrentDraft(slot, draft) && draft.revision === sentRevision &&
-            !await this.finishDraftText(slot, draft)) throw new Error('文字草稿未能保存，请重试发送。');
+            !await this.finishDraftText(slot, draft)) throw new Error(t('文字草稿未能保存，请重试发送。'));
         uploadConnection = connection;
         await this.attachmentWork(slot, ref, async (_draft, files) => {
           const saved = attachmentIds.map(id => {
             const file = files.find(item => item.id === id);
-            if (!file) throw new Error('附件草稿已更改，请核对后重新发送。');
+            if (!file) throw new Error(t('附件草稿已更改，请核对后重新发送。'));
             return file;
           });
           for (const attachment of saved) {
             await uploadAttachment(attachment, target, async action => {
               const result = await connection.request(action);
-              if (result.type !== 'receipt') throw new Error('电脑未确认收到附件，草稿已保留。');
+              if (result.type !== 'receipt') throw new Error(t('电脑未确认收到附件，草稿已保留。'));
             });
           }
         });
@@ -2083,7 +2111,7 @@ export class MobileController {
     acknowledgeDraft?: (attempt?: Pick<TextSendAttempt, 'fingerprint' | 'id'>) => Promise<boolean>): Promise<void> {
     this.updateNetworkRoute(this.readNetworkRoute());
     const slot = this.slots.get(ref.hostId);
-    if (!slot) throw new Error(DRAFT_CONNECTION_ERROR);
+    if (!slot) throw new Error(t(DRAFT_CONNECTION_ERROR));
     const key = JSON.stringify(action);
     const pending = slot.mutations.get(key);
     if (pending) return pending;
@@ -2093,13 +2121,13 @@ export class MobileController {
       if (beforeSend) {
         await beforeSend(connection);
         this.updateNetworkRoute(this.readNetworkRoute());
-        if (slot.connection !== connection || !connection.online) throw new Error('网络已切换，当前操作已保留。连接恢复后可重新提交。');
+        if (slot.connection !== connection || !connection.online) throw new Error(t('网络已切换，当前操作已保留。连接恢复后可重新提交。'));
       }
       const fingerprint = action.type === 'send' ? draftHash(key) : undefined;
       const id = fingerprint ? await this.reserveTextSend(slot, ref, fingerprint) : slot.uncertain.get(key) ?? randomHex(16);
       this.updateNetworkRoute(this.readNetworkRoute());
       if (beforeSend) {
-        if (slot.connection !== connection || !connection.online) throw new Error('网络已切换，当前操作已保留。连接恢复后可重新提交。');
+        if (slot.connection !== connection || !connection.online) throw new Error(t('网络已切换，当前操作已保留。连接恢复后可重新提交。'));
       } else {
         while (slot.connection !== connection || !connection.online) {
           connection = await this.mutationConnection(slot, ref, deadline);
@@ -2115,7 +2143,7 @@ export class MobileController {
 
   private async mutationConnection(slot: DeviceSlot, ref: MobileThreadRef, deadline: number): Promise<MobileConnection> {
     const current = () => this.slots.get(ref.hostId) === slot && slot.view.state !== 'revoked' && !slot.deniedThreads.has(targetKey(ref));
-    const disconnected = () => new Error(DRAFT_CONNECTION_ERROR);
+    const disconnected = () => new Error(t(DRAFT_CONNECTION_ERROR));
     while (current() && Date.now() < deadline) {
       this.updateNetworkRoute(this.readNetworkRoute());
       if (!current()) break;
@@ -2145,10 +2173,10 @@ export class MobileController {
 
   private reserveTextSend(slot: DeviceSlot, ref: MobileThreadRef, fingerprint: string): Promise<string> {
     return this.editTextSendAttempts(slot, ref, attempts => {
-      if (attempts.some(attempt => attempt.cleanup)) throw new Error('请重新打开会话，清除已发草稿后重试。');
+      if (attempts.some(attempt => attempt.cleanup)) throw new Error(t('请重新打开会话，清除已发草稿后重试。'));
       const earlier = attempts.find(attempt => attempt.fingerprint === fingerprint);
       if (earlier) return { result: earlier.id };
-      if (attempts.length >= TEXT_SEND_ATTEMPT_LIMIT) throw new Error('这个会话有过多未确认发送，请先核对电脑上的记录。');
+      if (attempts.length >= TEXT_SEND_ATTEMPT_LIMIT) throw new Error(t('这个会话有过多未确认发送，请先核对电脑上的记录。'));
       const id = randomHex(16);
       return { attempts: [...attempts, { fingerprint, id }], result: id };
     });
@@ -2165,10 +2193,10 @@ export class MobileController {
     change: (attempts: readonly TextSendAttempt[]) => { attempts?: readonly TextSendAttempt[]; result: T }): Promise<T> {
     const key = targetKey(ref);
     const task = (slot.sendWrites.get(key) ?? Promise.resolve()).then(async () => {
-      if (this.slots.get(ref.hostId) !== slot || slot.view.state === 'revoked' || slot.deniedThreads.has(key)) throw new Error(DRAFT_CONNECTION_ERROR);
+      if (this.slots.get(ref.hostId) !== slot || slot.view.state === 'revoked' || slot.deniedThreads.has(key)) throw new Error(t(DRAFT_CONNECTION_ERROR));
       const old = await this.cache.readTextSendAttempts(slot.scope, ref);
       if (this.slots.get(ref.hostId) !== slot || (slot.view.state as MobileDevice['state']) === 'revoked' ||
-          slot.deniedThreads.has(key)) throw new Error(DRAFT_CONNECTION_ERROR);
+          slot.deniedThreads.has(key)) throw new Error(t(DRAFT_CONNECTION_ERROR));
       const next = change(old);
       if (next.attempts) await this.cache.writeTextSendAttempts(slot.scope, ref, next.attempts);
       return next.result;
@@ -2192,14 +2220,14 @@ export class MobileController {
     let queued = false;
     try {
       const result = await connection.request(action, id);
-      if (result.type !== 'receipt') throw new Error('等待电脑确认失败，请核对会话记录。');
+      if (result.type !== 'receipt') throw new Error(t('等待电脑确认失败，请核对会话记录。'));
       queued = result.queued === true;
     } catch (error) {
       if (error instanceof MobileActionError && error.code !== 'failed') {
         await complete();
         throw error;
       }
-      throw new Error('未收到电脑确认。请先核对会话，再重新提交同一操作。');
+      throw new Error(t('未收到电脑确认。请先核对会话，再重新提交同一操作。'));
     }
     const showReceipt = action.type === 'send' && submittedDetail && this.detail === submittedDetail &&
       sameTarget(submittedDetail.view.ref, ref) && slot.connection === connection && connection.online;

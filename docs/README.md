@@ -8,7 +8,7 @@
 
 按能力域分组；功能名即链接，详细说明见下方 features 表。
 
-- **演示与录屏**支持搭建独立场景，也可以用已有会话在可操作的工作台里重播回复和工具卡。[本地演示与回放](features/demo-mode.md) · [用真实会话回放聊天](features/session-replay.md)
+- **演示与录屏**支持搭建独立场景，也可以用已有会话在可操作的工作台里重播回复和工具卡。[本地演示与回放](features/demo-mode.md) · [用真实会话回放聊天](features/session-replay.md) · [双语官网与演示切换](features/product-website.md)
 - **工具入口**：[宿主工具面：常驻直调+域级 run](features/tool-discovery.md)（常驻清单与域级技能文档） · [GitHub Agent 工具](features/pr-loop.md#agent-调用) · [桌面控制基础设施（开发中）](features/desktop-control.md) · [反馈收集与逐条审核](features/feedback.md)
 - **会话通信**：[邮箱与宿主唤醒](features/session-mailbox.md)（持久寄信、批量正文、游标续收、打断读信与已读回执） · [会话续接与抢占投递](features/resume-wait.md)（一次性条件、回合边界、抢占与至少一次重投）
 - **子代理**：[职业角色与头像](features/subagent-characters.md)（24 个内置头像、宿主轮选、汇报身份）
@@ -16,12 +16,12 @@
 - **首次使用与工作区**：[首次设置](features/first-run.md)（本机工具、模型、首个工作区和会话、工作台导览） · [工作区管理](features/workspaces.md)（推荐目录、关闭到零工作区、多文件夹） · [分类图标](features/workspace-icons.md)（36 个软件/游戏透明预设）
 
 - **布局与工作台**：[虚拟屏](features/virtual-screen.md) · [专注模式](features/focus-mode.md) · [中央区分屏](features/center-split.md)（Windows 式 Snap、最多三格、网页式整屏显示、扩展 iframe） · [会话栏折叠](features/sessions-dock.md) · [面板栈](features/panel-history.md) · [UI 状态持久化](features/ui-state-persistence.md) · [命令面板](features/command-palette.md) · [统一搜索条](features/search-bar.md) · [快捷键](features/keybindings.md) · [菜单与悬浮提示](features/menus-and-tooltips.md) · [系统托盘](features/tray.md)
-- **会话与状态**：[会话模型](features/session-model.md) · [按线索找会话](features/session-search.md) · [通知系统](features/notification-system.md) · [全局看板](features/global-board.md) · [看板自由视图](features/board-free-view.md) · [连线建会话](features/free-canvas-create.md) · [看板状态](features/board-status.md) · [调度面板条目](features/scheduler-panel-entry.md) · [台前调度](features/scheduler-stage-manager.md) · [运行时状态流](features/runtime-status.md)（含自定义事件审核） · [证据归集器](features/evidence.md)
+- **会话与状态**：[会话模型](features/session-model.md) · [按线索找会话](features/session-search.md) · [通知系统](features/notification-system.md) · [全局看板](features/global-board.md) · [看板自由视图](features/board-free-view.md) · [连线建会话](features/free-canvas-create.md) · [看板状态](features/board-status.md) · [调度面板条目](features/scheduler-panel-entry.md) · [台前调度](features/scheduler-stage-manager.md) · [运行时状态流](features/runtime-status.md)（含自定义事件审核）
 - **终端与 Worker**：[终端控制与条件等待](features/terminal-control.md) · [Worker 拉起与简报](features/worker-inject.md) · [隔离 worktree](features/isolate-worktree.md) · [交验前置门](features/dimension-gates.md) · [Shell 环境与 Git Bash 兑底](features/shell-env.md) · [Runtime 可用性预检](features/runtime-preflight.md) · [文本实体识别](features/text-entity-recognition.md) · [大爆炸选词](features/selection-bang.md) · [node-repl 持久代码执行](features/node-repl.md)
 - **文件与 Git**：[右侧多标签、双顶栏与分屏](features/right-workspace-tabs.md) · [文件面板](features/files-panel.md) · [全格式预览](features/file-preview.md) · [Git 仓库树](features/git-repo-tree.md) · [Git 操作与同步反馈](features/git-operations.md) · [PR 验收闭环](features/pr-loop.md)
 - **加载反馈**：[品牌加载动效](features/brand-loading.md)
 - **运行诊断**：[运行监视器](features/process-monitor.md)（Electron/受管进程树、紧凑列表、CPU 条形图与手动 CPU/堆快照）
-- **聊天与调度**：[Core 上下文压缩](features/core-context-compression.md) · [ChatSurface 统一合同](features/chat-surface.md) · [聊天转写渲染层](features/chat-transcript.md) · [调度会话存储](features/scheduler-session-storage.md) · [会话内查找](features/chat-find.md) · [会话消息头像](features/chat-message-avatar.md) · [Markdown CJK 强调](features/markdown-cjk-emphasis.md) · [Markdown 数学公式](features/markdown-math.md) · [智能界面（生成式交互 UI）](features/intelligent-ui.md) · [GUI Worker 会话](features/gui-worker-session.md) · [GUI Harness 目录与接入](features/gui-harness-integration.md) · [Runtime Kernel](features/runtime-kernel.md) · [内置 Runtime 与 Harness 接入](features/agent-runtime-registration.md) · [Qwen Code 接入](features/qwen-code.md) · [ACP 通用 driver](features/acp-gui-driver.md) · [Pi 创造模式](features/pi-modes.md) · [后台任务](features/background-tasks.md) · [模型请求窗口](features/model-request-viewer.md) · [Harness 透明模式](features/trajectory-view.md) · [轮次改动与回退](features/turn-checkpoint.md) · [Composer 富输入](features/composer-rich-input.md) · [建议胶囊](features/suggestion-capsules.md) · [排队面板](features/send-queue-panel.md) · [多模态输入](features/multimodal-input.md) · [全局行为规约](features/agent-rules.md) · [触发任务](features/prompt-tasks.md) · [调度事件与守卫](features/orchestrator-events.md) · [调度订阅策略](features/subscription-policy.md) · [宿主→调度上行消息面](features/orchestrator-uplink-messages.md) · [会话互感与调度观测](features/scheduler-observe.md) · [调度长期记忆](features/scheduler-memory.md) · [调度提示词与注入面](features/scheduler-prompt-injection.md)
+- **聊天与调度**：[Core 上下文压缩](features/core-context-compression.md) · [ChatSurface 统一合同](features/chat-surface.md) · [聊天转写渲染层](features/chat-transcript.md) · [调度会话存储](features/scheduler-session-storage.md) · [会话内查找](features/chat-find.md) · [会话消息头像](features/chat-message-avatar.md) · [Markdown CJK 强调](features/markdown-cjk-emphasis.md) · [Markdown 数学公式](features/markdown-math.md) · [智能界面（生成式交互 UI）](features/intelligent-ui.md) · [GUI Worker 会话](features/gui-worker-session.md) · [GUI Harness 目录与接入](features/gui-harness-integration.md) · [Runtime Kernel](features/runtime-kernel.md) · [内置 Runtime 与 Harness 接入](features/agent-runtime-registration.md) · [Qwen Code 接入](features/qwen-code.md) · [ACP 通用 driver](features/acp-gui-driver.md) · [Pi 创造模式](features/pi-modes.md) · [后台任务](features/background-tasks.md) · [模型请求窗口](features/model-request-viewer.md) · [Harness 透明模式](features/trajectory-view.md) · [轮次改动与回退](features/turn-checkpoint.md) · [Composer 富输入](features/composer-rich-input.md) · [单条回复建议](features/suggestion-capsules.md) · [排队面板](features/send-queue-panel.md) · [多模态输入](features/multimodal-input.md) · [全局行为规约](features/agent-rules.md) · [触发任务](features/prompt-tasks.md) · [调度事件与守卫](features/orchestrator-events.md) · [调度订阅策略](features/subscription-policy.md) · [宿主→调度上行消息面](features/orchestrator-uplink-messages.md) · [会话互感与调度观测](features/scheduler-observe.md) · [调度长期记忆](features/scheduler-memory.md) · [调度提示词与注入面](features/scheduler-prompt-injection.md)
 - **会话提问与审批**：[输入区请求、倒计时和历史结果](features/human-interactions.md)（桌面、Web 手机和原生 App）
 - **调度手机应用**：[AI 应用平台](features/agent-apps.md)（待办、提醒、Channel 收件、RSS；兼容旧邮箱和飞书记录，工具与手机共用业务）
 - **用户提醒**：[用户待办提醒](features/session-reminders.md)（调度/GUI/CLI 输入框底栏入口，AI 添加、双方完成，按会话持久隔离）
@@ -46,6 +46,7 @@
 | [features/workspaces.md](features/workspaces.md) | **工作区管理**：源根模型/迁移、默认 cwd/固定管理根、路径身份/版本、创建/编辑/激活/关闭、推荐目录与零工作区恢复 |
 | [features/demo-mode.md](features/demo-mode.md) | 本地演示场景的搭建、运行副本、序列化回放、删除和项目文件保护 |
 | [features/session-replay.md](features/session-replay.md) | 用真实 GUI 会话或本地 JSON 在聊天面板重播流式文字与工具卡，同一素材可反复拍摄 |
+| [features/product-website.md](features/product-website.md) | 双语静态官网、功能场景切换、视频播放与 README 素材一致性检查 |
 | [features/workspace-icons.md](features/workspace-icons.md) | **工作区分类图标**：36 个透明软件/游戏预设，新建/编辑选择、稳定 ID、上传与旧数据兼容、各表面显示和头像取色 |
 | [features/virtual-screen.md](features/virtual-screen.md) | **虚拟屏 v2.1**：终端↔Git 横向 VS + Agent 悬浮；Git 仓列表/变更/Diff/轮询刷新 |
 | [features/focus-mode.md](features/focus-mode.md) | **专注模式**：分割条长按菜单「专注」落点开关（拖选式，顶栏按钮已删）——虚拟屏临时退出，会话+Git 页双栏并肩恒满全宽（混合手势：短按退出／长按弹菜单／长按拖调 `focusRatio`；快照恢复原布局，跨重启保持；**与侧边栏显隐解耦**） |
@@ -67,7 +68,6 @@
 | [features/scheduler-panel-entry.md](features/scheduler-panel-entry.md) | **调度入口与并排对话**：工作区行打开单窗，栈头展开全部工作区对话，同屏居中或横向滚动；未读回复按工作区显示正文预览；单窗和展开视图共用标头、手机与记忆子系统 |
 | [features/scheduler-stage-manager.md](features/scheduler-stage-manager.md) | **台前调度**：中央焦点会话、左列实时缩略图和可打断的布局切换 |
 | [features/runtime-status.md](features/runtime-status.md) | **运行时状态流与事件订阅**：sessions.observe 查询现态，share.set 发布摘要；events 覆盖事实及注册来源，SQLite 保留 72 小时、按订阅位点重放与分页读取，支持邮箱通知和事件任务；自定义事件仍须审核 |
-| [features/evidence.md](features/evidence.md) | **证据归集器**：phase 翻转 pty 切片 + bgTasks 构建/测试摘要 + browser 截图（默认关）按会话落 userData/evidence/；索引 json + 7 天滚动清理；会话详情「证据」页时间线回看（T4.5） |
 | [features/worker-inject.md](features/worker-inject.md) | **Worker 拉起与简报**：首条引擎输入附加宿主说明；CLI 状态上报和工具发现；工作区旧宿主文档迁移 |
 | [features/runtime-preflight.md](features/runtime-preflight.md) | **Runtime 可用性预检**：`sessions.create` 拉起前探测（pty=脚本+CLI 在 PATH；chat=driver 依赖 CLI/配置，不 spawn 引擎），不可用拒绝创建并附「差什么、怎么装」（`force:true` 强创逃生门）；`runtimes.preflight` 只读工具 + 设置页徽标/「检测」按钮；配套空转回合守卫（引擎无输出收口必标错误） |
 | [features/isolate-worktree.md](features/isolate-worktree.md) | **隔离 worktree（含多仓隔离组 R-18b）**：Worker 在树里干活；交付就绪后 `sessions.requestIntegrate` 通知调度，由绑定的调度核对交付证据后自主决定合入，成功通知与验收账本留痕，人工看板沿用原确认；主仓内有嵌套独立仓（UE 插件场景）时自动发现全部建「嵌套容器」（发现时校验 HEAD/对象健全性，残缺仓跳过告警、全残缺报错；`repoSet` 收窄 + 首次任务信提示），组级合入全或无预检 + 零改动仓过滤 + 逐仓对称 target |
@@ -116,7 +116,7 @@
 | [features/trajectory-view.md](features/trajectory-view.md) | **Harness 透明模式**：通过 GUI 会话顶栏菜单在用户气泡中预览已发送的文本，隐藏宿主自动说明，并按引擎支持显示注入快照、插话、模型调用计量和压缩点 |
 | [features/turn-checkpoint.md](features/turn-checkpoint.md) | **轮次文件改动与 checkpoint**：GUI Worker 轮末文件卡、悬浮 Diff 与右侧审阅；中断后编辑/发送前询问回退；并行会话同文件冲突静默记录并在回退时说明；可核实归属的文本修改支持回退，内容/文件指纹/活动回合/可写范围校验保留后续修改；shell 和仅有路径的 runtime 事件标明来源未确认。工具边界 checkpoint 元信息继续保留 |
 | [features/composer-rich-input.md](features/composer-rich-input.md) | **Composer 富文本输入**：contenteditable 输入核替代 textarea+镜像层，批注/@文件//技能为原子胶囊（整删/跳光标/真 hover）；同步回路、序列化契约不变、粘贴净化与已知边界 |
-| [features/suggestion-capsules.md](features/suggestion-capsules.md) | **建议胶囊与回复补全**：GUI、调度和 CLI 模型提供最多 3 条建议回复，空输入框灰字预览、胶囊切换、Tab 接受为草稿；调度提问卡选项不进入建议框 |
+| [features/suggestion-capsules.md](features/suggestion-capsules.md) | **单条回复建议**：GUI、调度和 CLI 在空输入框内以灰字预览一条回复，按 Tab 填入草稿；调度提问卡选项不进入建议框 |
 | [features/send-queue-panel.md](features/send-queue-panel.md) | **统一排队面板**：自动与手动确认双泳道支持拖拽排序、编辑与删除；忙时 Enter 优先插话，Ctrl/Cmd+Enter 沿用排队分流；队列行「立即」复用插话路径 |
 | [features/multimodal-input.md](features/multimodal-input.md) | **多模态输入（附件链路）**：任意文件粘贴/选择/拖入，原生输入→PDF/PPT 有界页面预览→文字/视频抽帧→路径回退；模型按页/文字/视频区间续读工具，源文件随会话管理、元信息与预算配置 |
 | [features/agent-rules.md](features/agent-rules.md) | **全局行为规约**：设置里维护规则，调度提示、GUI 首条引擎输入和 CLI 首条简报 |
@@ -188,6 +188,7 @@
 
 ## 方案与计划（plans/）
 
+- [官网、README 与宣传片制作计划](plans/product-launch-media.md) · [录制与双语同步技能](../.agents/skills/muster-promo/SKILL.md) · [官网本地预览](../apps/website/README.md)
 - [Composer 引用与斜杠命令优化](plans/composer-mentions-and-commands.md)
 - [会话审阅、分叉、旁问和分屏命令](plans/composer-session-slash-commands.md)
 - [Muster 安卓发布验收](plans/mobile-android-release-readiness.md)
@@ -198,6 +199,8 @@
 
 ## 内部审查（audits/）
 
+- [Harness 接入与跨会话通信审查](audits/harness-communication-2026-12-12.md)（驱动能力、投递回执、故障复现与邮箱性能）
+- [工程质量与开发流程审查](audits/engineering-quality-2026-12-12.md)（跨端接口、选测、发布批次与会话模块依赖）
 - [宿主模型工具易用性反馈核对](audits/host-tool-usability-feedback-2026-12-06.md)
 - [用户操作可恢复错误审计](audits/recoverable-errors-2026-12-06.md)
 - [桌面客户端的百倍优化空间](audits/desktop-performance-headroom-2026-12-02.md)

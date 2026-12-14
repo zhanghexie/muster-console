@@ -3,6 +3,7 @@ import { aesDecryptAsync, aesEncryptAsync, AESSealedData, type AESEncryptionKey 
 import { File, FileMode, type FileHandle } from 'expo-file-system';
 import { MOBILE_ATTACHMENT_MAX_FILES, MOBILE_ATTACHMENT_MAX_FILE_BYTES, MOBILE_ATTACHMENT_MAX_TOTAL_BYTES } from '@muster/mobile-protocol';
 import { MOBILE_CREDENTIAL_ID } from '@muster/mobile-protocol/wire';
+import { t } from './i18n';
 import type { MobileDraftAttachment } from './model';
 
 type Metadata = Omit<MobileDraftAttachment, 'uri'>;
@@ -40,7 +41,7 @@ export const EMPTY_ATTACHMENT_DRAFT_BYTES = recordSize(encodeManifest([]).length
 
 export function prepareAttachmentDraft(attachments: readonly MobileDraftAttachment[]) {
   if (!validFiles(attachments) || attachments.some(item => typeof item.uri !== 'string' || !/^(?:file|content):\/\//.test(item.uri))) {
-    throw new Error('附件草稿无效。每条最多 8 个附件，单个 16 MiB，总计 32 MiB。');
+    throw new Error(t('附件草稿无效。每条最多 8 个附件，单个 16 MiB，总计 32 MiB。'));
   }
   const files = attachments.map(({ id, name, mimeType, size }) => ({ id, name, mimeType, size }));
   const manifest = encodeManifest(files);
@@ -49,17 +50,17 @@ export function prepareAttachmentDraft(attachments: readonly MobileDraftAttachme
 
 function readExact(handle: FileHandle, size: number): Uint8Array {
   const bytes = handle.readBytes(size);
-  if (bytes.length !== size) throw new Error('附件数据不完整。');
+  if (bytes.length !== size) throw new Error(t('附件数据不完整。'));
   return bytes;
 }
 
 export function readAttachmentSource(attachment: MobileDraftAttachment): Uint8Array {
   const file = new File(attachment.uri);
-  if (!file.exists || file.size !== attachment.size) throw new Error(`无法读取「${attachment.name}」，请重新添加。`);
+  if (!file.exists || file.size !== attachment.size) throw new Error(t('无法读取「{{name}}」，请重新添加。', { name: attachment.name }));
   const handle = file.open(FileMode.ReadOnly);
   try {
     const bytes = readExact(handle, attachment.size);
-    if (file.size !== attachment.size) throw new Error(`「${attachment.name}」已变更，请重新添加。`);
+    if (file.size !== attachment.size) throw new Error(t('「{{name}}」已变更，请重新添加。', { name: attachment.name }));
     return bytes;
   } finally { handle.close(); }
 }
@@ -67,7 +68,7 @@ export function readAttachmentSource(attachment: MobileDraftAttachment): Uint8Ar
 async function seal(data: Uint8Array, cipher: Cipher, part: string): Promise<Uint8Array> {
   const sealed = await aesEncryptAsync(data, cipher.key, { additionalData: cipher.associatedData(part) });
   const bytes = await sealed.combined();
-  if (bytes.length !== data.length + SEALED_BYTES) throw new Error('无法加密附件草稿。');
+  if (bytes.length !== data.length + SEALED_BYTES) throw new Error(t('无法加密附件草稿。'));
   return bytes;
 }
 
@@ -80,10 +81,10 @@ export async function openAttachmentDraft(file: File, cipher: Cipher) {
   try {
     const prefix = readExact(handle, PREFIX_BYTES);
     const manifestSize = new DataView(prefix.buffer, prefix.byteOffset).getUint32(0);
-    if (!manifestSize || manifestSize > MANIFEST_LIMIT) throw new Error('附件清单无效。');
+    if (!manifestSize || manifestSize > MANIFEST_LIMIT) throw new Error(t('附件清单无效。'));
     const manifest = await unseal(readExact(handle, manifestSize + SEALED_BYTES), cipher, 'manifest');
     const { version, files } = JSON.parse(Buffer.from(manifest).toString('utf8'));
-    if (version !== 1 || !validFiles(files) || file.size !== recordSize(manifestSize, files)) throw new Error('附件清单无效。');
+    if (version !== 1 || !validFiles(files) || file.size !== recordSize(manifestSize, files)) throw new Error(t('附件清单无效。'));
     let offset = PREFIX_BYTES + manifestSize + SEALED_BYTES;
     const positions = new Map(files.map(item => {
       const position = offset;
@@ -94,7 +95,7 @@ export async function openAttachmentDraft(file: File, cipher: Cipher) {
       files,
       read(item: Metadata): Promise<Uint8Array> {
         const position = positions.get(item.id);
-        if (position === undefined) throw new Error('附件清单无效。');
+        if (position === undefined) throw new Error(t('附件清单无效。'));
         handle.offset = position;
         return unseal(readExact(handle, item.size + SEALED_BYTES), cipher, item.id);
       },
@@ -118,7 +119,7 @@ export async function writeAttachmentRecord(file: File, draft: ReturnType<typeof
     handle.writeBytes(manifest);
     for (const [index, item] of draft.files.entries()) {
       const bytes = await load(item, index);
-      if (bytes.length !== item.size) throw new Error('附件数据不完整。');
+      if (bytes.length !== item.size) throw new Error(t('附件数据不完整。'));
       handle.writeBytes(await seal(bytes, cipher, item.id));
     }
   } finally { handle.close(); }

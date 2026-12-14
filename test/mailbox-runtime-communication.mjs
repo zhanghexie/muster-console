@@ -226,3 +226,36 @@ function world() {
   } finally { await deferred.off(); }
   console.log('mailbox-runtime-communication: OK (builtin TUI, Pi queue policy, native receipts, no unknown replay, durable deferral)');
 }
+
+for (const mode of ['unsupported','permission','unknown','deferred']) {
+  const w = world();
+  try {
+    let phase = 'deferred';
+    const calls = [];
+    const binding = { async receiveMessage({intent}) {
+      calls.push(intent);
+      if (intent === 'normal') return {status:'accepted', method:'sent'};
+      if (phase === 'unknown') throw Error('lost ack');
+      return {status:phase,reason:'waiting'};
+    } };
+    w.ctx.sessions.getCliWorkspaceContext = () => binding;
+    await w.send();
+    await deliverAgentMessage(w.ctx,{from:'parent',to:'child',text:'ordinary'});
+    w.child.lifecycle='idle';
+    if (mode === 'permission') w.child.parentSessionId=undefined;
+    else phase=mode;
+    await flushMailboxWake(w.ctx,'child','ws');
+    const [priority,ordinary]=w.ledger().messages;
+    assert.ok(ordinary.notifiedAt,mode);
+    assert.equal(ordinary.wakeUncertain,undefined);
+    assert.equal(calls.at(-1),'normal');
+    if(mode==='permission') assert.match(priority.wakeError,/权限/);
+    if(mode==='unknown') assert.equal(priority.wakeUncertain,true);
+    if(mode==='unsupported') {
+      await flushMailboxWake(w.ctx,'child','ws');
+      assert.ok(w.ledger().messages[0].notifiedAt);
+      assert.equal(calls.filter(x=>x==='normal').length,2);
+    }
+    assert.equal(w.writes(),0);
+  } finally { await w.off(); }
+}

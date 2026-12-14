@@ -1,5 +1,6 @@
 import * as SecureStore from 'expo-secure-store';
 import { formatMobileInvite, parseMobileInvite, type MobileInvite } from '@muster/mobile-protocol/wire';
+import { t } from './i18n';
 
 const INDEX = 'muster.mobile.hosts.v1';
 const OPTIONS: SecureStore.SecureStoreOptions = {
@@ -14,7 +15,7 @@ async function hostIds(): Promise<string[]> {
   if (!raw) return [];
   const saved: unknown = JSON.parse(raw);
   if (!Array.isArray(saved) || !saved.every(id => typeof id === 'string' && /^[a-f0-9]{32}$/.test(id))) {
-    throw new Error('无法读取本机设备目录。');
+    throw new Error(t('无法读取本机设备目录。'));
   }
   return [...new Set(saved)];
 }

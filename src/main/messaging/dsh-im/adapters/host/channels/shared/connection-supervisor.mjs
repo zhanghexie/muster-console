@@ -6,8 +6,9 @@ function retryDelays(value) {
   return valid.length > 0 ? valid : [...DEFAULT_RETRY_DELAYS_MS];
 }
 
-export class TokenConnectionSupervisor {
-  #channel;
+// The same retry loop owns the ready promise, timers and shutdown barrier for all transports.
+export class ConnectionMonitor {
+  #policy;
   #controller;
   #logger;
   #retryDelays;
@@ -23,19 +24,17 @@ export class TokenConnectionSupervisor {
   #resolveReady;
 
   constructor({
-    channel,
     controller,
     logger = console,
     retryDelaysMs,
     healthyIntervalMs = 15_000,
     setTimeoutImpl = setTimeout,
     clearTimeoutImpl = clearTimeout,
-  }) {
-    if (!channel) throw new TypeError('TokenConnectionSupervisor requires a channel');
+  }, policy) {
     if (!controller || typeof controller.initialize !== 'function' || typeof controller.status !== 'function') {
-      throw new TypeError('TokenConnectionSupervisor requires a controller');
+      throw new TypeError(policy.invalidController ?? 'ConnectionSupervisor requires a controller');
     }
-    this.#channel = channel;
+    this.#policy = policy;
     this.#controller = controller;
     this.#logger = logger;
     this.#retryDelays = retryDelays(retryDelaysMs);
@@ -89,20 +88,23 @@ export class TokenConnectionSupervisor {
     }
   }
 
+  #nextDelay() {
+    return this.#retryDelays[Math.min(this.#retryIndex++, this.#retryDelays.length - 1)];
+  }
+
   async #reconcile() {
+    const { prefix, readStatus, totals, reportFailure, unit = 'bots', retry = 'retrying' } = this.#policy;
     try {
       if (this.#closed) return;
-      const status = await this.#controller.initialize();
+      const initial = await this.#controller.initialize();
       if (this.#closed) return;
+      const status = readStatus ? await this.#controller.status() : initial;
       this.#resolveReady?.(status);
       this.#resolveReady = null;
-      const { configured, connected } = status.totals;
+      const { configured, connected } = totals ? totals(status) : status.totals;
       if (connected < configured) {
-        const delay = this.#retryDelays[Math.min(this.#retryIndex, this.#retryDelays.length - 1)];
-        this.#retryIndex += 1;
-        this.#logger.warn?.(
-          `[dsh-im:${this.#channel}] ${connected}/${configured} bots connected; retrying in ${delay}ms`,
-        );
+        const delay = this.#nextDelay();
+        this.#logger.warn?.(`[${prefix}] ${connected}/${configured} ${unit} connected; ${retry} in ${delay}ms`);
         this.#schedule(delay);
         return;
       }
@@ -110,14 +112,25 @@ export class TokenConnectionSupervisor {
       this.#schedule(this.#healthyIntervalMs);
     } catch (error) {
       if (this.#closed) return;
-      const delay = this.#retryDelays[Math.min(this.#retryIndex, this.#retryDelays.length - 1)];
-      this.#retryIndex += 1;
-      this.#logger.warn?.(
-        `[dsh-im:${this.#channel}] connection reconciliation failed; retrying in ${delay}ms`,
-        error,
-      );
+      const delay = this.#nextDelay();
+      if (reportFailure) {
+        await reportFailure(error);
+      } else {
+        const message = this.#policy.failure ?? 'connection reconciliation failed';
+        this.#logger.warn?.(`[${prefix}] ${message}; ${retry} in ${delay}ms`, error);
+      }
       this.#schedule(delay);
     }
+  }
+}
+
+export class TokenConnectionSupervisor extends ConnectionMonitor {
+  constructor(options) {
+    if (!options.channel) throw new TypeError('TokenConnectionSupervisor requires a channel');
+    super(options, {
+      prefix: `dsh-im:${options.channel}`,
+      invalidController: 'TokenConnectionSupervisor requires a controller',
+    });
   }
 }
 

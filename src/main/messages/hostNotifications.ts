@@ -1,6 +1,6 @@
 import type { AppContext } from '../context';
 import { isHostNotification, type HostNotificationBatch, type HostNotificationDelivery } from '../../shared/hostNotification';
-import { markAgentMessagesReadInStore, readAgentMessageBody, readAgentMessageLedger, updateAgentMessageWakeInStore } from '../metaAgent/messageStore';
+import { markAgentMessagesReadInStore, readAgentMessageBody, mailboxEntries, updateAgentMessageWakeInStore } from '../metaAgent/messageStore';
 import { getSubscriptionPolicyStore } from '../orchestrator/subscriptionPolicyStore';
 import { controlRootFor } from '../../shared/workspaceRoots';
 import { decidePolicyAction, matchPolicyRule } from '../../shared/subscriptionPolicy';
@@ -18,7 +18,7 @@ export function hostNotificationDelivery(ctx: AppContext, workspaceId: string, o
       if (!root || !ctx.workspaces.list().some(w => w.id === workspaceId)) return null;
       const workspace = ctx.workspaces.list().find(w => w.id === workspaceId)!;
       const policy = getSubscriptionPolicyStore().get(controlRootFor(workspace));
-      const rows = readAgentMessageLedger(root, workspaceId).messages.filter(m =>
+      const rows = mailboxEntries(workspaceId, { recipient: `orchestrator:${workspaceId}`, pending: true }).filter(m =>
         (m.to === `orchestrator:${workspaceId}` || m.to === 'scheduler') && isHostNotification(m) &&
         !m.read && !m.notifiedAt && !m.wakeUncertain && (!selected || selected.has(m.id)));
       if (requireWake) rows.sort((a, b) => Number(!!a.meta?.digest) - Number(!!b.meta?.digest));

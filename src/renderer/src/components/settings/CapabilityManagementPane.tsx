@@ -1,3 +1,4 @@
+import { BrandLoader } from '../BrandLoader';
 import { useCapabilityInventory } from '../../hooks/useCapabilityInventory';
 import { useReturnFocusAfterExit } from '../../hooks/useReturnFocusAfterExit';
 import { useModalFocus } from '../../hooks/useModalFocus';
@@ -400,7 +401,7 @@ export function CapabilityManagementPane({ cfg, focusItem, active = true }: { cf
     return { key: catalogKey, value: next };
   });
   const catalogLoading = catalogResult.loading;
-  const capView = page === 'catalog' && active && !catalogLoading && catalogResult.data?.key === catalogKey ? catalogResult.data.value : null;
+  const capView = page === 'catalog' && active && catalogResult.data?.key === catalogKey ? catalogResult.data.value : null;
   const catalogError = !catalogLoading && catalogResult.error ? String(catalogResult.error instanceof Error ? catalogResult.error.message : catalogResult.error) : '';
   const refreshCatalog = (): void => setCatalogRevision(value => value + 1);
   const isResourcePage = page === 'skills' || page === 'mcp' || page === 'review';
@@ -505,7 +506,7 @@ export function CapabilityManagementPane({ cfg, focusItem, active = true }: { cf
     <div className="cm-tabs-row"><SettingsTabs label={t('管理分类')} value={page === 'review' ? 'skills' : page} disabled={busy} onChange={changePage} options={[
       { value: 'skills', label: 'Skills' }, { value: 'mcp', label: 'MCP' },
       { value: 'catalog', label: t('应用能力') }, { value: 'host', label: hostLabel }
-    ]}/><button className="btn tiny cm-refresh" aria-label={t('刷新')} disabled={busy || (page === 'host' ? hostSetup.busy : isResourcePage ? loading : catalogLoading)} onClick={() => { if (page === 'host') { void hostSetup.load(); return; } if (page === 'catalog') { void refreshCatalog(); return; } void perform(async () => { const next = await window.api.capabilityManagement.refresh(scope); applySkills(next); await refreshMcp(); }, t('已刷新技能和配置。')); }}><Icon name="refresh" size={15}/>{t('刷新')}</button></div>
+    ]}/><button className="btn tiny cm-refresh" aria-label={t('刷新')} disabled={busy || (page === 'host' ? hostSetup.busy : isResourcePage ? loading : catalogLoading)} onClick={() => { if (page === 'host') { void hostSetup.load(); return; } if (page === 'catalog') { void refreshCatalog(); return; } void perform(async () => { const next = await window.api.capabilityManagement.refresh(scope); applySkills(next); await refreshMcp(); }, t('已刷新技能和配置。')); }}>{page === 'catalog' && catalogLoading ? <BrandLoader size={15}/> : <Icon name="refresh" size={15}/>}{t('刷新')}</button></div>
     {hostPresence.mounted && <div className="cm-host-page settings-content mp-panel" {...hostPresence.spread} aria-hidden={page !== 'host'} ref={node => { if (node) node.inert = page !== 'host'; }}><InboundMcpStatusView setup={hostSetup}/></div>}
     {page !== 'host' && <p className="cm-page-description">{page === 'skills' || page === 'review' ? t('管理全局和项目 .agents/skills 中的技能内容。') : page === 'mcp' ? t('连接外部工具服务，并设置在何处使用。') : t('查看工作台提供的工具与操作。')}</p>}
     {(error || inventory.error) && !dialog && <><ErrorTip message={localizeSkillConsolidationError(error || inventory.error)} /><button className="cm-text-button" disabled={busy || loading} onClick={() => { setError(''); inventory.setError(''); void refresh(page === 'mcp' ? ['mcp'] : ['skills']); }}>{t('重试')}</button></>}
@@ -554,10 +555,10 @@ export function CapabilityManagementPane({ cfg, focusItem, active = true }: { cf
       detailVisible={!!detail.value}
       dialogOpen={!!dialog}
       icon={(name, size) => <Icon name={name} size={size}/>} />}    {isResourcePage && <footer className="cm-status" role="status">{busy ? t('处理中…') : notice}</footer>}
-    {page === 'catalog' && <div className="cm-page-block">
+    {page === 'catalog' && <div className="cm-page-block" aria-busy={catalogLoading}>
       {catalogError && <><ErrorTip message={catalogError} /><button className="cm-text-button" disabled={catalogLoading} onClick={() => { void refreshCatalog(); }}>{t('重试')}</button></>}
-      {catalogLoading && <p className="cm-loading" role="status">{t('正在读取应用能力目录…')}</p>}
-      {capView && <CapabilityCatalog tools={capView.tools} version={capView.version} narrow={narrow} active={active}/>}
+      {catalogLoading && !capView && <p className="cm-loading" role="status">{t('正在读取应用能力目录…')}</p>}
+      {capView && <CapabilityCatalog key={catalogKey} tools={capView.tools} version={capView.version} narrow={narrow} active={active}/>}
     </div>}
     <ManagementDialog value={dialog} title={t(dialogTitle[dialogPresence.value?.kind ?? 'skill-new'])} busy={busy} error={error} onClose={closeDialog}>{snapshot => {
       const visibleSkills = snapshot.context.key === scopeKey ? skills : snapshot.context.skills;

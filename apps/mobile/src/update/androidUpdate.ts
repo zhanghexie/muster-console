@@ -1,5 +1,7 @@
 import { requireOptionalNativeModule } from 'expo';
 import { Platform } from 'react-native';
+import { androidMessage } from '../androidMessages';
+import { t } from '../i18n';
 
 export interface AndroidUpdateRelease {
   versionCode: number;
@@ -65,13 +67,13 @@ function optionalUpdater(): UpdateModule | null {
 
 function updater(): UpdateModule {
   const module = optionalUpdater();
-  if (!module) throw new Error('此安装渠道不提供应用内更新。');
+  if (!module) throw new Error(t('此安装渠道不提供应用内更新。'));
   return module;
 }
 
 function validVersionCode(versionCode: number): number {
   if (!Number.isSafeInteger(versionCode) || versionCode < 1 || versionCode > 2_100_000_000) {
-    throw new Error('更新版本号无效。');
+    throw new Error(t('更新版本号无效。'));
   }
   return versionCode;
 }
@@ -83,7 +85,7 @@ async function nativeRequest<T>(request: Promise<T>, fallback: string): Promise<
     if (failure instanceof Error && 'code' in failure && failure.code === 'ERR_UPDATE_REJECTED') {
       // Expo attaches a function name before the updater's display message.
       const message = failure.message.split('\n→ Caused by: ').at(-1);
-      if (message) throw new Error(message);
+      if (message) throw new Error(androidMessage(message));
     }
     throw new Error(fallback);
   }
@@ -95,25 +97,25 @@ export async function getAndroidUpdateStatus(): Promise<AndroidUpdateStatus> {
 
 export async function setAndroidUpdateChannel(channel: AndroidUpdateChannel): Promise<AndroidUpdateStatus> {
   const module = updater();
-  if (!module.setChannel) throw new Error('此安装渠道不提供更新渠道切换。');
-  return nativeRequest(module.setChannel(channel), '无法切换更新渠道，请稍后再试。');
+  if (!module.setChannel) throw new Error(t('此安装渠道不提供更新渠道切换。'));
+  return nativeRequest(module.setChannel(channel), t('无法切换更新渠道，请稍后再试。'));
 }
 
 export async function checkAndroidUpdate(): Promise<AndroidUpdateRelease | null> {
   const module = optionalUpdater();
-  return module ? nativeRequest(module.check(), '无法检查更新，请稍后重试。') : null;
+  return module ? nativeRequest(module.check(), t('无法检查更新，请稍后重试。')) : null;
 }
 
 export async function downloadAndroidUpdate(versionCode: number): Promise<AndroidUpdateRelease> {
-  return nativeRequest(updater().download(validVersionCode(versionCode)), '无法下载更新，请稍后重试。');
+  return nativeRequest(updater().download(validVersionCode(versionCode)), t('无法下载更新，请稍后重试。'));
 }
 
 export async function requestAndroidUpdateInstall(versionCode: number): Promise<AndroidUpdateInstallResult> {
-  return nativeRequest(updater().install(validVersionCode(versionCode)), '无法打开 Android 安装确认，请重试。');
+  return nativeRequest(updater().install(validVersionCode(versionCode)), t('无法打开 Android 安装确认，请重试。'));
 }
 
 export async function openAndroidUpdatePermissionSettings(): Promise<void> {
-  return nativeRequest(updater().openPermissionSettings(), '无法打开 Android 安装权限设置。');
+  return nativeRequest(updater().openPermissionSettings(), t('无法打开 Android 安装权限设置。'));
 }
 
 export function addAndroidUpdateProgressListener(listener: UpdateEvents['onDownloadProgress']): () => void {

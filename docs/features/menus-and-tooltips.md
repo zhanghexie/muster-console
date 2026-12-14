@@ -22,8 +22,8 @@
 
 | # | 位置 | 条目（按显示顺序） | 备注 |
 |---|------|--------------------|------|
-| 1 | 左栏会话行（LeftPanel.tsx） | 重命名 / 置顶⇄取消置顶 / 标记完成⇄取消完成标记（条件：未归档 agent 会话且非 model 已判 done）/ 归档⇄取消归档 / 查看证据 / 重启 / 带上下文续作（条件：有 interruptSnapshot）/ 绑定飞书（条件）/ 清理 worktree（条件，3 种文案按 unmerged/dirty/其它）/ 删除（仅已归档，danger） | 会话操作最全入口。行右键是完整菜单的入口；行内悬浮钮仅归档（已归档项可取消归档）。续作等其他操作保留在右键菜单 |
-| 2 | 看板卡片（BoardPanel.tsx） | 重命名 / 置顶⇄ / 挂接任务 / 标记完成（条件）/ 归档 / 标记已处理（需要你列）/ 查看证据 / 重启 / 清理 worktree（条件）/ 删除（条件）；自由视图额外「添加/编辑/清除备注」 | 与左栏同口径；卡片底部另有按状态的常显动作，不含「标记已处理」 |
+| 1 | 左栏会话行（LeftPanel.tsx） | 重命名 / 置顶⇄取消置顶 / 标记完成⇄取消完成标记（条件：未归档 agent 会话且非 model 已判 done）/ 归档⇄取消归档 / 重启 / 带上下文续作（条件：有 interruptSnapshot）/ 绑定飞书（条件）/ 清理 worktree（条件，3 种文案按 unmerged/dirty/其它）/ 删除（仅已归档，danger） | 会话操作最全入口。行右键是完整菜单的入口；行内悬浮钮仅归档（已归档项可取消归档）。续作等其他操作保留在右键菜单 |
+| 2 | 看板卡片（BoardPanel.tsx） | 重命名 / 置顶⇄ / 挂接任务 / 标记完成（条件）/ 归档 / 标记已处理（需要你列）/ 重启 / 清理 worktree（条件）/ 删除（条件）；自由视图额外「添加/编辑/清除备注」 | 与左栏同口径；卡片底部另有按状态的常显动作，不含「标记已处理」 |
 | 2b | 自由画布拉线落空白（FreeCanvas.tsx） | Fork / 交接 / 思路便签 | 点击弹出（非右键）；cursor-cli/opencode 的 Fork/交接灰置，title「该类型暂不支持」 |
 | 2c | 会话网页链接、文件链接与附件（ChatLinkBoundary.tsx） | 内置/系统浏览器；文件为工作台/系统默认应用/文件管理器 | 链接右键优先于消息历史；网页访问端保留设备浏览器行为 |
 | 3 | 文件树（FileTree.tsx ~495） | 在资源管理器中打开 / 删除（danger；根目录无删除） | 仅 2 项 |
@@ -50,6 +50,8 @@
 回归见 `test/unit/app-tip.spec.tsx`、`git-error-tip.spec.tsx`、`settings-save-feedback.spec.tsx`、`web-gateway-status-snapshot.spec.tsx` 及权限与原生设置相关组件用例。生产组件视觉夹具 `test/fixtures/permission-panel-visual.tsx` 和 `permission-panel-scenario.mjs` 覆盖 Core 与外部 Harness 的提示出现和消失。
 
 ## 点击展开的菜单/弹层（全部自绘）
+
+新建任务的命令候选和 Git 分支列表预留滚动区域。筛选到单项或空结果时外框保持原位，受限于可用视口时允许列表收缩。
 
 | 位置 | 内容 |
 |------|------|

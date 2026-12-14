@@ -20,9 +20,10 @@ import { NoteEditor } from '../components/NoteEditor';
 import { createPortal } from 'react-dom';
 import { useOverlayDismiss } from '../keybindings/KeybindingHost';
 import { overlayViewportOrigin, pageForOverlay, stripOverlayHost, usePagePeek } from '../hooks/useDismissOnPagePeek';
-import React, { useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ChatMessage } from '../../../shared/types';
+import { mailActivityKey } from '../../../shared/mailActivity';
 import type { GuiHarnessSummary } from '../../../shared/guiWorker';
 import { shouldShowTimeSeparator, formatChatTimeLabel } from '../../../shared/chatTime';
 import { buildTurnRailStops, getTurnRailPrompt, isUserTurnMessage, locateAbortedTurn } from '../../../shared/chatTurnRail';
@@ -37,7 +38,8 @@ import { shouldOmitRepeatedAvatar, type ChatAvatarContext } from '../../../share
 import { ChatMessageView } from '../components/ChatMessageView';
 import { CompactDivider } from '../components/CompactDivider';
 import { isWebGateway } from '../webGatewayEnvironment';
-import { SentMailHistory } from './SentMailHistory';
+import { SentMailCard } from '../components/ReadMailCards';
+import { getSentMailPreviews, noSentMailPreviews, placeSentMailPreviews, subscribeNoSentMail, subscribeSentMailPreviews } from './sentMailStore';
 import {
   HarnessCompactDivider,
   HarnessDrawer,
@@ -280,6 +282,9 @@ function ChatTranscriptInner<
   findActive?: { messageId: string; indexInMessage: number } | null;
 }): React.JSX.Element {
   const { messages, busy, sessionId, cwd } = props;
+  const showMailPreviews = props.avatarContext?.surfaceKind === 'gui-session' && !props.replaying && !isWebGateway();
+  const mailPreviews = useSyncExternalStore(showMailPreviews ? subscribeSentMailPreviews : subscribeNoSentMail,
+    showMailPreviews ? getSentMailPreviews : noSentMailPreviews);
   const { t } = useTranslation();
   const {
     onFork,
@@ -610,7 +615,7 @@ function ChatTranscriptInner<
     scrollController.followBottom(firstPosition || firstContent || newTurn);
     setShowJump(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- waitStateOf 由宿主保证引用稳定
-  }, [messages, busy, hasRunningCompaction, hasFooter, sessionId, props.interactionActive, props.page?.generation]);
+  }, [messages, mailPreviews, busy, hasRunningCompaction, hasFooter, sessionId, props.interactionActive, props.page?.generation]);
 
   const onScroll = useCallback(() => {
     const el = scrollRef.current;
@@ -823,6 +828,8 @@ function ChatTranscriptInner<
     // eslint-disable-next-line react-hooks/exhaustive-deps -- toDisplay/messagesEqual 由宿主保证引用稳定
   }, [messages, busy, props.replaying]);
 
+  const legacyMail = useMemo(() => placeSentMailPreviews(mailPreviews, sessionId, displayMessages, !!props.hasEarlier),
+    [mailPreviews, sessionId, displayMessages, props.hasEarlier]);
   const turnStops = useMemo(
     () => historyPresence.mounted ? buildTurnRailStops(displayMessages) : [],
     [displayMessages, historyPresence.mounted]
@@ -1086,6 +1093,8 @@ function ChatTranscriptInner<
         const m = item.message;
         const i = item.srcIndex;
         const src = messages[i];
+        const mailBefore = i === 0 ? legacyMail.before : undefined;
+        const mailAfter = legacyMail.after.get(m.id);
         // 插话线（§6.2）：开启态插话消息不渲染气泡，整行替换为紫线标注（不进锚点/停靠点）
         const steering = harness?.on && src ? props.model.steeringOf?.(src) : undefined;
         if (steering) {
@@ -1095,7 +1104,9 @@ function ChatTranscriptInner<
             // 外层锚点保 data-mid：'send' 插话仍是历史停靠点，开启态渲染为线后
             // 跳转/clip-reveal 仍能定位（无锚点会静默失效）
             <div className="chat-turn-anchor" key={m.id} data-mid={m.id} data-stream-index={streamIndex} data-role={m.role}>
+              {mailBefore?.map(letter => <SentMailCard key={mailActivityKey(letter)} letter={letter} />)}
               <HarnessSteerLine text={m.content} ts={m.createdAt} />
+              {mailAfter?.map(letter => <SentMailCard key={mailActivityKey(letter)} letter={letter} />)}
             </div>
           );
         }
@@ -1189,7 +1200,8 @@ function ChatTranscriptInner<
         const pendingPos = showPending ? notePos[PENDING_NOTE_ID] : undefined;
         const deps: unknown[] = [
           sessionId, props.page?.generation,
-          m, streamIndex, item.decorations, streamingProp, collapsedTurn, activityOnly, staleTurn, forceFoldOpen,
+          m, streamIndex, item.decorations, mailBefore?.length ? mailBefore : undefined, mailAfter,
+          streamingProp, collapsedTurn, activityOnly, staleTurn, forceFoldOpen,
           timeLabel, showSep, omitAvatar, favorited, setMessageFavorite,
           cwd, props.avatarContext, forkHandler, editAbortedResolved, notesResolved, noteClickResolved,
           openNoteIdResolved, retryResolved, cancelResolved, planResolved,
@@ -1224,6 +1236,7 @@ function ChatTranscriptInner<
                   : undefined
               }
             >
+              {mailBefore?.map(letter => <SentMailCard key={mailActivityKey(letter)} letter={letter} />)}
               {showSep && timeLabel ? (
                 <div className="chat-time-sep chat-time-sep-in-row" aria-hidden>
                   <span>{timeLabel}</span>
@@ -1335,6 +1348,7 @@ function ChatTranscriptInner<
                   />
                 </>
               ) : null}
+              {mailAfter?.map(letter => <SentMailCard key={mailActivityKey(letter)} letter={letter} />)}
               {item.decorations?.map(marker => <CompactDivider key={`compact:${marker.id}`} status={marker.status} />)}
             </div>
           </React.Fragment>
@@ -1365,6 +1379,7 @@ function ChatTranscriptInner<
     },
     [
       displayMessages,
+      legacyMail,
       sessionId,
       props.page?.generation,
       messages,
@@ -1468,7 +1483,7 @@ function ChatTranscriptInner<
     const el = scrollRef.current;
     if (!el || !interactionActiveRef.current) return;
     const surface = el.closest<HTMLElement>('.chat-surface-view');
-    const composerInset = surface ? `${surface.style.getPropertyValue('--composer-overlay-h')}/${surface.style.getPropertyValue('--composer-suggestion-filler')}` : '';
+    const composerInset = surface ? surface.style.getPropertyValue('--composer-overlay-h') : '';
     const previousComposer = composerLayoutRef.current;
     const composerChanged = previousComposer?.node === el && previousComposer.inset !== composerInset;
     composerLayoutRef.current = { node: el, inset: composerInset };
@@ -1993,9 +2008,8 @@ function ChatTranscriptInner<
               aria-hidden="true"
             />
           ) : null}
+          {!displayMessages.length && legacyMail.before.map(letter => <SentMailCard key={mailActivityKey(letter)} letter={letter} />)}
           {props.footer}
-          {props.avatarContext?.surfaceKind === 'gui-session' && !props.replaying && !isWebGateway() &&
-            <SentMailHistory key={sessionId} sessionId={sessionId} />}
         </div>
       </div>
       {jumpPresence.mounted ? (

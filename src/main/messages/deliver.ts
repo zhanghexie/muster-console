@@ -7,7 +7,8 @@ import { isSchedulerInvocation } from '../agent/agentScope';
 import { AGENT_MESSAGE_TEXT_MAX, initialAssignmentStatus, isAgentMessageId, isPendingInitialAssignment, publicMailWakeReceipt,
   type AgentMessageKind, type AgentMessageMeta, type AgentMessageLedger, type MailSendWakeReceipt } from '../../shared/agentMessage';
 import { canonicalMailboxId, projectMailActivity } from '../../shared/mailActivity';
-import { agentMessagesFilePath, appendAgentMessageToStore, hasAgentMessageInStore, readAgentMessageEntry, readAgentMessageLedger, listAgentMessageWorkspaceIds } from '../metaAgent/messageStore';
+import type { DisplayItemSink } from '../../shared/displayItems';
+import { recordMailProcessing, mailboxEntries, agentMessagesFilePath, appendAgentMessageToStore, hasAgentMessageInStore, readAgentMessageEntry, readAgentMessageLedger, listAgentMessageWorkspaceIds } from '../metaAgent/messageStore';
 import { storeMailAtDeparture } from './departure';
 import { requestMailboxWake } from './wake';
 
@@ -28,6 +29,8 @@ export interface DeliverAgentMessageInput {
   interrupt?: true;
   /** Application-owned GUI assignment, stable across creation retries and actor changes. */
   initialAssignment?: true;
+  /** Captured by the originating tool call before the departure animation can defer its write. */
+  displaySink?: DisplayItemSink;
 }
 export interface DeliverAgentMessageResult extends MailSendWakeReceipt {
   messageId: string;
@@ -49,8 +52,10 @@ export function agentMailIdForKey(from: string, to: string, key: string): string
 
 export const INITIAL_ASSIGNMENT_KEY = 'initial-assignment';
 
-export function mailboxStores(ctx: AppContext) {
+export function mailboxStores(ctx: AppContext, scope?: string) {
   const configured = ctx.workspaces.list().map(w => ({ workspaceId: w.id, root: w.path }));
+  const known = scope && configured.find(w => w.workspaceId === scope);
+  if (known) return [known];
   return [...configured, ...listAgentMessageWorkspaceIds().filter(id => !configured.some(w => w.workspaceId === id))
     .map(workspaceId => ({ workspaceId, root: '' }))];
 }
@@ -83,12 +88,14 @@ export async function deliverAgentMessage(ctx: AppContext, input: DeliverAgentMe
   }
   const root = ctx.workspaces.list().find(w => w.id === wsId)?.path ?? '';
   let anchor: { replyTo?: string; replyAskId?: string } = {};
+  let replyWorkspace: string | undefined;
   const handle = input.replyToHandle?.trim();
   if (handle) {
     const stores = [{ root, workspaceId: wsId }, ...mailboxStores(ctx).filter(w => w.workspaceId !== wsId)];
-    const matches = stores.flatMap(w => readAgentMessageLedger(w.root, w.workspaceId).messages
-      .filter(m => isAgentMessageId(handle) ? m.id === handle : m.meta?.askId === handle)
-      .map(message => ({ message, workspaceId: w.workspaceId })));
+    const matches = stores.flatMap(w => {
+      const rows = isAgentMessageId(handle) ? [readAgentMessageEntry(w.workspaceId, handle)] : mailboxEntries(w.workspaceId, { askId: handle });
+      return rows.flatMap(message => message ? [{ message, workspaceId: w.workspaceId }] : []);
+    });
     const visible = matches.filter(({ message: m, workspaceId }) => ['host', 'human'].includes(from) ||
       m.from === from || canonicalMailboxId(m.to, workspaceId) === from);
     if (visible.length > 1) throw new Error('旧消息 ID 跨工作区重名，请使用该信的 askId 或新邮件 ID 回复');
@@ -97,6 +104,7 @@ export async function deliverAgentMessage(ctx: AppContext, input: DeliverAgentMe
     const original = found.message;
     const addressedTo = canonicalMailboxId(original.to, found.workspaceId);
     if (!['host', 'human'].includes(from) && original.from !== from && addressedTo !== from) throw new Error('不能引用不属于自己邮箱的信件');
+    if (addressedTo === from && original.from === to && from !== to) replyWorkspace = found.workspaceId;
     anchor = { replyTo: original.id, ...(original.meta?.askId ? { replyAskId: original.meta.askId } : {}) };
   }
   const sender = ctx.sessions.get(from);
@@ -119,13 +127,24 @@ export async function deliverAgentMessage(ctx: AppContext, input: DeliverAgentMe
     ...(input.interrupt ? { interruption: 'pending' as const } : {}),
     text, ts: Date.now(), receipt: 'stored', subject: input.subject,
     fromName, toName: name
-  }, { replyValidated: !!handle, reuseInitialAssignment: !!input.initialAssignment });
+  }, {
+    replyValidated: !!handle, reuseInitialAssignment: !!input.initialAssignment, resumePaused: !!input.idempotencyKey,
+    ...(input.displaySink && { attachToTranscript: (entry, body) => {
+      const letter = projectMailActivity(wsId, entry, body);
+      return !!letter && input.displaySink!({ kind: 'sent-mail', letter });
+    } })
+  });
   const preview = input.initialAssignment ? undefined : projectMailActivity(wsId,
     { id, from, to, fromName, toName: name, subject: input.subject, ts: Date.now() }, text);
   const entry = await storeMailAtDeparture(ctx, preview, save,
     input.idempotencyKey ? () => hasAgentMessageInStore(wsId, id) : undefined);
   let semanticError: string | undefined;
   try {
+    if (replyWorkspace && entry.replyTo && (entry.kind === 'answer' || entry.kind === 'handoff')) {
+      await recordMailProcessing(replyWorkspace, entry.replyTo, {
+        kind: entry.kind, messageId: entry.id, workspaceId: wsId, at: entry.ts
+      });
+    }
     const childResult = sender?.parentSessionId === to && (entry.kind === 'handoff' || entry.kind === 'answer');
     await semanticOperationsFor(ctx, to, path.dirname(path.dirname(agentMessagesFilePath(wsId))), ctx.sessionLogs)
       .fact(childResult ? 'subagent.result' : 'mail.stored', entry.id, [entry.replyTo ?? entry.id],
@@ -140,7 +159,7 @@ export async function deliverAgentMessage(ctx: AppContext, input: DeliverAgentMe
   if (!ended && !entry.read && !input.interrupt && !entry.initialAssignmentReceipt)
     requestMailboxWake(ctx, to, wsId, input.meta?.subscriptionEvent === true);
   const wakeReceipt = publicMailWakeReceipt(entry);
-  const wake = ended ? 'disabled' : wakeReceipt.notifiedAt !== undefined ? 'notified' : wakeReceipt.wakeDeferred ? 'deferred' : 'pending';
+  const wake = ended || entry.wakePaused ? 'disabled' : wakeReceipt.notifiedAt !== undefined ? 'notified' : wakeReceipt.wakeDeferred ? 'deferred' : 'pending';
   return { messageId: entry.id, receipt: 'stored', target: to, mailboxWorkspaceId: wsId,
     read: entry.read, ...(entry.readAt ? { readAt: entry.readAt } : {}), ...wakeReceipt,
     ...(!entry.read ? { wake } : {}),

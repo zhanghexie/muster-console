@@ -1,11 +1,12 @@
 import { useId, useRef, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
-import { EXPERT_NAME_LIMIT, type ExpertFriendSummary } from '../../../shared/expertFriends';
+import { EXPERT_NAME_LIMIT, type ExpertFriendProfileInput, type ExpertFriendSummary } from '../../../shared/expertFriends';
 import { getSubagentCharacter, SUBAGENT_CHARACTERS, type SubagentCharacterId } from '../../../shared/subagentCharacters';
 import { AvatarPicker } from '../components/AvatarPicker';
 import { usePresenceValue } from '../components/motion';
 import { useNativeDialog } from '../hooks/useNativeDialog';
+import { useScopedState } from '../hooks/useScopedState';
 import { useRequestOwner } from '../hooks/useRequestOwner';
 import { useOverlayDismiss } from '../keybindings/KeybindingHost';
 import { subagentAvatarUrl } from '../subagentAvatars';
@@ -20,34 +21,40 @@ export interface ExpertFriendEditorTarget {
   expert?: ExpertFriendSummary;
 }
 
-export function ExpertFriendEditor({ target, onClose, onSaved }: {
+export function ExpertFriendEditor({ target, onClose, onSaved, onDeleted }: {
   target: ExpertFriendEditorTarget | null;
   onClose: () => void;
   onSaved: (expert: ExpertFriendSummary) => void;
+  onDeleted: (id: string) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const saving = useRef(false);
   const { presence, value } = usePresenceValue(target);
   const dismiss = () => { if (!saving.current) onClose(); };
-  useOverlayDismiss(!!target, dismiss);
-  useNativeDialog(dialog, presence.mounted, !!target);
+  // Release the native top layer for the shell's permanent-deletion confirmation.
+  // Keep the form mounted so cancellation restores the unsaved draft.
+  const [deleting, setDeleting] = useScopedState([target], false);
+  useOverlayDismiss(!!target && !deleting, dismiss);
+  useNativeDialog(dialog, presence.mounted && !deleting, !!target);
 
   const titleId = useId();
   // Keep the shell connected when the native close runs so it can restore focus.
   return createPortal(<dialog ref={dialog} className="modal mp-panel expert-profile-dialog" aria-labelledby={titleId}
     data-overlay-root {...presence.spread} onCancel={event => { event.preventDefault(); dismiss(); }}>
     {presence.mounted && value ? <ExpertProfileForm key={`${value.workspaceId}/${value.expert?.id ?? ''}`} target={value} live={!!target}
-      titleId={titleId} saving={saving} onClose={dismiss} onSaved={onSaved} /> : null}
+      titleId={titleId} saving={saving} onClose={dismiss} onSaved={onSaved} onDeleted={onDeleted} setDeleting={setDeleting} /> : null}
   </dialog>, document.body);
 }
 
-function ExpertProfileForm({ target, titleId, live, saving, onClose, onSaved }: {
+function ExpertProfileForm({ target, titleId, live, saving, onClose, onSaved, onDeleted, setDeleting }: {
   target: ExpertFriendEditorTarget;
   titleId: string;
   live: boolean;
   saving: { current: boolean };
+  setDeleting: (value: boolean) => void;
   onClose: () => void;
   onSaved: (expert: ExpertFriendSummary) => void;
+  onDeleted: (id: string) => void;
 }) {
   const { t } = useTranslation();
   const { workspaceId, expert } = target;
@@ -68,11 +75,23 @@ function ExpertProfileForm({ target, titleId, live, saving, onClose, onSaved }: 
       (event.currentTarget.elements.namedItem('name') as HTMLInputElement | null)?.focus();
       return;
     }
+    await submit(input);
+  }
+
+  async function submit(input: ExpertFriendProfileInput | 'delete') {
+    if (!live || saving.current) return;
     const request = owner.begin();
     saving.current = true;
     setBusy(true);
     setError('');
     try {
+      if (input === 'delete') {
+        if (!expert) return;
+        setDeleting(true);
+        const deleted = await window.api.expertFriends.delete(workspaceId, expert.id);
+        if (deleted && owner.isCurrent(request)) onDeleted(expert.id);
+        return;
+      }
       const result = expert
         ? await window.api.expertFriends.update(workspaceId, expert.id, input)
         : await window.api.expertFriends.create(workspaceId, input);
@@ -82,7 +101,10 @@ function ExpertProfileForm({ target, titleId, live, saving, onClose, onSaved }: 
         .replace(/^Error invoking remote method '[^']+': Error: /, ''));
     } finally {
       saving.current = false;
-      if (owner.isCurrent(request)) setBusy(false);
+      if (owner.isCurrent(request)) {
+        setBusy(false);
+        setDeleting(false);
+      }
     }
   }
 
@@ -107,6 +129,8 @@ function ExpertProfileForm({ target, titleId, live, saving, onClose, onSaved }: 
     </fieldset>
     {error ? <p className="expert-profile-error" role="alert">{error}</p> : null}
     <div className="modal-actions">
+      {expert && <button type="button" className="btn danger expert-profile-delete" disabled={busy}
+        onClick={() => submit('delete')}>{t('删除专家')}</button>}
       <button type="button" className="btn" disabled={busy} onClick={onClose}>{t('取消')}</button>
       <button type="submit" className="btn primary" disabled={busy}>
         {busy ? t(expert ? '保存中…' : '创建中…') : t(expert ? '保存' : '创建')}

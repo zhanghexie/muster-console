@@ -103,7 +103,6 @@ import { resolveShellLaunchAsync } from './shell/profiles';
 import { sleep, typeAndSubmit } from './pty/submit';
 import { writeInjectPrompt, injectFileFromPromptArg, injectPromptDir } from './pty/injectFile';
 import { activityClearsDonePhase, boardStatusOfSession, phaseWriteBlocked } from '../shared/boardStatus';
-import type { EvidenceCollector } from './sessions/evidence';
 import type { NotifyBus } from './notify/bus';
 import { errorMessage } from '../shared/errors';
 import { t } from '../shared/i18n';
@@ -139,6 +138,22 @@ import {
   SessionAlreadyContinuedError,
   type SessionRecoveryBrief
 } from '../shared/interruptSnapshot';
+
+/** Internal operations also address retained worktree rows. peek() deliberately hides those. */
+function requireSessionRow(rows: readonly SessionMeta[], id: string): SessionMeta {
+  const session = rows.find(row => row.id === id);
+  if (!session) throw new Error(t('会话不存在: {{id}}', { id }));
+  return session;
+}
+
+function clearRuntimeIdentity(s: SessionMeta): void {
+  s.externalSessionId = undefined;
+  s.runtimeResumeToken = undefined;
+  delete s.nativeHistoryStorageKey;
+  delete s.nativeHistoryCwd;
+  delete s.nativeHistoryDeleteReceipt;
+  delete s.codexContinuationHistory;
+}
 
 /** 启动失败信息上限：完整 ANSI 终端帧可达 37 万字符，仅保留头部 + 省略标记 */
 const MAX_LAUNCH_ERROR_CHARS = 2000;
@@ -280,12 +295,6 @@ export class SessionsService {
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private persister: SessionPersister;
   private readonly strictRuntimeResets = new Set<string>();
-  /** 证据归集器（T4.4）：翻转切片 best-effort，未注入时零开销 */
-  private evidence: EvidenceCollector | null = null;
-
-  attachEvidence(c: EvidenceCollector | null): void {
-    this.evidence = c;
-  }
   /** 运行时状态流（合入事件 + 会话关闭清公示栏）；未注入时零开销 */
   private awareness: RuntimeAwarenessStore | null = null;
 
@@ -1282,11 +1291,8 @@ export class SessionsService {
         throw new Error('The expert friend changed. Read its current state and try again.');
       }
     };
-    await this.persister.flushStrict(validate, rows => rows.map(row => row === session
-      ? { ...row, expertFriend: profile, ...(name === undefined ? {} : { name }) } : row), () => {
-      session!.expertFriend = profile;
-      if (name !== undefined) session!.name = name;
-    });
+    const changes = { expertFriend: profile, ...(name === undefined ? {} : { name }) };
+    await this.persister.commitChanges(session!, changes, validate);
     this.broadcast();
     return this.get(id)!;
   }
@@ -1299,8 +1305,7 @@ export class SessionsService {
       }
     };
     const changes = { parentSessionId: undefined, orchestrated: true, expertTakenOverFrom: expertId };
-    await this.persister.flushStrict(validate, rows => rows.map(row => row === worker ? { ...row, ...changes } : row),
-      () => { Object.assign(worker!, changes); });
+    await this.persister.commitChanges(worker!, changes, validate);
     this.broadcast();
     return this.get(workerId)!;
   }
@@ -2472,8 +2477,7 @@ export class SessionsService {
   }
 
   private closeOne(id: string, opts?: { allowUnarchived?: boolean }): void {
-    const s = this.sessions.find((x) => x.id === id);
-    if (!s) throw new Error(t('会话不存在: {{id}}', { id }));
+    const s = requireSessionRow(this.sessions, id);
     if (s.type === 'scheduled') {
       throw new Error(t('scheduled 会话由服务管理，请使用 automations.delete 删除服务'));
     }
@@ -2591,7 +2595,7 @@ export class SessionsService {
 
   /** GUI 会话：回填引擎侧句柄（Pi/Cursor 会话 id；不持久化绝对路径） */
   async commitWorkerRoute(id: string, expectedAttempt: number, next: NonNullable<SessionMeta['workerRouting']>,
-    replacement?: { runtime: string; meta: import('../shared/types').GuiSessionInitialMeta }, validate?: () => void): Promise<void> {
+    replacement?: { runtime: string; meta: import('../shared/guiWorker').GuiSessionInitialMeta }, validate?: () => void): Promise<void> {
     const session = this.peek(id);
     if (!session || session.archived || session.workerRouting?.attempts.at(-1)?.attempt !== expectedAttempt) throw new Error('Worker route attempt is no longer current.');
     validate?.();
@@ -2606,10 +2610,10 @@ export class SessionsService {
       nativePermissionRestore: replacement.runtime === session.runtime ? session.nativePermissionRestore : undefined,
       nativeConfig: replacement.meta.nativeConfig ?? (replacement.runtime === session.runtime && replacement.meta.piModeId === session.piModeId ? session.nativeConfig : undefined)
     } : {}) };
-    await this.persister.flushStrict(() => {
+    await this.persister.commitChanges(session, changes, () => {
       if (this.peek(id) !== session || session.archived || session.workerRouting !== original || original.phase !== phase) throw new Error('Worker route attempt changed before persistence.');
       validate?.();
-    }, sessions => sessions.map(row => row === session ? { ...row, ...changes } : row), () => { Object.assign(session, changes); });
+    });
     this.broadcast();
   }
 
@@ -2689,14 +2693,12 @@ export class SessionsService {
       codexContinuationHistory: [...(session.codexContinuationHistory ?? []), {
         sourceId, ...(history.stagingId ? { stagingId: history.stagingId } : {})
       }] };
-    await this.persister.flushStrict(() => {
+    await this.persister.commitChanges(session, handle, () => {
       if (this.peek(id) !== session || session.archived || session.runtimeResumeToken !== sourceId ||
           (session.nativeHistoryStorageKey && session.nativeHistoryStorageKey !== history.storageKey)) {
         throw new Error(t('Codex 会话已变化。本次消息尚未提交。'));
       }
       validate();
-    }, rows => rows.map(row => row === session ? { ...row, ...handle } : row), () => {
-      Object.assign(session, handle);
     });
   }
 
@@ -2704,48 +2706,44 @@ export class SessionsService {
     restore: () => SessionMeta['nativePermissionRestore']): Promise<void> {
     const session = this.sessions.find(row => row.id === id);
     if (!session || session.archived || session.launchKind !== 'agent') throw new Error(t('Harness 会话未打开'));
-    let nativePermissionRestore: SessionMeta['nativePermissionRestore'];
-    await this.persister.flushStrict(() => {
+    const changes: Partial<SessionMeta> = { configurePermissions: enabled };
+    await this.persister.commitChanges(session, changes, () => {
       if (!this.sessions.includes(session) || session.archived) throw new Error(t('Harness 会话未打开'));
       if (session.runtime && !this.isChatRuntime(session.runtime) && (this.ptyMgr.isRunning(id) || this.launchTasks.has(id))) {
         throw new Error(t('终端运行中，请先停止终端再更改权限设置'));
       }
       validate();
-      nativePermissionRestore = restore();
-    }, rows => rows.map(row => row === session ? { ...row, configurePermissions: enabled, nativePermissionRestore } : row), () => {
-      session.configurePermissions = enabled;
-      session.nativePermissionRestore = nativePermissionRestore;
-      commit();
-    });
+      changes.nativePermissionRestore = restore();
+    }, commit);
     this.broadcast();
   }
 
   async updateNativePermissionRestore(id: string, next: SessionMeta['nativePermissionRestore'], validate: () => void): Promise<void> {
     const session = this.sessions.find(row => row.id === id);
     if (!session) throw new Error(t('Harness 会话未打开'));
-    await this.persister.flushStrict(() => {
+    await this.persister.commitChanges(session, { nativePermissionRestore: next }, () => {
       if (!this.sessions.includes(session) || session.archived) throw new Error(t('Harness 会话未打开'));
       validate();
-    }, rows => rows.map(row => row === session ? { ...row, nativePermissionRestore: next } : row),
-    () => { session.nativePermissionRestore = next; });
+    });
   }
 
   /** Strictly move the tool-visible workflow attempt before starting its next turn. */
   async bindWorkflowWorkerAssignment(id: string, expectedCreationKey: string, fields: Record<string, string | undefined>, validate: () => void): Promise<void> {
     const session = this.peek(id);
     if (!session) throw new Error('定时工作流的原会话不存在');
-    let meta: Record<string, string>;
-    await this.persister.flushStrict(() => {
+    const changes: Partial<SessionMeta> = {};
+    await this.persister.commitChanges(session, changes, () => {
       if (this.peek(id) !== session || session.archived || session.meta?.creationKey !== expectedCreationKey) {
         throw new Error('定时工作流的原会话归属已变化，请重试节点');
       }
       validate();
-      meta = { ...session.meta };
+      const meta = { ...session.meta };
       for (const [key, value] of Object.entries(fields)) {
         if (value === undefined) delete meta[key];
         else meta[key] = value;
       }
-    }, rows => rows.map(row => row === session ? { ...row, meta } : row), () => { session.meta = meta; });
+      changes.meta = meta;
+    });
     this.broadcast();
   }
 
@@ -2769,28 +2767,17 @@ export class SessionsService {
     if (!s) return;
     if (s.externalSessionId === undefined && s.runtimeResumeToken === undefined && !s.nativeHistoryStorageKey && !s.nativeHistoryCwd &&
         !s.nativeHistoryDeleteReceipt && !s.codexContinuationHistory) return;
-    s.externalSessionId = undefined;
-    s.runtimeResumeToken = undefined;
-    delete s.nativeHistoryStorageKey;
-    delete s.nativeHistoryCwd;
-    delete s.nativeHistoryDeleteReceipt;
-    delete s.codexContinuationHistory;
+    clearRuntimeIdentity(s);
     this.persist();
   }
 
   /** Clear must not remove its tombstone until the empty handle is on disk. */
   async resetRuntimeHandleStrict(id: string, validate?: () => void): Promise<void> {
     if (this.strictRuntimeResets.has(id)) throw new Error('该会话正在清空，请稍后再试');
-    const s = this.sessions.find((x) => x.id === id);
-    if (!s) throw new Error(t('会话不存在: {{id}}', { id }));
+    const s = requireSessionRow(this.sessions, id);
     this.strictRuntimeResets.add(id);
     try {
-      s.externalSessionId = undefined;
-      s.runtimeResumeToken = undefined;
-      delete s.nativeHistoryStorageKey;
-      delete s.nativeHistoryCwd;
-      delete s.nativeHistoryDeleteReceipt;
-      delete s.codexContinuationHistory;
+      clearRuntimeIdentity(s);
       delete s.guiHarnessHandoff;
       await this.persister.flushStrict(() => {
         validate?.();
@@ -2806,14 +2793,9 @@ export class SessionsService {
   /** Pi GUI 会话：会话级思考档持久化（每回合热生效，无需重连；null=跟随默认） */
   updateThinkingLevel(id: string, level: GuiThinkingLevel | null): void {
     const s = this.sessions.find((x) => x.id === id);
-    if (!s) return;
-    if (level === null) {
-      if (s.thinkingLevel === undefined) return;
-      s.thinkingLevel = undefined;
-    } else {
-      if (s.thinkingLevel === level) return;
-      s.thinkingLevel = level;
-    }
+    const next = level ?? undefined;
+    if (!s || s.thinkingLevel === next) return;
+    s.thinkingLevel = next;
     this.persist();
   }
 
@@ -2831,13 +2813,10 @@ export class SessionsService {
     const session = this.peek(id);
     if (!session || session.archived) throw new Error(t('会话不可用'));
     const changes = { modelOverride: model ? { ...model } : undefined, modelParameters: { ...values }, thinkingLevel: undefined };
-    await this.persister.flushStrict(() => {
+    await this.persister.commitChanges(session, changes, () => {
       if (this.peek(id) !== session || session.archived) throw new Error(t('会话不可用'));
       validate();
-    }, rows => rows.map(row => row === session ? { ...row, ...changes } : row), () => {
-      Object.assign(session, changes);
-      committed();
-    });
+    }, committed);
   }
 
   async commitGuiHarnessSwitch(id: string, replacement: Pick<SessionMeta, 'runtime' | 'piModeId' | 'modelOverride' | 'modelParameters' | 'guiMode' | 'guiHarnessHandoff'>,
@@ -2848,15 +2827,12 @@ export class SessionsService {
       runtimeResumeToken: undefined, externalSessionId: undefined, nativeHistoryStorageKey: undefined, nativeHistoryCwd: undefined,
       nativeHistoryDeleteReceipt: undefined, codexContinuationHistory: undefined, cliLaunchOptions: undefined,
       nativeConfig: undefined, nativePermissionRestore: undefined, workerRouting: undefined };
-    await this.persister.flushStrict(() => {
+    await this.persister.commitChanges(session, changes, () => {
       validate();
       if (this.peek(id) !== session || session.hidden || session.archived || this.archiveCleanupPending?.has(id) || this.deletingSessions?.has(id))
         throw new Error(t('会话不可用'));
       assertTaskWorktreeOperationIdle(this.config, id);
-    }, rows => rows.map(row => row === session ? { ...row, ...changes } : row), () => {
-      Object.assign(session, changes);
-      committed(session);
-    });
+    }, () => committed(session));
     this.broadcast();
   }
 
@@ -2928,8 +2904,7 @@ export class SessionsService {
   }
 
   rename(id: string, name: string): SessionMeta {
-    const s = this.sessions.find((x) => x.id === id);
-    if (!s) throw new Error(t('会话不存在: {{id}}', { id }));
+    const s = requireSessionRow(this.sessions, id);
     const trimmed = name.trim();
     if (!trimmed) throw new Error(t('名称不能为空'));
     s.name = trimmed.slice(0, 80);
@@ -2957,8 +2932,7 @@ export class SessionsService {
   }
 
   setPinned(id: string, pinned: boolean): SessionMeta {
-    const s = this.sessions.find((x) => x.id === id);
-    if (!s) throw new Error(t('会话不存在: {{id}}', { id }));
+    const s = requireSessionRow(this.sessions, id);
     if (s.type !== 'terminal') throw new Error(t('仅终端/工作会话支持置顶'));
     if (pinned) {
       s.pinned = true;
@@ -2977,8 +2951,7 @@ export class SessionsService {
     id: string,
     rec: { at: number; decision: ReviewDecision; note?: string }
   ): SessionMeta {
-    const s = this.sessions.find((x) => x.id === id);
-    if (!s) throw new Error(t('会话不存在: {{id}}', { id }));
+    const s = requireSessionRow(this.sessions, id);
     const note = rec.note?.trim();
     s.acceptanceLog = appendAcceptanceLog(s.acceptanceLog, {
       at: rec.at,
@@ -2991,8 +2964,7 @@ export class SessionsService {
   }
 
   setReviewDeferred(id: string, deferred: boolean): SessionMeta {
-    const s = this.sessions.find((x) => x.id === id);
-    if (!s) throw new Error(t('会话不存在: {{id}}', { id }));
+    const s = requireSessionRow(this.sessions, id);
     if (deferred) s.reviewDeferred = true;
     else delete s.reviewDeferred;
     this.persist();
@@ -3004,8 +2976,7 @@ export class SessionsService {
    * 标记已处理：相位收尾为 done 并归档（P12③）。已归档则只改相位。
    */
   markProcessed(id: string, opts?: { note?: string; source?: SessionPhase['source'] }): SessionMeta {
-    const s = this.sessions.find((x) => x.id === id);
-    if (!s) throw new Error(t('会话不存在: {{id}}', { id }));
+    const s = requireSessionRow(this.sessions, id);
     if (!s.archived) this.setArchived(id, true);
     this.setPhase(id, { value: 'done', source: opts?.source ?? 'user' });
     this.recordAcceptance(id, {
@@ -3072,8 +3043,7 @@ export class SessionsService {
   }
 
   private setArchivedOne(id: string, archived: boolean): SessionMeta {
-    const s = this.sessions.find((x) => x.id === id);
-    if (!s) throw new Error(t('会话不存在: {{id}}', { id }));
+    const s = requireSessionRow(this.sessions, id);
     assertTaskWorktreeOperationIdle(this.config, id);
     if (s.type !== 'terminal') throw new Error(t('仅终端/工作会话支持归档'));
     if (archived) {
@@ -3293,8 +3263,7 @@ export class SessionsService {
    */
   applyActivitySignal(idOrExternal: string, kind: StructuredActivityKind, event?: string, toolUseId?: string): void {
     const resolved = this.resolveSessionRef({ sessionId: idOrExternal });
-    const s = this.sessions.find((x) => x.id === resolved.id);
-    if (!s) throw new Error(t('会话不存在: {{id}}', { id: resolved.id }));
+    const s = requireSessionRow(this.sessions, resolved.id);
     if (s.type !== 'terminal') return;
     if (event === 'gui-open') {
       s.runtimeStartedAt = Date.now();
@@ -3513,8 +3482,7 @@ export class SessionsService {
     phase: { value: SessionPhaseKind; source: SessionPhase['source']; ts?: number }
   ): SessionMeta {
     const resolved = this.resolveSessionRef({ sessionId: idOrExternal });
-    const s = this.sessions.find((x) => x.id === resolved.id);
-    if (!s) throw new Error(t('会话不存在: {{id}}', { id: resolved.id }));
+    const s = requireSessionRow(this.sessions, resolved.id);
     if (phaseWriteBlocked(s.phase, phase)) {
       return this.get(s.id)!;
     }
@@ -3541,11 +3509,7 @@ export class SessionsService {
     }
     this.persist();
     this.broadcast();
-    // 证据归集（T4.4）：翻转时刻 pty 切片（GUI 会话无 buffer，收集器自行跳过）
     const nextStatus = boardStatusOfSession(s);
-    if (nextStatus !== prevStatus) {
-      this.evidence?.recordPhaseFlip(s.id, { from: prevStatus, to: nextStatus, source: phase.source }, s.phase.ts);
-    }
     // 看板三档是人需要出手/知晓的时刻：桌面 toast 由总线统一决策推送
     // （needs_you/done 触发规则见 shared/notifyDecision）
     this.notifyBus.report({
@@ -3672,8 +3636,7 @@ export class SessionsService {
    */
   setLiveStatus(idOrExternal: string, live: LiveStatus): SessionMeta {
     const resolved = this.resolveSessionRef({ sessionId: idOrExternal });
-    const s = this.sessions.find((x) => x.id === resolved.id);
-    if (!s) throw new Error(t('会话不存在: {{id}}', { id: resolved.id }));
+    const s = requireSessionRow(this.sessions, resolved.id);
     s.liveStatus = {
       label: live.label.trim().slice(0, 40),
       kind: live.kind ?? 'info',
@@ -3735,8 +3698,7 @@ export class SessionsService {
 
   /** 确保终端会话有上报令牌（旧会话补发） */
   ensureStatusToken(sessionId: string): string {
-    const s = this.sessions.find((x) => x.id === sessionId);
-    if (!s) throw new Error(t('会话不存在: {{id}}', { id: sessionId }));
+    const s = requireSessionRow(this.sessions, sessionId);
     if (!s.statusToken) {
       s.statusToken = randomUUID();
       this.persist();
@@ -3745,8 +3707,7 @@ export class SessionsService {
   }
 
   clearLiveStatus(id: string): SessionMeta {
-    const s = this.sessions.find((x) => x.id === id);
-    if (!s) throw new Error(t('会话不存在: {{id}}', { id }));
+    const s = requireSessionRow(this.sessions, id);
     delete s.liveStatus;
     this.persist();
     this.broadcast();
@@ -3769,8 +3730,7 @@ export class SessionsService {
     escalate: boolean;
     message?: string;
   } {
-    const s = this.sessions.find((x) => x.id === id);
-    if (!s) throw new Error(t('会话不存在: {{id}}', { id }));
+    const s = requireSessionRow(this.sessions, id);
     const budgets = s.escalateBudget ?? {};
     const attempt = tryEscalate(budgets, key);
     s.escalateBudget = budgets;

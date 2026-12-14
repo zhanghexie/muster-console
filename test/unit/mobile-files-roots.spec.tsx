@@ -182,3 +182,34 @@ describe('手机文件抽屉的源根身份', () => {
     expect(api.mockOf('fs.refreshWatch')).toHaveBeenCalledWith('ws', 'b /中文');
   });
 });
+
+it('keeps directory and text nodes and the file lease through a manual refresh', async () => {
+  const api = currentApiMock();
+  render(<MobileFiles {...props} />);
+  const refresh = () => fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Same D:/B' }));
+  const file = await screen.findByRole('button', { name: 'same.txt' });
+  let finish!: (value: unknown) => void;
+  api.override('fs.listDirRef', () => new Promise(resolve => { finish = resolve; }));
+  refresh();
+  await waitFor(() => expect(finish).toBeDefined());
+  const button = screen.getByRole('button', { name: '刷新' });
+  expect(button.getAttribute('aria-busy')).toBe('true');
+  refresh();
+  expect(api.mockOf('fs.refreshWatch')).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole('button', { name: 'same.txt' })).toBe(file);
+  await act(async () => finish({ entries: [{ name: 'same.txt', relativePath: 'same.txt', isDirectory: false }] }));
+  fireEvent.click(file);
+  const line = await screen.findByText('from b /中文');
+  const openCount = api.mockOf('fs.openFile').mock.calls.length;
+  let read!: (value: unknown) => void;
+  api.override('fs.readTextRef', () => new Promise(resolve => { read = resolve; }));
+  refresh();
+  await waitFor(() => expect(read).toBeDefined());
+  expect(button.querySelector('.brand-loader')).toBeTruthy();
+  expect(screen.getByText('from b /中文')).toBe(line);
+  await act(async () => read({ ok: true, content: 'updated' }));
+  expect(screen.getByText('updated')).toBe(line);
+  expect(button.getAttribute('aria-busy')).toBe('false');
+  expect(api.mockOf('fs.openFile')).toHaveBeenCalledTimes(openCount);
+});

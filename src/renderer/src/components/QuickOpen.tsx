@@ -1,4 +1,5 @@
 import { ErrorTip } from './ErrorTip';
+import { useScopedState } from '../hooks/useScopedState';
 import React, { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { createPortal } from 'react-dom';
@@ -43,7 +44,8 @@ import { jumpToSession } from '../sessionJump';
 import type { PresenceStage } from './motion';
 import { useQuickOpenContent, useQuickOpenFiles } from './useQuickOpenQueries';
 import { readPaletteRightWorkspace, usePaletteRightWorkspace, type PaletteRightTarget } from '../paletteRightWorkspace';
-import { useWorkflowNavigation } from '../hooks/useWorkflowNavigation';
+import { useWorkflowNavigation, useWorkflowSessionIds } from '../hooks/useWorkflowNavigation';
+import { isWorkflowBoardSession } from '../../../shared/boardStatus';
 import { useAsyncQuery } from '../hooks/useAsyncQuery';
 import type { ExtensionNavigationNode } from '../../../shared/extensionNavigation';
 import { quickOpenBookmarkRows, quickOpenPanelRows, quickOpenTabRows, rankQuickOpenResources, type QuickOpenResource } from './quickOpenResources';
@@ -152,6 +154,7 @@ export function QuickOpen({
   const right = usePaletteRightWorkspace();
   const rightScope = right?.model.workspaceId === workspaceId ? right : null;
   const workflows = useWorkflowNavigation(stage !== 'out' && showPanels && onOpenPanel ? workspaceId : null);
+  const workflowSessionIds = useWorkflowSessionIds(sessions);
   const otherWorkspaces = workspaces.filter(item => item.id !== workspaceId);
   const crossScopeKey = JSON.stringify([workspaceId, otherWorkspaces.map(item => [item.id, item.rootsRevision])]);
   const crossBookmarks = useAsyncQuery(allBookmarks && search.trim() && showBookmarks && stage !== 'out' ? [crossScopeKey] : null,
@@ -219,8 +222,8 @@ export function QuickOpen({
   );
 
   const gotoHits = useMemo(
-    () => collectGotoHits(workspaces, sessions, search, activeWorkspaceId, activeId),
-    [workspaces, sessions, search, activeWorkspaceId, activeId]
+    () => collectGotoHits(workspaces, sessions.filter(session => !isWorkflowBoardSession(session, workflowSessionIds)), search, activeWorkspaceId, activeId),
+    [workspaces, sessions, search, activeWorkspaceId, activeId, workflowSessionIds]
   );
 
   const limit = activeFilter === 'all' ? 6 : RESULT_LIMIT;
@@ -293,6 +296,23 @@ export function QuickOpen({
     return items;
   }, [activeFilter, gotoHits, commandHits, settingsHits, ranked, search, contentHits, resourceItems]);
 
+  // Keep the previous page visible only within the same workspace, root revision and tab.
+  // It is display-only: keyboard navigation and all actions use live resultItems.
+  const filePending = needFiles && loading;
+  const searching = filePending || (needContent && contentLoading);
+  const source = needFiles ? filesQuery.result : needContent ? contentQuery.result : undefined;
+  const [previous, setPrevious] = useScopedState<{
+    source: typeof source; items: NavItem[]; search: string; caseSensitive: boolean;
+  } | null>([workspaceId, revision, !!workspace, activeFilter, seq], null);
+  if (!searching && previous?.source !== source) {
+    setPrevious(source ? {
+      source, items: resultItems.filter(item => item.kind === 'file' || item.kind === 'content'), search, caseSensitive
+    } : null);
+  }
+  const retained = searching && previous?.items.length ? previous : null;
+  const displayItems = retained ? [...resultItems, ...retained.items] : resultItems;
+  const highlight = retained?.search ?? search;
+
   const suggestNewTask =
     (activeFilter === 'all' || activeFilter === 'sessions') &&
     isActionRegistered('session.newTask');
@@ -337,9 +357,10 @@ export function QuickOpen({
   };
 
   useLayoutEffect(() => {
+    if (retained && !resultItems.length && !selection?.key) return;
     const el = listRef.current?.querySelector(`[data-idx="${activeIdx}"]`);
     if (el instanceof HTMLElement) el.scrollIntoView({ block: 'nearest' });
-  }, [activeIdx, activeFilter]);
+  }, [activeIdx, activeFilter, selectionScope, retained, selection?.key, resultItems.length]);
 
   const pickFile = useCallback(
     (ref: WorkspaceFileRef, line?: number, source: 'preview' | 'keep' = 'keep') => {
@@ -469,7 +490,6 @@ export function QuickOpen({
   const fileChord = resolvedChord('files.quickOpen');
   const contentChord = resolvedChord('files.findInFiles');
 
-  const filePending = needFiles && loading;
   const emptyHint =
     activeFilter === 'content'
       ? t('无匹配内容')
@@ -579,17 +599,12 @@ export function QuickOpen({
             </button>
           ))}
         </div>
-        <div className="quick-open-list" ref={listRef} role="listbox" id="quick-open-listbox">
-          <div className="quick-open-section-title">{t('结果')}</div>
-          {filePending || (needContent && contentLoading) ? (
-            <div
-              className="quick-open-loading"
-              role="status"
-              aria-label={filePending ? t('枚举文件中…') : t('搜索中…')}
-            >
-              <span className="quick-open-loading-label">
-                {filePending ? t('枚举文件中…') : t('搜索中…')}
-              </span>
+        <div className="quick-open-list" ref={listRef} role="listbox" id="quick-open-listbox" aria-busy={searching}>
+          <div className="quick-open-section-title">{t('结果')}
+            {searching && <span role="status">{filePending ? t('枚举文件中…') : t('搜索中…')}</span>}
+          </div>
+          {searching && !retained && !resultItems.length && !suggestItems.length ? (
+            <div className="quick-open-loading" aria-hidden="true">
               <div className="ws-skel-block quick-open-loading-row w90" />
               <div className="ws-skel-block quick-open-loading-row w70" />
               <div className="ws-skel-block quick-open-loading-row w82" />
@@ -607,31 +622,31 @@ export function QuickOpen({
           {showBookmarks && otherBookmarks.filter(result => result.error).map(result => <ErrorTip key={result.workspaceId}
             message={`${workspaces.find(item => item.id === result.workspaceId)?.name ?? result.workspaceId} · ${result.error}`} />)}
           {resultItems.length === 0 &&
-          !filePending &&
-          !loading &&
-          !(needContent && contentLoading) ? (
+          !searching ? (
             <div className="quick-open-hint">
               {(needContent || activeFilter === 'bookmarks') && !search.trim() ? t('输入关键字开始搜索') : emptyHint}
             </div>
           ) : null}
-          {resultItems.map((item, idx) => {
+          {displayItems.map((item, idx) => {
+            const stale = idx >= resultItems.length;
             const disabled = item.kind === 'command' && !item.enabled;
             const stacked = item.kind === 'content';
             return (
               <button
                 key={item.key}
                 type="button"
-                id={`quick-open-opt-${idx}`}
-                data-idx={idx}
+                id={stale ? undefined : `quick-open-opt-${idx}`}
+                data-idx={stale ? undefined : idx}
                 role="option"
-                aria-selected={idx === activeIdx}
-                aria-disabled={disabled}
+                aria-selected={!stale && idx === activeIdx}
+                disabled={stale}
+                aria-disabled={stale || disabled}
                 className={`quick-open-item${stacked ? '' : ' is-row'}${
-                  idx === activeIdx ? ' is-active' : ''
+                  !stale && idx === activeIdx ? ' is-active' : ''
                 }${disabled ? ' is-disabled' : ''}`}
-                onMouseEnter={() => selectIndex(idx)}
+                onMouseEnter={() => { if (!stale) selectIndex(idx); }}
                 onClick={() => activate(item, 'preview')}
-                onDoubleClick={() => activate(item, 'keep')}
+                onDoubleClick={() => { if (!stale) activate(item, 'keep'); }}
               >
                 {isGotoItem(item) ? (
                   <>
@@ -644,7 +659,7 @@ export function QuickOpen({
                 ) : item.kind === 'file' ? (
                   <>
                     <span className="quick-open-item-name">
-                      <Highlighted text={fileBaseName(item.path)} query={search} />
+                      <Highlighted text={fileBaseName(item.path)} query={highlight} />
                     </span>
                     <span className="quick-open-item-meta" title={item.absolutePath}>{displayPath(item.fileRef)}</span>
                   </>
@@ -672,13 +687,13 @@ export function QuickOpen({
                 ) : item.kind === 'content' ? (
                   <>
                     <span className="quick-open-item-name">
-                      <Highlighted text={fileBaseName(item.path)} query={search} />
+                      <Highlighted text={fileBaseName(item.path)} query={highlight} />
                     </span>
                     <span className="quick-open-item-path">
                       {displayPath(item.fileRef)}:{item.line}
                     </span>
                     <span className="quick-open-item-preview">
-                      {markPreviewHits(item.preview, search, caseSensitive).map((p, i) =>
+                      {markPreviewHits(item.preview, highlight, retained?.caseSensitive ?? caseSensitive).map((p, i) =>
                         p.mark ? (
                           <mark key={i}>{p.text}</mark>
                         ) : (
@@ -707,7 +722,7 @@ export function QuickOpen({
                     className={`quick-open-item is-row${idx === activeIdx ? ' is-active' : ''}`}
                     onMouseEnter={() => selectIndex(idx)}
                     onClick={() => activate(item, 'preview')}
-                onDoubleClick={() => activate(item, 'keep')}
+                    onDoubleClick={() => activate(item, 'keep')}
                   >
                     <span className="quick-open-item-name">+ {item.title}</span>
                   </button>

@@ -36,12 +36,12 @@ describe('StorageRootResolver', () => {
     expect(resolver.resolve('app', 'sessions')).toBe(path.join(options.userDataPath, 'sessions'));
     expect(resolver.resolve('app', 'agent-sessions')).toBe(path.join(options.userDataPath, 'agent-sessions'));
     expect(resolver.resolve('workspace', 'memory', 'ws-1')).toBe(path.join(options.userDataPath, 'workspace', 'ws-1', 'memory'));
-    expect(resolver.resolve('session', 'evidence', 's 2')).toMatch(/s-2~[a-f0-9]{16}/);
+    expect(resolver.resolve('session', 'agent-session-events', 's 2')).toMatch(/s-2~[a-f0-9]{16}/);
     const workspaceSlash = resolver.resolve('workspace', 'memory', 'a/b');
     const workspaceQuestion = resolver.resolve('workspace', 'memory', 'a?b');
     expect(workspaceSlash).not.toBe(workspaceQuestion);
     expect(path.basename(path.dirname(workspaceSlash))).toMatch(/^a-b~[a-f0-9]{16}$/);
-    expect(resolver.resolve('session', 'evidence', 'a/b')).not.toBe(resolver.resolve('session', 'evidence', 'a?b'));
+    expect(resolver.resolve('session', 'agent-session-events', 'a/b')).not.toBe(resolver.resolve('session', 'agent-session-events', 'a?b'));
     expect(() => resolver.resolve('workspace', 'cache')).toThrow('requires a scopeId');
     const escaped = resolver.resolve('session', 'logs', '../../escape');
     expect(escaped.startsWith(options.userDataPath)).toBe(true);
@@ -82,9 +82,9 @@ describe('StorageRootResolver', () => {
     const resolver = new StorageRootResolver(options);
     expect(resolver.scopedPath('workspace', 'agent-messages', 'workspace:1', () => 'existing-hash.json')).toBe(path.join(options.userDataPath, 'agent-messages', 'existing-hash.json'));
     expect(resolver.scopedPath('session', 'agent-sessions', 'session-1', id => id + '.json')).toBe(path.join(options.userDataPath, 'agent-sessions', 'session-1.json'));
-    expect(() => resolver.scopedPath('session', 'evidence', '', () => 'unused')).toThrow('nonempty');
+    expect(() => resolver.scopedPath('session', 'agent-session-events', '', () => 'unused')).toThrow('nonempty');
     for (const key of ['../escape', 'nested/file', 'nested\\file', '.', '..', 'CON.json', 'nul.ndjson', 'COM1', 'trailing.', 'trailing ']) {
-      expect(() => resolver.scopedPath('session', 'evidence', 'valid-id', () => key)).toThrow('Invalid scoped storage key');
+      expect(() => resolver.scopedPath('session', 'agent-session-events', 'valid-id', () => key)).toThrow('Invalid scoped storage key');
     }
   });
 

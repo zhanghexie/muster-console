@@ -12,7 +12,6 @@ import { guiReplyLine } from '../../../shared/boardReplyPreview';
 import { workerRecentActivity } from '../../mobileRemote/recentActivity';
 import { SessionEventWriteBackpressure } from '../../runtimeKernel/sessionEventWriteError';
 import { SessionEventFlushBackpressure } from '../../runtimeKernel/sessionEventLog';
-import { deferForEventWriteFlush, pendingEventWriteFlush } from './eventWriteFault';
 
 const GUI_SYNC_TAIL_SIZE = 120;
 type MessageChanges = readonly (GuiChatMessage | null | undefined)[] | 'replace';
@@ -68,7 +67,7 @@ export function push(host: HostCore, payload: GuiWorkerPush, toolOutputDelta?: s
     catch (error) {
       if (!(error instanceof SessionEventFlushBackpressure)) throw error;
       const message = entry.messages.find(item => item.id === payload.messageId);
-      deferForEventWriteFlush(host, entry, error, { write, message });
+      host.deferForEventWriteFlush(entry, error, { write, message });
       return;
     }
   }
@@ -127,7 +126,7 @@ export function applyInjectQueueChange(
 }
 
 export function syncEntry(host: HostCore, entry: SessionEntry): void {
-  if (pendingEventWriteFlush(entry)) return;
+  if (entry.eventWriteFlush) return;
   const start = Math.max(0, entry.messages.length - GUI_SYNC_TAIL_SIZE);
   push(host, {
     kind: 'sync',
@@ -203,7 +202,7 @@ export function persistEntry(host: HostCore, entry: SessionEntry, changes: Messa
   } catch (error) {
     if (error instanceof SessionEventFlushBackpressure) {
       retainEventWrite(entry, changes);
-      deferForEventWriteFlush(host, entry, error);
+      host.deferForEventWriteFlush(entry, error);
       return;
     }
     if (!(error instanceof SessionEventWriteBackpressure)) throw error;

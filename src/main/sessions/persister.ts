@@ -7,7 +7,7 @@ export class SessionPersister {
   private timer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
-    private store: Store,
+    private store: Pick<Store, 'saveSessions' | 'saveSessionsStrict'>,
     private getSessions: () => SessionMeta[]
   ) {}
 
@@ -27,19 +27,28 @@ export class SessionPersister {
     }
   }
 
+  private persistentRows(): SessionMeta[] {
+    return this.getSessions().filter(s => s.launchKind !== 'shell' && !s.hidden);
+  }
+
   flush(): void {
-    if (this.timer) {
-      clearTimeout(this.timer);
-      this.timer = null;
-    }
-    this.store.saveSessions(this.getSessions().filter((s) => s.launchKind !== 'shell' && !s.hidden));
+    this.cancel();
+    this.store.saveSessions(this.persistentRows());
+  }
+
+  /** Project first. Only the store's successful commit may publish the same patch to the live row. */
+  commitChanges(session: SessionMeta, changes: Partial<SessionMeta>, validate: () => void, committed?: () => void): Promise<void> {
+    return this.flushStrict(validate, rows => rows.map(row => row === session ? { ...row, ...changes } : row), () => {
+      Object.assign(session, changes);
+      committed?.();
+    });
   }
 
   flushStrict(validate: () => void, project?: (sessions: SessionMeta[]) => SessionMeta[], commit?: () => void): Promise<void> {
     this.cancel();
     return this.store.saveSessionsStrict(() => {
       validate();
-      const sessions = this.getSessions().filter((s) => s.launchKind !== 'shell' && !s.hidden);
+      const sessions = this.persistentRows();
       return project ? project(sessions) : sessions;
     }, commit).catch((error: unknown) => {
       // A failed strict attempt may have invalidated another session's queued

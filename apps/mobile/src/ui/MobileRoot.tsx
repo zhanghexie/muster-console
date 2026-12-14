@@ -2,6 +2,8 @@ import { StatusBar } from 'expo-status-bar';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Alert, Animated, Keyboard, Modal, StyleSheet, View, useWindowDimensions } from 'react-native';
 import { SafeAreaProvider, SafeAreaView, initialWindowMetrics } from 'react-native-safe-area-context';
+import { t } from '../i18n';
+import { MobileLanguageProvider, useMobileLocale } from './language';
 import { AndroidPredictiveBack, type AndroidPredictiveBackEvent } from '../androidPredictiveBack';
 import type { AndroidRemoteConnectionStatus } from '../androidRemoteConnection';
 import { AndroidWindowStyle } from '../androidWindowStyle';
@@ -89,7 +91,7 @@ function DetailModal({ detail, close, allowsPredictiveMotion, colors, darkMode }
         <AndroidPredictiveBack enabled={open} onBack={predictiveBack} />
         <AndroidWindowStyle dark={darkMode} />
         {loading ? <View pointerEvents="none" style={styles.detailLoading}>
-          <ActivityIndicator accessibilityLabel="正在打开会话" color={colors.accent} />
+          <ActivityIndicator accessibilityLabel={t('正在打开会话')} color={colors.accent} />
         </View> : null}
         <Animated.View pointerEvents={open && ready ? 'auto' : 'none'} accessibilityElementsHidden={!open || !ready} accessibilityViewIsModal={open && ready}
           importantForAccessibility={open && ready ? 'auto' : 'no-hide-descendants'}
@@ -111,10 +113,13 @@ type MobileRootProps = { model: MobileModel; incomingInvite?: IncomingMobileInvi
 const initialNavigationHeight = 71;
 
 export function MobileRoot(props: MobileRootProps) {
-  return <MobileThemeProvider><MobileMotionProvider><MobileNavigation {...props} /></MobileMotionProvider></MobileThemeProvider>;
+  return <MobileLanguageProvider>
+    <MobileThemeProvider><MobileMotionProvider><MobileNavigation {...props} /></MobileMotionProvider></MobileThemeProvider>
+  </MobileLanguageProvider>;
 }
 
 function MobileNavigation({ model: source, incomingInvite, androidConnection, additionalSettings }: MobileRootProps) {
+  useMobileLocale();
   const { colors, darkMode } = useMobileTheme();
   const devices = useMemo(() => {
     const counts = new Map<string, number>();
@@ -165,7 +170,7 @@ function MobileNavigation({ model: source, incomingInvite, androidConnection, ad
     setThreadOpenSequence(sequence => sequence + 1);
     const opening = fromBoard ? model.openThread(ref, { fromBoard: true }) : model.openThread(ref);
     void opening.catch((error: unknown) => {
-      Alert.alert('无法打开会话', errorText(error, '请确认设备已连接后再试。'));
+      Alert.alert(t('无法打开会话'), errorText(error, t('请确认设备已连接后再试。')));
     });
   }
 

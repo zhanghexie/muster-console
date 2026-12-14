@@ -2,7 +2,12 @@
 export const frag: Record<string, string> = {
   '专家朋友': 'Expert Friends',
   '切换专家朋友': 'Switch expert friend',
+  '固定专家 {{name}}': 'Pin expert {{name}}',
+  '打开专家 {{name}}': 'Open expert {{name}}',
+  '固定到标题栏': 'Pin to title bar',
   '新建专家': 'New expert',
+  '删除专家': 'Delete expert',
+  '请先让主调度接管这位专家的 Worker 和定时任务，再删除专家。': 'Ask the scheduler to take over this expert’s Workers and scheduled tasks before deleting the expert.',
   '编辑专家资料': 'Edit expert profile',
   '专家设定': 'Expert instructions',
   '选填。Muster Core 会将这段设定加入该专家的系统提示词。': 'Optional. Muster Core adds these instructions to this expert’s system prompt.',

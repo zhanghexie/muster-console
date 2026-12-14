@@ -153,6 +153,13 @@ it('全屏查看器：首帧防闪（定位前舞台隐藏）、点击图外空�
   expect(stage.getAttribute('style')).toContain('visibility: hidden');
   await waitFor(() => expect(stage.getAttribute('style')).not.toContain('visibility: hidden'));
 
+  const fitted = stage.style.transform;
+  fireEvent.click(screen.getByRole('button', { name: '放大' }));
+  expect(stage.style.transform).not.toBe(fitted);
+  fireEvent.click(screen.getByTitle('适应窗口'));
+  expect(stage.style.transform).toBe(fitted);
+  expect(screen.queryByText('200×100')).toBeNull();
+
   // 点图（stage 命中）不关
   fireEvent.pointerDown(stage, { pointerId: 1, button: 0, clientX: 5, clientY: 5, bubbles: true });
   fireEvent.pointerUp(stage, { pointerId: 1, button: 0, clientX: 5, clientY: 5, bubbles: true });

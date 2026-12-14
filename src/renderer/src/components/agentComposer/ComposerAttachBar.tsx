@@ -46,7 +46,7 @@ export function ComposerAttachBar({
   );
 }
 
-/** 命令状态与回复建议、收起队列共用输入区上沿；退出沿用 acc。 */
+/** 命令状态与收起队列共用输入区上沿；退出沿用 acc。 */
 export function ComposerCommandChip({ cmdMode, onExitCmdMode }: {
   cmdMode: null | 'quickInput';
   onExitCmdMode: () => void;

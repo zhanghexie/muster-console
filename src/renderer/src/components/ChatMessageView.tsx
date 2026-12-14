@@ -5,8 +5,8 @@ import { useAsyncQuery } from '../hooks/useAsyncQuery';
 import { useNextAnimationFrame } from '../hooks/useNextAnimationFrame';
 import { useLiveThinkingOnly } from '../thinkingDisplayPreference';
 import React, { useSyncExternalStore } from 'react';
-import { readMailPresentations } from '../../../shared/mailReadPresentation';
-import { ReadMailCards } from './ReadMailCards';
+import { distinctReadMail, readMailPresentations, type ReadMailPresentation } from '../../../shared/mailReadPresentation';
+import { ReadMailCards, SentMailCard } from './ReadMailCards';
 import { useTranslation } from 'react-i18next';
 import { localizeGuiHostError } from '../../../shared/guiHostError';
 import { displayGuiEngineInput } from '../../../shared/guiHostContext';
@@ -808,6 +808,21 @@ function TurnFold({
  * staleTurn（时间衰减，R-23）：超期旧回合折叠头转只读——open 恒为 false、点击
  * 不展开（aria-disabled + title 说明），中间项维持真卸载（只留最后一段正文）。
  */
+function legacyReadMailByTool(message: ChatMessage): Map<ToolCallRecord, ReadMailPresentation[]> {
+  const seen = new Set<string>();
+  for (const item of message.displayItems ?? []) {
+    if (item.kind === 'mail') distinctReadMail(item.pages, seen);
+  }
+  const calls = message.parts
+    ? message.parts.flatMap(part => part.kind === 'tool' ? [part.toolCall] : []) : message.toolCalls ?? [];
+  const result = new Map<ToolCallRecord, ReadMailPresentation[]>();
+  for (const call of calls) {
+    const pages = distinctReadMail(readMailPresentations([call]), seen);
+    if (pages.length) result.set(call, pages);
+  }
+  return result;
+}
+
 function PartsBody({
   message,
   suppressedArtifacts,
@@ -824,11 +839,13 @@ function PartsBody({
   staleTurn,
   liveThinkingOnly,
   thinkingSlots,
-  retainedToolIndices
+  retainedToolIndices,
+  mailByTool
 }: {
   liveThinkingOnly: boolean;
   thinkingSlots: ReadonlyMap<number, ThinkingSlot>;
   retainedToolIndices?: ReadonlySet<number>;
+  mailByTool: ReadonlyMap<ToolCallRecord, ReadMailPresentation[]>;
   message: ChatMessage;
   suppressedArtifacts: readonly string[];
   streaming: boolean;
@@ -961,8 +978,7 @@ function PartsBody({
         // 执行中的分组不参与回合级折叠，仍随尾部渲染；分组自身继续默认收起。
         const toBody = activityOnly ? foldable : !pastLastText && (!foldMode || foldable);
         const visible = foldVisible(toBody, foldable);
-        const attachedKeys = new Set(message.displayItems?.flatMap(item => item.kind === 'mail' ? item.pages.map(page => page.key) : []) ?? []);
-        const letters = readMailPresentations(stack).filter(page => !attachedKeys.has(page.key));
+        const letters = stack.flatMap(call => mailByTool.get(call) ?? []);
         addRun(toBody, {
           key: `p-${idx}`,
           el: visible ? (
@@ -1251,6 +1267,7 @@ function ChatMessageViewInner({
     resolveAvatarTooltip({ sender, userAvatar, context: sourceAvatarContext })
   );
   const hasParts = !!bodyMessage.parts;
+  const mailByTool = React.useMemo(() => legacyReadMailByTool(message), [message]);
   const legacyThinkingSlot = observedThinking.get(-1);
   const legacyThinking = !liveThinkingOnly || legacyThinkingSlot ? message.thinking : undefined;
   const artifactOutputs = React.useMemo(() => uiMessageArtifacts(message), [message]);
@@ -1323,16 +1340,17 @@ function ChatMessageViewInner({
   }
   const displayMailKeys = new Set<string>();
   for (const item of bodyMessage.displayItems ?? []) {
+    const idx = shiftAnchor(item.anchorPartIndex);
     if (item.kind === 'widget') {
-      if (hasParts) inlineCards.push({ idx: shiftAnchor(item.anchorPartIndex), node: <UiWidgetCard match={item.match} /> });
+      inlineCards.push({ idx, node: <UiWidgetCard match={item.match} /> });
       continue;
     }
-    const pages = item.pages.filter(page => {
-      if (displayMailKeys.has(page.key)) return false;
-      displayMailKeys.add(page.key);
-      return true;
-    });
-    if (pages.length && hasParts) inlineCards.push({ idx: shiftAnchor(item.anchorPartIndex), node: <ReadMailCards pages={pages} /> });
+    if (item.kind === 'sent-mail') {
+      inlineCards.push({ idx, node: <SentMailCard letter={item.letter} /> });
+      continue;
+    }
+    const pages = distinctReadMail(item.pages, displayMailKeys);
+    if (pages.length) inlineCards.push({ idx, node: <ReadMailCards pages={pages} /> });
   }
   inlineCards.sort((a, b) => a.idx - b.idx);
   const plainSchedulerReply = isSchedulerReply && inlineCards.length === 0;
@@ -1355,6 +1373,7 @@ function ChatMessageViewInner({
             liveThinkingOnly={liveThinkingOnly}
             thinkingSlots={thinkingSlots}
             retainedToolIndices={retainedToolIndices}
+            mailByTool={mailByTool}
             message={bodyMessage}
             suppressedArtifacts={suppressedArtifacts}
             streaming={streaming}
@@ -1381,6 +1400,7 @@ function ChatMessageViewInner({
           liveThinkingOnly={liveThinkingOnly}
           thinkingSlots={thinkingSlots}
           retainedToolIndices={retainedToolIndices}
+          mailByTool={mailByTool}
           message={bodyMessage}
           suppressedArtifacts={suppressedArtifacts}
           streaming={streaming}
@@ -1462,6 +1482,7 @@ function ChatMessageViewInner({
                 liveThinkingOnly={liveThinkingOnly}
                 thinkingSlots={thinkingSlots}
                 retainedToolIndices={retainedToolIndices}
+                mailByTool={mailByTool}
                 message={bodyMessage}
                 suppressedArtifacts={suppressedArtifacts}
                 streaming={streaming}
@@ -1540,11 +1561,7 @@ function ChatMessageViewInner({
         )}
         {engineInput === null ? <div className="harness-input-label" role="status">{t('发送原文暂不可用')}</div> : null}
         {/* Outputs survive activity folding; a final Markdown reference owns its own placement. */}
-        {!message.parts && <>
-          {(message.displayItems ?? []).map(item => item.kind === 'mail' ? <ReadMailCards key={item.id} pages={item.pages} />
-            : <UiWidgetCard key={item.id} match={item.match} />)}
-          <ReadMailCards pages={readMailPresentations(message.toolCalls ?? []).filter(page => !displayMailKeys.has(page.key))} />
-        </>}
+        {!message.parts && <ReadMailCards pages={[...mailByTool.values()].flat()} />}
         {attachmentView.attachments.length > 0 ? (
           <div className="chat-msg-images chat-msg-attachments">
             {attachmentView.attachments.filter(a => a.processing !== 'native image' || !message.images?.some(img =>

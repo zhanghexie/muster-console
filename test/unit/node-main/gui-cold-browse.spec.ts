@@ -6,6 +6,7 @@ import {afterEach,afterAll,beforeEach,describe,expect,it,vi} from 'vitest';
 import type {AppContext} from '../../../src/main/context';
 import type {SessionMeta} from '../../../src/shared/types';
 import type {GuiChatMessage} from '../../../src/shared/guiWorker';
+import {packInvokeArgs} from '../../../src/shared/webApiPacking';
 import {CORE_DISPATCH_HARNESS} from '../../../src/shared/harnessPicker';
 const env=vi.hoisted(()=>({root:'', handlers: new Map<string, (event: unknown, ...args: unknown[]) => unknown>()}));
 vi.mock('electron',()=>({app:{getPath:()=>env.root, getAppPath:()=>env.root}, ipcMain: {
@@ -19,6 +20,8 @@ import {getNodeReplManager} from '../../../src/main/agentSession/tools/nodeRepl'
 import {randomUUID} from 'node:crypto';
 import * as connections from '../../../src/main/agentSession/host/connection';
 import type {GuiRuntimeConnection} from '../../../src/main/agentSession/types';
+import { pendingEventWriteFlush } from '../../../src/main/agentSession/host/eventWriteFault';
+import { SessionEventFlushBackpressure } from '../../../src/main/runtimeKernel/sessionEventLog';
 import * as turn from '../../../src/main/agentSession/host/turn';
 import {startTurn} from '../../../src/main/agentSession/host/turn';
 import {retireSessionWriter} from '../../../src/main/agentSession/host/retirement';
@@ -27,10 +30,11 @@ import { registerSessionIpc } from '../../../src/main/ipc/sessions';
 import { registerScopedIpc } from '../../../src/main/ipc/handle';
 import { LifecycleScope } from '../../../src/main/runtimeKernel/lifecycleScope';
 vi.stubGlobal('window',globalThis);
-// turn.ts 与 messaging.ts 互相 import：用 vi.mock(...,importOriginal) 会在加载真实 turn 时
-// 把 messaging 提前求值并捕获真实 startTurn，注册的 mock 对它无效（真实回合还会启动连接、
-// 占住文件句柄导致 EBUSY）。改为对唯一模块命名空间 spy，spec 与 messaging 共用同一 spy。
-beforeEach(()=>{vi.spyOn(turn,'startTurn').mockImplementation(async()=>{});});
+vi.mock('../../../src/main/agentSession/host/turn', async importOriginal => ({
+  ...await importOriginal<typeof import('../../../src/main/agentSession/host/turn')>(),
+  startTurn: vi.fn(async () => {})
+}));
+beforeEach(() => { vi.mocked(startTurn).mockClear(); });
 const roots:string[]=[];
 const deferred:string[]=[];
 const ipcScopes: LifecycleScope[] = [];
@@ -74,6 +78,25 @@ function coldIpc(tail: GuiChatMessage[] = []) {
   const invoke = async (channel: string, ...args: unknown[]) => env.handlers.get(channel)!({ sender: { id: 3, isDestroyed: () => false } }, ...args);
   return { host, ctx, meta, invoke, close: async () => { await scope.dispose(); await host.closeAll(); } };
 }
+
+it('resumes a queue exactly once after the write drains and ignores a replaced entry', async () => {
+  const { host, meta } = fixture();
+  host.open(meta);
+  const entry = host.materializeForExecution(meta.id);
+  const dispatch = vi.spyOn(turn, 'dispatchAfterTurn').mockImplementation(() => {});
+  try {
+    entry.resumeQueueAfterEventWrite = true;
+    const pressure = new SessionEventFlushBackpressure('busy', Promise.resolve());
+    host.deferForEventWriteFlush(entry, pressure);
+    host.deferForEventWriteFlush(entry, pressure);
+    expect(dispatch).not.toHaveBeenCalled();
+    await pendingEventWriteFlush(entry);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(dispatch).toHaveBeenCalledWith(host, entry);
+    host.resumeAfterEventWrite({ ...entry });
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  } finally { await host.closeAll(); }
+});
 
 const sent: GuiChatMessage = { id: 'original-user', role: 'user', ts: 4000, parts: [{ kind: 'text', text: 'Original message' }] };
 
@@ -122,7 +145,7 @@ it('checks the active plan ID before changing a cold plan card', async () => {
   const chat = coldIpc([{ id: 'active-plan', role: 'assistant', ts: 4000, finishedAt: 4001, parts: [{ kind: 'text', text: 'Plan' }],
     plan: { active: true, markdown: 'Plan', status: 'pending', steps: [{ step: 1, text: 'Step', completed: false }] } }]);
   try {
-    await expect(chat.invoke('agentSession:planAction', { sessionId: chat.meta.id, action: 'abandon', messageId: 'old-plan' })).resolves.toMatchObject({ ok: false });
+    await expect(chat.invoke('agentSession:planAction', ...packInvokeArgs('agentSession:planAction', [chat.meta.id, 'abandon', 'old-plan']))).resolves.toMatchObject({ ok: false });
     await expect(chat.invoke('agentSession:planAction', { sessionId: chat.meta.id, action: 'abandon', messageId: 'active-plan' })).resolves.toMatchObject({ ok: true });
     expect(chat.host.getHistoryRange(chat.meta.id, undefined, 1)?.messages[0]?.plan?.status).toBe('abandoned');
     expect(startTurn).not.toHaveBeenCalled();
@@ -337,7 +360,7 @@ describe('GUI browsing owns no execution projection',()=>{
     const fork=vi.spyOn(host.store,'loadPendingFork');
     try{
       const accepted=await host.send(meta.id,'new instruction');
-      // startTurn 被 spy 掉（不挂 assistant 占位）：受理只追加一条用户消息。
+      // startTurn 被 mock 掉（不挂 assistant 占位）：受理只追加一条用户消息。
       expect(accepted.ok).toBe(true);expect(host.entries.get(meta.id)?.messages).toHaveLength(3001);
       expect(snapshot).toHaveBeenCalled();expect(fork).toHaveBeenCalled();expect(startTurn).toHaveBeenCalled();
       expect(host.getHistoryRange(meta.id,undefined,12,'message-1500')?.messages.some(message=>message.id==='message-1500')).toBe(true);

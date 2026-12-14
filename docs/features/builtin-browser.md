@@ -41,7 +41,7 @@
 - **后台自动化**：`browser.*` 使用显式 `tabId` 或可信调用身份的私有选择定位页面，观察沿用 Playwright `ariaSnapshot(ai)` 和 `[ref=eN]`（iframe 内或帧重建后为 `f{seq}e{N}` 帧前缀形式，定位时同样包成 `aria-ref=` 由选择器引擎跳帧解析）。支持 DOM 按钮和键盘事件、填写表单、滚动容器和 guest 内指针移动。
 - **前台选择独立**：AI 的 open/activate 不选择用户内容标签、切换工作面或请求原生输入焦点。用户通过内容标签、地址栏或浏览器 IPC 显式选择前台页。
 - `host.panel.open` 的浏览器面板桥接检查已分配且归属明确的标签；默认只返回已投影到当前工作区的现有标签。显式 `focus:true` 时，当前调用会话可以把自己拥有的 HTTP(S) 后台标签（包括扩展隐藏会话的标签）提升为工作区共享展示，再复用右侧工作面状态机露出。宿主和 Renderer 分别核对 workspace、session、browserId、URL 和唯一已有标签，不允许借此展示另一会话的隐藏页；`file:`、`muster-ext:` 仍默认脱敏。查询不触发恢复、默认页创建、guest 挂载或导航；工作区、标签归属或 URL 改变时拒绝或报告结果不确定。网页仅支持右侧，请求中栏会明确拒绝，也不实现关闭浏览器标签。网页中栏探索发现重建 webview 会丢失页面状态；将来可考虑固定父节点并用 CSS 锚定位置，但该方案尚未实施或验证。
-- **状态与证据**：`browser:agentState` 展示工具活动；可选回合截图按实际使用标签归集。读取类动作无需审批，操作类按权限档可能触发审批，非空上传还需直接人工范围确认；不靠自动切前台展示动作。
+- **工具活动**：`browser:agentState` 展示工具活动；读取类动作无需审批，操作类按权限档可能触发审批，非空上传还需直接人工范围确认；不靠自动切前台展示动作。
 
 ## 架构
 
@@ -160,7 +160,7 @@ Agent 专用 CDP 代理对 `Runtime.evaluate` 与 `Runtime.callFunctionOn` 强�
 - **收藏与搜索**：新标签页以居中限宽搜索框和工作台风格面板组织内容，收藏在面板内按上级、当前目录、预览分栏，文件夹行显示子项数量；窄容器减少列数并将预览放在列表下方。搜索框右侧以文字显示默认搜索引擎，旁边的管理入口用于修改默认项；输入内容后仍可在搜索浮层临时选择多个引擎。搜索结果以搜索框下方的浮层覆盖收藏区，开合不改变收藏面板位置；内容超出时浮层内部滚动，键盘选中项保持可见。底部固定高度的操作栏提供可点击的上级、上/下项、进入文件夹、打开、多选和整理，图标附带快捷键与可访问名称；整理模式在同一栏显示编辑操作，不改变收藏列表几何。窄容器固定预留两行以容纳两组图标，切换模式不挤动内容。收藏和搜索引擎弹窗中的文本及描述字段共用工作台 `ui-input` 样式。键盘焦点用柔和填充提示而非明亮边框。支持方向键或 `hjkl`、`/` 搜索、Enter / `o` 打开、`O` 后台打开、Space / `v` 多选和 `e` 整理；整理模式可新建、改名、编辑描述、删除、剪切粘贴、移动及按名称或添加时间排序。搜索支持选择或自定义最多 12 个 HTTP(S) 搜索引擎；默认预设不含百度，读取旧配置时只移除未修改的百度内置项，失效的默认项回退至列表首项，用户自建或修改的引擎保留；在搜索框按向下键进入引擎行后，可用 Tab 切换引擎、Space 选择、Shift+Space 全选或清除。批量打开首项前台、其余后台，超过 10 个网页需确认。搜索引擎配置保存在渲染层 localStorage 的全局 `muster.browser.home.search.v1`，目录位置按工作区保存在 `muster.browser.home.navigation.v1:<workspaceId>`；项目收藏保存在控制根的 `.muster/bookmarks.json`。
 - **壁纸与透明度**：收藏工具栏可选内置品牌壁纸、本地图片或无壁纸；默认壁纸随工作台主题的明暗自动切换，并可调 0–100% 的材质透明度。透明度滑杆使用平方曲线，让前段调节更细，显示和存储的百分比是实际透明度；旧设置原样保留。搜索框和收藏面板共用底色、透明度、边框与模糊强度，选中项和边框随面板逐步变淡并保留一定辨识度；文字、图标不改变透明度或模糊，搜索结果浮层保持实底。完全透明时文字对比度取决于壁纸。材质模糊滑杆为 0–40px（默认 0），通过背景滤镜仅模糊搜索框和收藏面板背后的画面，壁纸本身及控件内容保持清晰；页面滚动时壁纸仍覆盖可视区域。图片通过系统文件选择器选取，限制为可解码的 PNG/JPEG/WebP/GIF/AVIF/BMP、最大 20 MiB；图片内容保存在渲染层 IndexedDB，模式、图片 ID、透明度和模糊度保存在本机 localStorage 的 `muster.browser.home.appearance.v1`，所有工作区的新标签页共享并实时同步。更换或移除图片后清理旧副本；读取失败会提示，设置弹窗也展示失败原因，弹窗关闭后的异步保存或清理失败通过提示反馈；与窗口背景的壁纸文件和清理逻辑互不影响。
 - **默认收藏**：每个工作区首次加载时合并一批国内外常用网站，分为工作、娱乐、阅读学习和实用工具；与已有收藏按网址去重并复用同名文件夹。初始化版本与收藏树一起保存，用户之后删除或移动默认网站不会在重启时复原；收藏容量不足时整批不写并提示。默认项的 ID、原始标签和网址均匹配时，侧栏及主页只在展示层按当前语言翻译标签；搜索同时匹配原始名称与显示名称。预设搜索引擎也只翻译未修改的默认名称。用户改名、网址或自行创建的收藏和搜索引擎仍显示并保存原文，语言切换不改数据。具体保存与边界见[右侧统一多标签](right-workspace-tabs.md#状态与-ipc)。
-- **站点图标**：访问已收藏的网页时，工作台只对该页已发现的同源图标发起无凭据、禁止重定向的有界请求，最多读取 256 KiB，转成 32×32 PNG 后存入收藏；无法缓存时使用本地图标。新标签页展示缓存时不访问第三方图标服务。
+- **站点图标**：访问已收藏的网页时，工作台只对该页已发现的同源图标发起无凭据、禁止重定向的请求，限时 5 秒、限量 256 KiB，转成 32×32 PNG 后存入收藏。站点不可达、返回 HTML（如 `/favicon.ico` 被路由回首页）、重定向、响应超限或无法解码时，`browser:bookmark-favicon` 返回 `{ dataUrl: null }`，保留本地图标，不写入收藏或弹出保存失败提示。IPC 本身的异常仍会提示。新标签页展示缓存时不访问第三方图标服务。
 - **CLI 交互 UI 页**：`ui.render` 为 CLI 会话自动复用一个 `muster-ui://session/<sid>` 内部标签，通过 `uiWidget:present` 露出当前会话的右侧页面。该页由宿主 React 直接绘制 GUI 同源交互卡片，不创建 webview；DOM 工具明确拒绝，公开参数走 `ui.inspect`。普通网页继续使用原生 webview，普通 AI 开页仍默认后台。详见[智能界面](intelligent-ui.md#cli-自动展示与会话聚合页)。
 
 - **导航与标签**：URL/搜索词默认按必应归一化，支持后退/前进/刷新、detach DevTools、在系统浏览器打开。统一内容历史可跨文件/Git/网页回放，普通标签、Pin、收藏夹和资源栏宽度沿用右侧工作区合同。关标签卸载 `<webview>` 元素时 Electron 43 必发一次 `Invalid guestInstanceId` 上游噪音（guest 实际已正确销毁），已在渲染层错误分级里归良性不弹崩溃 toast，见 [crash-observability](crash-observability.md)。
@@ -171,7 +171,7 @@ Agent 专用 CDP 代理对 `Runtime.evaluate` 与 `Runtime.callFunctionOn` 强�
 - **JS 弹窗**：主文档的 webview preload 在网页脚本运行前替换 `alert/confirm/prompt`，经 `browser:js-dialog` 的同步 IPC 等待宿主答复。手动模式保持页面调用阻塞，`confirm` 接受返回 `true`、取消返回 `false`；`prompt` 接受返回输入字符串（包括空字符串），省略输入则用默认值，取消返回 `null`。120 秒超时或文档退出时清理弹窗。Electron 报告的子帧原生弹窗走 CDP 兜底，已由浏览器关闭的项从队列移除。
 - **文件选择与下载**：AI 可经受控 upload 向文件输入赋值；直接点击 file input 和脚本触发的原生文件选择仍由 picker guard 拦截并提示人工操作。人工系统选择框仍需专项验收。session `will-download` 自动落盘至隔离 userData 下的 browser-downloads，并保存来源标签和状态。
 - **元素备注**：⌖ 进入 DevTools 式拾取器，命中后打开宿主备注卡，保存为最近聚焦的 GUI 或 CLI Agent 输入框中的批注胶囊；二次编辑复用 NoteCardShell。拾取 tip/box 使用启动时宿主解析出的具体 overlay palette；取消和清理不改网页作者配色。生成式页面的宿主状态读写与版本更新仍保留。
-- **证据与持久化**：config.browser.tabs 保存 URL、activeIdx 与 owner，启动只恢复标签壳；实际页面在前台访问或工具请求时懒挂载。可选回合截图通过 turnShots/turnShotCapture 按会话实际使用 tab 归集，见 [evidence](evidence.md)。
+- **持久化**：config.browser.tabs 保存 URL、activeIdx 与 owner，启动只恢复标签壳；实际页面在前台访问或工具请求时懒挂载。
 
 ## 关键文件与通道
 
@@ -244,7 +244,7 @@ Agent 专用 CDP 代理对 `Runtime.evaluate` 与 `Runtime.callFunctionOn` 强�
 | `test/browser-crash-policy.mjs` / `test/browser-tab-lifecycle.mjs` | 退避策略和上限。用可控计时验证关闭、换代、显式导航取消以及耗尽后无自动重载 |
 | `test/unit/browser-crash-overlay.spec.tsx` / `test/e2e/browser-crash-recovery.spec.ts` | 错误卡与重试交互。真实 Electron 验证关闭销毁、崩溃后历史与连接恢复，以及宿主渲染进程重载后同一标签的错误卡和 Retry |
 | `test/browser-guest-registry.mjs` / `test/browser-viewport-policy.mjs` | 身份注册表与视口边界 |
-| `test/browser-recording-policy.mjs` / `test/browser-webm-muxer.mjs` / `test/browser-turn-shot-policy.mjs` | 录屏采集/封装与回合截图归属 |
+| `test/browser-recording-policy.mjs` / `test/browser-webm-muxer.mjs` | 录屏采集与封装 |
 | `test/unit/browser-picker-appearance.spec.tsx` | 拾取器 tip/box 外观和取消清理；不替代原生页面命中验收 |
 
 旧的浏览器工具全量冒烟已退役并移除：它假定后台原生按键、hover、拖拽、上传和任意 evaluate 可用。现行覆盖由上表中的隔离 Electron E2E 提供；不要沿用旧脚本“所有 browser 工具通过”的结论。

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
 import { AccessibilityInfo, ActivityIndicator, Animated, Clipboard, FlatList, Keyboard, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
 import type { MobileApproval, MobileConversation, MobileMessage, MobileMessagePart, MobileQuestion, MobileQuestionAnswer, MobileQuestionItem, MobileQuestionReply } from '@muster/mobile-protocol';
+import { t } from '../i18n';
 import { conversationTranscript } from '../conversationTranscript';
 import type { MobileDevice, MobileModel, MobileOpenThread, MobileThreadRef } from '../model';
 import { NativeMarkdown, markdownSelectionText } from './NativeMarkdown';
@@ -55,19 +56,19 @@ function ApprovalCard({ approval, result, hostName, colors, disabled, busy, resp
     <View style={[styles.requestCard, { borderColor: colors.line, backgroundColor: waiting ? colors.tint : colors.raised }]}>
       <View style={styles.requestHeading}>
         <Glyph name="shield-checkmark-outline" size={19} color={waiting ? colors.text : colors.secondary} />
-        <Text style={[styles.requestLabel, { color: waiting ? colors.text : colors.secondary }]}>{waiting ? '需要审批' :
-          state === 'approved' ? '已允许' : state === 'denied' ? '已拒绝' : state === 'aborted' ? '已取消' :
-            state === 'timedOut' ? '未处理 · 已超时' : '已处理'}</Text>
+        <Text style={[styles.requestLabel, { color: waiting ? colors.text : colors.secondary }]}>{waiting ? t('需要审批') :
+          state === 'approved' ? t('已允许') : state === 'denied' ? t('已拒绝') : state === 'aborted' ? t('已取消') :
+            state === 'timedOut' ? t('未处理 · 已超时') : t('已处理')}</Text>
       </View>
       <Text style={[styles.requestTitle, { color: colors.text }]}>{approval.title}</Text>
-      <Text style={[styles.requestContext, { color: colors.secondary }]}>执行设备 · {hostName}</Text>
+      <Text style={[styles.requestContext, { color: colors.secondary }]}>{t('执行设备 · {{name}}', { name: hostName })}</Text>
       {approval.detail ? <Text style={[styles.code, { color: colors.text, backgroundColor: colors.page }]}>{approval.detail}</Text> : null}
       {approval.decision ? <Text style={[styles.requestContext, { color: colors.secondary }]}>{approval.decision}</Text> : null}
       {waiting && (approval.canDeny !== false || approval.canApprove !== false) ? (
         <View style={styles.requestActions}>
-          {approval.canDeny !== false ? <Button colors={colors} label="拒绝" kind="secondary" style={layout.fill} disabled={disabled || busy}
+          {approval.canDeny !== false ? <Button colors={colors} label={t('拒绝')} kind="secondary" style={layout.fill} disabled={disabled || busy}
             testID={`approval-deny-${approval.id}`} onPress={() => respond(false)} /> : null}
-          {approval.canApprove !== false ? <Button colors={colors} label="允许" style={layout.fill} disabled={disabled || busy}
+          {approval.canApprove !== false ? <Button colors={colors} label={t('允许')} style={layout.fill} disabled={disabled || busy}
             testID={`approval-allow-${approval.id}`} onPress={() => respond(true)} /> : null}
         </View>
       ) : null}
@@ -104,11 +105,11 @@ function QuestionCard({ question, result, hostName, colors, disabled, busy, resp
       <View style={styles.requestHeading}>
         <Glyph name="chatbubble-ellipses-outline" size={19} color={closed ? colors.secondary : colors.text} />
         <Text style={[styles.requestLabel, { color: closed ? colors.secondary : colors.text }]}>{timedOut
-          ? (question.approval ? '未处理 · 已超时' : '未回答 · 已超时') : aborted
-            ? (question.abortReason === 'superseded' ? '提问已被新消息取代' : '提问已取消')
-            : closed ? (question.approval ? '已处理' : '已回答') : (question.approval ? '需要审批' : 'Agent 有一个问题')}</Text>
+          ? (question.approval ? t('未处理 · 已超时') : t('未回答 · 已超时')) : aborted
+            ? (question.abortReason === 'superseded' ? t('提问已被新消息取代') : t('提问已取消'))
+            : closed ? (question.approval ? t('已处理') : t('已回答')) : (question.approval ? t('需要审批') : t('Agent 有一个问题'))}</Text>
       </View>
-      <Text style={[styles.requestContext, { color: colors.secondary }]}>来自 {hostName}</Text>
+      <Text style={[styles.requestContext, { color: colors.secondary }]}>{t('来自 {{name}}', { name: hostName })}</Text>
       {question.items?.length && question.text && question.text !== items[0]?.text ? <NativeMarkdown text={question.text} colors={colors} /> : null}
       {items.map((item, index) => {
         const next = draftsForCurrentItems[index];
@@ -116,7 +117,7 @@ function QuestionCard({ question, result, hostName, colors, disabled, busy, resp
         const recorded = question.answers?.find(answer => answer.id === item.id) ??
           (result?.status === 'answered' && !aborted && !timedOut ? result.answers.find(answer => answer.id === item.id) : undefined);
         const pickedLabels = recorded?.selected.map(value => item.options?.find(option => option.value === value)?.label ?? value) ?? [];
-        const recordedText = recorded?.custom === '' ? '空文本' : recorded?.custom && !recorded.custom.trim() ? '空白文本' : recorded?.custom;
+        const recordedText = recorded?.custom === '' ? t('空文本') : recorded?.custom && !recorded.custom.trim() ? t('空白文本') : recorded?.custom;
         return (
           <View key={item.id} style={styles.questionItem}>
             {item.header ? <Text style={[styles.requestLabel, { color: colors.secondary }]}>{item.header}</Text> : null}
@@ -147,24 +148,24 @@ function QuestionCard({ question, result, hostName, colors, disabled, busy, resp
               );
             }) : null}
             {!closed && !question.localOnly ? (
-              <TextInput testID={`question-input-${question.id}-${item.id}`} accessibilityLabel={`回答${item.text}`} editable={editable}
+              <TextInput testID={`question-input-${question.id}-${item.id}`} accessibilityLabel={t('回答{{question}}', { question: item.text })} editable={editable}
                 {...inputColors(colors)}
                 value={next.custom ?? ''} onChangeText={(custom) => setDrafts((current) => {
                   const draft = current.get(item.id) ?? emptyAnswer(item);
                   return new Map(current).set(item.id, { ...draft, selected: !item.multiSelect && custom.trim() ? [] : draft.selected, custom });
                 })}
-                placeholder={item.textInput?.placeholder || (item.options?.length ? '输入自己的回答' : '输入回答')} placeholderTextColor={colors.muted}
+                placeholder={item.textInput?.placeholder || (item.options?.length ? t('输入自己的回答') : t('输入回答'))} placeholderTextColor={colors.muted}
                 multiline={item.textInput ? (item.textInput.multiline ?? true) : false} maxLength={QUESTION_INPUT_LIMIT}
                 style={[styles.answerInput, { color: colors.text, borderColor: colors.line, backgroundColor: colors.page }]} />
             ) : null}
           </View>
         );
       })}
-      {!closed && question.localOnly ? <Text style={[styles.requestContext, { color: colors.secondary }]}>请在宿主电脑上处理此请求。</Text> : null}
+      {!closed && question.localOnly ? <Text style={[styles.requestContext, { color: colors.secondary }]}>{t('请在宿主电脑上处理此请求。')}</Text> : null}
       {!closed && !question.localOnly ? <View style={styles.requestActions}>
-        {question.canAbort ? <Button colors={colors} label="取消提问" kind="secondary" style={layout.fill} testID={`question-abort-${question.id}`}
+        {question.canAbort ? <Button colors={colors} label={t('取消提问')} kind="secondary" style={layout.fill} testID={`question-abort-${question.id}`}
           disabled={disabled || busy} onPress={() => respond({ abort: true })} /> : null}
-        <Button colors={colors} label={busy ? '正在提交…' : review ? '批准计划' : '提交回答'} icon="checkmark-outline" style={layout.fill}
+        <Button colors={colors} label={busy ? t('正在提交…') : review ? t('批准计划') : t('提交回答')} icon="checkmark-outline" style={layout.fill}
           testID={`question-submit-${question.id}`} disabled={!canRespond || disabled} busy={busy}
           onPress={() => respond(structured ? answers : answers[0].selected[0] || answers[0].custom || '')} />
       </View> : null}
@@ -195,7 +196,7 @@ function MobilePendingCard({ part, available, colors, height, hostName, pending,
     <Pressable testID={`request-summary-${id}`} accessibilityRole="button" accessibilityState={{ expanded }}
       style={styles.requestSummary} onPress={() => setExpanded(!expanded)}>
       <Text numberOfLines={1} style={[styles.requestSummaryText, { color: colors.text }]}>{title}</Text>
-      {countdown ? <Text testID={`request-countdown-${id}`} style={[styles.requestCountdown, { color: colors.secondary }]}>剩余 {countdown}</Text> : null}
+      {countdown ? <Text testID={`request-countdown-${id}`} style={[styles.requestCountdown, { color: colors.secondary }]}>{t('剩余 {{time}}', { time: countdown })}</Text> : null}
       <Glyph name={expanded ? 'chevron-up' : 'chevron-down'} size={16} color={colors.muted} />
     </Pressable>
     <MotionPanel open={expanded} keepMounted>
@@ -219,9 +220,9 @@ function MobilePendingRequests({ requests, ...props }: Omit<Parameters<typeof Mo
   const { colors } = props;
   return <View testID="composer-pending-requests" style={styles.pendingRequests}>
     {requests.length > 1 ? <View style={styles.requestNavigation}>
-      <Text style={[styles.requestContext, { color: colors.secondary }]}>{requests.length} 条待处理请求</Text>
-      <Button colors={colors} kind="secondary" label="上一条" disabled={selected === 0} onPress={() => setPreferred(requestId(requests[selected - 1]))} />
-      <Button colors={colors} kind="secondary" label="下一条" disabled={selected === requests.length - 1} onPress={() => setPreferred(requestId(requests[selected + 1]))} />
+      <Text style={[styles.requestContext, { color: colors.secondary }]}>{t('{{n}} 条待处理请求', { n: requests.length })}</Text>
+      <Button colors={colors} kind="secondary" label={t('上一条')} disabled={selected === 0} onPress={() => setPreferred(requestId(requests[selected - 1]))} />
+      <Button colors={colors} kind="secondary" label={t('下一条')} disabled={selected === requests.length - 1} onPress={() => setPreferred(requestId(requests[selected + 1]))} />
     </View> : null}
     {requests.map((part, index) => <MobilePendingCard key={requestId(part)} part={part} visible={selected === index} {...props} />)}
   </View>;
@@ -256,7 +257,7 @@ function MessageRow({ message, previous, detail, hostName, colors, online, media
         <View style={styles.author}>
           <WorkspaceIdentity title={detail?.workspaceName || 'Agent'} glyph={detail?.icon} kind={detail?.target.kind} colors={colors}
             hostId={reference.hostId} workspaceId={detail?.workspaceId} mediaVersion={mediaVersion} online={online} loadAvatar={model.loadWorkspaceAvatar} />
-          <Text numberOfLines={1} style={[styles.authorName, { color: colors.secondary }]}>{detail?.target.kind === 'agent' ? '调度 Agent' : (detail?.title || 'Worker')}</Text>
+          <Text numberOfLines={1} style={[styles.authorName, { color: colors.secondary }]}>{detail?.target.kind === 'agent' ? t('调度 Agent') : (detail?.title || 'Worker')}</Text>
         </View>
       ) : null}
       {standaloneImages.length || files.length ? (
@@ -312,27 +313,27 @@ function ThreadOverlays({ overlay, allowed, colors, close, selectText, copyText 
     {content.kind === 'image' ? <ThreadImageViewer key={content.image.uri} image={content.image} colors={colors} close={close} />
       : content.kind === 'selection' ? <View style={[layout.fill, { backgroundColor: colors.page }]}>
         <View style={styles.selectionHeader}>
-          <Text accessibilityRole="header" style={[styles.menuLabel, layout.fill, { color: colors.text }]}>选择文本</Text>
-          <IconButton colors={colors} label="关闭文本选择" icon="close" onPress={close} />
+          <Text accessibilityRole="header" style={[styles.menuLabel, layout.fill, { color: colors.text }]}>{t('选择文本')}</Text>
+          <IconButton colors={colors} label={t('关闭文本选择')} icon="close" onPress={close} />
         </View>
         <ScrollView bounces={false} overScrollMode="never" contentContainerStyle={styles.selection}>
-          <Text style={[styles.selectionHint, { color: colors.secondary }]}>长按文字，然后拖动手柄选择要复制的内容。</Text>
+          <Text style={[styles.selectionHint, { color: colors.secondary }]}>{t('长按文字，然后拖动手柄选择要复制的内容。')}</Text>
           <Text testID="thread-selectable-text" selectable selectionColor={colors.selection}
             style={[styles.selectionText, { color: colors.text }]}>{content.text}</Text>
         </ScrollView>
       </View> : <>
-        <Pressable testID="thread-message-menu-dismiss" accessibilityRole="button" accessibilityLabel="关闭消息菜单" onPress={close}
+        <Pressable testID="thread-message-menu-dismiss" accessibilityRole="button" accessibilityLabel={t('关闭消息菜单')} onPress={close}
           style={[StyleSheet.absoluteFill, { backgroundColor: colors.text, opacity: 0.14 }]} />
         <View accessibilityRole="menu" style={[styles.messageMenu, layout.hairline, layout.floating, { backgroundColor: colors.page, borderColor: colors.line }]}>
           <Pressable accessibilityRole="menuitem" onPress={() => copyText(content.text)}
             style={({ pressed }) => [styles.menuAction, pressed && { backgroundColor: colors.pressed }]}>
             <Glyph name="copy-outline" size={20} color={colors.text} />
-            <Text style={[styles.menuLabel, { color: colors.text }]}>复制</Text>
+            <Text style={[styles.menuLabel, { color: colors.text }]}>{t('复制')}</Text>
           </Pressable>
           <Pressable accessibilityRole="menuitem" onPress={() => selectText(content.text)}
             style={({ pressed }) => [styles.menuAction, pressed && { backgroundColor: colors.pressed }]}>
             <Glyph name="text-outline" size={20} color={colors.text} />
-            <Text style={[styles.menuLabel, { color: colors.text }]}>选择文本</Text>
+            <Text style={[styles.menuLabel, { color: colors.text }]}>{t('选择文本')}</Text>
           </Pressable>
         </View>
       </>}
@@ -391,17 +392,17 @@ export function ThreadScreen({ colors, close, model, thread, device, initialConv
   const latestRowKey = messages.length ? messages[messages.length - 1].id || String(messages.length - 1) : undefined;
   const authoritativeEmpty = rawMessages?.length === 0 && thread.data?.olderThan === undefined;
   const terminalOutput = rawMessages?.some(message => message.role === 'system' && message.id === `terminal:${thread.ref.id}`);
-  const connectionNotice = device?.state === 'connecting' ? '正在重新连接电脑。'
-    : thread.error ?? (!available ? '设备离线。恢复连接后可以发送和审批。' : undefined);
+  const connectionNotice = device?.state === 'connecting' ? t('正在重新连接电脑。')
+    : thread.error ?? (!available ? t('设备离线。恢复连接后可以发送和审批。') : undefined);
   const turnLabel = requests.length ? undefined
-    : thread.turnState === 'processing' ? '处理中…'
-    : thread.turnState === 'background' ? '调度正在后台处理'
-    : thread.turnState === 'waiting' ? '等待你的操作，请查看电脑。'
-    : thread.delivery === 'queued' && thread.ref.kind === 'worker' ? '已加入桌面邮箱队列'
-    : thread.delivery === 'sent' ? '已发出' : undefined;
+    : thread.turnState === 'processing' ? t('处理中…')
+    : thread.turnState === 'background' ? t('调度正在后台处理')
+    : thread.turnState === 'waiting' ? t('等待你的操作，请查看电脑。')
+    : thread.delivery === 'queued' && thread.ref.kind === 'worker' ? t('已加入桌面邮箱队列')
+    : thread.delivery === 'sent' ? t('已发出') : undefined;
   const queueLabel = thread.ref.kind !== 'agent' ? undefined
-    : thread.delivery === 'queued' ? '已发出，排队中'
-    : thread.queuedCount ? `${thread.queuedCount} 条消息排队中` : undefined;
+    : thread.delivery === 'queued' ? t('已发出，排队中')
+    : thread.queuedCount ? t('{{n}} 条消息排队中', { n: thread.queuedCount }) : undefined;
   const feedbackLabel = [turnLabel, queueLabel].filter(Boolean).join(' · ') || undefined;
 
   const cancelEndAlignment = useCallback(() => {
@@ -459,8 +460,8 @@ export function ThreadScreen({ colors, close, model, thread, device, initialConv
   function copyMessage(text: string) {
     try {
       Clipboard.setString(text);
-      AccessibilityInfo.announceForAccessibility('已复制');
-    } catch { setError('无法复制，请稍后重试。'); }
+      AccessibilityInfo.announceForAccessibility(t('已复制'));
+    } catch { setError(t('无法复制，请稍后重试。')); }
     closeOverlay();
   }
 
@@ -475,7 +476,7 @@ export function ThreadScreen({ colors, close, model, thread, device, initialConv
     try {
       await model.loadOlder(thread.ref);
     } catch (failure) {
-      if (attached.current) setError(errorText(failure, '未能加载更早的消息。'));
+      if (attached.current) setError(errorText(failure, t('未能加载更早的消息。')));
     } finally {
       isLoadingOlder.current = false;
       if (attached.current) setLoadingOlder(false);
@@ -501,7 +502,7 @@ export function ThreadScreen({ colors, close, model, thread, device, initialConv
         if (attached.current) setQuestionResults((current) => new Map(current).set(operation.id, result));
       }
     } catch (failure) {
-      if (attached.current) setError(errorText(failure, operation.kind === 'approval' ? '未能提交审批结果。' : '未能提交回答。'));
+      if (attached.current) setError(errorText(failure, operation.kind === 'approval' ? t('未能提交审批结果。') : t('未能提交回答。')));
     } finally {
       processing.current = false;
       if (attached.current) setPending(undefined);
@@ -603,13 +604,13 @@ export function ThreadScreen({ colors, close, model, thread, device, initialConv
       </>}
       dismissOverlay={dismissComposer} error={error} setError={setError} onSent={() => jumpToLatest(false)}>
       {bottomClearance => <>
-        <DetailHeader colors={colors} title={detail?.title || (thread.ref.kind === 'agent' ? '调度对话' : 'Worker 会话')}
+        <DetailHeader colors={colors} title={detail?.title || (thread.ref.kind === 'agent' ? t('调度对话') : t('Worker 会话'))}
           detail={detail?.workspaceName ? `${thread.hostName} · ${detail.workspaceName}` : thread.hostName}
-          close={close} action={<Pill label={status.label} tone={status.tone} colors={colors} />} />
+          close={close} action={<Pill label={t(status.label)} tone={status.tone} colors={colors} />} />
         {connectionNotice ? <View style={styles.noticeWrap}><Notice colors={colors} text={connectionNotice}
           error={!!thread.error && device?.state !== 'connecting'} /></View> : null}
         {thread.loading && !thread.data ? (
-          <View style={styles.loading}><ActivityIndicator color={colors.accent} /><Text style={{ color: colors.muted }}>正在加载对话</Text></View>
+          <View style={styles.loading}><ActivityIndicator color={colors.accent} /><Text style={{ color: colors.muted }}>{t('正在加载对话')}</Text></View>
         ) : (
           <View style={layout.fill}>
             <FlatList
@@ -661,13 +662,13 @@ export function ThreadScreen({ colors, close, model, thread, device, initialConv
               }}
               scrollEventThrottle={64}
               maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
-              ListHeaderComponent={thread.data?.olderThan ? <Button colors={colors} kind="secondary" style={styles.older} label={loadingOlder ? '正在加载…' : '加载更早消息'}
+              ListHeaderComponent={thread.data?.olderThan ? <Button colors={colors} kind="secondary" style={styles.older} label={loadingOlder ? t('正在加载…') : t('加载更早消息')}
                 onPress={() => { void loadOlder(); }} busy={loadingOlder} disabled={!available} testID="load-older" /> : null}
               ListEmptyComponent={<EmptyState colors={colors} icon="chatbubble-ellipses-outline"
-                title={thread.error ? '暂时无法打开对话' : terminalOutput ? '终端输出在电脑上查看' : '这里还没有消息'}
-                detail={terminalOutput ? undefined : thread.data && canSend ? '输入消息并发送，开始这段对话。' : '连接设备后可以加载会话记录。'}
-                action={available && thread.error ? <Button colors={colors} kind="secondary" label="重新加载" onPress={() => {
-                  void model.openThread(thread.ref).catch((failure: unknown) => setError(errorText(failure, '未能加载对话。')));
+                title={thread.error ? t('暂时无法打开对话') : terminalOutput ? t('终端输出在电脑上查看') : t('这里还没有消息')}
+                detail={terminalOutput ? undefined : thread.data && canSend ? t('输入消息并发送，开始这段对话。') : t('连接设备后可以加载会话记录。')}
+                action={available && thread.error ? <Button colors={colors} kind="secondary" label={t('重新加载')} onPress={() => {
+                  void model.openThread(thread.ref).catch((failure: unknown) => setError(errorText(failure, t('未能加载对话。'))));
                 }} /> : undefined} />}
               renderItem={({ item, index }) => <View testID={index === messages.length - 1 ? 'thread-latest-row' : undefined} onLayout={index === messages.length - 1 ? () => {
                 laidOutLatest.current = item.id || String(index);
@@ -680,11 +681,11 @@ export function ThreadScreen({ colors, close, model, thread, device, initialConv
               </View>}
             />
             <MotionPanel open={showLatest && !!messages.length} style={[styles.latestPosition, { bottom: bottomClearance + 8 }]}>
-              <Pressable testID="thread-jump-latest" accessibilityRole="button" accessibilityLabel="返回最新消息"
+              <Pressable testID="thread-jump-latest" accessibilityRole="button" accessibilityLabel={t('返回最新消息')}
                 style={({ pressed }) => [styles.latestButton, layout.hairline, layout.floating, { backgroundColor: pressed ? colors.raised : colors.page, borderColor: colors.line }]}
                 onPress={() => jumpToLatest(!reducedMotion)}>
                 <Glyph name="arrow-down" size={16} color={colors.text} />
-                <Text style={[styles.latestText, { color: colors.text }]}>最新消息</Text>
+                <Text style={[styles.latestText, { color: colors.text }]}>{t('最新消息')}</Text>
               </Pressable>
             </MotionPanel>
           </View>

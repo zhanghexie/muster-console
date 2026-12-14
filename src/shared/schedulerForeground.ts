@@ -1,5 +1,5 @@
 import type { ChatMessage } from './types';
-import { resolveChatHistoryWindow } from './chatHistory';
+import { resolveChatHistoryBounds } from './chatHistory';
 import { uiRenderWidgetFromToolCall } from './uiArtifactLink';
 import { uiWidgetIdentity } from './uiWidgetProtocol';
 
@@ -73,12 +73,32 @@ export function projectSchedulerForegroundMessage(message: ChatMessage, previous
   };
 }
 
+/** Rank rows without projecting text, tools or cards outside the requested page. */
+export function hasSchedulerForegroundMessage(message: ChatMessage, previous?: ChatMessage): boolean {
+  return !isSchedulerBackgroundMessage(message, previous) ||
+    (message.role === 'assistant' && !!(message.userQuestion || message.plan));
+}
+
 export function schedulerForegroundHistoryPage(display: readonly ChatMessage[], before?: number, limit?: number, target?: string) {
-  const messages: ChatMessage[] = [];
-  for (const [index, item] of display.entries()) {
-    const visible = projectSchedulerForegroundMessage(item, display[index - 1]);
-    if (visible) messages.push(visible);
+  let total = 0;
+  let targetRank = target ? -1 : undefined;
+  for (let i = 0; i < display.length; i++) {
+    const row = display[i];
+    if (!hasSchedulerForegroundMessage(row, display[i - 1])) continue;
+    if (targetRank === -1 && row.id === target) targetRank = total;
+    total++;
   }
-  const { start, end } = resolveChatHistoryWindow(messages, before, limit, target);
-  return { messages: messages.slice(start, end), before: start, total: messages.length, hasEarlier: start > 0 };
+
+  const { start, end } = resolveChatHistoryBounds(total, before, limit, targetRank);
+  const messages: ChatMessage[] = [];
+  const backwards = total - end < start;
+  let skip = backwards ? total - end : start;
+  for (let i = backwards ? display.length - 1 : 0; messages.length < end - start; i += backwards ? -1 : 1) {
+    const row = display[i], previous = display[i - 1];
+    if (!hasSchedulerForegroundMessage(row, previous)) continue;
+    if (skip > 0) { skip--; continue; }
+    messages.push(projectSchedulerForegroundMessage(row, previous)!);
+  }
+  if (backwards) messages.reverse();
+  return { messages, before: start, total, hasEarlier: start > 0 };
 }

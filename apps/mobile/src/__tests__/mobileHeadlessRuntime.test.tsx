@@ -23,7 +23,7 @@ jest.mock('../controller', () => ({ MobileController: class {
     return () => { mockSnapshots.delete(listener); };
   };
 } }));
-jest.mock('../androidNetworkRoute', () => ({ getAndroidNetworkRoute: mockReadRoute, subscribeAndroidNetworkRoute: mockRoute }));
+jest.mock('../networkRoute', () => ({ getMobileNetworkRoute: mockReadRoute, subscribeMobileNetworkRoute: mockRoute }));
 jest.mock('expo', () => ({ requireOptionalNativeModule: (...args: unknown[]) => mockNativeModule(...args) }));
 jest.mock('../ui/MobileRoot', () => ({ MobileRoot: () => null }));
 jest.mock('../ui/AndroidUpdatePanel', () => ({ AndroidUpdatePanel: () => null }));

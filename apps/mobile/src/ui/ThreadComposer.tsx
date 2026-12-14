@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { ActivityIndicator, Keyboard, Pressable, StyleSheet, TextInput, View } from 'react-native';
+import { t } from '../i18n';
 import { attachmentIssue, pickAttachments, type AttachmentSource } from '../attachments';
 import { MOBILE_DRAFT_TEXT_LIMIT, type MobileModel, type MobileOpenThread } from '../model';
 import { AttachmentTray, ComposerAction, DraftAttachments, ModelChooser } from './ComposerTools';
@@ -107,7 +108,7 @@ export function ThreadComposer({ children, colors, model, thread, available, con
       await model.setModel(thread.ref, modelId);
       if (attached.current) setMenu(undefined);
     } catch (failure) {
-      if (attached.current) setModelError(errorText(failure, '未能切换模型，请重试。'));
+      if (attached.current) setModelError(errorText(failure, t('未能切换模型，请重试。')));
     } finally {
       isChangingModel.current = false;
       if (attached.current) setChangingModel(undefined);
@@ -133,7 +134,7 @@ export function ThreadComposer({ children, colors, model, thread, available, con
         await model.rememberDraftAttachments?.(thread.ref, next);
       }
     } catch (failure) {
-      if (attached.current) setError(errorText(failure, saving ? '附件草稿未能保存，请重试添加。' : '无法打开手机上的文件，请重试。'));
+      if (attached.current) setError(errorText(failure, saving ? t('附件草稿未能保存，请重试添加。') : t('无法打开手机上的文件，请重试。')));
     } finally {
       isPicking.current = false;
       if (attached.current) setPicking(false);
@@ -148,7 +149,7 @@ export function ThreadComposer({ children, colors, model, thread, available, con
     try {
       await model.rememberDraftAttachments?.(thread.ref, attachments.filter(file => file.id !== id));
     } catch (failure) {
-      if (attached.current) setError(errorText(failure, '附件草稿未能更新，请重试移除。'));
+      if (attached.current) setError(errorText(failure, t('附件草稿未能更新，请重试移除。')));
     } finally {
       isPicking.current = false;
       if (attached.current) setPicking(false);
@@ -179,7 +180,7 @@ export function ThreadComposer({ children, colors, model, thread, available, con
         onSent();
       }
     } catch (failure) {
-      if (attached.current) setError(errorText(failure, '未能发送消息，草稿已保留。'));
+      if (attached.current) setError(errorText(failure, t('未能发送消息，草稿已保留。')));
     } finally {
       isSending.current = false;
       if (attached.current) setSending(false);
@@ -202,21 +203,21 @@ export function ThreadComposer({ children, colors, model, thread, available, con
               <FrostedSurface backdrop={backdrop} colors={colors} radius={composerRadius} />
               <DraftAttachments colors={colors} attachments={attachments} disabled={sending || picking} remove={id => { void removeAttachment(id); }} />
               <View style={styles.inputRow}>
-                {hasModels ? <ComposerAction colors={colors} label={`切换模型，${selectedModel?.label ?? '默认模型'}`} icon="hardware-chip-outline"
+                {hasModels ? <ComposerAction colors={colors} label={t('切换模型，{{name}}', { name: selectedModel?.label ?? t('默认模型') })} icon="hardware-chip-outline"
                   testID="composer-model" onPress={showModels} disabled={toolsDisabled} expanded={chooserOpen} /> : null}
-                <TextInput testID="composer-input" accessibilityLabel="消息" value={draft} onChangeText={updateDraft} maxLength={MOBILE_DRAFT_TEXT_LIMIT}
+                <TextInput testID="composer-input" accessibilityLabel={t('消息')} value={draft} onChangeText={updateDraft} maxLength={MOBILE_DRAFT_TEXT_LIMIT}
                   {...inputColors(colors)}
                   underlineColorAndroid="transparent"
                   onFocus={() => { if (trayOpen) setMenu(undefined); }}
-                  placeholder={available ? (thread.data && !canSend ? '只读会话' : '输入消息') : '连接设备后发送'} placeholderTextColor={colors.secondary}
+                  placeholder={available ? (thread.data && !canSend ? t('只读会话') : t('输入消息')) : t('连接设备后发送')} placeholderTextColor={colors.secondary}
                   multiline scrollEnabled editable={canSend && draftReady} autoCorrect={false} autoCapitalize="sentences"
                   style={[styles.input, { color: colors.text }]} />
-                {hasAttachments ? <ComposerAction colors={colors} label={trayOpen ? '关闭附件' : '添加附件'} icon={trayOpen ? 'close' : 'add'}
+                {hasAttachments ? <ComposerAction colors={colors} label={trayOpen ? t('关闭附件') : t('添加附件')} icon={trayOpen ? 'close' : 'add'}
                   testID="composer-add-attachment" onPress={toggleTray} expanded={trayOpen}
                   disabled={!trayOpen && (!draftReady || toolsDisabled || !canAddFiles)}
-                  hint={canAddFiles ? undefined : '移除一个待发附件后可以继续添加'} /> : null}
-                <Pressable testID="send-message" accessibilityRole="button" accessibilityLabel={sending && attachments.length ? '正在发送附件' : '发送消息'}
-                  accessibilityHint={canWaitToSendText && sendReady ? '连接恢复后发送' : undefined}
+                  hint={canAddFiles ? undefined : t('移除一个待发附件后可以继续添加')} /> : null}
+                <Pressable testID="send-message" accessibilityRole="button" accessibilityLabel={sending && attachments.length ? t('正在发送附件') : t('发送消息')}
+                  accessibilityHint={canWaitToSendText && sendReady ? t('连接恢复后发送') : undefined}
                   accessibilityState={{ disabled: !sendReady, busy: sending }} disabled={!sendReady} onPress={() => { void send(); }}
                   style={({ pressed }) => [styles.send, { backgroundColor: sendReady || sending ? colors.action : colors.raised, opacity: pressed ? 0.83 : 1 }]}>
                   {sending ? <ActivityIndicator color={colors.onAction} size="small" /> : <Glyph name="arrow-up" color={sendReady ? colors.onAction : colors.disabled} size={23} />}

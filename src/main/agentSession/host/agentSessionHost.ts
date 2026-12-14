@@ -29,7 +29,8 @@ import { GuiSessionStore } from '../persist';
 import { HarnessModelAdmission } from '../harnessModelAdmission';
 import { resolveLlmConfig } from '../../config';
 import { t } from '../../../shared/i18n';
-import type { HostCore, SessionEntry } from './internal';
+import type { HostCore, RejectedEventWrite, SessionEntry, WorkerTurnInput } from './internal';
+import type { SessionEventFlushBackpressure } from '../../runtimeKernel/sessionEventLog';
 import * as base from './base';
 import { switchGuiHarness } from './harnessSwitch';
 import * as lifecycle from './lifecycle';
@@ -43,11 +44,11 @@ import * as settings from './settings';
 import * as observation from './observation';
 import * as modelParameters from './modelParameters';
 import { captureWorkspaceExecutionContext } from '../../workspaceExecutionContext';
-import type { ComposerReplySuggestions } from '../../../shared/replySuggestions';
-import * as suggestions from './suggestions';
 import { captureSessionHarnessModelExpected, sameSessionHarnessModelExpected, type SessionHarnessModelExpected } from '../harnessModelIdentity';
 import { GuiWorkerAdapterRegistry } from '../guiWorkerAdapter';
-import { onEventWriteFailure } from './eventWriteFault';
+import { dispatchAfterTurn, finishTurn, startTurn } from './turn';
+import { consumeEvents } from './events';
+import { deferForEventWriteFlush, onEventWriteFailure } from './eventWriteFault';
 
 export class AgentSessionHost implements HostCore {
   get semanticRoot(): string { return this.userDataDir; }
@@ -72,7 +73,7 @@ export class AgentSessionHost implements HostCore {
   /** 流式正文节流落盘（回合中崩溃的丢失窗口从「整回合」压到 2s） */
   readonly streamPersistTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** 每连接只挂一个事件泵（error 后连接复用时防双泵瓜分事件） */
-  readonly pumpedConns = new WeakSet<GuiRuntimeConnection>();
+  private readonly pumpedConns = new WeakSet<GuiRuntimeConnection>();
 
   constructor(ctx: AppContext, opts: { userDataDir: string }) {
     this.ctx = ctx;
@@ -84,6 +85,36 @@ export class AgentSessionHost implements HostCore {
     ]);
     this.store = new GuiSessionStore(opts.userDataDir, () => this.ctx.config.get().liveThinkingOnly !== false, startupLiveIds, ctx.sessionLogs,
       (sessionId, failure) => onEventWriteFailure(this, sessionId, failure));
+  }
+
+  startEventPump(entry: SessionEntry, connection: GuiRuntimeConnection): void {
+    if (this.pumpedConns.has(connection)) return;
+    this.pumpedConns.add(connection);
+    consumeEvents(this, entry, connection);
+  }
+
+  maybeAutoCompact(entry: SessionEntry): void {
+    messaging.maybeAutoCompact(this, entry);
+  }
+
+  startWorkerTurn(entry: SessionEntry, input: WorkerTurnInput): Promise<void> {
+    return startTurn(this, entry, input);
+  }
+
+  finishWorkerTurnHoldingQueue(entry: SessionEntry): void {
+    finishTurn(this, entry, { holdQueue: true });
+  }
+
+  deferForEventWriteFlush(entry: SessionEntry, pressure: SessionEventFlushBackpressure, rejected?: RejectedEventWrite): void {
+    deferForEventWriteFlush(this, entry, pressure, rejected);
+  }
+
+  finishStorageFaultTurn(entry: SessionEntry, storageError: string): void {
+    finishTurn(this, entry, { storageError });
+  }
+
+  resumeAfterEventWrite(entry: SessionEntry): void {
+    if (this.entries.get(entry.sessionId) === entry) dispatchAfterTurn(this, entry);
   }
 
   registerDriver(driver: GuiRuntimeDriver): void {
@@ -189,6 +220,10 @@ export class AgentSessionHost implements HostCore {
     return observation.observeTurnOutcome(this, sessionId, assistantMessageId);
   }
 
+  observeWorkflowTurn(sessionId: string, assistantMessageId: string) {
+    return observation.observeWorkflowTurn(this, sessionId, assistantMessageId);
+  }
+
   /** 最近一条 assistant 回复（正文 text part 拼接；无回复或纯空返回 null） */
   lastAssistantReply(sessionId: string): { id: string; text: string } | null {
     return lifecycle.lastAssistantReply(this, sessionId);
@@ -224,11 +259,6 @@ export class AgentSessionHost implements HostCore {
       base.syncEntry(this, entry);
       return true;
     };
-  }
-
-  /** Clear only the exact current suggestion snapshot; pending questions remain intact. */
-  clearSuggestedReplies(sessionId: string, expected: ComposerReplySuggestions): boolean {
-    return suggestions.clearSuggestedReplies(this, sessionId, expected);
   }
 
   messageCount(sessionId: string): number {
@@ -336,9 +366,9 @@ export class AgentSessionHost implements HostCore {
   }
 
   /** Trusted mailbox intent; active-turn mechanisms belong to the connection. */
-  async deliverMessage(sessionId: string, message: import('../../../shared/runtimeCommunication').RuntimeMessage) {
+  async deliverMessage(sessionId: string, message: import('../../../shared/runtimeCommunication').RuntimeMessage, mailbox?: { signal?: AbortSignal; stillNeeded(): boolean }) {
     return messaging.send(this, sessionId, message.text, undefined, {
-      host: true, messageId: message.messageId, nativeMessage: message, steerOnBusy: false
+      host: true, messageId: message.messageId, nativeMessage: message, steerOnBusy: false, mailbox
     });
   }
 
@@ -373,6 +403,7 @@ export class AgentSessionHost implements HostCore {
       workflowAssistantMessageId?: string;
       /** Host-only continuation evidence; never accepted from renderer or tool arguments. */
       desktopContinuation?: import('../../../shared/hostNotification').HostDesktopContinuation;
+      mailbox?: { signal?: AbortSignal; stillNeeded(): boolean };
       nativeMessage?: import('../../../shared/runtimeCommunication').RuntimeMessage;
     }
   ): Promise<{

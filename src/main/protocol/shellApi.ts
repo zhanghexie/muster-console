@@ -30,7 +30,6 @@ import {runWithExternalMemoryCandidate} from '../agent/turnScope';
 import { bindWorkerToolArgs, workerToolRequiresToken } from '../capabilities/workerBinding';
 import { expandRunToolCall } from '../capabilities/runRouter';
 import { runToolDomainOf } from '../capabilities/catalog/runTools';
-import { captureTurnShots, recordBrowserToolUse } from '../browser/turnShotCapture';
 import { requestAbort } from './requestAbort';
 import { AcceptedWork } from '../net/acceptedWork';
 import { userDataStorage } from '../runtimeKernel/storageRootResolver';
@@ -202,11 +201,6 @@ export class ShellApiServer {
     const parsed = parseStatusBody(body);
     if (parsed.activity) {
       this.ctx.sessions.applyActivitySignal(sessionId, parsed.activity, parsed.event, parsed.toolUseId);
-      // CLI 回合截图证据（任务 D）：终端 Worker 报 idle 即回合收口——取走本回合实际
-      // 用过的 browser tab 归集截图。fire-and-forget，失败不影响状态上报。
-      if (parsed.activity === 'idle' && this.ctx.sessions.get(sessionId)?.type === 'terminal') {
-        void captureTurnShots(this.ctx, sessionId);
-      }
     }
     // HTTP needs_you 与 setStatus 工具共用用户注意通知预算；会话消息不计入。
     // CLI 首条简报 教的状态主通道不得绕过预算。预算尽：不 setPhase（不发「等人」
@@ -423,10 +417,8 @@ export class ShellApiServer {
           if (!caller && workerToolRequiresToken(execName)) throw new UnauthenticatedHostCall(`Tool ${publicName} requires an authenticated Worker session.`);
           const selfParams = { ...bound }; delete selfParams[ACTOR_SESSION_ID_ARG];
           const executorArgs = selfAction ? { action: selfAction, params: selfParams } : bound;
-          const result = await executeTool(this.ctx, execName, JSON.stringify(executorArgs), {
+          return executeTool(this.ctx, execName, JSON.stringify(executorArgs), {
             signal: request.signal, ...(caller ? { callingSessionId: caller.id } : {}) });
-          if (caller) recordBrowserToolUse(caller.id, execName, bound, result);
-          return result;
         };
         try {
           let value: unknown;

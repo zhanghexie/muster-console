@@ -1,0 +1,21 @@
+#!/bin/sh
+# Disposable demo CLI: use the real example tests and no model or credentials.
+case "$1" in
+--version|-v) echo "1.0.0"; exit 0;;
+esac
+if [ -f .demo-rule.json ]; then
+  exec node "$(dirname "$0")/lookup.cjs"
+fi
+printf '\033[36mAfterglow    /    Festival schedule\033[0m\n\n'
+node --test tests/schedule.test.mjs
+printf '\n  src/schedule.mjs:7\n  tests/schedule.test.mjs\n\n'
+if [ -f .demo-attach ];then
+  stty -echo
+  IFS= read -r line
+  if [ "$(cat .demo-attach)" = zh ]; then
+    printf '\n  ▸  核对演出表中的重叠提示。\n     附件   Afterglow.png\n'
+  else
+    printf '\n  ▸  Check the overlap warning in the schedule.\n     Attachment   Afterglow.png\n'
+  fi
+fi
+while read -r line;do :;done

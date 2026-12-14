@@ -63,6 +63,8 @@ export interface HarnessPickerCatalog {
   /** Includes the current directory generation; use for a configuration commit. */
   commitStamp?: string;
   canRefresh: boolean;
+  /** Native event identity. CLI products can share a GUI or ACP catalog. */
+  catalogAdapter?: { runtimeId: string; agentId?: string };
   canSetModel?: boolean;
 }
 

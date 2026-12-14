@@ -39,3 +39,14 @@ test('Android adaptive foreground keeps the full orbit and nodes in the launcher
   assert.equal(config.ios.icon ?? config.icon, '../../build/icon.png');
   assert.equal(config.android.icon ?? config.icon, '../../build/icon.png');
 });
+
+test('iOS permission prompts include the same localized purpose keys in Chinese and English', () => {
+  const english = config.locales.en.ios;
+  const chinese = config.locales['zh-Hans'].ios;
+  for (const key of ['NSCameraUsageDescription', 'NSPhotoLibraryUsageDescription', 'NSLocalNetworkUsageDescription']) {
+    assert.match(english[key], /[A-Za-z]/);
+    assert.doesNotMatch(english[key], /\p{Script=Han}/u);
+    assert.match(chinese[key], /\p{Script=Han}/u);
+    assert.equal(config.ios.infoPlist[key], english[key]);
+  }
+});

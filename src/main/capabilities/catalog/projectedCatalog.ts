@@ -2,7 +2,7 @@ import { residentHostToolIds } from '../../../shared/toolDiscovery';
 import { isToolDefHidden, type TurnHiddenTools } from '../../../shared/turnVisibility';
 import { listResidentWorkerToolMetas, type HostToolPresetId } from '../../../shared/hostTools';
 import { isWorkflowOutputTool } from '../../../shared/workflowOutputTools';
-import { getToolDef } from './api';
+import { getToolDef } from './registry';
 import { projectHostDefinitions, type ProjectedHostDefinition } from './hostProjection';
 import { projectHostDescriptions } from './projectedDescriptions';
 import type { ToolDef } from './types';

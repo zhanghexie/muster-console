@@ -14,12 +14,33 @@ import { toDisplayMessage } from '../../src/renderer/src/chatSurface/guiMessageV
 import { guiMessageText } from '../../src/shared/guiWorker';
 import { withoutDisplayThinking } from '../../src/shared/thinkingDisplay';
 import { cloneOrchestratorForkMessage, toOrchestratorForkSeeds } from '../../src/shared/orchestratorFork';
+import { currentApiMock } from './helpers/api-mock';
 
 const letter = { id: 'mail-one', mailboxWorkspaceId: 'ws', from: 'child', fromName: '星探', read: true,
   text: '已经核对三个文件。\n请查看第二项。', offset: 0, nextOffset: null,
   sourceAgent: { sessionId: 'child', name: '星探', characterId: 'scout' } };
 const call = (data: unknown): ToolCallRecord => ({ id: 'read', name: 'sessions.readMessages', arguments: '{}', status: 'ok', result: JSON.stringify(data) });
 describe('实际读信正文展示', () => {
+  it('切换语言时只翻译调度身份和匹配角色的任务名冠名', async () => {
+    const pages = readMailPresentations([call({ messages: [
+      { ...letter, id: 'dispatcher', from: 'orchestrator:ws', fromName: '调度', sourceAgent: undefined },
+      { ...letter, id: 'worker', sourceAgent: { sessionId: 'qa', characterId: 'pixel', name: '像素 · 收藏验收' } },
+      { ...letter, id: 'custom', sourceAgent: { sessionId: 'custom', name: '调度' } },
+      { ...letter, id: 'other', sourceAgent: { sessionId: 'other', characterId: 'scout', name: '像素 · 设计' } },
+    ] })]);
+    const original = structuredClone(pages);
+    render(<ReadMailCards pages={pages} />);
+    try {
+      act(() => { applyLocaleSetting('en'); });
+      expect(await screen.findByText('Dispatcher · Letter')).toBeTruthy();
+      expect(screen.getByText('Pixel · 收藏验收 · Letter')).toBeTruthy();
+      expect(screen.getByText('调度 · Letter')).toBeTruthy();
+      expect(screen.getByText('像素 · 设计 · Letter')).toBeTruthy();
+      act(() => { applyLocaleSetting('zh-CN'); });
+      expect(await screen.findByText('像素 · 收藏验收 · 来信')).toBeTruthy();
+      expect(pages).toEqual(original);
+    } finally { act(() => { applyLocaleSetting('zh-CN'); }); }
+  });
   it('宿主附加的来信不依赖 Harness 工具名称或结果，历史折叠不重复', async () => {
     const page = readMailPresentations([call({ messages: [letter] })]);
     const gui = { id: 'gui', role: 'assistant' as const, ts: 1,
@@ -88,16 +109,34 @@ describe('实际读信正文展示', () => {
     const tool = toDisplayToolCall({ id: start.toolCallId, name: start.toolName, input: start.input, status: result.ok ? 'ok' : 'error', output: result.output });
     expect(readMailPresentations([tool]).map(page => page.text)).toEqual([letter.text]);
   });
-  it('来信标签和正文区间随语言切换，原始内容不变', async () => {
+  it('旧转写缺少邮箱位置时保留已存正文并明确全文暂不可用', async () => {
     const page = readMailPresentations([call({ ...letter, offset: 40, nextOffset: 70 })]);
     const { container } = render(<ReadMailCards pages={page}/>);
     expect(screen.getByText('星探 · 来信')).toBeTruthy();
     try {
       act(() => { applyLocaleSetting('en'); });
       expect(await screen.findByText('星探 · Letter')).toBeTruthy();
-      expect(screen.getByText(`Message excerpt · characters 41–${40 + letter.text.length}`)).toBeTruthy();
+      expect(screen.getByText('The full letter is unavailable')).toBeTruthy();
       expect(container.querySelector('.read-mail-letter-body')?.textContent).toBe(letter.text);
     } finally { act(() => { applyLocaleSetting('zh-CN'); }); }
+  });
+  it('读取多页时只显示一张来信卡，并从原邮箱取回完整正文', async () => {
+    const api = currentApiMock();
+    api.override('sessions.readMailBody', async () => '信件开头。\n\n这是 Agent 尚未读取的信件结尾。');
+    const entry = { ...letter, id: 'm-68', mailboxWorkspaceId: 'other:workspace' };
+    const first = call({ ...entry, text: '信件开头。', offset: 0, nextOffset: 5 });
+    const second = { ...call({ ...entry, text: '中间一段。', offset: 5, nextOffset: 10 }), id: 'read-again' };
+    const { container } = render(<ChatMessageView message={{ id: 'paged', role: 'assistant', createdAt: 1, content: '',
+      parts: [{ kind: 'tool', toolCall: first }, { kind: 'text', text: '先检查这部分。' }, { kind: 'tool', toolCall: second }],
+      displayItems: readMailPresentations([first, second]).map((page, index) =>
+        ({ kind: 'mail', pages: [page], id: String(index), anchorPartIndex: index ? 3 : 1 })),
+    }} quiet collapsedTurn />);
+    expect(await screen.findByText('这是 Agent 尚未读取的信件结尾。')).toBeTruthy();
+    expect(container.querySelectorAll('[data-mail-read]')).toHaveLength(1);
+    expect(api.mockOf('sessions.readMailBody')).toHaveBeenCalledExactlyOnceWith({
+      mailboxWorkspaceId: 'other:workspace', messageId: 'm-68', from: 'child',
+    });
+    expect(screen.queryByText(/已读取正文片段|信件节选/)).toBeNull();
   });
   it('translates a host event subject only for an identified event letter', async () => {
     const event = { ...letter, id: 'event', from: 'host', to: 'worker', subject: '事件通知：pipeline.verdict',
@@ -129,7 +168,8 @@ describe('实际读信正文展示', () => {
       parts: [{ kind: 'tool', toolCall: tool }, { kind: 'text', text: '收到。' }] }} collapsedTurn quiet />);
     expect(container.querySelector('[data-mail-read]')?.textContent).toContain(letter.text);
     expect(container.querySelector('[data-mail-read]')?.classList.contains('is-left-aligned')).toBe(true);
-    expect(container.querySelector('[data-mail-read] img')?.getAttribute('src')).toContain('scout.webp');
+    expect(container.querySelector('[data-mail-read] .read-mail-letter-heading img')?.getAttribute('src')).toContain('scout.webp');
+    expect(container.querySelector('[data-mail-read] .read-mail-letter-heading .read-mail-letter-mark')).toBeNull();
     expect(screen.getByText('星探 · 来信')).toBeTruthy();
     expect(screen.getByText('星探 · 来信').closest('.read-mail-letter')).toBeTruthy();
     expect(container.querySelector('[data-mail-read] .mail-letter')).toBeNull();

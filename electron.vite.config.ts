@@ -278,6 +278,7 @@ function rendererManualChunks(id: string): string | undefined {
 export default defineConfig({
   main: {
     define: {
+      __MUSTER_MOBILE_CN_DEFAULT__: JSON.stringify(process.env.MUSTER_MOBILE_CN_ENABLED === '1'),
       __MUSTER_GITHUB_APP_CLIENT_ID__: JSON.stringify(process.env.MUSTER_GITHUB_APP_CLIENT_ID ?? ''),
       __MUSTER_GITHUB_APP_SLUG__: JSON.stringify(process.env.MUSTER_GITHUB_APP_SLUG ?? '')
     },

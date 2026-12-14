@@ -1,0 +1,7 @@
+{
+  "id": "chat-scroll", "cacheState": "warm", "rounds": 5, "settleMs": 500,
+  "steps": [
+    { "name": "up", "kind": "scroll", "selector": ".chat-list", "startRatio": 0.65, "deltaY": -30, "count": 40, "intervalMs": 16, "maxInFlight": 4 },
+    { "name": "down", "kind": "scroll", "selector": ".chat-list", "startRatio": 0.35, "deltaY": 30, "count": 40, "intervalMs": 16, "maxInFlight": 4 }
+  ]
+}

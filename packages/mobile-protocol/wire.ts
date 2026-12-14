@@ -4,7 +4,7 @@ import {
   MOBILE_ATTACHMENT_MAX_FILES,
   MOBILE_IMAGE_CHUNK_BYTES,
   MOBILE_IMAGE_MAX_BYTES,
-  MOBILE_CONNECT_PATH,
+  MOBILE_CONNECT_PATH, MOBILE_GLOBAL_ORIGIN, MOBILE_CN_ORIGIN,
   MOBILE_PAIR_SCHEME,
   MOBILE_PAIRING_CODE_MAX_BYTES,
   MOBILE_PROTOCOL_VERSION,
@@ -42,6 +42,8 @@ export interface MobileSignalRoutes {
 
 export interface MobilePairingCode {
   endpoint: string;
+  /** Only automatic invitations may include additional, explicitly bound routes. */
+  alternates?: string[];
   /** Base64url of the 16-byte host ID followed by the 16-byte pending invite ID. */
   pairingId: string;
   /** Base64url of the 32-byte one-time key for the signed offer. */
@@ -51,9 +53,30 @@ export interface MobilePairingCode {
 const PAIRING_CODE_PREFIX = MOBILE_PAIR_SCHEME + '//pair/v2?';
 const PAIRING_CODE_FIELDS = /^address=((?:http:\/\/)?[a-zA-Z0-9.:[\]-]+)&pairingId=([A-Za-z0-9_-]{42}[AEIMQUYcgkosw048])&exchangeToken=([A-Za-z0-9_-]{42}[AEIMQUYcgkosw048])$/;
 
+const MULTI_PREFIX = MOBILE_PAIR_SCHEME + '//pair/v3?';
+const REGIONS: Record<string, string> = { cn: MOBILE_CN_ORIGIN, cf: MOBILE_GLOBAL_ORIGIN };
+
+function shortRoute(endpoint: string): string | undefined {
+  const normalized = parseSignalEndpoint(endpoint);
+  if (!normalized) return;
+  const url = new URL(normalized);
+  if (url.protocol === 'http:') return url.origin;
+  if (Object.prototype.hasOwnProperty.call(REGIONS, url.host)) return;
+  return Object.keys(REGIONS).find(id => REGIONS[id] === url.origin) ?? url.host;
+}
+
 export function formatMobilePairingCode(code: MobilePairingCode): string | null {
   const endpoint = parseSignalEndpoint(code.endpoint);
   if (!endpoint) return null;
+  if (code.alternates?.length) {
+    const addresses = [endpoint, ...code.alternates].map(shortRoute);
+    if (addresses.length > 3 || new Set(addresses).size !== addresses.length ||
+        addresses.some(addr => !addr || !/^(?:http:\/\/)?[a-zA-Z0-9.:[\]-]+$/.test(addr))) return null;
+    const proof = '&pairingId=' + code.pairingId + '&exchangeToken=' + code.exchangeToken;
+    if (!PAIRING_CODE_FIELDS.test('address=cf' + proof)) return null;
+    const link = MULTI_PREFIX + 'routes=' + addresses.join(',') + proof;
+    return link.length <= MOBILE_PAIRING_CODE_MAX_BYTES ? link : null;
+  }
   const url = new URL(endpoint);
   const address = url.protocol === 'http:' ? `http://${url.host}` : url.host;
   const fields = `address=${address}&pairingId=${code.pairingId}&exchangeToken=${code.exchangeToken}`;
@@ -63,7 +86,19 @@ export function formatMobilePairingCode(code: MobilePairingCode): string | null 
 
 export function parseMobilePairingCode(raw: string): MobilePairingCode | null {
   const link = raw.trim();
-  if (link.length > MOBILE_PAIRING_CODE_MAX_BYTES || !link.startsWith(PAIRING_CODE_PREFIX)) return null;
+  if (link.length > MOBILE_PAIRING_CODE_MAX_BYTES) return null;
+  if (link.startsWith(MULTI_PREFIX)) {
+    const fields = /^routes=([^&]+)&pairingId=([\w-]{43})&exchangeToken=([\w-]{43})$/.exec(link.slice(MULTI_PREFIX.length));
+    if (!fields) return null;
+    const routes = fields[1]!.split(',').map(addr => {
+      const origin = Object.prototype.hasOwnProperty.call(REGIONS, addr) ? REGIONS[addr]
+        : addr.startsWith('http://') ? addr : 'https://' + addr;
+      return origin + MOBILE_CONNECT_PATH;
+    });
+    const code = { endpoint: routes[0]!, alternates: routes.slice(1), pairingId: fields[2]!, exchangeToken: fields[3]! };
+    return formatMobilePairingCode(code) === link ? code : null;
+  }
+  if (!link.startsWith(PAIRING_CODE_PREFIX)) return null;
   const fields = PAIRING_CODE_FIELDS.exec(link.slice(PAIRING_CODE_PREFIX.length));
   if (!fields) return null;
   const [, address, pairingId, exchangeToken] = fields;
@@ -159,13 +194,70 @@ function shortText(value: unknown, limit: number): value is string {
   return typeof value === 'string' && value.trim().length > 0 && value.length <= limit;
 }
 
+// The offer and answer MACs cover these attributes. Strip them before calling
+// native WebRTC. An unmarked legacy session still cannot negotiate a relay.
+export interface MobileDial {
+  id: string;
+  sequence: number;
+  relay: boolean;
+}
+
+export function withDial(sdp: string, dial: MobileDial): string {
+  return sdp.replace(/\r?\n?$/, '') + '\r\na=x-muster-dial:' + dial.id + ':' + dial.sequence + ':' +
+    (dial.relay ? 'relay' : 'direct') + '\r\n';
+}
+
+export function readDial(sdp: string): MobileDial | undefined {
+  const attrs = sdp.match(/^a=x-muster-dial:.*$/gim);
+  if (attrs?.length !== 1) return;
+  const parts = /^a=x-muster-dial:([a-f0-9]{32}):([1-9]|1[0-6]):(relay|direct)$/.exec(attrs[0]!);
+  return parts ? { id: parts[1]!, sequence: Number(parts[2]), relay: parts[3] === 'relay' } : undefined;
+}
+
+export function nativeSdp(sdp: string): string {
+  return sdp.replace(/^a=x-muster-(?:dial|turn):[^\r\n]*\r?\n?/gim, '');
+}
+
+export function validMobileTransport(sdp: string): boolean {
+  const dial = readDial(sdp);
+  if (sdp.includes('\0') || (!dial && /^a=x-muster-dial:/im.test(sdp))) return false;
+  return !/[ \t]typ[ \t]+relay\b/i.test(sdp) || !!dial?.relay;
+}
+
+export interface MobileTurnGrant {
+  urls: string[];
+  username: string;
+  credential: string;
+  expiresAt: number;
+}
+
+export function parseTurnGrant(value: unknown, now = Date.now()): MobileTurnGrant | undefined {
+  const v = ownObject(value);
+  if (!v || !Array.isArray(v.urls) || !v.urls.length || v.urls.length > 4 ||
+      typeof v.expiresAt !== 'number' || !Number.isSafeInteger(v.expiresAt) ||
+      v.expiresAt < now + 60_000 || v.expiresAt > now + 86_400_000 ||
+      typeof v.username !== 'string' || !/^\d{10}:[a-zA-Z0-9_-]{1,64}$/.test(v.username) ||
+      Number(v.username.split(':')[0]) * 1000 !== v.expiresAt ||
+      typeof v.credential !== 'string' || !/^[a-zA-Z0-9+/]{27}=$/.test(v.credential)) return;
+  for (const url of v.urls) {
+    if (typeof url !== 'string' || url.length > 200) return;
+    const match = /^(turns?):([a-z0-9.-]+|\[[a-f0-9:]+\]):([1-9]\d{0,4})(?:\?transport=(tcp|udp))?$/.exec(url);
+    if (!match || Number(match[3]) > 65535 || (match[1] === 'turns' && match[4] === 'udp')) return;
+  }
+  return { urls: [...new Set<string>(v.urls)], username: v.username, credential: v.credential, expiresAt: v.expiresAt };
+}
+
+export function turnKeyInput(offer: MobileConnectOffer): string {
+  return JSON.stringify(['muster-mobile-turn-v1', offer.hostId, offer.credentialId, offer.nonce, offer.proof]);
+}
+
 export function parseMobileOffer(value: unknown): MobileConnectOffer | null {
   const body = ownObject(value);
   if (!body || body.v !== MOBILE_PROTOCOL_VERSION || !shortText(body.hostId, 32) ||
       !MOBILE_CREDENTIAL_ID.test(body.hostId) || !shortText(body.credentialId, 32) ||
       !MOBILE_CREDENTIAL_ID.test(body.credentialId) || !shortText(body.deviceName, 80) ||
       !shortText(body.nonce, 64) || !MOBILE_SECRET.test(body.nonce) ||
-      !shortText(body.sdp, 65_536) || !body.sdp.startsWith('v=0') || /[ \t]typ[ \t]+relay\b/i.test(body.sdp) ||
+      !shortText(body.sdp, 65_536) || !body.sdp.startsWith('v=0') || !validMobileTransport(body.sdp) ||
       !shortText(body.proof, 64) || !MOBILE_SECRET.test(body.proof)) return null;
   return body as unknown as MobileConnectOffer;
 }

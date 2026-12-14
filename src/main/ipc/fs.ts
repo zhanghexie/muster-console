@@ -36,33 +36,9 @@ import { assertWorkspaceExecutionContextCurrent, captureWorkspaceExecutionContex
 import type { WorkspaceFsWatcher } from '../workspaceFsWatcher';
 
 import type { CapabilityTargetId } from '../../shared/capabilityManagement';
-import { sameReplySuggestions, type ClearReplySuggestionsRequest } from '../../shared/replySuggestions';
 
 export function registerFsIpc(ctx: AppContext, orchestrator: Orchestrator, watcher?: WorkspaceFsWatcher): void {
   const modelSwitches = new Map<string, object>();
-  handle('suggestions:clear', (_event, request: ClearReplySuggestionsRequest) => {
-    if (!request || !['cli', 'gui', 'dispatch'].includes(request.kind) ||
-        typeof request.targetId !== 'string' || !request.targetId ||
-        typeof request.messageId !== 'string' || !request.messageId ||
-        !Array.isArray(request.replies) || !request.replies.length || request.replies.length > 3 ||
-        request.replies.some(reply => typeof reply !== 'string' || !reply))
-      return { ok: false, error: t('建议数据无效，请刷新后重试') };
-    try {
-      if (request.kind === 'cli') {
-        const session = ctx.sessions.get(request.targetId);
-        if (!session || session.type !== 'terminal' || session.launchKind === 'shell' || ctx.sessions.isChatRuntime(session.runtime))
-          return { ok: false, error: t('CLI 会话不可用') };
-        if (!sameReplySuggestions(session.cliSuggestedReplies, request)) return { ok: true, cleared: false };
-        ctx.sessions.clearCliSuggestedReplies(request.targetId, request.messageId);
-        return { ok: true, cleared: true };
-      }
-      if (request.kind === 'gui') {
-        if (!ctx.agentSessions) return { ok: false, error: t('GUI 会话宿主未就绪') };
-        return { ok: true, cleared: ctx.agentSessions.clearSuggestedReplies(request.targetId, request) };
-      }
-      return { ok: true, cleared: orchestrator.clearSuggestedReplies(request.targetId, request) };
-    } catch (error) { return { ok: false, error: errorMessage(error) }; }
-  });
   handle('shell:clipboardFiles', async event => {
     if (!event?.sender || !ipcCaller(event).id.startsWith('desktop:')) throw new Error(t('仅本机粘贴可读取系统文件剪贴板'));
     const formats = clipboard.availableFormats();

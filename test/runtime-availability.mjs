@@ -56,15 +56,30 @@ await check('startup cache, explicit force and cloned snapshots', async () => {
   await ctx.reader.read(true); assert.equal(ctx.calls.length, 2);
   now += 1001; await ctx.reader.read(); assert.equal(ctx.calls.length, 2);
 });
-await check('changes to legacy runtime entries and configuration appear on explicit refresh', async () => {
+await check('cosmetic changes reuse preflight results, while config and enablement changes trigger new checks', async () => {
   const ctx = setup([entry('first')]); await ctx.reader.read();
   ctx.setEntries([entry('first', { label: 'Renamed' })]);
   assert.equal((await ctx.reader.read()).runtimes[0].label, 'first');
   assert.equal((await ctx.reader.read(true)).runtimes[0].label, 'Renamed');
   ctx.setConfig({ workspace: '/other', llm: { marker: 'new' } }); await ctx.reader.read();
   ctx.deps.agentSessions = {}; await ctx.reader.read();
-  assert.equal(ctx.calls.length, 2);
-  ctx.setEntries([entry('first', { enabled: false })]); assert.deepEqual((await ctx.reader.read(true)).runtimes, []);
+  assert.equal(ctx.calls.length, 3);
+  ctx.setEntries([entry('first', { enabled: false })]); assert.deepEqual((await ctx.reader.read()).runtimes, []);
+});
+await check('invalidation and an engine configuration change replace cached detection without repeated manual scans', async () => {
+  let installed = false;
+  const ctx = setup([entry('first')], { probe: async (_deps, id) => result(id, installed ? 'available' : 'not_configured') });
+  assert.equal((await ctx.reader.read()).runtimes.length, 0);
+  installed = true;
+  ctx.reader.invalidate();
+  const [a, b] = await Promise.all([ctx.reader.read(), ctx.reader.read()]);
+  assert.equal(a.runtimes.length, 1);
+  assert.deepEqual(a, b);
+  installed = false;
+  ctx.setConfig({ workspace: '/fixture', externalPi: { omp: { executable: '/changed' } } });
+  assert.equal((await ctx.reader.read()).runtimes.length, 0);
+  await ctx.reader.read();
+  assert.equal(ctx.calls.length, 3);
 });
 await check('a manifest added during startup is selectable in the next read without manual refresh', async () => {
   let release;
@@ -97,7 +112,7 @@ await check('late probe results cannot expose a newly disabled Worker', async ()
   const ctx = setup([entry('late')], { probe: async (_deps, id) => { await gate; return result(id); } });
   const pending = ctx.reader.read(); ctx.setEntries([entry('late', { enabled: false })]); release();
   await assert.rejects(pending, /变化|changed/);
-  assert.deepEqual((await ctx.reader.read(true)).runtimes, []);
+  assert.deepEqual((await ctx.reader.read()).runtimes, []);
 });
 await check('failed probes are excluded without removing other available Workers', async () => {
   const ctx = setup([entry('throwing'), entry('good')], { probe: async (_deps, id) => { if (id === 'throwing') throw new Error('fixture failure'); return result(id); } });

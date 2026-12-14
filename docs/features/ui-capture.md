@@ -32,9 +32,12 @@ npm run capture:ui -- --out E:\ui-shots --width 1600 --height 1000
 
 ## 局部组件验证与技能
 
-单个控件或交互的修改可使用项目技能 [ui-verification](../../.agents/skills/ui-verification/SKILL.md)：先选择受影响回归测试，再用生产组件 + Chromium 的隔离夹具复现与截图，并实际打开图片检查。技能附有可替换 TSX 夹具与动作模块的截图脚本，输出 PNG、字体/几何/页面错误清单及索引。它不启动真实数据实例，不证明主进程 IPC 或内置浏览器 `<webview>` 链路；这些链路仍使用聚焦的 Electron 验证。截图脚本生成产物后标记视觉检查待完成，避免将生成成功等同于视觉验收。
+[ui-verification](../../.agents/skills/ui-verification/SKILL.md) v2 用生产组件、Playwright Chromium 和模拟 IPC 复现控件行为。不会启动真实数据实例。系统输入法、原生窗口、主进程与 webview 的验收仍需对应平台的隔离 Electron 或真机。日常使用及自定义场景见[采集指南](../../.agents/skills/ui-verification/references/capture.md)。
 
-`capture-component.mjs` 默认启动项目 Playwright 对应的 Chromium Headless Shell。回环端口、临时浏览器 profile 和每个场景的上下文独立。使用默认字体时，脚本在场景挂载前取得 `base.css` 指向的生产 WOFF2，各场景复用同一份下载，仍检查浏览器实际加载字重和目标字体栈。浏览器启动和字体下载各允许一次重试，最终失败以及页面或清理错误会写入清单和 stderr。指定截图目录、浏览器覆盖和失败取证的用法见 [组件夹具参考](../../.agents/skills/ui-verification/references/capture.md)。
+- `scripts/scenarios.mjs` 按指定文件名建议定向用例、夹具和 E2E。预设覆盖输入与发送、编辑与拖选、原生下拉、键盘菜单、导航焦点、动效、活动指示器、Markdown 和后台任务。匹配不代表覆盖所有传递依赖。
+- `scripts/capture-component.mjs` 使用测试互斥锁、独立回环端口和临时 Chromium profile，各主题和宽度使用独立上下文。默认按生产 styles.css 加载全部入口样式，显式指定子集时按入口排序。字体下载和启动可重试一次。支持语言、容器宽度、CSS 缩放、设备像素比和减少动态效果。仅允许运行可信夹具，输出在忽略的 .tmp 目录，保留失败证据，不覆盖历史采集。
+- `run-case.mjs` 区分行为断言与仅截图，空行为场景、未知模拟调用、页面异常和清理失败会导致非零退出。每步 `inspect-ui.mjs` 检查可见性、裁切、点击命中、焦点、字体、几何和显式预期。部分裁切、溢出等默认留警告，严格模式失败。`motion.mjs` 记录动作期帧间隔、位置、透明度与输入延迟，复用 perf-trace 的统计代码，正式性能结论需独立采集。见[断言接口](../../.agents/skills/ui-verification/references/checks.md)。
+- `manifest.json` 保留采集时的行为结果和 pending 标记。`review.json` 单独记录逐图观察，`review-ui.mjs` 校验覆盖和文件哈希。`compare-ui.mjs` 对齐环境、夹具、场景、主题、尺寸和步骤，生成像素差异图、几何与样式变化。差异与通过结论分开，详见[对比与复核](../../.agents/skills/ui-verification/references/review.md)。
 
 ## 设计初衷（2026-10-26 与用户定稿）
 

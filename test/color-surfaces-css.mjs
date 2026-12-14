@@ -8,8 +8,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const domains = ['skel', 'side', 'files', 'git', 'browser', 'right-workspace', 'chrome', 'selection', 'markdown', 'dialogs', 'harness', 'settings', 'ext', 'tasks', 'board', 'evidence', 'usage', 'bgTasks', 'workflow', 'memory', 'responsive', 'mobile'];
+const domains = ['base', 'skel', 'side', 'files', 'git', 'browser', 'right-workspace', 'chrome', 'selection', 'markdown', 'dialogs', 'harness', 'settings', 'ext', 'tasks', 'board', 'mail-envelope', 'usage', 'bgTasks', 'workflow', 'memory', 'responsive', 'mobile'];
 const read = (file) => fs.readFileSync(path.join(root, file), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+const entry = read('src/renderer/src/styles.css');
+const imports = new Set([...entry.matchAll(/@import\s+['"]\.\/styles\/([\w-]+)\.css['"]/g)].map(match => match[1]));
+for (const name of domains) assert.ok(imports.has(name), `Surface test references a stylesheet outside the renderer: ${name}.css`);
 const styles = Object.fromEntries(domains.map((name) => [name, read(`src/renderer/src/styles/${name}.css`)]));
 styles.capability = read('src/renderer/src/components/settings/capability-management.css');
 
@@ -35,6 +38,27 @@ for (const [name, css] of Object.entries(styles)) {
   for (const match of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
     const context = match[2].match(/--fg-primary:\s*var\(--(frame|canvas|chrome|raised|input|overlay)-fg-primary\);/);
     if (context) assert.match(match[2], new RegExp(`--border-focus:\\s*var\\(--${context[1]}-border-focus\\)`), `${name}: ${match[1].trim()} needs its focus context`);
+  }
+}
+
+// Each kind of surface must switch the full set together, including selected and status colors.
+const pairedRoles = [
+  'fg-primary', 'fg-secondary', 'fg-muted', 'border-focus',
+  'fg-selected-primary', 'fg-selected-secondary', 'fg-selected-muted',
+  'interaction-hover', 'interaction-selected', 'interaction-selected-hover', 'interaction-pressed',
+  ...['neutral', 'success', 'warning', 'danger', 'info'].flatMap(tone =>
+    ['fg', 'bg', 'border'].map(part => `status-${tone}-${part}`))
+];
+for (const [context, selectors] of Object.entries({
+  canvas: ['.file-editor', '.board-view-switch', '.ma-root'],
+  raised: ['.s-card', '.usage-card'],
+  input: ['.browser-addr'],
+  overlay: ['.md-mermaid-toolbar', '.modal'],
+  'board-column': ['.board-panel', '.g-board-sheet', '.board-column-body', '.fc-viewport']
+})) {
+  const css = context === 'board-column' ? styles.board : styles.base;
+  for (const selector of selectors) {
+    for (const role of pairedRoles) hasRole(css, selector, '--' + role, context + '-' + role);
   }
 }
 

@@ -1,3 +1,4 @@
+import { applyMobileLanguage } from '../../i18n';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import { AppState, type AppStateStatus } from 'react-native';
 import { AndroidRemoteNotificationsError, openAndroidRemoteNotificationSettings, startAndroidRemoteConnection,
@@ -460,4 +461,20 @@ test('an older Android installation callback cannot display a notice for the new
   expect(getAndroidUpdateStatus).toHaveBeenCalledTimes(2);
   act(() => report({ state: 'confirmation-ready', versionCode: next.versionCode }));
   expect(screen.getByText('请点「安装更新」，打开 Android 安装确认。')).toBeTruthy();
+});
+
+test('changing languages in settings updates the mounted Android panel without restarting downloads', async () => {
+  jest.mocked(getAndroidUpdateStatus).mockResolvedValue({
+    ...installed, channel: 'stable', canSwitchChannel: true, available: release,
+    downloadFailure: { versionCode: release.versionCode, message: '安装包校验失败，请重新下载。' },
+  });
+  render(<AndroidUpdatePanel />);
+  expect(await screen.findByText('安装包校验失败，请重新下载。')).toBeOnTheScreen();
+  try {
+    act(() => applyMobileLanguage('en'));
+    expect(screen.getByRole('radio', { name: 'Stable' })).toBeChecked();
+    expect(screen.getByRole('button', { name: 'Retry download' })).toBeEnabled();
+    expect(screen.getByText('Package verification failed. Download it again.')).toBeOnTheScreen();
+    expect(downloadAndroidUpdate).not.toHaveBeenCalled();
+  } finally { act(() => applyMobileLanguage('zh-CN')); }
 });

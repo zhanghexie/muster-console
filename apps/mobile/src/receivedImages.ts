@@ -2,6 +2,7 @@ import { Buffer } from 'buffer';
 import { Directory, File, Paths } from 'expo-file-system';
 import { MOBILE_IMAGE_CHUNK_BYTES, MOBILE_IMAGE_MAX_BYTES, type MobilePayload, type MobileTarget } from '@muster/mobile-protocol';
 import { MOBILE_CREDENTIAL_ID } from '@muster/mobile-protocol/wire';
+import { t } from './i18n';
 import { randomHex } from './connection';
 import type { ConversationCache, MobileCacheScope, ReceivedMedia, ReceivedMediaAction, ReceivedMediaType } from './conversationCache';
 
@@ -32,7 +33,7 @@ function deleteFile(file: File): void {
   try { if (file.exists) file.delete(); } catch { /* The system can discard cache files at any time. */ }
 }
 
-function revoked(): Error { return new Error('此配对已断开，无法读取图片。'); }
+function revoked(): Error { return new Error(t('此配对已断开，无法读取图片。')); }
 
 export class ReceivedImages {
   private readonly entries = new Map<string, Entry>();
@@ -69,7 +70,7 @@ export class ReceivedImages {
       const cached = await this.cache.readMedia(scope, action);
       if (signal.aborted) throw revoked();
       if (cached) return cached;
-      if (!job.request) throw new Error('电脑离线，图片暂时不可用。');
+      if (!job.request) throw new Error(t('电脑离线，图片暂时不可用。'));
       const media = await this.download(action, job.request, signal);
       if (signal.aborted) throw revoked();
       await this.cache.writeMedia(scope, action, media);
@@ -163,7 +164,7 @@ export class ReceivedImages {
     const file = new File(this.directory, `${randomHex(16)}.${extensions[media.mimeType]}`);
     try {
       file.write(media.bytes);
-      if (file.size !== media.bytes.length) throw new Error('图片预览保存失败。');
+      if (file.size !== media.bytes.length) throw new Error(t('图片预览保存失败。'));
       return { ...owner, file, size: media.bytes.length };
     } catch (error) {
       deleteFile(file);
@@ -175,7 +176,7 @@ export class ReceivedImages {
     background?: BackgroundTransfer): Promise<ReceivedMedia> {
     let media: ReceivedMedia | undefined;
     let revision: string | undefined;
-    const invalid = () => new Error('图片数据不完整，请点按重试。');
+    const invalid = () => new Error(t('图片数据不完整，请点按重试。'));
     if (signal.aborted) throw revoked();
     let cancel!: () => void;
     const cancelled = new Promise<never>((_, reject) => {
@@ -208,7 +209,7 @@ export class ReceivedImages {
                 (typeof chunk.revision !== 'string' || !MOBILE_CREDENTIAL_ID.test(chunk.revision)))) throw invalid();
         }
         if (!media) {
-          if (!supportedMime(chunk.mimeType)) throw new Error('这张图片的格式暂时无法预览。');
+          if (!supportedMime(chunk.mimeType)) throw new Error(t('这张图片的格式暂时无法预览。'));
           media = { mimeType: chunk.mimeType, bytes: new Uint8Array(chunk.size) };
           revision = chunk.revision;
         }

@@ -1,5 +1,6 @@
 import React, { useCallback, useId, useMemo, useRef, useState } from 'react';
 import { useDomEvent } from '../hooks/useDomEvent';
+import { IconBranch, IconChat, IconCheckSquare, IconClock, IconFile, IconFolderOpen, IconFork, IconLayers, IconPuzzle, IconRefresh, IconTerminal, IconWorkflow, IconWrench } from '../components/icons';
 import './WorkflowGraphCanvas.css';
 import { t } from '../../../shared/i18n';
 import type { WorkflowDefinitionTopology } from '../../../shared/workflow';
@@ -11,7 +12,11 @@ const GROUP_STATUS_ORDER = ['failed', 'blocked', 'waiting-input', 'running', 'pe
 type Point = { x: number; y: number };
 const midpoint = (a: Point, b: Point): Point => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
 const distance = (a: Point, b: Point): number => Math.hypot(a.x - b.x, a.y - b.y);
-const clampZoom = (zoom: number): number => Math.max(.25, Math.min(1.5, zoom));
+const MIN_ZOOM = .02;
+const clampZoom = (zoom: number): number => Math.max(MIN_ZOOM, Math.min(1.5, zoom));
+const nodeIcons = { agent: IconChat, approval: IconCheckSquare, command: IconTerminal, condition: IconBranch,
+  decision: IconPuzzle, expansion: IconFork, glob: IconFolderOpen, join: IconLayers, read: IconFile,
+  repeat: IconRefresh, tool: IconWrench, wait: IconClock, workflow: IconWorkflow };
 
 export function graphNodeStatus(status: string, nodeType?: string): string {
   if (status === 'waiting-input' && nodeType === 'decision') return t('等调度判断');
@@ -35,6 +40,14 @@ export function graphEdgeState(graph: WorkflowGraphSnapshot, edge: WorkflowGraph
   const source = graph.nodes[edge.from];
   if (!source || !isGraphNodeTerminal(source.status)) return 'pending';
   return graphEdgeSelected(edge, source) ? 'selected' : 'skipped';
+}
+
+function conditionLabel(edge: WorkflowGraphEdge): string | undefined {
+  if (!edge.condition) return edge.when === 'failure' ? t('失败') : undefined;
+  const { path, equals } = edge.condition;
+  if (path === 'matched' && typeof equals === 'boolean') return equals ? t('满足') : t('不满足');
+  const value = equals !== null && typeof equals === 'object' ? '…' : JSON.stringify(equals);
+  return `${edge.when === 'failure' ? `${t('失败')} · ` : ''}${path} = ${value}`;
 }
 
 /** Stable dependency ranks; appending a dynamic branch never reorders existing siblings. */
@@ -65,21 +78,24 @@ export function graphLayout(graph: { definition: Pick<WorkflowDefinitionTopology
   });
 }
 
-type CanvasSource = { graph: WorkflowGraphSnapshot; topology?: never; configurationId?: string }
-  | { graph?: never; topology: WorkflowDefinitionTopology; configurationId: string };
+type CanvasSource = { graph: WorkflowGraphSnapshot; topology?: never; configurationId?: string; zoom?: never; onZoom?: never }
+  | { graph?: never; topology: WorkflowDefinitionTopology; configurationId: string; zoom: number; onZoom: (zoom: number) => void };
 
 export function WorkflowGraphCanvas({ graph, topology, configurationId, selectedId, onSelect, onNavigate, workerSessions,
-  onOpenSession, sessionClickScope, zoom, onZoom, initialScroll, onScroll, children }: CanvasSource & {
+  onOpenSession, sessionClickScope, zoom = 1, onZoom, initialScroll, onScroll, locateRequest, toolbarSummary, children }: CanvasSource & {
   selectedId: string; onSelect: (id: string) => void;
   onNavigate?: (id: string) => void;
   workerSessions?: ReadonlyMap<string, string>;
   onOpenSession?: (sessionId: string) => void;
   sessionClickScope?: React.RefObject<HTMLElement>;
-  zoom: number; onZoom: (zoom: number) => void; initialScroll?: { left: number; top: number };
+  initialScroll?: { left?: number; top?: number };
   onScroll?: (left: number, top: number) => void;
+  locateRequest?: { nodeId: string };
   children?: React.ReactNode;
+  toolbarSummary?: React.ReactNode;
 }): React.JSX.Element {
   const marker = useId().replace(/:/g, '');
+  const fixedScale = !!graph;
   const definition = graph?.definition ?? topology!;
   const title = topology ? t('工作流结构') : t('执行地图');
   const roles = useMemo(() => new Map(definition.roles?.map(role => [role.id, role.name])), [definition.roles]);
@@ -87,8 +103,21 @@ export function WorkflowGraphCanvas({ graph, topology, configurationId, selected
   const instances = graph?.nodes;
   const newIds = useMemo(() => new Set(instances ? definition.nodes.filter(node => !baseline.has(node.id) || (instances[node.id]?.expansionDepth ?? 0) > 0).map(node => node.id) : []), [baseline, definition.nodes, instances]);
   const [groupOverrides, setGroupOverrides] = useState<Record<string, boolean>>({});
+  const [overview, setOverview] = useState(false);
   const [page, setPage] = useState({ index: 0, selectedId });
   const pendingLocate = useRef<string | null>(null);
+  const [lastLocate, setLastLocate] = useState(locateRequest);
+  const prepareLocate = (nodeId: string) => {
+    setOverview(false);
+    const groupId = definition.nodes.find(node => node.id === nodeId)?.groupId;
+    if (groupId) setGroupOverrides(current => ({ ...current, [groupId]: false }));
+    pendingLocate.current = nodeId;
+    setPage({ index: 0, selectedId: '' });
+  };
+  if (locateRequest !== lastLocate) {
+    setLastLocate(locateRequest);
+    if (locateRequest) prepareLocate(locateRequest.nodeId);
+  }
   const viewport = useRef<HTMLDivElement | null>(null);
   const [viewportElement, setViewportElement] = useState<HTMLDivElement | null>(null);
   const pendingZoom = useRef<{ zoom: number; left: number; top: number } | null>(null);
@@ -103,11 +132,12 @@ export function WorkflowGraphCanvas({ graph, topology, configurationId, selected
     viewport.current = element;
     setViewportElement(element);
     if (element) {
-      element.scrollLeft = PAN_MARGIN + (initial.current?.left ?? 0);
-      element.scrollTop = PAN_MARGIN + (initial.current?.top ?? 0);
+      element.scrollLeft = initial.current?.left ?? (fixedScale ? element.clientWidth / 2 : PAN_MARGIN);
+      element.scrollTop = initial.current?.top ?? (fixedScale ? element.clientHeight / 2 : PAN_MARGIN);
     }
-  }, []);
+  }, [fixedScale]);
   const scaleAt = (element: HTMLDivElement, factor: number, anchor: Point, destination = anchor) => {
+    if (!onZoom) return;
     const current = pendingZoom.current ?? { zoom, left: element.scrollLeft - PAN_MARGIN, top: element.scrollTop - PAN_MARGIN };
     const bounds = element.getBoundingClientRect();
     const offset = { x: bounds.left + element.clientLeft, y: bounds.top + element.clientTop };
@@ -127,6 +157,7 @@ export function WorkflowGraphCanvas({ graph, topology, configurationId, selected
   useDomEvent(viewportElement, 'wheel', event => {
     if (!viewportElement || !event.deltaY) return;
     firstWorkerClick.current = null;
+    if (!onZoom) return;
     event.preventDefault();
     const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? viewportElement.clientHeight : 1);
     scaleAt(viewportElement, Math.exp(-Math.max(-100, Math.min(100, delta)) * .002), { x: event.clientX, y: event.clientY });
@@ -209,43 +240,78 @@ export function WorkflowGraphCanvas({ graph, topology, configurationId, selected
     const height = Math.max(240, ...layout.map(item => item.y + 112));
     return { layout, positions, width, height, paths };
   }, [edges, pageIndex, representatives, visible]);
+  const revealNode = (element: HTMLElement) => {
+    const scroller = viewport.current;
+    if (fixedScale && scroller) {
+      // Half a viewport of padding puts the center at the node's plane coordinates.
+      scroller.scrollLeft = element.offsetLeft + element.offsetWidth / 2;
+      scroller.scrollTop = element.offsetTop + element.offsetHeight / 2;
+    } else {
+      element.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    }
+  };
   const focusNode = (id: string) => {
     (onNavigate ?? onSelect)(id);
     const element = [...viewport.current?.querySelectorAll<HTMLElement>('[data-node-id]') ?? []].find(item => item.dataset.nodeId === id);
-    element?.focus(); element?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    if (element) { element.focus({ preventScroll: true }); revealNode(element); }
   };
   const switchPage = (index: number) => {
+    setOverview(false);
     const id = visible[index * 80].node.id;
     pendingLocate.current = id; (onNavigate ?? onSelect)(id); setPage({ index, selectedId: id });
   };
+  const fit = (entire: boolean): void => {
+    const element = viewport.current;
+    if (!onZoom || !element || !element.clientWidth || (entire && !element.clientHeight)) return;
+    const factor = Math.min(element.clientWidth / width, entire ? element.clientHeight / height : 1);
+    onZoom(Math.min(1, Math.max(entire ? MIN_ZOOM : .25, Math.floor(factor * 100) / 100)));
+    element.scrollLeft = PAN_MARGIN;
+    element.scrollTop = PAN_MARGIN;
+  };
+  const current = graph && ['waiting-input', 'blocked', 'failed', 'running'].map(status =>
+    nodes.find(node => graph.nodes[node.id]?.status === status)).find(Boolean);
+  const overviewPositions = overview ? new Map(fullLayout.map(item => [item.node.id, item])) : undefined;
   return <section className={`workflow-graph-map${topology ? ' workflow-definition-topology' : ''}`} aria-label={title}>
     <div className="workflow-graph-toolbar">
-      <h3>{title}</h3>
+      <div className="workflow-graph-toolbar-heading"><h3>{title}</h3>{toolbarSummary}</div>
       {pageCount > 1 && <><button type="button" className="bg-btn ghost" disabled={pageIndex === 0} onClick={() => switchPage(pageIndex - 1)}>{t('上一组节点')}</button><span>{pageIndex + 1} / {pageCount}</span><button type="button" className="bg-btn ghost" disabled={pageIndex + 1 === pageCount} onClick={() => switchPage(pageIndex + 1)}>{t('下一组节点')}</button></>}
-      <button type="button" className="bg-btn ghost" onClick={() => {
-        if (!viewport.current) return;
-        onZoom(Math.max(.25, Math.min(1, Math.floor(viewport.current.clientWidth / width * 100) / 100)));
-        viewport.current.scrollLeft = PAN_MARGIN;
-        viewport.current.scrollTop = PAN_MARGIN;
-      }}>{t('适配图宽')}</button>
-      <button className="bg-btn ghost" type="button" aria-label={t('缩小')} disabled={zoom <= .25} onClick={() => onZoom(Math.max(.25, zoom - .1))}>−</button>
-      <button className="bg-btn ghost" type="button" aria-label={t('重置缩放')} onClick={() => onZoom(1)}>{Math.round(zoom * 100)}%</button>
-      <button className="bg-btn ghost" type="button" aria-label={t('放大')} disabled={zoom >= 1.5} onClick={() => onZoom(Math.min(1.5, zoom + .1))}>+</button>
+      {onZoom && <button type="button" className="bg-btn ghost" onClick={() => fit(false)}>{t('适配图宽')}</button>}
+      {(onZoom || pageCount > 1) && <button type="button" className="bg-btn ghost" aria-pressed={pageCount > 1 ? overview : undefined} onClick={() => {
+        if (pageCount > 1) setOverview(value => !value);
+        else fit(true);
+      }}>{t(overview ? '返回节点视图' : fixedScale ? '全图概览' : '适配整图')}</button>}
+      {onZoom ? <div className="workflow-graph-toolbar-zoom">
+        <button className="bg-btn ghost" type="button" aria-label={t('缩小')} disabled={zoom <= MIN_ZOOM} onClick={() => onZoom(clampZoom(zoom - .1))}>−</button>
+        <button className="bg-btn ghost" type="button" aria-label={t('重置缩放')} onClick={() => onZoom(1)}>{Math.round(zoom * 100)}%</button>
+        <button className="bg-btn ghost" type="button" aria-label={t('放大')} disabled={zoom >= 1.5} onClick={() => onZoom(Math.min(1.5, zoom + .1))}>+</button>
+      </div> : !overview && <span className="workflow-run-muted">100%</span>}
+      {current && <button type="button" className="bg-btn ghost" onClick={() => {
+        prepareLocate(current.id); (onNavigate ?? onSelect)(current.id);
+      }}>{t('定位当前步骤')}</button>}
       {newIds.size > 0 && <button type="button" className="bg-btn ghost" onClick={() => {
         const newest = [...newIds].at(-1)!;
-        const groupId = definition.nodes.find(node => node.id === newest)?.groupId;
-        if (groupId) setGroupOverrides(current => ({ ...current, [groupId]: false }));
-        pendingLocate.current = newest; onSelect(newest); setPage({ index: 0, selectedId: '' });
+        prepareLocate(newest); onSelect(newest);
       }}>{t('定位新增')} ({newIds.size})</button>}
     </div>
-    {pageCount > 1 && <p className="workflow-run-muted">{topology ? t('仅显示本页节点与内部连线') : t('仅显示本页节点与内部连线；跨页依赖见节点详情')}</p>}
+    {pageCount > 1 && !overview && <p className="workflow-run-muted">{topology ? t('仅显示本页节点与内部连线') : t('仅显示本页节点与内部连线；跨页依赖见节点详情')}</p>}
     {graph && groups.size > 0 && <div className="workflow-graph-groups" aria-label={t('分组')}>
       {[...groups].map(([id, members]) => <button type="button" className="bg-btn ghost" key={id} aria-expanded={!collapsed.has(id)} onClick={() => setGroupOverrides(current => ({ ...current, [id]: !collapsed.has(id) }))}>
         {id} · {members.length} · {groupStatuses.get(id)?.map(({ status, count }) => `${graphNodeStatus(status)} ${count}`).join(' / ')}
       </button>)}
     </div>}
     <div className="workflow-graph-viewport-frame">
-    <div className={`workflow-graph-viewport${panning ? ' is-panning' : ''}`} ref={attachViewport}
+    {overviewPositions && <svg className="workflow-graph-overview" role="img" aria-label={t('全图概览')}
+      viewBox={`0 0 ${Math.max(...fullLayout.map(item => item.x + 224))} ${Math.max(...fullLayout.map(item => item.y + 112))}`}>
+      {edges.map((edge, index) => {
+        const a = overviewPositions.get(edge.from), b = overviewPositions.get(edge.to);
+        return a && b && <line key={index} x1={a.x + 204} x2={b.x} y1={a.y + 44} y2={b.y + 44} />;
+      })}
+      {fullLayout.map(({ node, x, y }) => <rect key={node.id} x={x} y={y} width={204} height={88} rx={8}
+        data-status={graph?.nodes[node.id]?.status} data-selected={node.id === selectedId || undefined} onClick={() => {
+          prepareLocate(node.id); (onNavigate ?? onSelect)(node.id);
+        }}><title>{node.name}</title></rect>)}
+    </svg>}
+    <div hidden={overview} className={`workflow-graph-viewport${fixedScale ? ' is-fixed-scale' : ''}${panning ? ' is-panning' : ''}`} ref={attachViewport}
       onPointerDown={event => {
         if (event.pointerType === 'touch') {
           if (!touches.current.size) suppressClick.current = false;
@@ -296,7 +362,7 @@ export function WorkflowGraphCanvas({ graph, topology, configurationId, selected
       onPointerUp={endPan} onPointerCancel={endPan} onLostPointerCapture={endPan}
       onClickCapture={event => { if (suppressClick.current && event.detail !== 0) { event.preventDefault(); event.stopPropagation(); suppressClick.current = false; } }}
       onAuxClick={event => { if (event.button === 1) event.preventDefault(); }}
-      onScroll={event => onScroll?.(event.currentTarget.scrollLeft - PAN_MARGIN, event.currentTarget.scrollTop - PAN_MARGIN)}>
+      onScroll={event => onScroll?.(event.currentTarget.scrollLeft, event.currentTarget.scrollTop)}>
       <div className="workflow-graph-scaled" ref={element => {
         const pending = pendingZoom.current;
         if (!element || !viewport.current || !pending || pending.zoom !== zoom) return;
@@ -304,16 +370,25 @@ export function WorkflowGraphCanvas({ graph, topology, configurationId, selected
         viewport.current.scrollTop = pending.top + PAN_MARGIN;
         pendingZoom.current = null;
       }} style={{
-        width: `max(calc(100% + ${2 * PAN_MARGIN}px), ${width * zoom + 2 * PAN_MARGIN}px)`,
-        height: `max(calc(100% + ${2 * PAN_MARGIN}px), ${height * zoom + 2 * PAN_MARGIN}px)`
+        width: fixedScale ? `calc(100% + ${width}px)` : `max(calc(100% + ${2 * PAN_MARGIN}px), ${width * zoom + 2 * PAN_MARGIN}px)`,
+        height: fixedScale ? `calc(100% + ${height}px)` : `max(calc(100% + ${2 * PAN_MARGIN}px), ${height * zoom + 2 * PAN_MARGIN}px)`
       }}>
-        <div className="workflow-graph-plane" style={{ width, height, left: PAN_MARGIN, top: PAN_MARGIN, transform: `scale(${zoom})` }}>
+        <div className="workflow-graph-plane" style={{ width, height,
+          left: fixedScale ? `calc((100% - ${width}px) / 2)` : PAN_MARGIN,
+          top: fixedScale ? `calc((100% - ${height}px) / 2)` : PAN_MARGIN,
+          transform: onZoom ? `scale(${zoom})` : undefined }}>
           <svg className="workflow-graph-edges" width={width} height={height} aria-hidden="true">
             <defs><marker id={marker} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="currentColor" /></marker></defs>
             {paths.map(({ edge, index, x, y, endX, endY, mid }) => {
-              return <g key={`${edge.from}-${edge.to}-${index}`} data-edge-state={graph ? graphEdgeState(graph, edge) : undefined}>
+              const state = graph ? graphEdgeState(graph, edge) : undefined;
+              const destination = graph?.nodes[edge.to];
+              const traversed = state === 'selected' && !!(destination?.attempts.length || destination?.startedAt !== undefined);
+              const label = conditionLabel(edge);
+              return <g key={`${edge.from}-${edge.to}-${index}`} data-edge-state={state}
+                data-edge-traversed={traversed || undefined} data-edge-related={edge.from === selectedId || edge.to === selectedId || undefined}>
+                {state === 'selected' && !traversed && <title>{t('已选路径，目标尚未开始')}</title>}
                 <path d={`M ${x} ${y} C ${mid} ${y}, ${mid} ${endY}, ${endX} ${endY}`} markerEnd={`url(#${marker})`} />
-                {(edge.condition || edge.when === 'failure') && <text textAnchor="middle" x={mid} y={(y + endY) / 2 - 6}>{edge.when === 'failure' ? t('失败') : t('条件')}</text>}
+                {label && <text textAnchor="middle" x={mid} y={(y + endY) / 2 - 7}><title>{label}</title>{label.length > 22 ? `${label.slice(0, 21)}…` : label}</text>}
               </g>;
             })}
           </svg>
@@ -339,9 +414,10 @@ export function WorkflowGraphCanvas({ graph, topology, configurationId, selected
               const sessionId = collapsedGroup ? undefined : workerSessions?.get(node.id);
               const groupStatus = collapsedGroup && node.groupId ? groupStatuses.get(node.groupId)?.[0]?.status : undefined;
               const status = groupStatus ?? instances?.[node.id]?.status ?? 'pending';
+              const TypeIcon = collapsedGroup ? IconLayers : nodeIcons[node.type];
               return <button key={node.id} type="button" role="tab" className="workflow-graph-node"
-              ref={element => { if (element && pendingLocate.current === node.id) { element.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }); pendingLocate.current = null; } }}
-              data-node-id={node.id} data-status={graph ? status : undefined}
+              ref={element => { if (element && pendingLocate.current === node.id) { revealNode(element); pendingLocate.current = null; } }}
+              data-node-id={node.id} data-node-type={node.type} data-status={graph ? status : undefined}
               aria-selected={visibleSelected === node.id} aria-controls={visibleSelected === node.id ? configurationId : undefined}
               title={sessionId ? t('双击打开会话') : undefined}
               tabIndex={visibleSelected === node.id || (!positions.has(visibleSelected) && index === 0) ? 0 : -1} style={{ left: x, top: y }} onClick={event => {
@@ -349,9 +425,10 @@ export function WorkflowGraphCanvas({ graph, topology, configurationId, selected
                   firstWorkerClick.current = { nodeId: node.id, x: event.clientX, y: event.clientY };
                 }
                 if (node.groupId && collapsedGroup) setGroupOverrides(current => ({ ...current, [node.groupId!]: false }));
+                if (fixedScale) revealNode(event.currentTarget);
                 onSelect(node.id);
               }}>
-              <span className="workflow-graph-node-kind">{graphNodeType(node.type)}{category ? ` · ${category}` : ''}</span>
+              <span className="workflow-graph-node-kind"><TypeIcon size={14} /><span>{graphNodeType(node.type)}{category ? ` · ${category}` : ''}</span></span>
               <strong>{collapsedGroup ? `${node.groupId} · ${collapsedGroup.length}` : node.name}</strong>
               {graph && <span className="workflow-graph-node-status">{graphNodeStatus(status, collapsedGroup ? undefined : node.type)}{collapsedGroup ? ` · ${t('展开分组')}` : ''}{newIds.has(node.id) ? ` · ${t('新增')}` : ''}</span>}
             </button>;

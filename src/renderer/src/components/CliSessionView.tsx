@@ -28,8 +28,6 @@ import { composerFileReference, composerSkillReference } from '../../../shared/n
 import type { ChatImageAttachment } from '../../../shared/types';
 import { setLastFocusedDraftBucket } from './agentComposer/focusBucket';
 import { ComposerSendButtons } from './agentComposer/ComposerSendButtons';
-import { ComposerReplySuggestions } from './agentComposer/ComposerReplySuggestions';
-import { useReplySuggestions } from './agentComposer/useReplySuggestions';
 import { IconExpand, IconLocate, IconShrink } from './icons';
 import { NoteEditor } from './NoteEditor';
 import { MOTION, usePresence, usePresenceValue } from './motion';
@@ -257,17 +255,9 @@ export function CliSessionView({ session, visible, style, skillTarget }: Props):
     executeSessionCommand: sessionActions.executeText, runClear: cmds.runClear, runCompact: cmds.runCompact, toggleModelMenu: menus.toggleModelMenu,
     enterCmdMode: qip.enterCmdMode, onSend: sendToCli, tosend: [], addTosend: () => {},
     nativeSlashCommands: true, preserveWhitespace: true });
-  const [selection, setSelection] = useState<{ messageId: string; index: number } | null>(null);
-  const replyState = useReplySuggestions(draftKey, session.cliSuggestedReplies, snapshot => window.api.suggestions.clear({
-    kind: 'cli', targetId: session.id, messageId: snapshot.messageId, replies: snapshot.replies
-  }), message => { setError(message); setComposerOpen(true); });
-  const visibleReplies = draftEmpty && !send.submitting && !imgs.images.length && !imgs.loading && !qip.cmdMode
-    ? replyState.visible : null;
-  const { presence: replyPresence, value: replySnapshot } = usePresenceValue(visibleReplies);
+  const ghost = draftEmpty && !send.submitting && !imgs.images.length && !imgs.loading && !qip.cmdMode
+    ? session.cliSuggestedReplies?.replies[0] : null;
   const { presence: triggerPresence, value: triggerSnapshot } = usePresenceValue(menu, MOTION.menuMs);
-  const replyIndex = replySnapshot && selection?.messageId === replySnapshot.messageId
-    ? Math.min(selection.index, replySnapshot.replies.length - 1) : 0;
-  const ghost = visibleReplies?.replies[replyIndex];
 
   return <div ref={viewRef} className={`cli-session-view xfade xfade-instant${visible ? ' is-shown' : ''}${holdActive ? ' is-holding-terminal' : ''}`}
     data-hold-phase={hold.visual?.phase} data-hold-step={hold.visual?.chargeStep} style={style}
@@ -296,13 +286,6 @@ export function CliSessionView({ session, visible, style, skillTarget }: Props):
             <PtyQuestionsInput sessionId={session.id} records={hostQuestions} />
             <div className="chat-input-row"><div className="chat-input-shell">
               <div className="composer-actions-header">
-                {replyPresence.mounted && replySnapshot ? <div className={`acc${replyPresence.stage === 'in' ? ' is-open' : ''}`}
-                  aria-hidden={replyPresence.stage === 'out'} {...(replyPresence.stage === 'out' ? { inert: '' } : {})}>
-                  <div className="acc-body"><ComposerReplySuggestions suggestions={replySnapshot} selectedIndex={replyIndex}
-                    clearing={replyState.clearing} onSelect={index => {
-                      setSelection({ messageId: replySnapshot.messageId, index }); editableRef.current?.focus();
-                    }} onClear={() => { editableRef.current?.focus(); setError(''); void replyState.clear(replySnapshot); }}/></div>
-                </div> : null}
                 <ComposerCommandChip cmdMode={qip.cmdMode} onExitCmdMode={() => qip.exitCmdMode()}/>
               </div>
               <ComposerAttachBar allowImages images={imgs.images} onRemoveImage={imgs.removeImage}
@@ -311,7 +294,7 @@ export function CliSessionView({ session, visible, style, skillTarget }: Props):
                 <ComposerEditable ref={editableRef} value={draft.value} noteTokens={notes.tokens} disabled={send.submitting}
                   suggestionListId={menu ? slash.listId : undefined}
                   activeSuggestionId={menu && slash.itemCount > 0 ? slash.listId + '-' + activeIdx : undefined}
-                  placeholder={qip.cmdMode ? t('输入即搜索，↑↓ 选择，Enter 插入') : t('输入内容，Enter 发送到 CLI')}
+                  placeholder={qip.cmdMode ? t('输入即搜索，↑↓ 选择，Enter 插入') : t('和 Worker 一起工作（/ 快捷指令，@ 选择文件、Harness 等）')}
                   onChange={inserts.onEditorChange} onCaretMove={inserts.onEditorCaretMove}
                   onFocus={() => setLastFocusedDraftBucket(draftKey)}
                   onPasteFiles={imgs.addImageFiles} onPasteNativeFiles={imgs.pasteNativeFiles}
@@ -328,20 +311,12 @@ export function CliSessionView({ session, visible, style, skillTarget }: Props):
                       event.preventDefault(); event.stopPropagation(); closeWithFocus(); return;
                     }
                     if (event.key !== 'Tab' || event.ctrlKey || event.altKey || event.metaKey ||
-                        draft.valueRef.current !== '' || send.submitting || !visibleReplies) return;
-                    if (event.shiftKey) {
-                      if (visibleReplies.replies.length < 2) return;
-                      event.preventDefault();
-                      if (!event.repeat) setSelection(previous => {
-                        const index = previous?.messageId === visibleReplies.messageId
-                          ? Math.min(previous.index, visibleReplies.replies.length - 1) : 0;
-                        return { messageId: visibleReplies.messageId, index: (index + 1) % visibleReplies.replies.length };
-                      });
-                    } else if (!event.repeat && ghost) {
+                        draft.valueRef.current !== '' || send.submitting) return;
+                    if (!event.shiftKey && !event.repeat && ghost) {
                       event.preventDefault(); editableRef.current?.insertText(ghost);
                     }
                   }}/>
-                {ghost ? <div className="composer-ghost-suggestion" aria-hidden="true">{ghost}</div> : null}
+                {ghost ? <div className="composer-ghost-suggestion">{ghost}</div> : null}
               </div>
               {modelMention.error ? <ErrorTip message={modelMention.error} /> : null}
               <div className="agent-composer-toolbar">
@@ -381,7 +356,7 @@ export function CliSessionView({ session, visible, style, skillTarget }: Props):
         data-mp-stage={displayOpen ? 'out' : capsulePresence.stage}
         data-morph-active={displayOpen || panelPresence.mounted ? 'true' : 'false'} aria-hidden={displayOpen || holdActive}
         {...(displayOpen || holdActive ? { inert: '' } : {})}>
-        <button ref={toggleRef} type="button" className={`cli-composer-toggle${!open && !holdActive && replyState.visible?.replies.length ? ' has-suggestions' : ''}`}
+        <button ref={toggleRef} type="button" className={`cli-composer-toggle${!open && !holdActive && session.cliSuggestedReplies?.replies.length ? ' has-suggestions' : ''}`}
           aria-expanded={open} title={t('展开输入框')} aria-label={t('展开输入框')} onClick={toggle}>
           <ComposerToggleGlyph open={open} charging={hold.visual?.phase === 'charging'}/>
         </button>

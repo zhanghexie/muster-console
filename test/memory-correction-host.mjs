@@ -34,10 +34,9 @@ try{
         'curator/pi':'export function createMemoryCuratorPiFactory(){throw Error("model must remain idle")}',
         'turnChanges/runtime':'export function turnChanges(){throw Error("unused")}',
         'git/identity':'export async function readGitIdentity(root){return {root,branch:"main"}}',
-        'browser/turnShotCapture':'export function recordBrowserToolUse(){}',
         'extensions/safetyEvidence':'export function extensionSafetyEvidence(){throw Error("unused")}'
       };
-      b.onResolve({filter:/curator\/pi$|^\.\/pi$|turnChanges\/runtime$|git\/identity$|browser\/turnShotCapture$|safety\/bindings$|extensions\/safetyEvidence$/},args=>{
+      b.onResolve({filter:/curator\/pi$|^\.\/pi$|turnChanges\/runtime$|git\/identity$|safety\/bindings$|extensions\/safetyEvidence$/},args=>{
         const key=args.path==='./pi'&&args.importer.replaceAll('\\','/').endsWith('/memory/curator/runtime.ts')?'curator/pi':Object.keys(stubs).find(key=>args.path.endsWith(key));
         if(key)return {path:key,namespace:'fixture'};
       });

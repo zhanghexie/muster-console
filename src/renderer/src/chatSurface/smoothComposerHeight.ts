@@ -1,6 +1,6 @@
 /**
  * 输入条高度弹簧（2026-10-31）：composer 是盖在转写上的悬浮层（bottom:0、绝对定位），
- * 高度变化（多行输入/附件条/排队面板/建议胶囊）此前瞬时生效——输入条与
+ * 高度变化（多行输入/附件条/排队面板）此前瞬时生效——输入条与
  * --composer-overlay-h 驱动的转写让位（padding/跳底按钮）一起硬切。
  * 现改为二阶阻尼弹簧（k=320/c=40，同滚动跟随档）：
  * - 内容子元素高度在 ticker 的 measure 相读取（只读），弹簧 update 相推进，
@@ -9,7 +9,7 @@
  *   同弹簧释放的区域上。
  * - 既有 wrap RO → syncChatSurfaceLayout 把弹簧高度逐帧写进 --composer-overlay-h
  *   （转写 padding 与跳底按钮让位同弹簧联动）——会话内容平滑移动。
- * - 首次测量、重显与建议回复轮次变化时 snap（开屏不播动画）；减少动态不接管（height 保持 auto）；
+ * - 首次测量与重显时 snap（开屏不播动画）；减少动态不接管（height 保持 auto）；
  *   弹簧收敛即注销 ticker 任务（rAF 不空转）；隐藏/卸载即停并还原 height。
  * - 输入壳内容变化时在 measure 相重新装定锚点。
  */
@@ -20,7 +20,7 @@ import { registerRevealTask, type RevealTickerTask } from './revealTicker';
 
 type Checkable = Element & { checkVisibility?: () => boolean };
 
-export function useSmoothComposerHeight(wrapRef: RefObject<HTMLElement | null>, active = true, suggestionId?: string): void {
+export function useSmoothComposerHeight(wrapRef: RefObject<HTMLElement | null>, active = true): void {
   const reduced = useSyncExternalStore(
     subscribeInteractionPreferences,
     prefersReducedMotionPreference
@@ -83,5 +83,5 @@ export function useSmoothComposerHeight(wrapRef: RefObject<HTMLElement | null>, 
       unsub?.();
       wrap.style.removeProperty('height');
     };
-  }, [reduced, wrapRef, active, suggestionId]);
+  }, [reduced, wrapRef, active]);
 }

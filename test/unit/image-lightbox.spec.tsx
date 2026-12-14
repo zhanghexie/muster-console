@@ -108,3 +108,19 @@ it('关闭后保留磨砂退场，重新打开沿用同一遮罩', () => {
   act(() => vi.advanceTimersByTime(MOTION.exitMs + 80));
   expect(scrim?.isConnected).toBe(false);
 });
+
+it('显示图片原始尺寸，滚轮和工具栏缩放后双击恢复居中', () => {
+  const { viewport, img, stage } = mount(vi.fn());
+  Object.defineProperties(viewport, { clientWidth: { value: 800 }, clientHeight: { value: 600 } });
+  Object.defineProperties(img, { naturalWidth: { value: 320 }, naturalHeight: { value: 200 } });
+  fireEvent.load(img);
+  expect(screen.getByText('320×200')).toBeTruthy();
+  const centered = 'translate(240px, 200px) scale(1)';
+  expect(stage.style.transform).toBe(centered);
+  fireEvent.wheel(viewport, { deltaY: -1, clientX: 400, clientY: 300 });
+  expect(screen.getByText('115%')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: '放大' }));
+  expect(screen.getByText('132%')).toBeTruthy();
+  fireEvent.doubleClick(viewport);
+  expect(stage.style.transform).toBe(centered);
+});

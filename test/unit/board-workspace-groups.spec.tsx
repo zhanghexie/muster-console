@@ -242,7 +242,7 @@ it('过滤菜单可独立多选面板，并保留工作区与面板快捷入口'
   expect(archived.checked).toBe(true);
 });
 
-it('工作流会话默认隐藏，可与工作区和面板过滤组合，关闭后保留画布位置', async () => {
+it('工作流会话与旧运行关联均从状态列和自由视图排除', async () => {
   setFreeViewLayout(emptyFreeViewLayout());
   const user = userEvent.setup();
   const mock = currentApiMock();
@@ -270,32 +270,9 @@ it('工作流会话默认隐藏，可与工作区和面板过滤组合，关闭�
 
   await user.click(screen.getByRole('button', { name: '过滤' }));
   const menu = within(await screen.findByRole('dialog', { name: '过滤' }));
-  const workflow = menu.getByRole<HTMLInputElement>('checkbox', { name: '工作流会话' });
-  expect(workflow.checked).toBe(false);
-  workflow.focus();
-  await user.keyboard(' ');
-  expect(workflow.checked).toBe(true);
-  expect(status.getByText('Alpha 工作流')).toBeTruthy();
-  expect(status.getByText('已归档工作流会话')).toBeTruthy();
-  expect(status.getByText('Beta 历史工作流')).toBeTruthy();
-  await waitFor(() => expect(JSON.parse(localStorage.getItem('gboard.freeview.v1') ?? 'null')).toMatchObject({
-    includeWorkflowSessions: true
-  }));
-
-  await user.click(menu.getByRole('button', { name: '当前工作区' }));
-  expect(status.queryByText('Beta 历史工作流')).toBeNull();
-  expect(status.getByText('Alpha 工作流')).toBeTruthy();
-  await user.click(menu.getByRole('checkbox', { name: '归档' }));
-  expect(status.queryByText('已归档工作流会话')).toBeNull();
+  expect(menu.queryByRole('checkbox', { name: '工作流会话' })).toBeNull();
   await user.click(screen.getByRole('tab', { name: '自由' }));
-  expect(canvasIds()).toEqual(['ordinary', 'workflow-alpha']);
-
-  await user.click(screen.getByRole('button', { name: '过滤' }));
-  const reopened = within(await screen.findByRole('dialog', { name: '过滤' }));
-  await user.click(reopened.getByRole('checkbox', { name: '工作流会话' }));
   expect(canvasIds()).toEqual(['ordinary']);
   expect(getFreeViewLayout().nodes).toEqual(positions);
-  await waitFor(() => expect(JSON.parse(localStorage.getItem('gboard.freeview.v1') ?? 'null')).toMatchObject({
-    includeWorkflowSessions: false, filterActiveWorkspace: true, filterPanelIds: ['todo', 'working', 'needsYou', 'done']
-  }));
+
 });

@@ -334,7 +334,7 @@ export class BrowserRecordingService {
       fs.mkdirSync(this.capturesDir, { recursive: true });
       const file = path.join(this.capturesDir, `rec-${Date.now()}-${randomUUID().slice(0, 6)}.webm`);
       fs.writeFileSync(file, Buffer.from(webm));
-      // X3-F05：录屏产物与截图共目录，写路径按 keep-newest 回收（同 turnShotCapture）
+      // X3-F05：录屏产物与截图共目录，写路径按 keep-newest 回收
       pruneBrowserCaptures(this.capturesDir);
       job.status = 'completed';
       job.updatedAt = Date.now();

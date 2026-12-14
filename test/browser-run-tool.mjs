@@ -5,7 +5,7 @@
  * 2) 三面投影：meta 三 preset 只含 browser.run（空 presets 不投影任何面），
  *    Worker 常驻/PTY 白名单/入站 MCP 同步；GUI catalog 背书面只注册 browser.run；
  * 3) 执行路由（替身 browser handler，其余 host 桩空）：resolve → bindWorkerToolArgs
- *    （真实目标名注入 __browserOwner）→ executeTool 原路径；统计/证据按真实 action；
+ *    （真实目标名注入 __browserOwner）→ executeTool 原路径；统计按真实 action；
  * 4) 权限决策表按真实目标展开：读类 ask 门 auto、操作类 ask 门 deny / default auto、
  *    用户规则按目标名生效、R5 后代理名无展开分支（未知工具 fail closed）、未知 action/参数错误可纠正；
  * 5) 调度面 executeTool 直调 run 入口（R5：executor 内展开）与 ACP hostToolGateway（HTTP）同一路由。
@@ -22,14 +22,6 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'browser-run-tool-'));
 const compile = createSharedCompiler(root, tmp);
 const read = rel => import(pathToFileURL(compile(rel)).href);
-
-// electron 桩包：turnShotCapture 顶层 import { app } from 'electron'（模块级不调用）
-{
-  const dir = path.join(tmp, 'node_modules', 'electron');
-  fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'electron', type: 'module', main: 'index.js' }));
-  fs.writeFileSync(path.join(dir, 'index.js'), 'export const app = { getPath: () => tmp };\n');
-}
 
 // 替身 browser handler + 其余 host 桩空（同 test/catalog-executor.mjs 手法）：
 // executor 先编译（连带 validateArguments），再覆写 hosts/*.mjs。
@@ -132,12 +124,10 @@ try {
 
   // ---------- 3) GUI 面执行路由（替身 executor；身份绑定按真实目标） ----------
   const usageCalls = [];
-  const evidenceCalls = [];
   const sessionOf = id => (id === 'se-1' || id === 'se-acp' ? { workspaceId: 'ws-1', name: 'Worker-1' } : undefined);
   const ctx = {
     sessions: { get: sessionOf },
-    usage: { recordToolCall: (name, ok) => usageCalls.push([name, ok]) },
-    evidence: { recordBrowserShot: (sessionId, file) => evidenceCalls.push([sessionId, file]) }
+    usage: { recordToolCall: (name, ok) => usageCalls.push([name, ok]) }
   };
   const guiTools = buildCatalogHostTools(ctx);
   const runTool = guiTools.find(tool => tool.id === 'browser.run');
@@ -191,7 +181,7 @@ try {
   payload = JSON.parse(await runTool.execute(
     { action: 'screenshot', params: { tabId: 't1' } }, { sessionId: 'se-1' }));
   assert.equal(payload.ok, true);
-  assert.deepEqual(evidenceCalls, [['se-1', 'E:/tmp/shot.png']], 'screenshot evidence still recorded for the resolved target');
+  assert.equal(browserCalls.at(-1).tool, 'browser.screenshot');
 
   // 未知 action / 参数错误：可纠正英文错误，不触达替身 executor
   const before = browserCalls.length;

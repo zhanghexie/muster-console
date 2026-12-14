@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { dailyReport, dailySelection, dailyUnitPlan } from './helpers/profiles.mjs';
 import { buildImpactGraph, needsRendererSuite, selectAffected, selectUnitSpecs } from './helpers/impact.mjs';
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
@@ -52,7 +53,7 @@ const { deps, alwaysRun } = graph;
 
 // ---------- 2) 全仓扫描型守卫必须 alwaysRun ----------
 {
-  for (const name of ['design-lint.mjs', 'i18n-coverage.mjs', 'renderer-safe-shared.mjs']) {
+  for (const name of ['design-lint.mjs', 'i18n-coverage.mjs', 'renderer-safe-shared.mjs', 'source-cycles.mjs']) {
     if (!files.includes(name)) continue;
     assert.ok(alwaysRun.has(name), `${name} 是全仓扫描型守卫，必须归 alwaysRun`);
   }
@@ -176,4 +177,27 @@ const { deps, alwaysRun } = graph;
   console.log('ok: 组件单测挑选（related + 读文件 spec 点名 + 基建全套）');
 }
 
+// A main-only change must reach its existing spec without editing the test itself.
+for (const [file, spec] of [
+  ['src/main/chatHistorySearch.ts', 'node-main/chat-history-search.spec.ts'],
+  ['src/main/agentSession/host/eventWriteFault.ts', 'node-main/gui-cold-browse.spec.ts'],
+  ['src/shared/agentSessionIpc.ts', 'agent-session-transport.spec.ts']
+]) {
+  const plan = dailyUnitPlan(root, [file], selectUnitSpecs(root, [file], 'affected'));
+  assert.ok(plan.files?.includes('test/unit/' + spec), file + ' should select ' + spec);
+}
+const crowded = files.filter(name => name.startsWith('agent-')).slice(0, 24).map(name => 'test/' + name);
+const batch = dailySelection(root, files, ['package.json', 'src/main/sessions.ts', ...crowded], selectAffected);
+assert.ok(batch.selected.includes('sessions-workspace-isolation.mjs'));
+assert.ok(batch.selected.includes('session-launch-recovery.mjs'));
+const editedSpecs = ['confirm-dialog', 'motion-presence', 'agent-right-panel-control', 'panel-right-reveal',
+  'gui-host-error-i18n', 'ws-stack-collapse'].map(name => 'test/unit/' + name + '.spec.tsx');
+const touched = ['src/main/agentSession/host/eventWriteFault.ts', ...editedSpecs, 'test/e2e/smoke.spec.ts'];
+const unit = dailyUnitPlan(root, touched, selectUnitSpecs(root, touched, 'affected'));
+for (const spec of [...editedSpecs, 'test/unit/node-main/gui-cold-browse.spec.ts']) assert.ok(unit.files.includes(spec), spec);
+const report = dailyReport(touched, batch, batch.selected, unit.files);
+assert.match(report, /plan only/);
+assert.match(report, /gui-cold-browse.spec.ts/);
+assert.match(report, /including 6 edited specs/);
+assert.match(report, /test\/e2e\/smoke.spec.ts/);
 console.log('impact-select: all ok');

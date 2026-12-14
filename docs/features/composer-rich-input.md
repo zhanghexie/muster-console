@@ -21,7 +21,8 @@ composer-contenteditable-plan。
 | `src/renderer/src/components/composerDomText.ts` | DOM 纯文本视图：文本/原子 token/br/原生 div、p 行块的统一序列化与光标偏移；空行占位 br 不重复计换行 |
 | `src/renderer/src/components/composerNativeText.ts` | 跟踪浏览器对文本节点的实际改动，复用当前光标偏移，处理行尾末字和相邻空行的删除 |
 | `src/renderer/src/components/composerMarkdown.ts` / `composerMarkdownDom.ts` | 输入内标题/有序/无序列表解析、换行续写/退出；保留源标记的行级呈现、原子引用节点和选区往返 |
-| `src/renderer/src/components/AgentComposer.tsx` | composer 编排壳（输入核的消费方；排队面板见 [send-queue-panel.md](send-queue-panel.md)）。实现体按职责区块拆在同目录 `agentComposer/`（2026-09-26 拆分，对外导入路径不变），本文件只做钩子装配与余量 JSX |
+| `src/renderer/src/components/SessionComposer.tsx` | `ChatSurfaceView` 的聊天入口。装配 `useComposerSessionActions`，将会话命令、执行回调和操作界面交给输入框。GUI 的 `/fork` 需要交接时，由 `ComposerWorkActions` 打开 `NewTaskDialog` |
+| `src/renderer/src/components/AgentComposer.tsx` | 聊天与新建任务共用的输入框，装配 `agentComposer/` 的输入钩子和展示组件（[排队面板](send-queue-panel.md)）。新建任务直接使用此组件，不挂载会话命令，避免交接窗口再次引入交接入口 |
 | `src/renderer/src/components/CliSessionView.tsx`、`useCliComposerPlacement.ts`、`cliComposerPlacement.ts` | CLI 面板内可拖动贴边的胶囊与可调尺寸的悬浮输入区，复用输入核、草稿桶和批注桥；不接管 CLI 自身快捷键或斜杠命令 |
 | `src/renderer/src/components/agentComposer/composerTypes.ts` | `Props` / `ComposerPreset` / `ComposerPresetItem`（类型单源） |
 | `src/renderer/src/components/agentComposer/composerHelpers.ts` | 纯函数：触发词解析 `findTrigger`、命令判定（`isUnsupportedSlash` 等）、菜单装配 `buildSlashItems`、用量展示 `deriveContextUsage`、`formatTokenCount`（`test/composer-helpers.mjs` 锁行为）；`MODE_META` 数据驱动词条 |
@@ -41,7 +42,11 @@ composer-contenteditable-plan。
 
 快捷短语由 `useQuickInputPhrases` 的共享外部状态统一管理：首次加载只读取本地存储。新增、编辑和删除时保存并通知所有已挂载的输入框，同源其他窗口的存储变更也会同步到当前输入框。
 
-桌面新建任务直接挂载聊天使用的 `AgentComposer`。创建表单顶部的运行位置、工作区隔离与名称共用行高和边距，窄窗改为纵向排列。创建态的斜杠命令、文件候选、快捷短语和加号菜单共用编辑器上沿作为垂直锚点。浮层与输入框间隔 4px，最多高 260px，空间不足时缩短列表并在列表内滚动。工具栏的权限、启动模式、Harness 选择面板都在各自按钮上方 4px 处展开，上方空间不足时面板内部滚动。权限和模式与按钮左边对齐，Harness 与按钮右边对齐，窄窗时向视口内收。权限复用聊天输入框的配置开关和档位行。启动模式仅在引擎支持时显示，使用公共选择器。Harness 复用聊天模型浮层，GUI / CLI、模型和参数在其中切换，确认后才写回任务草稿。打开或关闭列表时，表单和编辑器保持原位。创建时每次打开都有独立草稿，正文、附件和编辑器在浏览 Harness 时保留。普通 Enter 换行，⌘Enter 或 Ctrl+Enter 启动任务或保存定时定义。输入法组词和当前候选菜单优先处理按键。加号、快捷短语、文件引用和技能沿用聊天编辑器。技能查询使用所选源根与目标引擎，原生技能写作 `/skill:name`，其他引擎使用带路径的技能引用。扩展声明的技能保留原始命令。已有会话的停止、消息队列和插话由会话入口提供。
+桌面新建任务直接挂载聊天使用的 `AgentComposer`。打开时[压暗工作台](frame-backdrop.md)，保留背景轮廓。顶部依次显示运行位置、工作区隔离和名称，定时任务编辑省略隔离。宽窗给路径更多空间，窄窗把路径独立成行，再窄时全部纵排。输入框内的加号、权限、启动模式和 Harness 按钮随可用宽度分行。长正文在编辑器内滚动，窗口高度不足时表单中部可滚动，底部操作保留在可见区域。
+
+`NewTaskDialog` 把底栏右侧的容器传给 `creation.submitContainer`，由 `AgentComposer` 通过 portal 渲染「开始任务」或「保存」。提交条件、附件读取、命令态和防重复提交仍由输入框判断。普通新建时，底栏左侧依次是「添加代办」「新建空白」，右侧是「取消」和主操作。快捷键显示在主按钮里，窄窗隐藏提示，按键仍生效。代办编辑、交接与定时任务沿用各自的可用操作。
+
+创建态的斜杠命令、文件候选、快捷短语和加号菜单共用编辑器上沿作为垂直锚点。浮层与输入框间隔 4px，最多高 260px，空间不足时缩短列表并在列表内滚动。工具栏的权限、启动模式、Harness 选择面板都在各自按钮上方 4px 处展开，上方空间不足时面板内部滚动。权限和模式与按钮左边对齐，Harness 与按钮右边对齐，窄窗时向视口内收。权限复用聊天输入框的配置开关和档位行。启动模式仅在引擎支持时显示，使用公共选择器。Harness 复用聊天模型浮层，GUI / CLI、模型和参数在其中切换，确认后才写回任务草稿。打开或关闭列表时，表单和编辑器保持原位。创建时每次打开都有独立草稿，正文、附件和编辑器在浏览 Harness 时保留。普通 Enter 换行，⌘Enter 或 Ctrl+Enter 启动任务或保存定时定义。输入法组词和当前候选菜单优先处理按键。加号、快捷短语、文件引用和技能沿用聊天编辑器。技能查询使用所选源根与目标引擎，原生技能写作 `/skill:name`，其他引擎使用带路径的技能引用。扩展声明的技能保留原始命令。已有会话的停止、消息队列和插话由会话入口提供。
 
 - **用户输入**：DOM 变化 → `input` 事件 → 更新源文本、选区和撤销记录 → `onChange(text, caret)` →
   AgentComposer 写 `valueRef` + `setDraft`（300ms 落盘）+ `onValueChange` + findTrigger 刷菜单。
@@ -110,7 +115,7 @@ composer-contenteditable-plan。
 - `/` 与 `@` 补全菜单经 `useOverlayDismiss` 接入全局关闭栈，Escape 先关闭当前菜单；
   未变化的文本/光标不重新计算触发词，避免 keyup 重开。再输入或移动光标可重新发现。
   `test/unit/agent-composer-skills.spec.tsx` 与 `test/e2e/workspace-skills.spec.ts` 覆盖关闭后原文发送。
-- 建议回复仅在草稿完全为空时以独立灰字层预览；顶部最多显示 10 个字符的胶囊或 Shift+Tab 循环切换候选，Tab 作为一次可撤销编辑接受，已有草稿包括空格时不覆盖。建议组末尾可清除当前一组，失败恢复提示，待答问题不受影响。长候选省略显示，悬停提示保留完整内容；命令菜单与快捷短语的 Tab 优先，IME 合成期不处理建议。数据来源、会话隔离及调度问答见 [建议胶囊与回复补全](suggestion-capsules.md)。
+- 草稿与附件均为空时，在输入框内只显示一条灰字建议。Tab 作为一次可撤销编辑填入，Shift+Tab 保持焦点导航。命令菜单与快捷短语优先，IME 合成期不处理建议。详见 [单条回复建议](suggestion-capsules.md)。
 - 回归：`test/unit/composer-live-markdown.spec.tsx` 覆盖输入内格式、续写/退出、选区替换、
   引用/撤销/IME/复制剪切；`test/composer-newlines-visual.mjs`（2026-11-29 随发布前套件瘦身退役，仅存历史结论） 使用实际 AgentComposer 在
   Chromium 中按真实键盘验证输入与发送，覆盖深浅主题及 780/390px 两档。
@@ -128,11 +133,11 @@ composer-contenteditable-plan。
 - **权限与模式**：GUI 权限菜单使用紧凑图标行，说明通过信息图标提供；当前档位标记选中，引擎未接通的档位置灰。Panda 已覆盖的 Harness 和 Core 不再提供工作台旧权限作为新选择，当前旧档只以不可重选的旧权限状态显示；Cursor、Gemini 和自定义运行时保留原有选项。Core 自定义模式独立成菜单，打开时读取模式花名册，首条消息后锁定其他模式；调度面保留原有合并菜单。选择 Core 模式若定义了默认权限仍会同步该权限，部分 Core 模式会带入旧档。权限策略和各引擎支持边界见 [GUI Harness](gui-harness-integration.md)。
 - **用量环**（`agent-ctx-ring`）：调度与 GUI 底栏仅显示圆环。悬浮或通过键盘聚焦时，用共用提示浮层显示用量、已知思考档和陈旧状态。缺少可靠分母时显示空环。
 - **模型触发器**：GUI 会话始终显示当前 Harness 品牌图标和模型名，菜单仅供模型及参数选择；ACP 优先显示会话实际 agent 的图标，未知身份使用字母占位。调度面在全图标档显示立方体。
-  模型菜单按模型和参数分列并可搜索；GUI 会话按对应 Harness 的「可选模型」筛选，隐藏项不会替换已有会话的当前模型，默认模型仍可选。通用参数和调度思考档通过共用 `ModelPickerLayout` 纵向显示。调度思考档取当前模型声明的产品档，设置影响当前工作区、下回合生效。GUI 的旧参数入口沿用现有布局。
+  模型菜单在可用空间内固定外框和各栏宽度。搜索、切换及目录刷新只更新对应栏的内容，未就绪的参数不能提交。不可用引擎折叠展示，详见 [GUI Harness 目录与接入](gui-harness-integration.md#模型列表的显示与身份)。GUI 会话按对应 Harness 的「可选模型」筛选，隐藏项不会替换已有会话的当前模型，默认模型仍可选。通用参数和调度思考档通过共用 `ModelPickerLayout` 纵向显示。调度思考档取当前模型声明的产品档，设置影响当前工作区、下回合生效。GUI 的旧参数入口沿用现有布局。
 
 ### 窄面板降级（容器查询，按底栏自身宽度而非窗口）
 
-`.agent-composer-toolbar { container-type: inline-size }`。调度与 GUI 会话的紧凑底栏在 600px 以下缩短模型名，在 360px 以下只显示模型图标（GUI 沿用 Harness 图标，调度为立方体）。可用空间不足时两组分行，用量环、工作流和后台入口仍保留。新建任务的输入框继续用原有表单底栏。
+`.agent-composer-toolbar { container-type: inline-size }`。调度与 GUI 会话的紧凑底栏在 600px 以下缩短模型名，在 360px 以下只显示模型图标（GUI 沿用 Harness 图标，调度为立方体）。可用空间不足时两组分行，用量环、工作流和后台入口仍保留。新建任务的输入框由 `styles/tasks.css` 按可用宽度对工具分行，提交按钮在表单底栏。
 
 ## 悬浮输入条（盖在会话流上）
 
@@ -160,7 +165,7 @@ wrap 宽度（2026-10-10 用户定稿）：`min(阅读上限+2*cover, 100% - 2*d
 + `--composer-scroll-gap`（24px）给转写 `padding-bottom` 与跳底浮钮让位。待发图片在
 `.chat-input-shell` 内（`ComposerImageStrip`），点缩略图开 `ImageLightbox`。
 `test/composer-overlay.mjs` 检查布局契约，`test/composer-overlay-visual.mjs` 用生产组件
-检查输入卡尺寸、建议行高度、消息列的覆盖余量及滚动后的边缘像素。
+检查输入卡尺寸、建议显隐时高度是否稳定、消息列的覆盖余量及滚动后的边缘像素。
 
 **输入条族材质**：`.chat-input-shell` 是唯一外轮廓，使用 resolver 的 `--surface-input`
 （内置浅色由淡灰 `bg-input: #f2f3f5` 派生，与白色阅读面区分；深色仍使用原 `bg-raised`）

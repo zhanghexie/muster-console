@@ -11,7 +11,7 @@ import { useIpcEvent } from '../hooks/useIpcEvent';
  *   v2 的 render 回执确认成功，resize 只报告自然高度；降级/错误/超时可重试。
  * - browser：标题链接卡，点击 browser.open 在网页区打开；
  * - followup（M5）：部件回填动作 → 派发 ma-ui-followup 全局事件（带卡片元素），
- *   由 ChatSurfaceView 监听并复用建议胶囊的 requestComposerInsert 填入输入框。
+ *   由 ChatSurfaceView 监听并调用 requestComposerInsert 填入输入框。
  * 宿主桥消息契约见 shared/uiWidgetProtocol.ts 与 main/uiRuntime/bridge.js。
  */
 import React from 'react';

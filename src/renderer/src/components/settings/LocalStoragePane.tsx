@@ -212,6 +212,16 @@ function WorktreeStoragePolicy(): React.JSX.Element {
   </form>;
 }
 
+// Each scan issues new cleanup IDs. Only restore the reading position when the
+// displayed resource has an unambiguous match, never carry a cleanup ID forward.
+function rescanDetail(item: LocalStorageItem | undefined, next: LocalStorageSnapshot): string {
+  if (!item) return '';
+  const matches = next.items.filter(row => row.category === item.category && row.workspaceId === item.workspaceId &&
+    row.owner === item.owner && row.sessionId === item.sessionId && row.maintenanceId === item.maintenanceId &&
+    row.name === item.name && row.paths.length === item.paths.length && row.paths.every((path, i) => path === item.paths[i]));
+  return matches.length === 1 ? matches[0]!.id : '';
+}
+
 export function LocalStoragePane({ focusWorktreeSessionId }: { focusWorktreeSessionId?: string } = {}): React.JSX.Element {
   const { t, i18n } = useTranslation();
   const [snapshot, setSnapshot] = useState<LocalStorageSnapshot | null>(null);
@@ -267,18 +277,24 @@ export function LocalStoragePane({ focusWorktreeSessionId }: { focusWorktreeSess
   const refresh = useCallback(async () => {
     const request = scanOwner.begin();
     setHasScanned(true); setLoading(true); setError(''); setPathErrors({}); setShowResultDetails(false);
-    setSnapshot(null); setSelected({}); setAppData({}); setFocused(''); setLocatedWorktree(undefined);
+    const reading = focused ? snapshot?.items.find(item => item.id === focused) : undefined;
+    setSelected({}); setAppData({});
     try {
       const value = await window.api.localStorage.scan();
       if (scanOwner.isCurrent(request)) {
+        setFocused(rescanDetail(reading, value));
         setSnapshot(value);
         setKnownWorkspaces(value.workspaces);
         setResults([]);
         setScope(previous => previous.startsWith('workspace:') && !value.workspaces.some(ws => ws.id === previous.slice('workspace:'.length)) ? 'all' : previous);
       }
-    } catch (cause) { if (scanOwner.isCurrent(request)) setError((cause as Error)?.message || String(cause)); }
-    finally { if (scanOwner.isCurrent(request)) setLoading(false); }
-  }, [scanOwner]);
+    } catch (cause) {
+      if (scanOwner.isCurrent(request)) {
+        setSnapshot(null); setFocused(''); setLocatedWorktree(undefined);
+        setError((cause as Error)?.message || String(cause));
+      }
+    } finally { if (scanOwner.isCurrent(request)) setLoading(false); }
+  }, [scanOwner, focused, snapshot]);
   useLayoutEffect(() => {
     const trigger = reviewButton.current;
     if (!confirm) {
@@ -374,7 +390,7 @@ export function LocalStoragePane({ focusWorktreeSessionId }: { focusWorktreeSess
   ], [knownWorkspaces, t]);
 
   const clean = async (): Promise<void> => {
-    if (!snapshot || !plan || blocked || !confirmed.length || cleaning) return;
+    if (loading || !snapshot || !plan || blocked || !confirmed.length || cleaning) return;
     const chosen = confirmed.map(item => ({
       id: item.id, deleteAppData: appData[item.id] === true,
       ...(discard[item.id] && item.action === 'worktree' ? { discardWorktree: true } : {})
@@ -458,7 +474,7 @@ export function LocalStoragePane({ focusWorktreeSessionId }: { focusWorktreeSess
     <WorktreeStoragePolicy />
     <div className="local-storage-heading">
       <div className="local-storage-heading-copy"><h2>{t('存储项目')}</h2>
-        <div className="local-storage-summary" aria-live="polite">{snapshot ? <>{t('已统计文件')} <strong>{summarySize}</strong><span aria-hidden="true"> · </span>{t('{{n}} 项可清理', { n: scoped.filter(item => !!item.action).length })}</> : loading ? t('扫描中…') : hasScanned ? t('等待重新扫描') : t('尚未扫描')}</div>
+        <div className="local-storage-summary" aria-live="polite">{loading && snapshot ? t('正在扫描本机存储…') : snapshot ? <>{t('已统计文件')} <strong>{summarySize}</strong><span aria-hidden="true"> · </span>{t('{{n}} 项可清理', { n: scoped.filter(item => !!item.action).length })}</> : loading ? t('扫描中…') : hasScanned ? t('等待重新扫描') : t('尚未扫描')}</div>
       </div>
       <div className="local-storage-tools">
         <CustomSelect className="s-select" ariaLabel={t('选择存储范围')} value={scope} options={scopeOptions} disabled={!snapshot || loading || cleaning}
@@ -473,10 +489,10 @@ export function LocalStoragePane({ focusWorktreeSessionId }: { focusWorktreeSess
     })}</div>
     <div className="settings-group-body local-storage-body">
     <ErrorTip message={error ? t('本机存储：{{error}}', { error }) : null} />
-    {loading && <div className="local-storage-state"><BrandLoading size={32}>{t('正在扫描本机存储…')}</BrandLoading></div>}
+    {loading && !snapshot && <div className="local-storage-state"><BrandLoading size={32}>{t('正在扫描本机存储…')}</BrandLoading></div>}
     {!snapshot && !loading && <div className="local-storage-state"><p>{hasScanned ? t('请重新扫描以更新存储信息。') : t('点击“开始扫描”查看本机存储占用。')}</p></div>}
-    {snapshot && !loading && <>
-      <div className="settings-resource-layout local-storage-layout">
+    {snapshot && <>
+      <div className="settings-resource-layout local-storage-layout" aria-busy={loading} {...(loading ? { inert: '' as unknown as boolean } : {})}>
         <nav className="settings-resource-nav" aria-label={t('存储类别')}><div className="settings-resource-items">{categories.map(cat => {
           const Icon = icons[cat], items = scoped.filter(item => item.category === cat);
           return <SettingsResourceItem key={cat} name={categoryName(cat, t)} icon={<Icon size={16} />} selected={category === cat}
@@ -499,7 +515,7 @@ export function LocalStoragePane({ focusWorktreeSessionId }: { focusWorktreeSess
           </div>
           <div className="local-storage-list-heading"><h4>{t('项目')}</h4>
             <label className="local-storage-select-all"><input ref={selectAllRef} type="checkbox" aria-label={t('全选当前结果中的可清理项目')} checked={allSelected}
-              disabled={cleaning || !selectable.length || (!selectedInView && selection.length >= MAX_LOCAL_STORAGE_SELECTION)}
+              disabled={loading || cleaning || !selectable.length || (!selectedInView && selection.length >= MAX_LOCAL_STORAGE_SELECTION)}
               onChange={event => selectFiltered(selection.length >= MAX_LOCAL_STORAGE_SELECTION && selectedInView > 0 ? false : event.target.checked)} />{t('全选可清理')}</label>
             <span>{search || availability !== 'all' ? t('{{n}} / {{total}} 项', { n: filtered.length, total: group.length }) : filtered.length === 1 ? t('1 项') : t('{{n}} 项', { n: filtered.length })}</span>
           </div>
@@ -524,7 +540,7 @@ export function LocalStoragePane({ focusWorktreeSessionId }: { focusWorktreeSess
               {item.sizeKind === 'shared' && <p>{t('此项目使用共享存储，容量计入对应的共享文件。')}</p>}
               {item.partial && <p>{t('此项目的大小未完整统计。')}</p>}
               {item.issue && <p>{item.maintenanceId ? item.issue : t('读取失败：{{error}}', { error: item.issue })}</p>}
-              {item.action === 'app' && <label className="local-storage-app-option"><input type="checkbox" disabled={cleaning} checked={!!appData[item.id]} onChange={event => setAppData(previous => ({ ...previous, [item.id]: event.target.checked }))} />{t('卸载时同时删除此工作区的应用数据')}</label>}
+              {item.action === 'app' && <label className="local-storage-app-option"><input type="checkbox" disabled={loading || cleaning} checked={!!appData[item.id]} onChange={event => setAppData(previous => ({ ...previous, [item.id]: event.target.checked }))} />{t('卸载时同时删除此工作区的应用数据')}</label>}
             </section></div></div>}
           </React.Fragment>)}</div>
           {shownLimit < filtered.length && <button className="btn tiny" type="button" onClick={() => setLimit(shownLimit + 100)}>{t('显示更多')}</button>}

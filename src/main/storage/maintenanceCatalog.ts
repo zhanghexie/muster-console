@@ -39,7 +39,6 @@ export function maintenanceCatalog(userData: string, ownsChromiumData: boolean):
     { id: 'processProfiles', members: [directory(path.basename(storage.manifestPath('process-monitor-captures')))] },
     { id: 'modelCatalogs', members: [registeredFile('harness-model-catalogs'), registeredFile('provider-model-catalogs')] },
     { id: 'toolOutputs', members: [purpose('trim-cache')] },
-    { id: 'evidence', members: [purpose('evidence')] },
     { id: 'desktopCaptures', members: [purpose('desktop-captures')] },
     { id: 'usageHistory', members: [registeredFile('usage-stats'), registeredFile('usage-llm-calls'), registeredFile('usage-tool-failures')] },
     { id: 'capabilityUsage', members: [registeredFile('capability-usage')] },

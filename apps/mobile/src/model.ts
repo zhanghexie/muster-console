@@ -1,3 +1,4 @@
+import type { ConnectionDiagnostics } from './connection';
 import type { MobileConversation, MobileHost, MobileQuestionReply, MobileTarget, MobileThread, MobileTurnState } from '@muster/mobile-protocol';
 
 export type MobileThreadRef = MobileTarget & { hostId: string };
@@ -12,6 +13,7 @@ export interface MobileDraftAttachment {
 }
 
 export interface MobileDevice extends MobileHost {
+  diagnostics?: ConnectionDiagnostics;
   mediaVersion?: number;
   state: 'connecting' | 'online' | 'offline' | 'revoked';
   error?: string;

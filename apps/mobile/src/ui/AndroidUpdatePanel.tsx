@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { AppState, Pressable, StyleSheet, Text, View } from 'react-native';
+import { androidMessage } from '../androidMessages';
+import { t, type LabelKey } from '../i18n';
+import { useMobileLocale } from './language';
 import {
   addAndroidUpdateDownloadListener, addAndroidUpdateInstallListener, addAndroidUpdateProgressListener, checkAndroidUpdate, downloadAndroidUpdate,
   getAndroidUpdateStatus, openAndroidUpdatePermissionSettings, requestAndroidUpdateInstall, setAndroidUpdateChannel,
@@ -24,11 +27,12 @@ const channels = [
 ] as const satisfies readonly { id: AndroidUpdateChannel; label: string }[];
 
 export function AndroidUpdatePanel() {
+  useMobileLocale();
   const { colors } = useMobileTheme();
   const [status, setStatus] = useState<AndroidUpdateStatus>();
-  const [message, setMessage] = useState('');
+  const [message, setMessage] = useState<LabelKey>();
   const [error, setError] = useState('');
-  const [installNotice, setInstallNotice] = useState<{ versionCode: number; text: string; error?: boolean; pending?: boolean }>();
+  const [installNotice, setInstallNotice] = useState<{ versionCode: number; text: LabelKey; error?: boolean; pending?: boolean }>();
   const [downloadNotice, setDownloadNotice] = useState<AndroidUpdateDownloadEvent>();
   const [progress, setProgress] = useState<AndroidUpdateProgress>();
   const [reconciling, setReconciling] = useState(false);
@@ -193,7 +197,7 @@ export function AndroidUpdatePanel() {
     if (next === 'channel' && (!channel || !status?.canSwitchChannel || channel === status.channel || channelBusy)) return;
     currentAction.current = next;
     setAction(next);
-    setMessage('');
+    setMessage(undefined);
     setError('');
     setInstallNotice(undefined);
     setPermission(false);
@@ -223,7 +227,7 @@ export function AndroidUpdatePanel() {
           const downloaded = await downloadAndroidUpdate(release.versionCode);
           await settleDownload(attempt, { versionCode: release.versionCode, state: 'completed' }, downloaded);
         } catch (failure) {
-          await settleDownload(attempt, { versionCode: release.versionCode, state: 'failed', message: errorText(failure, downloadFailure) });
+          await settleDownload(attempt, { versionCode: release.versionCode, state: 'failed', message: errorText(failure, t(downloadFailure)) });
         }
       } else if (next === 'install' && release) {
         const result = await requestAndroidUpdateInstall(release.versionCode);
@@ -234,7 +238,7 @@ export function AndroidUpdatePanel() {
       }
     } catch (failure) {
       if (!mounted.current) return;
-      setError(errorText(failure, '更新未完成，请稍后再试。'));
+      setError(errorText(failure, t('更新未完成，请稍后再试。')));
       if (next === 'install' || next === 'channel') await refreshStatus().catch(() => {});
     } finally {
       currentAction.current = undefined;
@@ -250,43 +254,44 @@ export function AndroidUpdatePanel() {
   const channelBusy = busy || (currentNotice?.pending ?? status.installing ?? false);
   const matchingFailure = status.downloadFailure?.versionCode === release?.versionCode ? status.downloadFailure?.message : undefined;
   const failedDownload = !downloading && !downloaded && (matchingDownload?.state === 'failed'
-    ? matchingDownload.message || downloadFailure : matchingFailure);
-  const completedDownload = matchingDownload?.state === 'completed' && downloaded ? '下载和签名校验已完成。' : undefined;
-  const feedback = error || currentNotice?.text || failedDownload || completedDownload || message;
+    ? matchingDownload.message || t(downloadFailure) : matchingFailure);
+  const completedDownload = matchingDownload?.state === 'completed' && downloaded ? t('下载和签名校验已完成。') : undefined;
+  const feedback = error || (currentNotice && t(currentNotice.text)) || (failedDownload && androidMessage(failedDownload)) ||
+    completedDownload || (message && t(message));
   const percentage = progress && progress.versionCode === release?.versionCode && progress.sizeBytes > 0
     ? Math.min(100, Math.max(0, Math.floor(progress.receivedBytes * 100 / progress.sizeBytes))) : undefined;
   return (
     <View style={[styles.section, { borderColor: colors.line }]}>
-      <Text style={[styles.title, { color: colors.text }]}>应用更新</Text>
-      <Text style={[styles.detail, { color: colors.secondary }]}>当前版本 {status.versionName}</Text>
+      <Text style={[styles.title, { color: colors.text }]}>{t('应用更新')}</Text>
+      <Text style={[styles.detail, { color: colors.secondary }]}>{t('当前版本 {{version}}', { version: status.versionName })}</Text>
       {status.canSwitchChannel && status.channel ? <>
-        <Text style={[styles.channelLabel, { color: colors.text }]}>更新渠道</Text>
-        <View accessibilityRole="radiogroup" accessibilityLabel="更新渠道" style={[styles.channelGroup, { borderColor: colors.line }]}>
+        <Text style={[styles.channelLabel, { color: colors.text }]}>{t('更新渠道')}</Text>
+        <View accessibilityRole="radiogroup" accessibilityLabel={t('更新渠道')} style={[styles.channelGroup, { borderColor: colors.line }]}>
           {channels.map(({ id, label }) => {
             const selected = status.channel === id;
             return <Pressable key={id} accessibilityRole="radio" accessibilityState={{ checked: selected, disabled: channelBusy }}
               disabled={channelBusy} onPress={() => void run('channel', id)}
               style={({ pressed }) => [styles.channelOption, { backgroundColor: selected ? colors.raised : pressed ? colors.pressed : colors.page }]}>
-              <Text style={[styles.channelLabel, { color: channelBusy ? colors.disabled : colors.text }]}>{label}</Text>
+              <Text style={[styles.channelLabel, { color: channelBusy ? colors.disabled : colors.text }]}>{id === 'beta' ? label : t(label)}</Text>
               {selected ? <Glyph name="checkmark-circle" size={18} color={colors.accent} /> : null}
             </Pressable>;
           })}
         </View>
-        <Text style={[styles.detail, { color: colors.secondary }]}>只会安装比当前版本更新的版本。</Text>
+        <Text style={[styles.detail, { color: colors.secondary }]}>{t('只会安装比当前版本更新的版本。')}</Text>
       </> : null}
       {release ? <Text style={[styles.detail, { color: colors.secondary }]}>
-        新版本 {release.versionName} · {Math.ceil(release.sizeBytes / 1_048_576)} MB
+        {t('新版本 {{version}}', { version: release.versionName })} · {Math.ceil(release.sizeBytes / 1_048_576)} MB
       </Text> : null}
-      {percentage !== undefined ? <Notice text={`正在下载 ${percentage}%`} colors={colors} /> : null}
+      {percentage !== undefined ? <Notice text={t('正在下载 {{percent}}%', { percent: percentage })} colors={colors} /> : null}
       {feedback ? <Notice text={feedback} colors={colors} error={!!error || currentNotice?.error || !!failedDownload} /> : null}
       <View style={styles.actions}>
-        <Button colors={colors} kind="secondary" label="检查更新" disabled={busy} busy={action === 'check'} onPress={() => void run('check')} />
-        {release ? <Button colors={colors} label={downloaded ? '安装更新' : failedDownload ? '重试下载' : '下载更新'}
+        <Button colors={colors} kind="secondary" label={t('检查更新')} disabled={busy} busy={action === 'check'} onPress={() => void run('check')} />
+        {release ? <Button colors={colors} label={downloaded ? t('安装更新') : failedDownload ? t('重试下载') : t('下载更新')}
           disabled={busy} busy={downloading || action === 'download' || action === 'install'}
           onPress={() => void run(downloaded ? 'install' : 'download')} /> : null}
-        {permission ? <Button colors={colors} kind="secondary" label="打开安装权限设置"
+        {permission ? <Button colors={colors} kind="secondary" label={t('打开安装权限设置')}
           disabled={busy} onPress={() => { void openAndroidUpdatePermissionSettings().catch(failure => {
-            if (mounted.current) setError(errorText(failure, '无法打开 Android 设置。'));
+            if (mounted.current) setError(errorText(failure, t('无法打开 Android 设置。')));
           }); }} /> : null}
       </View>
     </View>

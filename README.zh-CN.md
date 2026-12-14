@@ -1,118 +1,175 @@
 # 集序
 
-<p align="center">
-  <strong>在一个跨平台桌面工作台中，统一调度真正的编码 Agent。</strong>
-</p>
+**集序是一个开源的多 Agent 协作与调度平台，支持 Windows、macOS 和 Linux。**
 
-<p align="center">
-  <a href="README.md">English</a> · 简体中文
-</p>
+每个工作区都有自己的调度。让 Codex 写功能，Claude Code 做测试，同时推进多个项目。并排查看各工作区的对话，从全局看板找到需要你决定的事，离开电脑后也可以用手机答复。
 
-<p align="center">
-  <strong><a href="https://github.com/zhanghexie/muster-console/releases">⬇ 下载集序桌面版</a></strong><br>
-  Windows · macOS · Linux<br>
-  <a href="#muster-手机-app">Muster 手机 App（Android / iOS）</a>
-</p>
+[官网](https://muster-console.1479406235.workers.dev/) · [下载桌面版与 Android 安装包](https://github.com/zhanghexie/muster-console/releases) · [快速上手](#快速上手) · [手机配对](#muster-手机-app) · [English](README.md)
 
-**集序是面向 Windows、macOS 和 Linux 的多 Agent 桌面开发工作台。** 你可以在同一个项目里同时使用 Codex 和 Claude Code，让调度 Agent 把任务分给它们，再从全局看板进入需要你答复或审阅的会话。
+https://github.com/user-attachments/assets/96150582-1bd8-4855-b715-859cefa1ff4c
 
-https://github.com/user-attachments/assets/2af0a294-d4b0-46a4-91ca-97a42506f1a0
+![多个工作区同时回复，随后切换到台前调度，点选左侧缩略图把项目带到中央。](docs/media/readme/zh/workspaces.gif)
 
-*片中从三个工作区的调度对话开始，跟随 Codex 和 Claude Code 接任务、分屏协作、互相寄信。画面录自 Muster 工作台，使用演示项目和预设的 Agent 回复。*
+[观看完整演示 · 2 分 48 秒](https://muster-console.1479406235.workers.dev/#film) · [1080p 原片](apps/website/media/zh/demo.mp4) · [中文字幕](apps/website/media/zh/demo.vtt) · [并排原图](docs/media/readme/zh/workspaces.png) · [音乐节演出表示例](apps/website/example/index.html) · [音频署名](docs/media/readme/audio-credits.md)
 
-[音频署名](docs/media/readme/audio-credits.md) · [视频封面](docs/media/readme/zh/muster-overview-v5.jpg)
+*录像使用演示项目、预设回复和本地 CLI 测试程序。工作流展示示例配置，手机画面录自 Android 模拟器。*
+
+## 多个工作区同时推进
+
+点击侧栏的工作区名会切换项目。只想问进度，点那一行的对话按钮就能单独找调度。按 **Ctrl + Shift + O** 展开所有工作区的对话。每一列都有独立的输入框和草稿。
+
+| 工作区 | 你在这一列追问 | 调度在跟进什么 |
+| --- | --- | --- |
+| 音乐节排期 | 哪个用例还没通过？ | 确认首尾相接的演出是否被误判为冲突 |
+| 场地导览 | 能标出无障碍入口吗？ | 把步行路线改到东门，同步离线地图 |
+| 票务服务 | 重复扫码会扣两次名额吗？ | 验证两台设备同时检票时只记录一次入场 |
+
+**台前调度**适合仔细读其中一个项目。点右下角的布局按钮，让当前对话占据中央，其余工作区缩成实时预览。点击缩略图换焦，切回并排模式时仍能接着刚才的草稿写。这个动作不会切换底下工作台的活动项目。
+
+[切换工作区、打开调度并派发两项任务](docs/media/readme/zh/switch-project.gif) · [台前调度原图](docs/media/readme/zh/stage.png) · [派发后的会话列表](docs/media/readme/zh/delegate.png) · [并排对话](docs/features/scheduler-panel-entry.md) · [布局和快捷键](docs/features/scheduler-stage-manager.md)
+
+## 把一个需求交给多个 Agent
+
+每个工作区都有自己的调度 Agent。以音乐节的演出表为例，你可以把目标和分工写在一起。
+
+> 给音乐节的演出表加一个收藏按钮。请 Codex 做交互，Claude Code 写时间冲突测试。两场演出首尾相接的情况也要测。
+
+**派发或手动启动。** 调度可以拆解目标、创建工作会话，按任务难度挑选候选引擎。你也可以手动新建任务，在本机可用的引擎中选择一个，指定工作目录，按需创建独立工作树。[查看引擎设置](docs/media/readme/zh/harness.jpg)
+
+**同一项目内分屏。** 把会话拖向窗口上沿，选两格或三格布局。左边放冲突测试，右边放收藏交互。要细看其中一格，先展开它，读完再恢复原布局。[分屏操作](docs/features/center-split.md)
+
+**会话间寄信。** 上一场 16:00 结束，下一场 16:00 开始，测试却报了冲突。Claude Code 可以把失败用例和文件位置直接寄给 Codex。分屏里，一边的信纸折起、装入信封，另一边的信封展开。收发双方都能在原对话里回看信件，寄件的 Agent 还可以查到对方何时读过。[会话邮箱](docs/features/session-mailbox.md)
+
+![测试会话寄出失败用例。信件展开后，双方的对话里都能看到正文。](docs/media/readme/zh/festival-mail.gif)
+
+**换引擎继续。** 你还可以在调度对话里更换引擎。新引擎会收到近期对话摘录，需要更多细节时可以回查历史。切换会让原引擎的上下文缓存失效。[调度如何接续对话](docs/features/scheduler-session-storage.md)
+
+## 一张看板，找到需要你答复的任务
+
+按 **Ctrl + Shift + G** 打开全局看板，按状态查看各工作区的会话。点「需要你」里的卡片，就能在原会话里答复。
+
+![从状态分列切换到按工作区分组的自由画布。](docs/media/readme/zh/board.gif)
+
+- **代办和筛选**。还没开始的需求可以先存为代办。看板可以按工作区或面板筛选。要查看工作流里的任务，展开侧栏中对应的工作流，选择一次运行。
+- **画布交接**。点「自动布局」按工作区整理卡片和连线。从会话边缘的圆点拖出一条线到空白处，选择分叉、交接或添加思路便签。接手者可以回查原会话。
+
+[看一次画布交接](docs/media/readme/zh/canvas-handoff.gif) · [全局看板](docs/features/global-board.md) · [从连线创建会话](docs/features/free-canvas-create.md)
+
+## 把发布检查做成工作流
+
+在调度对话中输入 `/workflow-new`，描述每次发布都要做的事。
+
+> 先整理演出表。同时测试收藏冲突和检查手机窄屏布局。等两项都完成，汇总失败项和截图，交给我确认是否发布。
+
+![切换顺序、并行和带审批的工作流，查看冲突测试的配置和运行结果。](docs/media/readme/zh/workflow.gif)
+
+1. **定义**。工作流出现在左栏「工作会话」上方。支持单 Agent、顺序、并行、团队、条件图和动态图六种结构。
+2. **配置**。在图下方设置名称、定时规则和默认参数。选中节点，在侧边浮卡里调整职责、任务提示词、Worker 路由和隔离工作树。
+3. **追踪**。从侧栏打开一次运行，上面看执行图，下面看执行记录。点节点可以查看结果，回到对应的 Worker 会话。看一条分支卡在哪里、另一条交付了什么。
+
+[工作流全图](docs/media/readme/zh/workflow.png) · [节点配置](docs/media/readme/zh/workflow-settings.png) · [工作流说明](docs/features/workflow-graphs.md)
+
+## 专家朋友，分担调度的长期工作
+
+把专家朋友当作项目里的专属 AI Bot。给它一项长期职责，例如「每次更新演出表，都检查收藏体验」。主调度负责整体进度，专家在自己的会话里跟进细节。
+
+1. **接下委托。** 你可以直接找专家对话，也可以让主调度写信交办，随时补充要求。
+2. **安排执行。** 专家可以派自己的 Worker 做回归测试，也能设置定时任务，比如每周五整理本周的测试结果。工作台运行时按计划触发。
+3. **核验并回信。** Worker 把结果交给专家。专家逐项核对，向主调度汇报结论和需要协调的问题。
+
+![交互设计专家收到调度委托，安排 Worker 核对收藏体验，收到三组测试结果后回信。](docs/media/readme/zh/expert.gif)
+
+[查看专家回信原图](docs/media/readme/zh/expert.png) · [专家朋友](docs/features/expert-friends.md) · [定时任务](docs/features/prompt-tasks.md)
+
+## 项目记忆
+
+今天定下「两场都能收藏」。下周换个会话做日程导出时，新 Agent 怎么知道两场都要保留？你可以在做决定时顺手留下一条项目约定。
+
+> 请记住，时间重叠的演出可以同时收藏，只提示重叠时长。首尾相接不算冲突。
+
+Agent 可以把项目约定交给记忆系统整理。在同一工作区内，支持记忆工具的不同 Harness 可以按需检索已保存的规则。比如在图形会话里记下收藏规则，再到 CLI 会话查回约定，继续做日程导出。你也可以打开**记忆中心**核对。
+
+- 在「长期知识」里搜索「冲突」，查看这条规则的来源。需求改变后，直接修订或停用它，也可以恢复历史版本。
+- 在「任务历史」里找当时的会话，在「整理记录」里查看一条经验如何被处理。任务记录和长期约定分开保存。
+
+![左侧是日程导出方案，右侧在记忆中心搜索「冲突」，查到保留两场收藏和计算重叠时长的规则。](docs/media/readme/zh/festival-memory.png)
+
+[记忆中心](docs/features/memory-panel.md) · [记忆如何整理和召回](docs/features/memory-system.md)
+
+## 从对话读到代码，再回到刚才那一行
+
+**横向虚拟屏。** 点一下旁边的浏览器，试试同时收藏两场演出。点回会话，刚才那条测试结果仍在原处。两页各自保持宽度，段落不用重新换行。也可以在设置里改成悬停切换。
+
+![从音乐节预览切到分屏对话，再回到演出表，两场收藏和重叠提示都保留在原处。](docs/media/readme/zh/festival-screen.gif)
+
+- **逐行审阅。** 在差异上点一行写批注，文件路径、行号和原文会随意见一起发给 Agent。并行任务可以各用独立的 Git 工作树。审阅后可从看板验收并合入，或授权 GitHub 后从「Git → PR」发起拉取请求。
+- **恢复布局。** 临时展开一格，退出后恢复分屏。想回到之前一起看的几段会话，可以从[面板历史](docs/features/panel-history.md)找回组合。
+
+### 终端和文件
+
+在终端点「识屏」打开输出中的文件路径或网址，在 CLI 统一输入框里粘贴多行要求、预览截图，再把图文一起发给 Agent。对照需求时，把 Markdown、PDF 或设计图放到对话旁。[看终端识屏与图文发送](apps/website/media/zh/terminal.mp4)
+
+### 等 Agent 回复时，也能继续工作
+
+把文字或图片放进「留待确认」队列，拖动排序，取回一条继续编辑。对话很长时，右键点自己的消息，按提问浏览历史，给关键决定加书签。需要你稍后处理的事，可以放进会话的「我的提醒」。
+
+Agent 也能在回答里生成交互式 UI。先在表格里筛出失败项，再到时间轴上切换两组数据，看看哪一组真正重叠。回复里的 Mermaid 图表可以放大、拖动。[看输入队列、表格和会话历史](docs/media/readme/zh/little-things.gif)
+
+![在交互式报告中筛出首尾相接的演出被误判为冲突的用例。](docs/media/readme/zh/details.jpg)
+
+## 内置浏览器
+
+### 像浏览文件一样，浏览你的收藏
+
+每个项目都有自己的收藏首页。像在 ranger 里浏览文件一样，左栏看上一级，中栏选目录，右栏预览内容。用方向键或 `hjkl` 进出目录，按 `Enter` 打开网页。按 `/` 搜索，`Space` 多选，`e` 整理。还可以选多个搜索引擎，一次查找。
+
+![用键盘在音乐节资料、排期和导览目录间移动，预览收藏并打开演出表。](docs/media/readme/zh/browser-home.gif)
+
+### 你在写代码，AI 在操作网页
+
+> 试着收藏前两场，确认冲突提示是否正确。
+
+Agent 读取页面，点亮两颗星，再核对提示里的 15 分钟是否与排期一致。你可以随时查看页面或接手操作。Agent 还能在后台查文档、填表单、截图反馈。多个 Agent 可以并行操作不同页面，各自打开的标签跟随会话。
+
+![Agent 在内置浏览器中收藏两场演出，读取重叠提示，并在会话里给出验收结果。](docs/media/readme/zh/agent-browser.gif)
+
+[收藏首页原图](docs/media/readme/zh/browser-home.png) · [网页验收原图](docs/media/readme/zh/agent-browser.png) · [内置浏览器](docs/features/builtin-browser.md)
 
 ## Muster 手机 App
 
-用 Android 或 iOS 原生 App 配对一台或多台运行集序的电脑。「最近对话」汇总各台电脑的会话，「工作区」按电脑列出调度 Agent，「全局看板」可以按设备、工作区和状态筛选任务。
+电脑继续跑任务。手机上的「最近对话」汇集多台电脑的会话，「全局看板」可以按设备、工作区和状态筛选。打开一项任务就能答复提问、处理审批、查看图片和图表。在支持的会话里，还能切换模型、添加照片和文件。
 
-打开会话可以阅读 Markdown 表格和 Mermaid 图表、放大图片、答复提问或处理审批。支持的会话可直接从输入框切换模型、添加照片和文件。
+<p align="center">
+  <a href="docs/media/readme/zh/mobile-recent.png"><img src="docs/media/readme/zh/mobile-recent.png" width="32%" alt="最近对话中已置顶音乐节排期"></a>
+  <a href="docs/media/readme/zh/mobile-board.png"><img src="docs/media/readme/zh/mobile-board.png" width="32%" alt="全局看板上，Codex 等待答复，Claude Code 正在做冲突测试"></a>
+  <a href="docs/media/readme/zh/mobile-answer.png"><img src="docs/media/readme/zh/mobile-answer.png" width="32%" alt="两场演出重叠 15 分钟，已选中「保留两场，提示重叠时长」"></a>
+</p>
 
-![Muster Android App 展示跨设备的最近对话、全局看板以及含 Markdown 表格和 Agent 提问的会话。](docs/media/readme/mobile/overview.webp)
+*在 Android 模拟器上使用演示数据拍摄。点击任一截图可查看原图。当前源码支持简体中文和英文，可在「最近对话 → 设置 → 语言」切换。*
 
-*截图取自 Android App，使用演示工作区和会话。*
+1. 在电脑上打开「设置 → 远程访问 → Muster 手机 App」，生成配对码。
+2. 在手机「工作区 → 添加设备」扫码，在电脑上确认授权。
+3. 同一局域网可以直接配对。跨网连接时，桌面安装版默认使用官方信令协商连接，也可以部署自己的信令服务。
 
-手机 App 可从源码构建，配对需要桌面版提供「设置 → 远程访问 → Muster 手机 App」入口。在这里生成配对码，再用手机「工作区 → 添加设备」扫码。同一局域网可直接配对，异网直连可配置公网信令。 [手机 App 构建说明](apps/mobile/README.md) · [配对与公网信令](docs/features/muster-mobile-app.md)
+Android 安装包见 [GitHub Releases](https://github.com/zhanghexie/muster-console/releases)。iOS 从源码构建，真机安装需要签名。[手机构建说明](apps/mobile/README.md) · [自托管指南](apps/mobile-signaling/SELF-HOSTING.zh-CN.md) · [连接原理](docs/features/muster-mobile-app.md) · [用浏览器访问](docs/features/web-access.md)
 
-## 多种 Agent 引擎（Harness）接入
+## 在工作区里搭建工具
 
-每项任务都可以选用不同的引擎。比如让 Codex 实现功能，同时让 Claude Code 写测试，在同一个工作区查看两边的进展。接入目录收录了 **21 种外部 Harness**，包括 Codex、Claude Code、Cursor、OpenCode、Gemini CLI、GitHub Copilot CLI、Kimi Code 和 Qwen Code。你可以继续使用本机已安装并配置好的引擎，也可以为内置的 **Muster Core** 选择自己的模型服务。新建任务时，选定引擎和工作目录，即可使用该引擎支持的聊天界面或原生终端。
+- **调度面板里的「我的应用」**。点右上角的手机图标，打开待办、提醒、Channel 和阅读。你可以绑定项目邮箱或飞书群聊，授权调度在指定对话里回复，或订阅 RSS 和 Atom。调度创建的待办，也能在面板里直接勾掉。[看待办同步](docs/media/readme/zh/shared-todo.gif)
+- **自制应用**。请调度做一份设备借用登记，你可以在界面里登记归还，也能直接问「哪几台还在外借？」应用可共享给本机其他工作区安装，各自保存数据。[应用文档](docs/features/agent-apps.md)
+- **技能与扩展**。把常用审阅步骤写成项目 Skill。从[扩展中心](docs/features/extension-center.md)安装扩展或加载本地扩展，按工作区启用。扩展可以增加面板、顶栏操作，或通过 MCP 接入工具。
 
-## 调度 Agent
+![工作日报、魔方练习室、代码动画和媒体创作台。](docs/media/readme/zh/extensions.jpg)
 
-每个工作区都有自己的调度对话。你可以用自然语言提出目标，让调度 Agent 拆分任务、创建会话，交给不同的 Agent 并行处理。你既可以点名让某个 Agent 接手，也可以预先按任务难度配置候选引擎，让调度据此选择。
+## 快速上手
 
-想知道「哪项工作还在跑，哪项在等我确认」，可以直接问调度 Agent。它能查看各会话的状态和最近回复，帮你汇总进展。
+1. [下载安装包](https://github.com/zhanghexie/muster-console/releases)，按[首次设置](docs/features/first-run.md)检查工具，选择一个项目文件夹作为工作区。
+2. 在「设置 → Harness 接入」检查本机已安装并登录的引擎。目录包括 Codex、Claude Code、Cursor、OpenCode、Gemini CLI、GitHub Copilot CLI、Kimi Code 和 Qwen Code 等。每项任务可以单独选择引擎和目录。
+3. 按引导配置调度模型。使用内置 **Muster Core** 时，在「设置 → 模型与输入」连接模型服务商。第一条任务可以直接写「请让一个 Agent 检查项目的启动说明，另一个核对测试命令，汇总需要更新的地方。先不要改文件。」
 
-### 同时和多个工作区的调度对话
+### 从源码开始
 
-将鼠标移到侧栏的「工作区」标题上，点击「展开并排对话」。每个已打开的工作区各占一列，有独立的输入框。你可以在一列追问哪个测试失败了，同时查看另一列调度发来的发布进展。
-
-### 看两个 Agent 收发信
-
-Agent 可以通过会话邮箱互相传递接口变更、测试结果或文件位置。把收发双方的会话分屏打开，就能看到寄件方的信纸折起、装入信封飞出，收件方的信封飞入、展开成信纸。
-
-![分屏中的两个 Agent 会话，一侧把信纸折入信封寄出，另一侧接收并打开信封。](docs/media/readme/zh/agent-mail.gif)
-
-### 调度的手机与 App
-
-点开桌面调度面板右上角的手机图标，就能看到当前工作区的「我的应用」。调度 Agent 在对话中创建或更新记录时，面板可以自动打开对应页面。你可以直接接手编辑，调度下次查询时也能看到你的修改。
-
-- **待办与提醒。** 让调度记下待办的下一步和截止时间，也可以为某条待办设置一次性或重复提醒。
-- **Channel。** 将消息渠道绑定到工作区后，调度可以跨来源搜索项目邮件、飞书群聊等内容，并在获得回复权限的对话中发送消息。
-- **阅读。** 订阅 RSS 或 Atom 信息源，在 App 里阅读、收藏文章，也可以让调度按你关心的主题汇总更新。
-
-你还可以请调度为项目做一个 App。例如，做一份设备借用登记，记录设备、借用人和归还状态。你可以在 App 里登记归还，也可以直接问调度「哪几台设备还在外借」。自制 App 可以共享到本机应用库，供其他工作区安装，每个工作区各自保存记录。[调度手机应用文档](docs/features/agent-apps.md)
-
-![在调度对话中创建「审核发布说明」，手机打开同一条待办，随后在 App 中勾为完成。](docs/media/readme/zh/shared-todo.gif)
-
-## 全局看板与自由画布
-
-全局看板可以只看当前工作区，也可以汇总多个项目。还没开工的任务可以先存为代办。等你答复或验收的会话集中在「需要你」一栏，点开卡片就能回到对应的对话或终端。
-
-切到自由画布，你可以把相关会话放在一起、画线标出关系，或在旁边留一张思路便签。也可以从已有会话发起交接，让接手的 Agent 带着新的任务说明和可查阅的原对话记录继续工作。
-
-![从原会话节点拖线到画布空白处，选择交接并指定 Claude Code，新旧会话之间出现连线。](docs/media/readme/zh/canvas-handoff.gif)
-
-### 在终端里写提示、跟进输出
-
-在 CLI 会话中展开工作台输入框，就能编写多行提示。Agent 输出文件位置或网址后，点击「识屏」，可以直接从终端输出中打开对应文件或网页。
-
-## 功能丰富的右侧栏
-
-**横向虚拟屏让会话和右侧栏同时可见，切换阅读焦点时，两边的排版保持稳定。** 悬停或点击另一侧，两页会一起横向平移，让你关注的一侧多露出一些。每一页都保持原来的宽度，段落的换行和代码在页内的位置也和刚才一样。从左边的解释看到右边的改动，再把目光移回来，很容易接着刚才那一行往下读。
-
-![完整工作台从已换行的对话平移到右侧 Git 差异，再回到原句，段落和代码的位置保持稳定。](docs/media/readme/zh/virtual-screen.gif)
-
-- **Git 工作树与代码审阅。** 并行开发时，可以为各项任务创建独立的 Git 工作树（worktree）。在右侧栏选中对应仓库，就能逐个文件查看差异，点选一行写批注，把文件路径、行号和原文连同意见发给负责的 Agent。审阅通过后，可以在看板上验收并合入隔离任务。在 **Git → PR** 连接 GitHub 并为内置的 Muster Console App 授权仓库后，可以从独立工作树发起 PR、查看检查和讨论、提交评审。
-- **内置浏览器。** 在会话旁打开网页或本地开发服务，直接查看运行效果。在收藏主页按 ↑ 或 ↓ 选择条目，按 → 进入文件夹、← 返回上一级，按 Enter 打开选中的网页。Agent 打开的网页标签会跟随所属会话，多个 Agent 可以分别检查不同的页面。
-- **文件预览。** 从资源树打开 Markdown、PDF 或图片，就能在右侧栏阅读排版后的文档，或对照设计原图讨论具体细节。
-
-## 项目记忆与扩展
-
-- **保留项目经验。** 在记忆中心查看一条项目决策来自哪次讨论，也可以在约定变化后修订它。常用的审阅步骤可以写成项目 Skill，供后续任务复用。
-- **扩展工作台。** 从扩展中心安装扩展，或加载自己正在开发的本地扩展，再选择要在哪些工作区启用。扩展可以添加自定义面板和顶栏操作，也可以通过 MCP 接入已有工具。片中同屏演示了工作日报、魔方练习室、代码动画和媒体创作台。[扩展中心](docs/features/extension-center.md)
-
-## 定时任务与远程访问
-
-- **安排重复工作。** 工作台运行时，可以让 Agent 每周五整理本周的 Git 提交。每次执行都有独立的运行记录，可以点开对应会话继续追问。
-- **通过浏览器连接。** 两端在同一网络时，从「设置 → 远程访问 → 用网址打开」获取网页地址或二维码。 [网页访问文档](docs/features/web-access.md)
-
-## 小细节
-
-- **我的提醒。** 遇到需要你做的事，例如上传最终版图标，Agent 可以把它记进当前会话的「我的提醒」。输入框底栏会显示待办数量，处理后你或 Agent 都可以标记完成。
-- **交互式 UI。** Agent 可以把回答做成可操作的表格、图表或选择卡。比如让它把测试报告整理成表格，你可以筛出失败用例，选中一条，再围绕它继续提问。这些界面可以直接嵌在图形会话里，也可以在终端会话右侧的页面中操作。
-- **手动排队发送消息。** 点发送按钮旁的「留待确认」，可将文字或图片草稿放进当前会话的「手动确认发送」队列。你可以拖动调整顺序、取回一条继续编辑，等看完本轮回复再决定先发哪一条。
-- **Mermaid 文本绘图。** 回复中的 `mermaid` 代码块会直接显示为图表。比如，让 Agent 画出订单状态的流转过程，你就能沿着箭头查看各个分支。点开图表还可以缩放和拖动。
-- **会话历史面板。** 在聊天里右键点击自己发过的消息，即可打开「会话历史」，按提问浏览当前对话。悬停条目可预览提问和该轮回复的结尾，点击就能跳回当时的位置。重要提问可以加书签，之后用「仅看收藏」快速找到。
-
-![五项功能同屏展示：我的提醒、手动发送队列、交互式测试报告、Mermaid 图表和带收藏的会话历史。](docs/media/readme/zh/little-things.gif)
-
-## 从源码开始
-
-[在 GitHub 获取集序](https://github.com/zhanghexie/muster-console)
-
-准备 Git、npm 和 Node.js 24 LTS，即可克隆仓库并启动工作台。
+安装 Git、npm 和 Node.js 24 LTS，然后运行以下命令。
 
 ```bash
 git clone https://github.com/zhanghexie/muster-console.git
@@ -121,12 +178,8 @@ npm ci
 npm run dev
 ```
 
-首次打开桌面版时，按引导检查本机工具、连接模型，再创建工作区和第一条会话。[首次设置](docs/features/first-run.md)
-
-在 **设置 → Harness 接入** 中检查已安装并登录的外部 Agent，然后从「新建任务」选择它，开始第一段会话。要使用调度 Agent 或内置的 Muster Core，在 **设置 → 模型与输入** 中配置模型服务商和默认模型。
-
-[功能文档](docs/README.md) · [Agent 接入说明](docs/features/gui-harness-integration.md) · [各平台打包说明](docs/features/packaging.md) · [贡献指南](CONTRIBUTING.md)
+[功能文档](docs/README.md) · [Agent 接入说明](docs/features/gui-harness-integration.md) · [各平台打包说明](docs/features/packaging.md) · [贡献指南](CONTRIBUTING.md) · [安全问题反馈](SECURITY.md)
 
 ## 许可证
 
-集序自有源码采用 MIT 许可证。第三方组件和素材按各自的许可证与署名声明使用和分发。[MIT 许可证](LICENSE)
+集序自有源码采用 [MIT 许可证](LICENSE)。第三方组件和素材按各自的许可证与署名声明使用和分发。

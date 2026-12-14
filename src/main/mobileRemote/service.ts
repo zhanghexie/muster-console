@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createCipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { RTCDataChannel, RTCPeerConnection } from 'werift';
@@ -10,6 +10,7 @@ import {
   type MobileConnectAnswer, type MobileConnectOffer, type MobileHost, type MobileRequest, type MobileResponseResult, type MobileSnapshot, type MobileSnapshotPage
 } from '../../../packages/mobile-protocol';
 import {
+  readDial, withDial, nativeSdp, parseTurnGrant, turnKeyInput, type MobileTurnGrant, type MobileDial,
   formatMobilePairingCode, MobileFrameReader, MOBILE_CREDENTIAL_ID, MOBILE_MAX_JSON, MOBILE_SECRET,
   ownObject, packMobileFrames, parseMobileOffer, parseMobileRequest, parseMobileSignalRoutes, type MobileSignalRoutes
 } from '../../../packages/mobile-protocol/wire';
@@ -77,7 +78,9 @@ interface Peer {
 
 interface PendingInvite {
   id: string;
-  endpoint: string;
+  endpoints: string[];
+  dial?: MobileDial;
+  confirming?: boolean;
   proofKey: string;
   expiresAt: number;
   timer: ReturnType<typeof setTimeout>;
@@ -136,6 +139,16 @@ function computeProof(secret: string, input: string): string {
   return createHmac('sha256', Buffer.from(secret, 'hex')).update(input).digest('hex');
 }
 
+// The relay password is short-lived and never visible to the signaling
+// broker forwarding this answer. Derive a different AEAD key per signed offer.
+function sealTurn(grant: MobileTurnGrant, secret: string, offer: MobileConnectOffer): string {
+  const key = Buffer.from(computeProof(secret, turnKeyInput(offer)), 'hex');
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', key, iv);
+  const body = cipher.update(JSON.stringify(grant), 'utf8');
+  return Buffer.concat([iv, body, cipher.final(), cipher.getAuthTag()]).toString('base64url');
+}
+
 function matchesProof(actual: string, expected: string): boolean {
   return actual.length === expected.length && timingSafeEqual(Buffer.from(actual, 'hex'), Buffer.from(expected, 'hex'));
 }
@@ -174,6 +187,13 @@ export class MobileRemoteService {
   private readonly work = new AcceptedWork();
   private readonly uploads = new MobileUploads();
   private stunUrls: string[] = [];
+  private readonly turnGrants = new Map<string, MobileTurnGrant>();
+
+  setTurnGrant(endpoint: string, value?: unknown): void {
+    const grant = parseTurnGrant(value);
+    if (grant) this.turnGrants.set(endpoint, grant);
+    else this.turnGrants.delete(endpoint);
+  }
   private signalRoutes?: MobileSignalRoutes;
   private snapshotBytes = 0;
   private creating = 0;
@@ -224,13 +244,19 @@ export class MobileRemoteService {
     return routes;
   }
 
-  createInvite(endpoint: string): { id: string; link: string; expiresAt: number; endpoint: string } {
+  createInvite(endpoint: string, alternates: string[] = []): { id: string; link: string; expiresAt: number; endpoint: string } {
     if (!this.work.accepting) throw new Error('手机远控服务已停止');
     if (this.stored.credentials.length >= MAX_DEVICES) throw new Error('请先撤销不再使用的手机授权');
     const id = randomBytes(16).toString('hex');
     const key = randomBytes(32);
     const pairingId = Buffer.from(this.host.id + id, 'hex').toString('base64url');
-    const link = formatMobilePairingCode({ endpoint, pairingId, exchangeToken: key.toString('base64url') });
+    const fields = { endpoint, pairingId, exchangeToken: key.toString('base64url') };
+    const others = alternates.filter(url => url !== endpoint).slice(0, 2);
+    let link = formatMobilePairingCode({ ...fields, alternates: others });
+    while (!link && others.length) {
+      others.pop();
+      link = formatMobilePairingCode({ ...fields, alternates: others });
+    }
     if (!link) throw new Error(t('信令地址过长或格式不受支持，请选择较短的配对地址。'));
     const expiresAt = Date.now() + MOBILE_PAIRING_LIFETIME_MS;
     this.cancelInvite();
@@ -238,7 +264,7 @@ export class MobileRemoteService {
     timer.unref();
     const normalizedEndpoint = new URL(endpoint).href;
     this.invite = {
-      id, endpoint: normalizedEndpoint, expiresAt, timer, proofKey: key.toString('hex'), claimed: false, controller: new AbortController()
+      id, endpoints: [normalizedEndpoint, ...others.map(url => new URL(url).href)], expiresAt, timer, proofKey: key.toString('hex'), claimed: false, controller: new AbortController()
     };
     return { id, link, expiresAt, endpoint: normalizedEndpoint };
   }
@@ -321,8 +347,14 @@ export class MobileRemoteService {
       const nonce = offer.credentialId + ':' + offer.nonce;
       const knownSecret = this.pairedSecret(offer.credentialId);
       const invite = knownSecret ? undefined : this.liveInvite();
-      const matchesRoute = invite && (rendezvousEndpoint ? invite.endpoint === rendezvousEndpoint : invite.endpoint.startsWith('http://'));
-      const pending = invite?.id === offer.credentialId && !invite.claimed && matchesRoute
+      const matchesRoute = invite && (rendezvousEndpoint ? invite.endpoints.includes(rendezvousEndpoint)
+        : invite.endpoints.some(url => url.startsWith('http://')));
+      const dial = readDial(offer.sdp);
+      // Before the data channel opens, the same phone may retry a lost reply
+      // or switch to TURN. A new attempt must supersede, never race, its peer.
+      const retry = dial && invite?.dial && !invite.confirming &&
+        dial.id === invite.dial.id && dial.sequence > invite.dial.sequence;
+      const pending = invite?.id === offer.credentialId && (!invite.claimed || retry) && matchesRoute
         ? invite : undefined;
       const secret = knownSecret ?? pending?.proofKey;
       if (!secret) return this.rejectPairing(offer);
@@ -332,8 +364,19 @@ export class MobileRemoteService {
         return rejected(429, 'busy');
       }
       this.seenNonces.set(nonce, now + NONCE_LIFETIME_MS);
-      if (pending) pending.claimed = true;
-      const stillAuthorized = () => pending ? this.liveInvite() === pending : this.pairedSecret(offer.credentialId) === knownSecret;
+      const turn = dial && [this.turnGrants.get(rendezvousEndpoint ?? ''), ...this.turnGrants.values()]
+        .find(value => parseTurnGrant(value));
+      if (dial?.relay && !turn) return rejected(503, 'connection');
+      if (pending) {
+        pending.claimed = true;
+        pending.dial = dial;
+        for (const old of this.peers) {
+          if (old.pendingInvite !== pending) continue;
+          old.pendingInvite = undefined;
+          this.drop(old);
+        }
+      }
+      const stillAuthorized = () => pending ? this.liveInvite() === pending && pending.dial === dial : this.pairedSecret(offer.credentialId) === knownSecret;
       this.creating++;
       let peer: Peer | undefined;
       try {
@@ -341,7 +384,10 @@ export class MobileRemoteService {
         if (!this.work.accepting) return rejected(503, 'unavailable');
         if (!stillAuthorized()) return this.rejectPairing(offer);
         const pc = new RTCPeerConnection({
-          iceServers: this.stunUrls.map(urls => ({ urls })),
+          iceServers: [
+            ...this.stunUrls.map(urls => ({ urls })),
+            ...(dial?.relay && turn ? turn.urls.map(urls => ({ urls, username: turn.username, credential: turn.credential })) : [])
+          ],
           iceUseDefaultStunServer: false,
           bundlePolicy: 'max-bundle'
         });
@@ -356,9 +402,9 @@ export class MobileRemoteService {
         });
         const deviceName = pending ? pairingDeviceName(offer.deviceName) : offer.deviceName;
         pc.onDataChannel.subscribe(channel => this.attachChannel(connection, channel, knownSecret, deviceName));
-        await pc.setRemoteDescription({ type: 'offer', sdp: offer.sdp });
+        await pc.setRemoteDescription({ type: 'offer', sdp: nativeSdp(offer.sdp) });
         await pc.setLocalDescription(await pc.createAnswer());
-        const sdp = pc.localDescription?.sdp;
+        let sdp = pc.localDescription?.sdp;
         if (!stillAuthorized()) {
           this.drop(connection);
           return this.rejectPairing(offer);
@@ -367,11 +413,15 @@ export class MobileRemoteService {
           this.drop(connection);
           return rejected(409, 'connection');
         }
+        if (turn && dial) {
+          sdp = dial.relay ? withDial(sdp, dial)
+            : sdp + 'a=x-muster-turn:' + sealTurn(turn, secret, offer) + '\r\n';
+        }
         const answer: Omit<MobileConnectAnswer, 'proof'> = { v: MOBILE_PROTOCOL_VERSION, host: this.host, sdp };
         return { status: 200, body: { ...answer, proof: computeProof(secret, answerProofInput(offer, answer)) } };
       } catch (error) {
         if (peer) this.drop(peer);
-        else if (pending) this.finishInvite(pending);
+        else if (pending && !dial) this.finishInvite(pending);
         console.warn('[mobile-remote] ICE negotiation failed:', error instanceof Error ? error.name : 'unknown');
         return rejected(503, 'connection');
       } finally {
@@ -428,6 +478,7 @@ export class MobileRemoteService {
       let pairedSecret: string | undefined;
       try {
         if (invite) {
+          invite.confirming = true;
           // Keep the original invite deadline while the desktop confirmation is visible.
           clearTimeout(peer.timer);
           if (!await this.confirmPairing(deviceName, invite.controller.signal) || !authorized()) {
@@ -606,7 +657,7 @@ export class MobileRemoteService {
 
   private drop(peer: Peer): void {
     if (!this.peers.delete(peer)) return;
-    if (peer.pendingInvite) this.finishInvite(peer.pendingInvite);
+    if (peer.pendingInvite && (!peer.pendingInvite.dial || peer.pendingInvite.confirming)) this.finishInvite(peer.pendingInvite);
     if (this.active.get(peer.id) === peer) this.active.delete(peer.id);
     clearTimeout(peer.timer);
     peer.controller.abort();

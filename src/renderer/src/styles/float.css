@@ -1343,17 +1343,23 @@ html:not(.is-narrow) .main-view.sessions-peek:has(.agent-float-backdrop) > .sess
     transition: transform var(--dur-panel) var(--ease-standard);
   }
 
+  /* 各列等距移动，避免错峰时后面的面板盖过前一列。 */
   :root:not([data-ui-motion='reduced']) .scheduler-overview-card:is([data-mp-stage='enter'], [data-mp-stage='out']) {
-    transform: translate(var(--scheduler-flight-x, -52px), 26px) scale(var(--agent-panel-flight-scale));
+    transform: translate(-32px, 14px) scale(var(--agent-panel-flight-scale));
   }
 
   :root[data-ui-motion='subtle'] .scheduler-overview-card:is([data-mp-stage='enter'], [data-mp-stage='out']) {
-    transform: translate(calc(var(--scheduler-flight-x, -52px) / 4), 6px) scale(0.99);
+    transform: translate(-8px, 4px) scale(0.99);
+  }
+
+  .scheduler-overview :is(.scheduler-overview-card, .scheduler-stage-thumbnail,
+    .scheduler-overview-tools, .scheduler-overview-empty)[data-mp-stage='in'] {
+    transition-duration: calc(var(--dur-panel) * 0.75);
   }
 
   .scheduler-overview[data-stagger-entry='true']
     :is(.scheduler-overview-card, .scheduler-stage-thumbnail)[data-mp-stage='in'] {
-    transition-delay: calc(var(--scheduler-stagger) * var(--dur-stagger));
+    transition-delay: calc(var(--scheduler-stagger) * var(--dur-stagger) / 2);
   }
 }
 
@@ -2615,7 +2621,38 @@ html:not(.is-narrow) .main-view.sessions-peek:has(.agent-float-backdrop) > .sess
   overflow-y: auto;
 }
 
-.expert-friends-toolbar > button {
+.agent-panel-title-row:has(.expert-friends-shortcuts) {
+  container-type: inline-size;
+}
+.expert-friends-shortcuts {
+  /* Reserve the title and the three permanent actions. Scroll by whole avatars. */
+  max-inline-size: max(28px, round(down, 50cqi - 136px, 30px) - 2px);
+  scroll-snap-type: x mandatory;
+  display: flex;
+  gap: 2px;
+  min-inline-size: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.expert-friends-shortcuts button { scroll-snap-align: start; }
+.expert-friends-shortcuts img { inline-size: 22px; block-size: 22px; }
+.expert-friends-shortcuts button:focus-visible { outline-offset: -2px; }
+
+.expert-friends-row { display: flex; align-items: center; }
+.expert-friends-row .expert-friends-open { flex: 1; min-inline-size: 0; }
+.expert-friends-row .expert-friends-pin {
+  justify-content: center;
+  padding: 0;
+  min-block-size: 30px;
+  color: var(--fg-muted);
+}
+.expert-friends-row .expert-friends-pin[aria-pressed='true'] {
+  color: var(--accent);
+  background: transparent;
+}
+.expert-friends-pin[aria-pressed='true'] svg { fill: currentColor; }
+
+.expert-friends-toolbar button {
   display: flex;
   flex: none;
   align-items: center;
@@ -2633,24 +2670,24 @@ html:not(.is-narrow) .main-view.sessions-peek:has(.agent-float-backdrop) > .sess
 }
 
 @media (hover: hover) {
-  .expert-friends-toolbar > button:not([aria-disabled='true']):hover { background: var(--interaction-hover); }
+  .expert-friends-toolbar button:not([aria-disabled='true']):hover { background: var(--interaction-hover); }
 }
 @media (pointer: coarse) {
-  .expert-friends-toolbar > button { min-block-size: 44px; }
+  .expert-friends-toolbar button { min-block-size: 44px; }
 }
-.expert-friends-toolbar > button[aria-pressed='true'] {
+.expert-friends-toolbar .expert-friends-open[aria-pressed='true'] {
   border-color: var(--accent);
   background: var(--interaction-selected);
 }
-.expert-friends-toolbar > button:focus-visible {
+.expert-friends-toolbar button:focus-visible {
   outline: 2px solid var(--border-focus);
   outline-offset: -2px;
 }
 .expert-friends-toolbar img { flex: none; inline-size: 24px; block-size: 24px; }
-.expert-friends-toolbar > button > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.expert-friends-toolbar button > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .expert-friends-toolbar .expert-friends-create { margin-block-start: 2px; }
 .expert-friends-toolbar .expert-friends-create svg { flex: none; margin-inline: 4px; }
-.expert-friends-toolbar > button[aria-disabled='true'] { color: var(--fg-muted); cursor: default; }
+.expert-friends-toolbar button[aria-disabled='true'] { color: var(--fg-muted); cursor: default; }
 .expert-friends-empty { display: block; padding: 5px 8px; color: var(--fg-muted); }
 
 .expert-friend-header {

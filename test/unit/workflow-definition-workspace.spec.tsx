@@ -41,10 +41,13 @@ function mount(details: WorkflowDefinitionDetails = base, onOpenRun = vi.fn()) {
   return { ...render(<WorkflowDefinitionWorkspace workspaceId={workspaceId} workflowId={workflowId} onOpenRun={onOpenRun} />), onOpenRun };
 }
 
-async function openConfiguration(user = userEvent.setup()) {
-  await user.click(await screen.findByRole('button', { name: '配置' }));
-  const card = within(await screen.findByRole('dialog', { name: '配置' }));
-  return { card, form: within(card.getByRole('form', { name: '配置' })) };
+async function workflowSettings() {
+  return within(await screen.findByRole('region', { name: '工作流设置' }));
+}
+
+async function openNodeConfiguration(user = userEvent.setup()) {
+  await user.click(await screen.findByRole('button', { name: '节点与角色' }));
+  return within(await screen.findByRole('dialog', { name: '节点与角色' }));
 }
 
 async function choose(user: ReturnType<typeof userEvent.setup>, control: HTMLElement, option: string) {
@@ -56,10 +59,9 @@ it('lets a runless definition save typed defaults, schedule and display name wit
   const user = userEvent.setup();
   currentApiMock().override('workflow.updateDefinition', () => Promise.resolve(true));
   mount();
-  expect(await screen.findByText('尚无运行记录')).toBeTruthy();
-  expect(screen.getByRole('heading', { name: '发布检查' })).toBeTruthy();
-  expect(screen.queryByRole('form', { name: '配置' })).toBeNull();
-  const { card, form } = await openConfiguration(user);
+  expect(await screen.findByRole('heading', { name: '发布检查' })).toBeTruthy();
+  expect(screen.queryByRole('dialog')).toBeNull();
+  const form = await workflowSettings();
   await user.clear(form.getByLabelText('显示名称'));
   await user.type(form.getByLabelText('显示名称'), '改名后的检查');
   await choose(user, form.getByLabelText('定时频率'), '每天');
@@ -69,7 +71,7 @@ it('lets a runless definition save typed defaults, schedule and display name wit
   await user.type(form.getByLabelText('options'), '{{"retries":2}');
   await user.click(form.getByLabelText('confirm'));
   await user.click(await screen.findByRole('option', { name: '否' }));
-  await user.click(card.getByRole('button', { name: '保存配置' }));
+  await user.click(form.getByRole('button', { name: '保存配置' }));
   expect(currentApiMock().mockOf('workflow.updateDefinition')).toHaveBeenCalledWith(workspaceId, workflowId, {
     fingerprint: 'revision-a', displayName: '改名后的检查', schedule: 'daily 02:00',
     inputDefaults: { target: { remove: true }, options: { value: { retries: 2 } }, confirm: { value: false } }
@@ -80,14 +82,14 @@ it('requires a weekday, accepts keyboard selection and saves per-node session co
   const user = userEvent.setup();
   currentApiMock().override('workflow.updateDefinition', () => Promise.resolve(true));
   mount();
-  const { card, form } = await openConfiguration(user);
+  const form = await workflowSettings();
   const update = currentApiMock().mockOf('workflow.updateDefinition');
   const frequency = form.getByLabelText('定时频率');
   expect(form.getByLabelText('定时会话').textContent).toContain('每次新建会话');
   await choose(user, frequency, '每周');
   await choose(user, form.getByLabelText('执行小时'), '06');
   await choose(user, form.getByLabelText('执行分钟'), '17');
-  const save = card.getByRole('button', { name: '保存配置' });
+  const save = form.getByRole('button', { name: '保存配置' });
   await user.click(save);
   const monday = form.getByRole<HTMLInputElement>('checkbox', { name: '周一' });
   expect(document.activeElement).toBe(monday);
@@ -109,9 +111,9 @@ it('shows the saved continuation and validates interval edits before saving thei
   const user = userEvent.setup();
   currentApiMock().override('workflow.updateDefinition', () => Promise.resolve(true));
   mount({ ...base, schedule: 'every 2h', scheduleSessionMode: 'reuse' });
-  const { card, form } = await openConfiguration(user);
+  const form = await workflowSettings();
   const interval = form.getByLabelText<HTMLInputElement>('间隔时长');
-  const save = card.getByRole('button', { name: '保存配置' });
+  const save = form.getByRole('button', { name: '保存配置' });
   const update = currentApiMock().mockOf('workflow.updateDefinition');
   expect(interval.value).toBe('2');
   expect(form.getByLabelText('时间单位').textContent).toContain('小时');
@@ -134,11 +136,11 @@ it('removes only the time schedule when the frequency switches off', async () =>
   const user = userEvent.setup();
   currentApiMock().override('workflow.updateDefinition', () => Promise.resolve(true));
   mount({ ...base, scheduleSessionMode: 'reuse' });
-  const { card, form } = await openConfiguration(user);
+  const form = await workflowSettings();
   await choose(user, form.getByLabelText('定时频率'), '不定时');
   expect(form.queryByLabelText('定时会话')).toBeNull();
   expect(form.queryByLabelText('间隔时长')).toBeNull();
-  await user.click(card.getByRole('button', { name: '保存配置' }));
+  await user.click(form.getByRole('button', { name: '保存配置' }));
   expect(currentApiMock().mockOf('workflow.updateDefinition')).toHaveBeenCalledExactlyOnceWith(workspaceId, workflowId, {
     fingerprint: 'revision-a', displayName: '发布检查', schedule: '', inputDefaults: {}
   });
@@ -148,10 +150,10 @@ it('keeps an unrecognized stored rule during unrelated edits', async () => {
   const user = userEvent.setup();
   currentApiMock().override('workflow.updateDefinition', () => Promise.resolve(true));
   mount({ ...base, schedule: 'unrecognized rule' });
-  const { card, form } = await openConfiguration(user);
+  const form = await workflowSettings();
   expect(form.getByLabelText('定时频率').textContent).toContain('选择频率');
   await user.type(form.getByLabelText('显示名称'), ' v2');
-  await user.click(card.getByRole('button', { name: '保存配置' }));
+  await user.click(form.getByRole('button', { name: '保存配置' }));
   expect(currentApiMock().mockOf('workflow.updateDefinition')).toHaveBeenCalledExactlyOnceWith(workspaceId, workflowId, {
     fingerprint: 'revision-a', displayName: '发布检查 v2', schedule: 'unrecognized rule', inputDefaults: {}
   });
@@ -161,14 +163,14 @@ it('keeps the draft and exposes a rejected save alongside the fixed submit actio
   const user = userEvent.setup();
   currentApiMock().override('workflow.updateDefinition', () => Promise.reject(new Error('验证未通过')));
   mount();
-  const { card, form } = await openConfiguration(user);
+  const form = await workflowSettings();
   const name = form.getByLabelText<HTMLInputElement>('显示名称');
   await user.type(name, ' 新草稿');
-  const save = card.getByRole<HTMLButtonElement>('button', { name: '保存配置' });
+  const save = form.getByRole<HTMLButtonElement>('button', { name: '保存配置' });
   await user.click(save);
-  const error = await card.findByRole('alert');
+  const error = await form.findByRole('alert');
   expect(error.textContent).toBe('验证未通过');
-  expect(error.closest('footer')).toBe(save.closest('footer'));
+  expect(error.closest('section')).toBe(save.closest('section'));
   expect(name.value).toBe('发布检查 新草稿');
   expect(save.disabled).toBe(false);
 });
@@ -178,18 +180,17 @@ it('groups workflow settings and node settings while saving both groups in one r
   currentApiMock().override('workflow.updateDefinition', () => Promise.resolve(true));
   const update = currentApiMock().mockOf('workflow.updateDefinition');
   mount(withExecution);
-  const { card, form } = await openConfiguration(user);
-  const workflowSettings = within(form.getByRole('group', { name: '工作流设置' }));
-  const executionSettings = within(form.getByRole('group', { name: '节点与角色' }));
-  expect(workflowSettings.getByLabelText('定时频率').textContent).toContain('固定间隔');
-  expect(workflowSettings.getByLabelText<HTMLInputElement>('间隔时长').value).toBe('10');
-  expect(workflowSettings.getByRole('button', { name: '停用触发' })).toBeTruthy();
-  expect(workflowSettings.queryByLabelText('任务提示词')).toBeNull();
+  const dock = await workflowSettings();
+  const executionSettings = await openNodeConfiguration(user);
+  expect(dock.getByLabelText('定时频率').textContent).toContain('固定间隔');
+  expect(dock.getByLabelText<HTMLInputElement>('间隔时长').value).toBe('10');
+  expect(dock.getByRole('button', { name: '停用触发' })).toBeTruthy();
+  expect(dock.queryByLabelText('任务提示词')).toBeNull();
   expect(executionSettings.queryByLabelText('显示名称')).toBeNull();
   expect(executionSettings.queryByLabelText('定时频率')).toBeNull();
   expect(executionSettings.queryByRole('group', { name: '默认参数' })).toBeNull();
-  await user.type(workflowSettings.getByLabelText('显示名称'), ' v2');
-  const defaults = within(workflowSettings.getByRole('group', { name: '默认参数' }));
+  await user.type(dock.getByLabelText('显示名称'), ' v2');
+  const defaults = within(dock.getByRole('group', { name: '默认参数' }));
   await user.click(defaults.getByRole('button', { name: '清除 target' }));
   const select = async (name: string) => {
     await user.click(executionSettings.getByLabelText('编辑对象'));
@@ -218,7 +219,7 @@ it('groups workflow settings and node settings while saving both groups in one r
   await select('复查候选产物');
   expect(executionSettings.getByLabelText<HTMLTextAreaElement>('任务提示词').value).toBe('Inspect logs.\nReport a decision.');
   expect(executionSettings.getByText('继承角色 负责人 · {"tier":"review"}')).toBeTruthy();
-  await user.click(card.getByRole('button', { name: '保存配置' }));
+  await user.click(dock.getByRole('button', { name: '保存配置' }));
   expect(update).toHaveBeenCalledExactlyOnceWith(workspaceId, workflowId, {
     fingerprint: 'revision-a', displayName: '发布检查 v2', schedule: 'every 10m', inputDefaults: { target: { remove: true } },
     nodeEdits: { review: { task: 'Inspect logs.\nReport a decision.', isolate: true, routing: null }, approval: { question: '验收通过后是否上线？' } },
@@ -244,7 +245,7 @@ it('uses the authored topology to select a node configuration without adding run
   const publish = graph.getByRole('tab', { name: /执行发布/ });
   expect(topology.querySelectorAll('.workflow-graph-edges g > path')).toHaveLength(2);
   expect(graph.queryByText('待执行')).toBeNull();
-  expect(screen.queryByRole('dialog', { name: '配置' })).toBeNull();
+  expect(screen.queryByRole('dialog', { name: '节点与角色' })).toBeNull();
   await user.click(review);
   expect(review.getAttribute('aria-controls')).toBe(screen.getByRole('tabpanel', { name: '复查候选产物' }).id);
 
@@ -258,7 +259,7 @@ it('uses the authored topology to select a node configuration without adding run
   expect(screen.queryByLabelText('任务提示词')).toBeNull();
 
   await user.click(screen.getByRole('button', { name: '关闭配置' }));
-  expect(screen.queryByRole('dialog', { name: '配置' })).toBeNull();
+  expect(screen.queryByRole('dialog', { name: '节点与角色' })).toBeNull();
   review.focus();
   await user.keyboard('{Enter}');
   expect(review.getAttribute('aria-selected')).toBe('true');
@@ -275,26 +276,27 @@ it('uses the authored topology to select a node configuration without adding run
   expect(document.activeElement).toBe(prompt);
 });
 
-it('keeps history under the graph and opens configuration over both with its own body and fixed submit action', async () => {
-  mount({ ...withExecution, topology: { nodes: [{ id: 'review', name: '复查候选产物', type: 'agent' }], roles: [], edges: [] } });
-  const overview = await screen.findByRole('region', { name: '工作流配置和运行记录' });
-  const topology = within(overview).getByRole('region', { name: '工作流结构' });
-  const history = within(overview).getByRole('region', { name: '运行记录' });
-  const stack = topology.closest('.workflow-workspace-stack');
-  expect(stack?.children[0]).toBe(topology);
-  expect(stack?.children[1]).toBe(history);
-  expect(history.querySelector('.workflow-workspace-scroll')).toBeTruthy();
-  await openConfiguration();
-  const card = within(overview).getByRole('dialog', { name: '配置' });
-  expect(card.parentElement).toBe(stack?.parentElement);
-  const body = card.querySelector('.workflow-side-card-body')!;
-  expect(body.contains(within(card).getByRole('form', { name: '配置' }))).toBe(true);
-  expect(body.contains(within(card).getByRole('button', { name: '保存配置' }))).toBe(false);
+it('docks workflow settings below the graph before opening the node and role inspector', async () => {
+  mount({ ...withExecution, topology: { nodes: [{ id: 'review', name: '复查候选产物', type: 'agent' }], roles: [], edges: [] },
+    runs: [{ runId: 'done', workflowId, name: '发布检查', status: 'completed', startedAt: 1000, needsInput: false }] });
+  const overview = await screen.findByRole('region', { name: '工作流配置' });
+  const topology = await within(overview).findByRole('region', { name: '工作流结构' });
+  const settings = within(overview).getByRole('region', { name: '工作流设置' });
+  expect(within(overview).queryByRole('region', { name: '运行记录' })).toBeNull();
+  expect(within(overview).queryByRole('button', { name: /^查看运行/ })).toBeNull();
+  expect(topology.parentElement?.nextElementSibling).toBe(settings);
+  expect(within(settings).getByLabelText('显示名称')).toBeTruthy();
+  expect(within(overview).queryByRole('dialog')).toBeNull();
+  await userEvent.click(within(topology).getByRole('tab', { name: /复查候选产物/ }));
+  const card = within(overview).getByRole('dialog', { name: '节点与角色' });
+  expect(card.parentElement).toBe(topology.parentElement);
+  expect(within(card).queryByLabelText('显示名称')).toBeNull();
+  expect(within(settings).getByRole('button', { name: '保存配置' })).toBeTruthy();
 });
 
 it('explains when a graph definition response only provides basic settings', async () => {
   mount({ ...base, definition: { ...base.definition!, graphArchitecture: 'team' } });
-  const { form } = await openConfiguration();
+  const form = await workflowSettings();
   expect(form.getByRole('status').textContent).toBe('缺少工作流结构和节点配置数据，请更新应用后重新打开。');
   expect(form.getByLabelText<HTMLInputElement>('显示名称').value).toBe('发布检查');
 });
@@ -302,16 +304,20 @@ it('explains when a graph definition response only provides basic settings', asy
 it('selects and focuses an invalid prompt draft even after moving on to another editing object', async () => {
   const user = userEvent.setup();
   mount(withExecution);
-  const { card, form } = await openConfiguration(user);
+  const form = await openNodeConfiguration(user);
   await user.clear(form.getByLabelText('任务提示词'));
   await user.click(form.getByLabelText('编辑对象'));
   await user.click(await screen.findByRole('option', { name: '负责人' }));
   expect(form.getByLabelText('角色职责')).toBeTruthy();
-  await user.click(card.getByRole('button', { name: '保存配置' }));
-  const prompt = form.getByLabelText('任务提示词');
+  await user.click(form.getByRole('button', { name: '关闭配置' }));
+  expect(screen.queryByRole('dialog', { name: '节点与角色' })).toBeNull();
+  const dock = await workflowSettings();
+  await user.click(dock.getByRole('button', { name: '保存配置' }));
+  const reopened = within(await screen.findByRole('dialog', { name: '节点与角色' }));
+  const prompt = reopened.getByLabelText('任务提示词');
   expect(document.activeElement).toBe(prompt);
   expect(prompt.getAttribute('aria-invalid')).toBe('true');
-  expect(form.getByRole('alert').textContent).toBe('内容不能为空');
+  expect(reopened.getByRole('alert').textContent).toBe('内容不能为空');
   expect(currentApiMock().mockOf('workflow.updateDefinition')).not.toHaveBeenCalled();
   await user.type(prompt, 'Updated task');
   expect(prompt.getAttribute('aria-invalid')).toBeNull();
@@ -320,11 +326,12 @@ it('selects and focuses an invalid prompt draft even after moving on to another 
 it('focuses a default parameter with the same name as the node prompt label', async () => {
   const user = userEvent.setup();
   mount({ ...withExecution, inputs: [{ name: '任务提示词', type: 'json' }] });
-  const { card, form } = await openConfiguration(user);
+  await openNodeConfiguration(user);
+  const form = await workflowSettings();
   const defaults = within(form.getByRole('group', { name: '默认参数' }));
   const parameter = defaults.getByLabelText('任务提示词');
   await user.type(parameter, 'not JSON');
-  await user.click(card.getByRole('button', { name: '保存配置' }));
+  await user.click(form.getByRole('button', { name: '保存配置' }));
   expect(document.activeElement).toBe(parameter);
   expect(parameter.getAttribute('aria-invalid')).toBe('true');
   expect(currentApiMock().mockOf('workflow.updateDefinition')).not.toHaveBeenCalled();
@@ -358,27 +365,29 @@ it('rejects malformed run parameters, focuses their labeled field and opens the 
   expect(onOpenRun).toHaveBeenCalledExactlyOnceWith('next-run');
 });
 
-it('opens a retained run, clears only the current workflow’s finished history, and keeps active runs', async () => {
+it('releases the launch dialog while the host reviews a changed version and restores the draft on cancel', async () => {
   const user = userEvent.setup();
-  const runs: WorkflowDefinitionDetails['runs'] = [
-    { runId: 'done', workflowId, name: '现在', status: 'completed', startedAt: 1000, needsInput: false },
-    { runId: 'active', workflowId, name: '现在', status: 'waiting', startedAt: 2000, needsInput: true }
-  ];
-  const { onOpenRun } = mount({ ...base, runs });
-  const history = within(await screen.findByRole('region', { name: '运行记录' }));
-  await user.click(history.getByRole('button', { name: /查看运行 .*待你答复/ }));
-  expect(onOpenRun).toHaveBeenCalledExactlyOnceWith('active');
-  currentApiMock().override('workflow.clearRuns', () => Promise.resolve(1));
-  await user.click(history.getByRole('button', { name: '清空历史' }));
-  const dialog = within(screen.getByRole('dialog', { name: '清空历史' }));
-  await user.click(dialog.getByRole('button', { name: '确认' }));
-  expect(currentApiMock().mockOf('workflow.clearRuns')).toHaveBeenCalledExactlyOnceWith(workspaceId, ['done']);
+  let finishReview!: (result: string | null) => void;
+  currentApiMock().override('workflow.start', () => new Promise<string | null>(resolve => { finishReview = resolve; }));
+  const launch = currentApiMock().mockOf('workflow.start');
+  const { onOpenRun } = mount({ ...base, definition: { ...base.definition!, trust: 'changed' } });
+  await user.click(await screen.findByRole('button', { name: '启动运行' }));
+  const dialog = () => screen.getByRole('dialog', { name: '启动运行' });
+  await user.type(within(dialog()).getByLabelText('target'), 'review-this');
+  await user.click(within(dialog()).getByRole('button', { name: '确认启动' }));
+  expect(launch).toHaveBeenCalledExactlyOnceWith(workspaceId, workflowId, { target: 'review-this' }, 'revision-a');
+  expect(screen.queryByRole('dialog', { name: '启动运行' })).toBeNull();
+
+  await act(async () => finishReview(null));
+  expect(within(dialog()).getByLabelText<HTMLInputElement>('target').value).toBe('review-this');
+  expect(onOpenRun).not.toHaveBeenCalled();
+  await user.click(within(dialog()).getByRole('button', { name: '关闭' }));
+  expect(screen.queryByRole('dialog', { name: '启动运行' })).toBeNull();
 });
 
 it('keeps a local draft when the definition changes and requires discarding it before writing the newer revision', async () => {
   const user = userEvent.setup();
   mount();
-  await openConfiguration(user);
   await user.type(await screen.findByLabelText('显示名称'), ' local');
   currentApiMock().override('workflow.definitionDetails', () => Promise.resolve({ ...base, definition: { ...base.definition!, fingerprint: 'new', description: '外部名称' } }));
   act(() => currentApiMock().emit('workflow:changed', { workspaceId }));
@@ -400,7 +409,6 @@ it('keeps trust and trigger controls usable and shows an actual failure in the d
   expect(currentApiMock().mockOf('workflow.trust')).not.toHaveBeenCalled();
   await user.click(trust.getByRole('button', { name: '确认信任' }));
   expect(currentApiMock().mockOf('workflow.trust')).toHaveBeenCalledExactlyOnceWith(workspaceId, workflowId, 'revision-a');
-  await openConfiguration(user);
   currentApiMock().override('workflow.setTriggers', () => Promise.resolve(true));
   await user.click(screen.getByRole('button', { name: '启用触发' }));
   expect(currentApiMock().mockOf('workflow.setTriggers')).toHaveBeenCalledExactlyOnceWith(workspaceId, workflowId, true);

@@ -5,6 +5,7 @@ import { Directory, File, Paths } from 'expo-file-system';
 import * as SecureStore from 'expo-secure-store';
 import { MOBILE_ATTACHMENT_MAX_FILES, MOBILE_IMAGE_MAX_BYTES, type MobileAction, type MobileConversation, type MobileMessage, type MobileSnapshot, type MobileTarget, type MobileThread } from '@muster/mobile-protocol';
 import { MOBILE_CREDENTIAL_ID } from '@muster/mobile-protocol/wire';
+import { t } from './i18n';
 import { ATTACHMENT_DRAFT_MAX_BYTES, EMPTY_ATTACHMENT_DRAFT_BYTES, openAttachmentDraft, prepareAttachmentDraft,
   readAttachmentSource, writeAttachmentRecord } from './attachmentDraftStorage';
 import { MOBILE_DRAFT_TEXT_LIMIT, type MobileDraftAttachment } from './model';
@@ -372,7 +373,7 @@ export class ConversationCache {
   }
 
   writeMedia(scope: MobileCacheScope, action: ReceivedMediaAction, media: ReceivedMedia, stillCurrent?: () => boolean): Promise<void> {
-    return this.write(scope, mediaKey(action), () => encodeMedia(media), stillCurrent ? '无法保存会话图片。' : undefined, false,
+    return this.write(scope, mediaKey(action), () => encodeMedia(media), stillCurrent ? t('无法保存会话图片。') : undefined, false,
       stillCurrent ? { stillCurrent } : undefined);
   }
 
@@ -392,7 +393,7 @@ export class ConversationCache {
         deleteFile(marker);
         this.blockedThreads.delete(id);
       } else if (marker.exists) this.blockedThreads.delete(id);
-      else throw new Error('无法清除本地会话记录。');
+      else throw new Error(t('无法清除本地会话记录。'));
     });
   }
 
@@ -417,7 +418,7 @@ export class ConversationCache {
         const data = boundedThread(thread, this.limits.threadBytes, this.limits.messages);
         skipped = data === undefined;
         return data;
-      }, '无法保存会话缓存。', true, guard);
+      }, t('无法保存会话缓存。'), true, guard);
       return skipped ? 'skipped' : 'committed';
     } catch { return 'retry'; }
   }
@@ -430,7 +431,7 @@ export class ConversationCache {
 
   writeDraft(scope: MobileCacheScope, target: MobileTarget, text: string): Promise<void> {
     return this.write(scope, draftKey(target), () =>
-      text.length <= MOBILE_DRAFT_TEXT_LIMIT ? encode({ type: 'draft', text }) : undefined, '草稿未能保存到手机。');
+      text.length <= MOBILE_DRAFT_TEXT_LIMIT ? encode({ type: 'draft', text }) : undefined, t('草稿未能保存到手机。'));
   }
 
   readAttachmentDraft(scope: MobileCacheScope, target: MobileTarget): Promise<readonly MobileDraftAttachment[] | undefined> {
@@ -446,7 +447,7 @@ export class ConversationCache {
       if (!entry || !unchanged()) return undefined;
       const encryptionKey = await this.key(token, generation, false).catch(() => undefined);
       if (!unchanged()) return undefined;
-      if (!encryptionKey) throw new Error(ATTACHMENT_READ_FAILURE);
+      if (!encryptionKey) throw new Error(t(ATTACHMENT_READ_FAILURE));
       const created: File[] = [];
       let complete = false;
       try {
@@ -458,7 +459,7 @@ export class ConversationCache {
             return result.length ? result : undefined;
           }
         } finally { reader.close(); }
-      } catch { if (unchanged()) throw new Error(ATTACHMENT_READ_FAILURE); }
+      } catch { if (unchanged()) throw new Error(t(ATTACHMENT_READ_FAILURE)); }
       finally { if (!complete) created.forEach(file => this.remove(file)); }
       return undefined;
     });
@@ -468,26 +469,26 @@ export class ConversationCache {
     attachments: readonly MobileDraftAttachment[]): Promise<readonly MobileDraftAttachment[]> {
     const token = scopeId(scope);
     const generation = token && this.scopes.get(token);
-    if (!token || !generation) return Promise.reject(new Error(ATTACHMENT_SAVE_FAILURE));
+    if (!token || !generation) return Promise.reject(new Error(t(ATTACHMENT_SAVE_FAILURE)));
     const key = attachmentDraftKey(target);
     const id = idOf(token, key);
     const group = idOf(token, threadKey(target));
     const requested = attachments.map(item => ({ ...item }));
     return this.serializeRecord(id, async recordUnchanged => {
       const unchanged = () => this.scopes.get(token) === generation && recordUnchanged() && !this.threadWasRemoved(group);
-      if (!unchanged()) throw new Error(ATTACHMENT_SAVE_FAILURE);
+      if (!unchanged()) throw new Error(t(ATTACHMENT_SAVE_FAILURE));
       const draft = prepareAttachmentDraft(requested);
       const current = this.entries.get(id);
       if (!current && !draft.files.length) {
         this.purgeAttachmentPreviews(`${group}.`);
         return [];
       }
-      if (draft.files.length && !this.attachmentSpace(id, draft.size)) throw new Error(ATTACHMENT_CACHE_FULL);
+      if (draft.files.length && !this.attachmentSpace(id, draft.size)) throw new Error(t(ATTACHMENT_CACHE_FULL));
       // Never grow the store if earlier failed writes still leave extra copies behind.
-      if (draft.files.length && !this.clearStale()) throw new Error(ATTACHMENT_SAVE_FAILURE);
+      if (draft.files.length && !this.clearStale()) throw new Error(t(ATTACHMENT_SAVE_FAILURE));
 
       const encryptionKey = await this.key(token, generation, true).catch(() => undefined);
-      if (!encryptionKey || !unchanged()) throw new Error(ATTACHMENT_SAVE_FAILURE);
+      if (!encryptionKey || !unchanged()) throw new Error(t(ATTACHMENT_SAVE_FAILURE));
       const touched = this.nextStamp();
       const folder = this.directory();
       folder.create({ idempotent: true, intermediates: true });
@@ -503,33 +504,33 @@ export class ConversationCache {
         try {
           if (reader && JSON.stringify(reader.files) === JSON.stringify(draft.files)) {
             const result = await this.materializeAttachmentDraft(reader, group, unchanged, created);
-            if (!result || !unchanged()) throw new Error(ATTACHMENT_SAVE_FAILURE);
+            if (!result || !unchanged()) throw new Error(t(ATTACHMENT_SAVE_FAILURE));
             committed = true;
             return result;
           }
           const prior = new Map(reader?.files.map(item => [item.id, item]));
           await writeAttachmentRecord(part, draft, this.attachmentCipher(entry, encryptionKey), async (item, index) => {
-            if (!unchanged()) throw new Error(ATTACHMENT_SAVE_FAILURE);
+            if (!unchanged()) throw new Error(t(ATTACHMENT_SAVE_FAILURE));
             const previous = prior.get(item.id);
             if (previous && (previous.name !== item.name || previous.size !== item.size || previous.mimeType !== item.mimeType)) {
-              throw new Error(ATTACHMENT_SAVE_FAILURE);
+              throw new Error(t(ATTACHMENT_SAVE_FAILURE));
             }
             const bytes = previous && reader ? await reader.read(previous) : readAttachmentSource(requested[index]!);
-            if (!unchanged()) throw new Error(ATTACHMENT_SAVE_FAILURE);
+            if (!unchanged()) throw new Error(t(ATTACHMENT_SAVE_FAILURE));
             staged.push(this.attachmentPreview(group, item, bytes, created));
             return bytes;
           });
         } finally { reader?.close(); }
-        if (!unchanged() || part.size !== draft.size) throw new Error(ATTACHMENT_SAVE_FAILURE);
+        if (!unchanged() || part.size !== draft.size) throw new Error(t(ATTACHMENT_SAVE_FAILURE));
         await part.move(destination);
-        if (!unchanged() || destination.size !== draft.size) throw new Error(ATTACHMENT_SAVE_FAILURE);
+        if (!unchanged() || destination.size !== draft.size) throw new Error(t(ATTACHMENT_SAVE_FAILURE));
         this.entries.set(id, entry);
         committed = true;
         if (current) this.remove(current.file);
         this.purgeAttachmentPreviews(`${group}.`, new Set(staged.map(item => item.uri)));
         this.prune();
         return staged;
-      } catch { throw new Error(ATTACHMENT_SAVE_FAILURE); }
+      } catch { throw new Error(t(ATTACHMENT_SAVE_FAILURE)); }
       finally {
         this.remove(new File(folder, partName));
         if (!committed) {
@@ -542,13 +543,13 @@ export class ConversationCache {
 
   async readTextSendAttempts(scope: MobileCacheScope, target: MobileTarget): Promise<readonly TextSendAttempt[]> {
     const record = await this.readJson(scope, sendKey(target), (data): data is SendRecord =>
-      data.type === 'sends' && validTextSendAttempts(data.attempts), '无法读取本机发送状态，草稿已保留。');
+      data.type === 'sends' && validTextSendAttempts(data.attempts), t('无法读取本机发送状态，草稿已保留。'));
     return record?.attempts ?? [];
   }
 
   writeTextSendAttempts(scope: MobileCacheScope, target: MobileTarget, attempts: readonly TextSendAttempt[]): Promise<void> {
     return this.write(scope, sendKey(target), () => validTextSendAttempts(attempts) ? encode({ type: 'sends', attempts }) : undefined,
-      TXT_SEND_FAILURE);
+      t(TXT_SEND_FAILURE));
   }
 
   async readRecentDismissals(scope: MobileCacheScope): Promise<RecentDismissals | undefined> {
@@ -591,7 +592,7 @@ export class ConversationCache {
           dropped.has(index) ? [row[0], row[1], row[2], row[3]] : row) });
       }
       return encoded;
-    }, '无法保存最近对话设置，请重试。');
+    }, t('无法保存最近对话设置，请重试。'));
   }
 
   private readJson<T extends CachedValue>(scope: MobileCacheScope, key: string, valid: (data: CachedValue) => data is T,
@@ -754,7 +755,7 @@ export class ConversationCache {
 
   private attachmentPreview(group: string, item: Omit<MobileDraftAttachment, 'uri'>, bytes: Uint8Array,
     created: File[]): MobileDraftAttachment {
-    if (bytes.length !== item.size) throw new Error(ATTACHMENT_READ_FAILURE);
+    if (bytes.length !== item.size) throw new Error(t(ATTACHMENT_READ_FAILURE));
     const folder = this.attachmentPreviewDirectory();
     folder.create({ idempotent: true, intermediates: true });
     const safeExtension = /\.([a-z0-9]{1,12})$/i.exec(item.name)?.[1]?.toLowerCase() ??
@@ -763,7 +764,7 @@ export class ConversationCache {
     if (!file.exists || file.size !== item.size) {
       created.push(file);
       file.write(bytes);
-      if (file.size !== item.size) throw new Error(ATTACHMENT_SAVE_FAILURE);
+      if (file.size !== item.size) throw new Error(t(ATTACHMENT_SAVE_FAILURE));
     }
     return { ...item, uri: file.uri };
   }

@@ -46,8 +46,6 @@ import type { OrchestratorHost, PendingAsk, SchedulerSendOptions } from './orche
 import { createTurnGateWiring } from './orchestrator/turnGate';
 import { normalizeAgentMode, type WsAgentBucket } from './orchestrator/types';
 import { observeScheduler } from './orchestrator/observation';
-import type { ComposerReplySuggestions } from '../../shared/replySuggestions';
-import * as suggestions from './orchestrator/suggestions';
 import { schedulerIsClosing, shutdownScheduler, trackSchedulerWork } from './orchestrator/lifecycle';
 
 /**
@@ -433,7 +431,7 @@ export class Orchestrator implements OrchestratorHost {
   captureDisplayItemSink(workspaceId: string): DisplayItemSink | undefined {
     const bucket = this.buckets.get(workspaceId);
     const assistant = bucket?.streamingAssistant;
-    if (!bucket?.busy || !assistant || !bucket.display.includes(assistant)) return undefined;
+    if (!bucket?.busy || !assistant || assistant.schedulerBackground || !bucket.display.includes(assistant)) return undefined;
     const anchorPartIndex = assistant.parts?.length ?? 0;
     return payload => {
       if (this.buckets.get(workspaceId) !== bucket || !bucket.display.includes(assistant)) return false;
@@ -442,11 +440,6 @@ export class Orchestrator implements OrchestratorHost {
       this.persistBucket(workspaceId);
       return true;
     };
-  }
-
-  /** Dismiss the displayed snapshot without responding to any pending question. */
-  clearSuggestedReplies(workspaceId: string, expected: ComposerReplySuggestions): boolean {
-    return suggestions.clearSuggestedReplies(this, workspaceId, expected);
   }
 
   /** 渲染层作答/取消（IPC chat:respondUserQuestion） */

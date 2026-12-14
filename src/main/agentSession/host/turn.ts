@@ -28,10 +28,8 @@ import { cancelPlanApproval, resolveApprovalInternal, resolveUserQuestionInterna
 import { updatePlanAfterTurn } from './plan';
 import { assertConnectionConfigurationCurrent, ensureConnection } from './connection';
 import { parameterSnapshot } from './modelParameters';
-import { maybeAutoCompact } from './messaging';
 import { takeReadStateHint } from './readStateTrack';
 import { beginWorkspaceContext, endWorkspaceContext } from './workspaceContext';
-import { captureTurnShots } from '../../browser/turnShotCapture';
 import { guiSkillTargetForRuntime } from '../../../shared/capabilityManagement';
 import { beginFileChanges, finishFileChanges, liveTurnRepository, markFileChangeExecution } from './fileChanges';
 import {getMemoryService,resolveMemoryWorkspaceRoot} from '../../memory/runtime';
@@ -69,6 +67,7 @@ function sendEngineTurn(host: HostCore, entry: SessionEntry, conn: GuiRuntimeCon
       if (entry.forkGuardInFlight) entry.forkGuardToken = continuationId;
     } };
   }
+  if (entry.mailboxTurn) entry.mailboxTurn.submitted = true;
   return conn.send(text, images, entry.turnModelParameters?.values, authority);
 }
 
@@ -115,6 +114,8 @@ export async function startTurn(
   entry: SessionEntry,
   input: { text: string; images?: GuiSendImage[]; insertAt?: number; userText?: string; userMessageId?: string; desktopUserInstruction?: boolean;
     hostInput?: boolean;
+    mailboxNeeded?: () => boolean;
+    mailboxReceipt?: NonNullable<SessionEntry['mailboxTurn']>['settle'];
     desktopContinuation?: import('../../../shared/hostNotification').HostDesktopContinuation; messagingAssistantId?: string; workflowAssistantMessageId?: string;
     retryInitialDelivery?: true }
 ): Promise<void> {
@@ -139,6 +140,10 @@ export async function startTurn(
   entry.assistant = assistant;
   entry.busy = true;
   entry.activeExecutionTurnId = randomUUID();
+  if (input.mailboxReceipt && input.userMessageId) {
+    entry.mailboxTurn = { executionTurnId: entry.activeExecutionTurnId, messageId: input.userMessageId,
+      submitted: false, settle: input.mailboxReceipt };
+  }
   entry.preparedBgDigest = undefined;
   entry.activeDesktopTurnId = messagingInput ? undefined : randomUUID();
   entry.execution = undefined;
@@ -313,6 +318,15 @@ export async function startTurn(
     try {
       assertWorkspaceExecutionContextCurrent(host.ctx.config.get(), entry.turnWorkspaceContext);
       assertConnectionConfigurationCurrent(conn);
+      // Cold startup may outlive the unread letter or its recipient.
+      if (input.mailboxNeeded && !input.mailboxNeeded()) {
+        await assignment?.rejectBeforeSubmission();
+        if (entry.assistant === assistant) {
+          assistant.aborted = true;
+          finishTurn(host, entry);
+        }
+        return;
+      }
       if (route && routeTarget) assertWorkerRouteCurrent(host.ctx, routeTarget, route.plan);
       host.modelAdmission.assert(entry.runtimeId, host.ctx.sessions.get(entry.sessionId)?.piModeId, entry.connectionAdmissionModel);
     } catch (error) {
@@ -447,6 +461,7 @@ export function handleTurnFailure(host: HostCore, entry: SessionEntry, message: 
     void stopBeforeDispatch(host, entry);
     return;
   }
+  if (entry.mailboxTurn && workerBoundary === 'not-submitted') entry.mailboxTurn.submitted = false;
   if (handleWorkerRouteFailure(host, entry, message, workerFailure, workerBoundary)) return;
   if (entry.assignmentDelivery) {
     if (workerBoundary === 'not-submitted') void rejectWorkerAssignment(host, entry);
@@ -491,7 +506,7 @@ export function handleTurnFailure(host: HostCore, entry: SessionEntry, message: 
     hasProgress: guiTurnHasProgress(entry.assistant),
     config: cfg
   });
-  if (plan.action === 'retry') {
+  if (plan.action === 'retry' && !entry.mailboxTurn) {
     entry.turnRetryAttempt = plan.attempt;
     const delayLabel =
       plan.delayMs < 1000 ? `${plan.delayMs}ms` : `${Math.round(plan.delayMs / 1000)}s`;
@@ -522,7 +537,7 @@ export function handleTurnFailure(host: HostCore, entry: SessionEntry, message: 
     return;
   }
   if (entry.assistant) delete entry.assistant.retryHint;
-  if (plan.report === 'network_error') {
+  if (plan.action !== 'retry' && plan.report === 'network_error') {
     push(host, { kind: 'error', sessionId: entry.sessionId, message });
     finishTurn(host, entry, { outcome: 'network_error' });
     return;
@@ -627,6 +642,10 @@ export function finishTurn(host: HostCore, entry: SessionEntry, opts?: { outcome
     if (entry.forkDeliveryState === 'sending') markForkUncertain(host, entry);
   }
   if (!entry.busy) return;
+  if (entry.mailboxTurn) {
+    entry.mailboxTurn.settle(entry.mailboxTurn.submitted ? 'unknown' : 'not-submitted');
+    entry.mailboxTurn = undefined;
+  }
   if (opts?.storageError && entry.assistant) {
     entry.assistant.error = opts.storageError;
     entry.assistant.aborted = true;
@@ -751,8 +770,6 @@ export function finishTurn(host: HostCore, entry: SessionEntry, opts?: { outcome
   // 第一回合收口：解除 fork 占位禁写，允许把真实 usage 落入 lastUsage
   entry.skipUsagePersistUntilTurn = false;
   pushContext(host, entry);
-  // 回合截图证据（任务 D）：本回合用过浏览器才截，fire-and-forget，任何失败不影响收口
-  if (!opts?.storageError) void captureTurnShots(host.ctx, entry.sessionId, finishedAssistant?.id);
 
   persistEntry(host, entry, [finishedAssistant, entry.messages.find(message => message.id === entry.planMessageId)]);
   syncEntry(host, entry);
@@ -781,7 +798,7 @@ export function finishTurn(host: HostCore, entry: SessionEntry, opts?: { outcome
   // 网络死亡用尽续作：不把排队消息打到刚断连的会话上，留给调度处置
   if (opts?.outcome === 'network_error' || holdQueue || entry.forkDeliveryState === 'pending' || entry.forkDeliveryState === 'unknown' || entry.forkPendingError) {
     if (!entry.closed && !entry.clearing && !entry.forkDeliveryState && !entry.forkPendingError && !entry.workerSwitch &&
-        !eventWriteBlockMessage(host, entry.sessionId)) maybeAutoCompact(host, entry);
+        !eventWriteBlockMessage(host, entry.sessionId)) host.maybeAutoCompact(entry);
     return;
   }
 
@@ -836,7 +853,7 @@ export function dispatchAfterTurn(host: HostCore, entry: SessionEntry): void {
   entry.resumeQueueAfterEventWrite = undefined;
   const next = entry.queue.shift();
   if (!next) {
-    maybeAutoCompact(host, entry);
+    host.maybeAutoCompact(entry);
     return;
   }
   // 派发即不再是「排队中」：从消息上清除排队标记，图片随消息发送。

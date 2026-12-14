@@ -21,6 +21,8 @@ import { isOutsideWorkspaceRootsResult } from '../../../shared/errors';
 import { usePresence } from '../components/motion';
 import { MarkdownBody } from '../components/MarkdownBody';
 import { FileTypeIcon } from '../components/FileTypeIcon';
+import { BrandLoader } from '../components/BrandLoader';
+import { useScopedState } from '../hooks/useScopedState';
 import { IconFolder } from '../components/icons';
 import { HtmlFilePreview } from '../components/HtmlFilePreview';
 import { filePreviewUrl } from '../filePreviewUrl';
@@ -71,33 +73,40 @@ function mediaSrc(view: FileView): string {
 /** 行号 DOM 上限：超大文本退化为整块 pre（行号/跳转都让位，避免万行 div 卡手机） */
 const LINE_DOM_CAP = 4000;
 
+type TextState =
+  | { phase: 'loading' }
+  | { phase: 'ok'; content: string }
+  | { phase: 'error'; error: string };
+
+// Keep the text and refresh indicator on the same request, independent of the file lease.
+function useFileText(view: FileView | null, viewKey: string, refresh: number) {
+  const enabled = view && ['text', 'markdown', 'html'].includes(previewKindForPath(view.path));
+  const reading = useAsyncQuery(enabled ? [viewKey, refresh] : null, async () => {
+    if (!view) return null;
+    const result = view.external ? await window.api.fs.readExternal(view.path) : await window.api.fs.readTextRef(view.fileRef);
+    if (!result.ok) throw new Error(result.error);
+    return { key: viewKey, content: result.content };
+  });
+  const text: TextState = !reading.loading && reading.error ? { phase: 'error', error: reading.error instanceof Error ? reading.error.message : String(reading.error) }
+    : reading.data?.key === viewKey ? { phase: 'ok', content: reading.data.content } : { phase: 'loading' };
+  return { text, refreshing: reading.loading && text.phase === 'ok' };
+}
+
 function FileDetail(props: {
   view: FileView;
+  refresh: number;
+  text: TextState;
   rootsRevision: number;
   active: boolean;
   onOpenTarget: (target: MobileFileTarget) => void;
 }): React.JSX.Element {
   const { t } = useTranslation();
-  const { view } = props;
+  const { view, text } = props;
   const rootUse = useFileRootUse(props.active && !view.external ? view.fileRef : null);
   const kind = previewKindForPath(view.path);
 
-  /* 文本族（text/markdown）内容读取 */
-  type TextState =
-    | { phase: 'loading' }
-    | { phase: 'ok'; content: string }
-    | { phase: 'error'; error: string };
-  const textScope = JSON.stringify([kind, view.path, view.external, view.fileRef, props.rootsRevision]);
-  const reading = useAsyncQuery(props.active && ['text', 'markdown', 'html'].includes(kind) ? [textScope] : null, async () => {
-    const result = view.external ? await window.api.fs.readExternal(view.path) : await window.api.fs.readTextRef(view.fileRef);
-    if (!result.ok) throw new Error(result.error);
-    return { scope: textScope, content: result.content };
-  });
-  const text: TextState = reading.loading ? { phase: 'loading' }
-    : reading.error ? { phase: 'error', error: reading.error instanceof Error ? reading.error.message : String(reading.error) }
-    : reading.data?.scope === textScope ? { phase: 'ok', content: reading.data.content } : { phase: 'loading' };
   const lineRef = useCallback((node: HTMLDivElement | null) => { node?.scrollIntoView({ block: 'center' }); },
-    [view.line, reading.data]);
+    [view.line]);
 
   /* md 内链：按当前文件所在目录解析（与桌面 md 预览同规则），经闸口继续下钻 */
   const onMdLink = useCallback(
@@ -130,7 +139,7 @@ function FileDetail(props: {
   if (kind === 'image' || kind === 'audio' || kind === 'video') {
     const name = baseName(view.path);
     return (
-      <div className="ma-files-detail ma-files-media">
+      <div key={props.refresh} className="ma-files-detail ma-files-media">
         {kind === 'image' ? <img src={src} alt={name} /> : null}
         {kind === 'audio' ? <audio src={src} controls preload="metadata" /> : null}
         {kind === 'video' ? <video src={src} controls preload="metadata" /> : null}
@@ -140,7 +149,7 @@ function FileDetail(props: {
   if (kind === 'pdf') {
     return (
       <div className="ma-files-detail">
-        <iframe className="ma-files-frame" src={src} title={baseName(view.path)} />
+        <iframe key={props.refresh} className="ma-files-frame" src={src} title={baseName(view.path)} />
       </div>
     );
   }
@@ -256,14 +265,17 @@ export function MobileFiles(props: {
   const rootId = view.kind === 'list' ? view.rootId : view.kind === 'file' ? view.fileRef?.rootId : undefined;
   const root = sources.roots.find(r => r.id === rootId);
   const rootError = sources.error || (rootId !== undefined && !root ? 'source folder not found' : '');
-  const listKey = JSON.stringify([scope, view, refresh]);
+  const viewKey = JSON.stringify([scope, view, props.nonce]);
   // Re-entering a directory reads its current entries, including newly written files.
-  const directory = useAsyncQuery<{ key: string; entries?: FsDirEntry[]; error?: string; watchError?: string } | null>(props.open && view.kind === 'list' && !rootError ? [listKey] : null, async () => {
+  const directory = useAsyncQuery<{ key: string; entries?: FsDirEntry[]; error?: string; watchError?: string } | null>(props.open && view.kind === 'list' && !rootError ? [viewKey, refresh] : null, async () => {
     if (view.kind !== 'list') return null;
     const result = await window.api.fs.listDirRef({ workspaceId: props.wsId, rootId: view.rootId, relativePath: view.path });
-    return { key: listKey, ...(result.error ? { error: result.error } : { entries: sortEntries(result.entries), watchError: result.watchError }) };
+    return { key: viewKey, ...(result.error ? { error: result.error } : { entries: sortEntries(result.entries), watchError: result.watchError }) };
   });
-  const list = directory.data?.key === listKey ? directory.data : null;
+  const list = directory.data?.key === viewKey ? directory.data : null;
+  const file = useFileText(props.open && view.kind === 'file' && !rootError ? view : null, viewKey, refresh);
+  const [reconnecting, setReconnecting] = useScopedState([viewKey, props.open, pendingTarget], false);
+  const refreshing = reconnecting || (directory.loading && !!list) || file.refreshing;
 
   /**
    * 打开闸口：FileRef/主进程解析 → 根内 stat；目录进列表，文件只读预览。
@@ -325,7 +337,7 @@ export function MobileFiles(props: {
     else if (view.kind === 'list' && sources.roots.length > 1) navigate({ kind: 'roots' });
     else props.onClose();
   };
-  const entries = list?.key === listKey ? list.entries : undefined;
+  const entries = list?.entries;
   const listError = !directory.loading && directory.error ? String(directory.error) : list?.error || list?.watchError;
 
   return (
@@ -366,22 +378,28 @@ export function MobileFiles(props: {
               <span>{root ? workspaceRootLabel(root) : t('源文件夹')}</span>
               {root ? <span className="ma-files-root-path">{root.path}</span> : null}
             </button>
-            <button type="button" className="ma-topbar-btn" aria-label={t('刷新')} onClick={() => {
+            <button type="button" className="ma-topbar-btn" aria-label={t('刷新')} aria-busy={refreshing} aria-disabled={refreshing} onClick={() => {
+              if (refreshing) return;
+              setReconnecting(true);
               const seq = routeRequest.begin();
+              setOpenError(undefined);
               const retry = root ? window.api.fs.refreshWatch(props.wsId, root.id) : Promise.resolve();
               void retry.then(result => {
                 if (result && !result.ok) throw new Error(result.error || t('无法读取文件'));
               }).catch(err => {
                 if (props.open && routeRequest.isCurrent(seq)) setOpenError({ scope, message: String(err) });
               }).finally(() => {
-                if (props.open && routeRequest.isCurrent(seq)) setRefresh(n => n + 1);
+                if (props.open && routeRequest.isCurrent(seq)) {
+                  setReconnecting(false);
+                  setRefresh(n => n + 1);
+                }
               });
-            }}>{t('刷新')}</button>
+            }}>{refreshing ? <BrandLoader size={18} /> : t('刷新')}</button>
           </div>
         ) : null}
         {openError?.scope === scope ? <div className="ma-files-note" role="alert">{openError.message}</div> : null}
         {rootError ? <div className="ma-files-note" role="alert">{rootError}</div> : view.kind === 'roots' ? (
-          <div className="ma-files-list">
+          <div key={viewKey} className="ma-files-list">
             {sources.roots.map(r => (
               <button key={r.id} type="button" className="ma-files-row" aria-label={workspaceRootLabel(r) + ' ' + r.path}
                 onClick={() => navigate({ kind: 'list', rootId: r.id, path: '' })}>
@@ -392,7 +410,7 @@ export function MobileFiles(props: {
             ))}
           </div>
         ) : view.kind === 'list' ? (
-          <div className="ma-files-list">
+          <div key={viewKey} className="ma-files-list" aria-busy={directory.loading}>
             {listError ? <div className="ma-files-note" role="alert">{listError}</div> : null}
             {entries == null ? (
               !listError ?
@@ -425,8 +443,8 @@ export function MobileFiles(props: {
             )}
           </div>
         ) : (
-          <FileDetail key={JSON.stringify([scope, view, refresh])} view={view} active={props.open}
-            rootsRevision={props.workspace?.rootsRevision ?? 0} onOpenTarget={openTarget} />
+          <FileDetail key={viewKey} refresh={refresh} view={view} active={props.open}
+            text={file.text} rootsRevision={props.workspace?.rootsRevision ?? 0} onOpenTarget={openTarget} />
         )}
       </div>
     </div>

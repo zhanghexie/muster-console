@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
 import { Animated, Modal, Pressable, SectionList, StyleSheet, Text, View } from 'react-native';
+import { getMobileLocale, t } from '../i18n';
 import type { MobileDevice } from '../model';
 import { useMobilePresence } from './motion';
 import { Glyph, IconButton } from './Primitives';
@@ -17,7 +18,7 @@ export function boardWorkspaceKey(deviceId: string, workspaceId: string): string
   return JSON.stringify([deviceId, workspaceId]);
 }
 
-export function boardScopeOptions(devices: readonly MobileDevice[]): ScopeOptions {
+export function boardScopeOptions(devices: readonly MobileDevice[], locale = getMobileLocale()): ScopeOptions {
   const deviceOptions: ScopeOption[] = [];
   const workspaces = new Map<string, WorkspaceOption>();
   for (const device of devices) {
@@ -32,8 +33,8 @@ export function boardScopeOptions(devices: readonly MobileDevice[]): ScopeOption
       }
     }
   }
-  const compareOptions = (a: ScopeOption, b: ScopeOption) => a.label.localeCompare(b.label, 'zh-CN')
-    || (a.detail ?? '').localeCompare(b.detail ?? '', 'zh-CN') || a.id.localeCompare(b.id);
+  const compareOptions = (a: ScopeOption, b: ScopeOption) => a.label.localeCompare(b.label, locale)
+    || (a.detail ?? '').localeCompare(b.detail ?? '', locale) || a.id.localeCompare(b.id);
   return { devices: deviceOptions.sort(compareOptions), workspaces: [...workspaces.values()].sort(compareOptions) };
 }
 
@@ -54,11 +55,11 @@ export function reconcileBoardScope(scope: BoardScope, options: ScopeOptions): B
 }
 
 export function BoardScopeButton({ colors, count, open }: { colors: MobileColors; count: number; open: () => void }) {
-  return <Pressable testID="board-scope-open" accessibilityRole="button" accessibilityLabel={count ? `筛选设备和工作区，已选 ${count} 项` : '筛选设备和工作区'}
+  return <Pressable testID="board-scope-open" accessibilityRole="button" accessibilityLabel={count ? t('筛选设备和工作区，已选 {{n}} 项', { n: count }) : t('筛选设备和工作区')}
     onPress={open} style={({ pressed }) => [styles.trigger, layout.hairline, { borderColor: colors.line,
       backgroundColor: pressed ? colors.pressed : count ? colors.tint : colors.page }]}>
     <Glyph name="options-outline" size={18} color={colors.text} />
-    <Text style={[styles.triggerText, { color: colors.text }]}>{count ? `筛选 ${count}` : '筛选'}</Text>
+    <Text style={[styles.triggerText, { color: colors.text }]}>{count ? t('筛选 {{n}}', { n: count }) : t('筛选')}</Text>
   </Pressable>;
 }
 
@@ -70,8 +71,8 @@ export function BoardScopeDialog({ open, dismiss, scope, choose, colors, options
   const workspaces = useMemo(() => availableWorkspaces(options, scope.deviceIds), [options, scope.deviceIds]);
   if (!mounted) return null;
   const sections = [
-    { key: 'deviceIds', title: '设备', data: options.devices },
-    { key: 'workspaceKeys', title: '工作区', data: workspaces },
+    { key: 'deviceIds', title: t('设备'), data: options.devices },
+    { key: 'workspaceKeys', title: t('工作区'), data: workspaces },
   ] as const;
   const canReset = !!(scope.deviceIds.length || scope.workspaceKeys.length);
   return <Modal visible transparent animationType="none" onRequestClose={dismiss}>
@@ -84,24 +85,24 @@ export function BoardScopeDialog({ open, dismiss, scope, choose, colors, options
           backgroundColor: colors.page, borderColor: colors.line, transform: [{ translateY: offset }],
         }]}>
         <View style={styles.dialogHeading}>
-          <Text accessibilityRole="header" style={[styles.title, { color: colors.text }]}>筛选看板</Text>
-          {canReset ? <Pressable testID="board-scope-reset" accessibilityRole="button" accessibilityLabel="清除设备和工作区筛选"
+          <Text accessibilityRole="header" style={[styles.title, { color: colors.text }]}>{t('筛选看板')}</Text>
+          {canReset ? <Pressable testID="board-scope-reset" accessibilityRole="button" accessibilityLabel={t('清除设备和工作区筛选')}
             onPress={() => choose(emptyBoardScope)} style={({ pressed }) => [styles.reset, { backgroundColor: pressed ? colors.pressed : colors.raised }]}>
-            <Text style={[styles.triggerText, { color: colors.text }]}>清除</Text>
+            <Text style={[styles.triggerText, { color: colors.text }]}>{t('清除')}</Text>
           </Pressable> : null}
-          <IconButton testID="board-scope-close" icon="close-outline" label="关闭筛选" onPress={dismiss} colors={colors} flat />
+          <IconButton testID="board-scope-close" icon="close-outline" label={t('关闭筛选')} onPress={dismiss} colors={colors} flat />
         </View>
         <SectionList<ScopeOption, ScopeSection> sections={sections} style={styles.list} overScrollMode="never" bounces={false}
           stickySectionHeadersEnabled={false} keyExtractor={item => item.id}
           renderSectionHeader={({ section }) => <View style={styles.section}>
             <Text accessibilityRole="header" style={[styles.sectionLabel, { color: colors.secondary }]}>{section.title}</Text>
-            {!section.data.length ? <Text style={[styles.detail, { color: colors.muted }]}>{section.key === 'workspaceKeys' ? '没有可选工作区' : '没有可选设备'}</Text> : null}
+            {!section.data.length ? <Text style={[styles.detail, { color: colors.muted }]}>{section.key === 'workspaceKeys' ? t('没有可选工作区') : t('没有可选设备')}</Text> : null}
           </View>}
           renderItem={({ item, section }) => {
             const selected = scope[section.key];
             const checked = selected.includes(item.id);
             return <Pressable accessibilityRole="checkbox" accessibilityState={{ checked }}
-              accessibilityLabel={item.detail ? `${item.label}，${item.detail}` : item.label}
+              accessibilityLabel={item.detail ? [item.label, item.detail].join(t('，')) : item.label}
               onPress={() => choose({ ...scope, [section.key]: checked ? selected.filter(id => id !== item.id) : [...selected, item.id] })}
               style={({ pressed }) => [styles.option, { backgroundColor: pressed ? colors.pressed : checked ? colors.tint : colors.page }]}>
               <View style={styles.optionText}>

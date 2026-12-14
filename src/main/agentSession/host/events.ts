@@ -120,7 +120,8 @@ export function appendDelta(host: HostCore, entry: SessionEntry, kind: 'text' | 
   }
   const parts = assistant.parts;
   const last = parts[parts.length - 1];
-  if (!last || last.kind !== kind) {
+  if (!last || last.kind !== kind || (kind === 'text' &&
+      assistant.displayItems?.some(item => item.kind === 'sent-mail' && item.anchorPartIndex === parts.length))) {
     parts.push({ kind, text: delta });
   } else {
     last.text += delta;
@@ -185,6 +186,11 @@ function acknowledgeNativeTurn(host: HostCore, entry: SessionEntry, userMessageI
       !entry.assistant || entry.assistant.error || entry.assistant.aborted || entry.lastSentPayload == null ||
       entry.execution?.result === 'failed' || entry.execution?.result === 'aborted' ||
       entry.closed || entry.clearing || entry.abortRequested || entry.abortPreparing || entry.turnRetryTimer) return;
+  const receipt = entry.mailboxTurn;
+  if (receipt?.submitted && receipt.messageId === userMessageId && receipt.executionTurnId === entry.activeExecutionTurnId) {
+    receipt.settle('confirmed');
+    entry.mailboxTurn = undefined;
+  }
   acknowledgeHostIntro(host, entry);
   if (!resumeWait || acknowledgedInputs.get(entry) === input) return;
   resumeWait.acknowledge(entry.sessionId, userMessageId);

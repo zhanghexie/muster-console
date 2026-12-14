@@ -35,7 +35,16 @@ if (githubUpdateRepository && (!/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9_][A-Za-z0-9_.-]
     stableUpdateUrl || betaUpdateUrl)) {
   throw new Error('Set one Android update source. The GitHub repository must be in owner/repository form.');
 }
-const cameraPermission = '允许 Muster 扫描配对二维码，或拍摄要发送到已配对电脑的照片。';
+const englishPermissions = {
+  NSCameraUsageDescription: 'Muster uses the camera to scan pairing codes or take photos to send to your paired computer.',
+  NSPhotoLibraryUsageDescription: 'Choose photos to send to your paired computer.',
+  NSLocalNetworkUsageDescription: 'Connect to computers on your local network to read chats, send replies, and review requests.',
+};
+const chinesePermissions = {
+  NSCameraUsageDescription: '允许 Muster 扫描配对二维码，或拍摄要发送到已配对电脑的照片。',
+  NSPhotoLibraryUsageDescription: '允许 Muster 从相册选择图片并发送到已配对的电脑。',
+  NSLocalNetworkUsageDescription: '允许 Muster 连接同一局域网里的电脑，查看会话、回复和处理审批。',
+};
 const localRanges = ['127.0.0.0/8', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '100.64.0.0/10', '::1'];
 
 const config: ExpoConfig = {
@@ -48,11 +57,12 @@ const config: ExpoConfig = {
   orientation: 'default',
   userInterfaceStyle: 'automatic',
   primaryColor: '#171717',
+  locales: { en: { ios: englishPermissions }, 'zh-Hans': { ios: chinesePermissions } },
   ios: {
     bundleIdentifier: applicationId,
     supportsTablet: true,
     infoPlist: {
-      NSLocalNetworkUsageDescription: '允许 Muster 连接同一局域网里的电脑，查看会话、回复和处理审批。',
+      ...englishPermissions,
       NSAppTransportSecurity: {
         NSAllowsLocalNetworking: true,
         NSExceptionDomains: Object.fromEntries(localRanges.map((range) => [range, { NSExceptionAllowsInsecureHTTPLoads: true }]))
@@ -70,11 +80,11 @@ const config: ExpoConfig = {
     '@config-plugins/react-native-webrtc',
     'expo-secure-store',
     ['expo-image-picker', {
-      photosPermission: '允许 Muster 从相册选择图片并发送到已配对的电脑。',
-      cameraPermission,
+      photosPermission: englishPermissions.NSPhotoLibraryUsageDescription,
+      cameraPermission: englishPermissions.NSCameraUsageDescription,
       microphonePermission: false
     }],
-    ['expo-camera', { cameraPermission, recordAudioAndroid: false }],
+    ['expo-camera', { cameraPermission: englishPermissions.NSCameraUsageDescription, recordAudioAndroid: false }],
     ['expo-build-properties', { android: { usesCleartextTraffic: true } }],
     ['./plugins/withAndroidUpdater', { releaseUrl: androidReleaseUrl, betaReleaseUrl: androidBetaReleaseUrl, githubUpdateRepository }],
     ['expo-splash-screen', { image: icon, imageWidth: 112, backgroundColor: '#F6F6F6', dark: { backgroundColor: '#141414' } }]

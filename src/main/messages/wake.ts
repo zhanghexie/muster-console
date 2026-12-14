@@ -4,7 +4,7 @@ import { semanticOperationsFor, type SemanticOperations } from '../runtimeKernel
 import { createHash, randomUUID } from 'node:crypto';
 import type { AppContext } from '../context';
 import { runOutsideAgentScope } from '../agent/agentScope';
-import { agentMessagesFilePath, listAgentMessageWorkspaceIds, readAgentMessageLedger, recordAgentMessageWakeFailureInStore, updateAgentMessageWakeInStore } from '../metaAgent/messageStore';
+import { agentMessagesFilePath, listAgentMessageWorkspaceIds, mailboxEntries, recordAgentMessageWakeFailureInStore, updateAgentMessageWakeInStore } from '../metaAgent/messageStore';
 import { deliverMailboxNotice } from './communication';
 import type { RuntimeDeliveryResult } from '../../shared/runtimeCommunication';
 import { isHostNotification } from '../../shared/hostNotification';
@@ -16,7 +16,7 @@ import { controlRootFor } from '../workspacePaths';
 import { isSchedulerWaitingOnHuman } from '../schedulerStatusStore';
 import { deliverSession } from '../agentSession/delivery';
 import { formatResumeBrief } from '../../shared/interruptSnapshot';
-import { isPendingInitialAssignment } from '../../shared/agentMessage';
+import { isPendingInitialAssignment, type AgentMessageLedgerEntry } from '../../shared/agentMessage';
 
 type WakeSender = (...args: Parameters<typeof deliverMailboxNotice>) => Promise<boolean | RuntimeDeliveryResult>;
 const services = new WeakMap<AppContext, MailboxWakes>();
@@ -97,14 +97,14 @@ export class MailboxWakes {
 
   private async deliver(recipient: string, workspaceId: string): Promise<void> {
     const root = this.ctx.workspaces.list().find(w => w.id === workspaceId)?.path;
-    if (!root || !readAgentMessageLedger(root, workspaceId).messages.some(m =>
+    if (!root || !mailboxEntries(workspaceId, { recipient, pending: true }).some(m =>
       (m.to === recipient || m.to === 'scheduler' && recipient === `orchestrator:${workspaceId}`) &&
       !m.read && !m.notifiedAt && !m.initialAssignmentReceipt)) return;
     let journal: SemanticOperations;
     try { journal = semanticOperationsFor(this.ctx, recipient,
       path.dirname(path.dirname(agentMessagesFilePath(workspaceId))), this.ctx.sessionLogs); }
     catch (error) {
-      const ids = readAgentMessageLedger(root, workspaceId).messages.filter(message =>
+      const ids = mailboxEntries(workspaceId, { recipient, pending: true }).filter(message =>
         (message.to === recipient || message.to === 'scheduler' && recipient === `orchestrator:${workspaceId}`) && !message.read && !message.notifiedAt).map(message => message.id);
       await updateAgentMessageWakeInStore(root, workspaceId, ids, { error: `唤醒状态记录不可用，未提交：${String(error)}` });
       this.ctx.sessions.broadcastMessagesChanged();
@@ -121,7 +121,7 @@ export class MailboxWakes {
     const shellTarget = recipient.startsWith('orchestrator:') ? undefined : this.ctx.sessions.get(recipient);
     if (shellTarget?.expertFriend?.state === 'paused') return;
     if (shellTarget && !shellTarget.archived && shellTarget.launchKind === 'shell') {
-      const stranded = readAgentMessageLedger(root, workspaceId).messages.filter(m =>
+      const stranded = mailboxEntries(workspaceId, { recipient, pending: true }).filter(m =>
         (m.to === recipient || m.to === 'scheduler' && recipient === `orchestrator:${workspaceId}`) &&
         m.receipt === 'stored' && !m.read && !m.notifiedAt && !m.wakeError);
       if (stranded.length) {
@@ -145,7 +145,7 @@ export class MailboxWakes {
         const s = this.ctx.sessions.get(recipient);
         const reason = s ? (s.archived || s.expertFriend?.state === 'archived' ? '会话已归档，不再唤醒' : undefined) : '会话已删除，不再唤醒';
         if (reason) {
-          const stranded = readAgentMessageLedger(root, workspaceId).messages.filter(m =>
+          const stranded = mailboxEntries(workspaceId, { recipient, pending: true }).filter(m =>
             m.to === recipient && m.receipt === 'stored' && !m.read && !m.notifiedAt && !m.wakeError);
           if (stranded.length) {
             await updateAgentMessageWakeInStore(root, workspaceId, stranded.map(m => m.id), { error: reason });
@@ -160,7 +160,7 @@ export class MailboxWakes {
     const target = this.ctx.sessions.get(recipient);
     if (target && (this.ctx.sessions.isChatRuntime(target.runtime)
       ? !!this.ctx.agentSessions && !this.ctx.agentSessions.isBusy(recipient) : target.lifecycle === 'idle' || target.lifecycle === 'exited')) {
-      const stopped = readAgentMessageLedger(root, workspaceId).messages.filter(m => m.to === recipient &&
+      const stopped = mailboxEntries(workspaceId, { recipient, pending: true }).filter(m => m.to === recipient &&
         m.interruption === 'requested' && !m.read && !m.notifiedAt && canInterruptSession(this.ctx, m.from, recipient));
       if (stopped.length) await updateAgentMessageWakeInStore(root, workspaceId, stopped.map(m => m.id), { interruption: 'stopped' });
     }
@@ -168,13 +168,14 @@ export class MailboxWakes {
     // mailbox receipts failed, newly arrived letters must not re-send old ones.
     const accepted = new Map([...journal.acceptedCauses('mailbox.wake'), ...journal.acceptedCauses('mailbox.interject')]);
     const uncertain = new Set([...journal.uncertainCauses('mailbox.wake'), ...journal.uncertainCauses('mailbox.interject')]);
-    for (const message of readAgentMessageLedger(root, workspaceId).messages) {
+    for (const message of mailboxEntries(workspaceId, { recipient, pending: true })) {
       if (message.to !== recipient && !(message.to === 'scheduler' && recipient === `orchestrator:${workspaceId}`) ||
           message.read || message.notifiedAt || message.initialAssignmentReceipt) continue;
       const receipt = accepted.get(message.id);
       if (receipt) {
         const result = receipt.result as RuntimeDeliveryResult | boolean;
         await updateAgentMessageWakeInStore(root, workspaceId, [message.id], { notifiedAt: receipt.at,
+          ...(message.interruption === 'delivering' ? { interruption: 'accepted' as const } : {}),
           ...(result && typeof result === 'object' && result.status === 'accepted' ? { deliveryMethod: result.method } : {}) });
         this.ctx.sessions.broadcastMessagesChanged();
       } else if (uncertain.has(message.id) && !message.wakeUncertain) {
@@ -183,7 +184,7 @@ export class MailboxWakes {
         this.ctx.sessions.broadcastMessagesChanged();
       }
     }
-    const pending = () => readAgentMessageLedger(root, workspaceId).messages.filter(m =>
+    const pending = () => mailboxEntries(workspaceId, { recipient, pending: true }).filter(m =>
       (m.to === recipient || m.to === 'scheduler' && recipient === `orchestrator:${workspaceId}`) &&
       m.receipt === 'stored' && !m.read && !m.notifiedAt && !m.wakeUncertain && !m.initialAssignmentReceipt &&
       (!m.meta?.interrupt || m.interruption === 'stopped' || m.interruption === 'pending'));
@@ -211,7 +212,36 @@ export class MailboxWakes {
     }
     // A known pre-submission failure can be recovered by the router or by
     // explicitly retrying the turn; it must not spin up new kickoff turns.
-    const batch = pending().filter(message => !gui || !message.meta?.initialAssignment);
+    const candidates = pending().filter(message => !gui || !message.meta?.initialAssignment);
+    const ordinary: AgentMessageLedgerEntry[] = [];
+    const priority: AgentMessageLedgerEntry[] = [];
+    const unauthorized: AgentMessageLedgerEntry[] = [];
+    for (const message of candidates) {
+      if (!message.meta?.interrupt || message.interruption !== 'pending' || message.wakeAtIdle) ordinary.push(message);
+      else if (canInterruptSession(this.ctx, message.from, recipient)) priority.push(message);
+      else unauthorized.push(message);
+    }
+    const reason = '打断权限或目标已变化，打断类通知未重试';
+    const rejected = unauthorized.filter(m => m.wakeError !== reason);
+    if (rejected.length) {
+      await updateAgentMessageWakeInStore(root, workspaceId, rejected.map(m => m.id), { error: reason });
+      this.ctx.sessions.broadcastMessagesChanged();
+    }
+    const scope = { recipient, workspaceId, root, journal, eligible, pending };
+    // A rejected interrupt must not block an independent ordinary wake.
+    try {
+      if (priority.length) await this.dispatchBatch(scope, priority, true);
+    } finally {
+      if (ordinary.length && eligible()) await this.dispatchBatch(scope, ordinary, false);
+    }
+  }
+
+  private async dispatchBatch(scope: {
+    recipient: string; workspaceId: string; root: string; journal: SemanticOperations;
+    eligible(): boolean; pending(): AgentMessageLedgerEntry[];
+  }, batch: AgentMessageLedgerEntry[], interrupt: boolean): Promise<void> {
+    const { recipient, workspaceId, root, journal, eligible, pending } = scope;
+    const target = this.ctx.sessions.get(recipient);
     if (!batch.length || !batch.some(message => !message.meta?.digest)) return;
     if (recipient.startsWith('orchestrator:') && batch.every(message => message.meta?.subscriptionEvent)) {
       const workspace = this.ctx.workspaces.list().find(w => w.id === workspaceId)!;
@@ -262,7 +292,7 @@ export class MailboxWakes {
           queue: async () => {} // The mailbox already persists this batch.
         }, prepared.content, { priority: 'preempt', deliveryId }), result => result.status === 'confirmed');
         if (outcome.status === 'confirmed') {
-          const remaining = readAgentMessageLedger(root, workspaceId).messages.filter(m => eventIds.includes(m.id) && !m.read && !m.notifiedAt).map(m => m.id);
+          const remaining = mailboxEntries(workspaceId, { recipient, pending: true }).filter(m => eventIds.includes(m.id) && !m.read && !m.notifiedAt).map(m => m.id);
           if (remaining.length) await updateAgentMessageWakeInStore(root, workspaceId, remaining, { uncertain: false });
           console.info('[mailbox] event subscription delivery: interject', workspaceId, eventIds.length);
           if (pending().length) this.request(recipient, workspaceId);
@@ -293,7 +323,6 @@ export class MailboxWakes {
     // Retire cancelled/processed events without opening an empty model turn.
     if (!letters.length && notification && !await notification.prepare()) return;
     const ids = batch.map(m => m.id).sort(), reserved = new Set(ids);
-    const nativeInterrupts = batch.filter(m => m.meta?.interrupt && m.interruption === 'pending');
     const id = `mailbox-wake-${createHash('sha256').update(ids.join('\0')).digest('hex')}`;
     const interruptSnapshot = target?.interruptSnapshot;
     const workBrief = interruptSnapshot && letters.some(m => m.interruption === 'stopped')
@@ -309,25 +338,23 @@ export class MailboxWakes {
       if (!eligible()) return;
       const failure = await recordAgentMessageWakeFailureInStore(workspaceId, ids, reason, MAX_WAKE_FAILURES);
       if (failure.changed) this.ctx.sessions.broadcastMessagesChanged();
-      if (failure.expired) console.warn('[mailbox] 收信提醒重试耗尽，已删除信件', recipient, failure.expired, reason);
+      if (failure.paused) console.warn('[mailbox] 收信提醒重试耗尽，已暂停自动提醒，原信保留', recipient, failure.paused, reason);
       else if (failure.changed && error) console.warn('[mailbox] 收信提醒失败，信件已保留', recipient, error);
       if (pending().some(message => reserved.has(message.id))) this.retry(key);
       else this.retries.delete(key);
     };
     let transportRejected = false;
     try {
-      if (nativeInterrupts.length) {
-        if (nativeInterrupts.some(m => {
-          return !canInterruptSession(this.ctx, m.from, m.to);
-        })) throw new Error('打断权限或目标已变化，打断类通知未重试');
-        await updateAgentMessageWakeInStore(root, workspaceId, nativeInterrupts.map(m => m.id), { interruption: 'delivering' });
+      if (interrupt) {
+        if (batch.some(m => !canInterruptSession(this.ctx, m.from, m.to))) throw new Error('打断权限或目标已变化，打断类通知未重试');
+        await updateAgentMessageWakeInStore(root, workspaceId, ids, { interruption: 'delivering' });
       }
       const result = await journal.run('mailbox.wake', id, ids, async () => {
         try {
           return await this.send(this.ctx, recipient, workspaceId, text, id,
-            () => eligible() && readAgentMessageLedger(root, workspaceId).messages.some(m =>
+            () => eligible() && mailboxEntries(workspaceId, { recipient, pending: true }).some(m =>
               reserved.has(m.id) && !m.read && !m.notifiedAt && !m.wakeUncertain),
-            { signal: this.admission.signal, ...(nativeInterrupts.length ? { intent: 'interrupt' as const, nativeOnly: true } : {}), ...(notification ? { notification } : {}) });
+            { signal: this.admission.signal, ...(interrupt ? { intent: 'interrupt' as const, nativeOnly: true } : {}), ...(notification ? { notification } : {}) });
         } catch (error) {
           transportRejected = true;
           throw error;
@@ -338,20 +365,30 @@ export class MailboxWakes {
         if (hostMessages.some(m => m.meta?.subscriptionEvent)) console.info('[mailbox] event subscription delivery: idle-wake', workspaceId);
         this.retries.delete(key);
         await updateAgentMessageWakeInStore(root, workspaceId, letters.map(m => m.id), { notifiedAt: Date.now(),
+          ...(interrupt ? { interruption: 'accepted' as const } : {}),
           ...(typeof result === 'object' && result.status === 'accepted' ? { deliveryMethod: result.method } : {}) });
-        if (nativeInterrupts.length) await updateAgentMessageWakeInStore(root, workspaceId,
-          nativeInterrupts.map(m => m.id), { interruption: 'accepted' });
+
         this.ctx.sessions.broadcastMessagesChanged();
         // New arrivals while admission waited get their own later batch.
         if (pending().length) this.request(recipient, workspaceId);
       } else {
-        if (nativeInterrupts.length) await updateAgentMessageWakeInStore(root, workspaceId,
-          nativeInterrupts.map(m => m.id), { interruption: 'pending' });
+        if (interrupt) {
+          // A delayed unsupported receipt cannot authorize stopping a newer turn.
+          const atIdle = typeof result === 'object' && result.status === 'unsupported';
+          await updateAgentMessageWakeInStore(root, workspaceId, ids, {
+            interruption: 'pending', ...(atIdle ? { atIdle: true as const, deferred: '等待空闲后提醒' } : {})
+          });
+          if (atIdle) {
+            this.ctx.sessions.broadcastMessagesChanged();
+            this.request(recipient, workspaceId);
+            return;
+          }
+        }
         const unread = pending().filter(m => reserved.has(m.id));
         if (!unread.length) return;
         const failure = typeof result === 'object' && result.status === 'unsupported';
         const reason = typeof result === 'object' && result.status !== 'accepted' ? result.reason : '当前接入暂未受理';
-        if (failure && !nativeInterrupts.length) return await recordFailedWake(reason);
+        if (failure && !interrupt) return await recordFailedWake(reason);
         const reportIds = unread.filter(m => (failure ? m.wakeError : m.wakeDeferred) !== reason).map(m => m.id);
         if (reportIds.length) {
           await updateAgentMessageWakeInStore(root, workspaceId, reportIds, failure ? { error: reason } : { deferred: reason });
@@ -365,7 +402,7 @@ export class MailboxWakes {
       const uncertain = (error as { deliveryUncertain?: boolean })?.deliveryUncertain === true;
       // Native notifications have their own consumption receipts. Journal and
       // mailbox write failures do not prove the transport rejected the notice.
-      if (transportRejected && !uncertain && !notification && !nativeInterrupts.length) {
+      if (transportRejected && !uncertain && !notification && !interrupt) {
         await recordFailedWake(reason, error);
         return;
       }
@@ -387,8 +424,8 @@ export class MailboxWakes {
       const root = this.ctx.workspaces.list().find(w => w.id === workspaceId)?.path;
       if (!root) continue;
       try {
-        const targets = new Set(readAgentMessageLedger(root, workspaceId).messages
-          .filter(m => m.receipt === 'stored' && !m.read && !m.notifiedAt && !m.initialAssignmentReceipt).map(m => m.to));
+        const targets = new Set(mailboxEntries(workspaceId, { recipient, pending: true })
+          .filter(m => m.receipt === 'stored' && !m.read && !m.notifiedAt && !m.initialAssignmentReceipt).map(m => m.to === 'scheduler' ? `orchestrator:${workspaceId}` : m.to));
         for (const target of targets) if (!recipient || target === recipient) this.request(target, workspaceId);
       } catch (error) { console.warn('[mailbox] 无法扫描邮箱，原文件保留', workspaceId, error); }
     }

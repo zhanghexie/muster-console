@@ -633,3 +633,25 @@ it('ignores a scan result after the settings pane unmounts', async () => {
   await act(async () => finish(structuredClone(snapshot)));
   expect(screen.queryByRole('navigation', { name: '存储类别' })).toBeNull();
 });
+
+it('preserves only the open detail across a rescan with new item IDs', async () => {
+  const user = userEvent.setup(), api = mount();
+  await beginScan(user);
+  const detail = () => screen.getByRole('button', { name: /Missing task/ });
+  const checkbox = () => screen.getByRole('checkbox', { name: '选择 Missing task' });
+  const categories = screen.getByRole('navigation', { name: '存储类别' });
+  await user.click(detail());
+  await user.click(checkbox());
+  expect(checkbox()).toHaveProperty('checked', true);
+  let finish!: (value: unknown) => void;
+  api.override('localStorage.scan', () => new Promise(resolve => { finish = resolve; }));
+  await user.click(screen.getByRole('button', { name: '重新扫描' }));
+  expect(screen.getByRole('navigation', { name: '存储类别' })).toBe(categories);
+  expect(checkbox()).toHaveProperty('checked', false);
+  expect(checkbox()).toHaveProperty('disabled', true);
+  await act(async () => finish({ ...snapshot, id: 'scan2', items: snapshot.items.map(row => ({ ...row, id: 'new-' + row.id })) }));
+  expect(detail().getAttribute('aria-expanded')).toBe('true');
+  expect(checkbox()).toHaveProperty('checked', false);
+  expect(screen.getByRole('button', { name: '检查清理影响' })).toHaveProperty('disabled', true);
+  expect(api.mockOf('localStorage.startCleanup')).not.toHaveBeenCalled();
+});

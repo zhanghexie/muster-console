@@ -8,14 +8,21 @@
 
 - **统一入口 `handle()`**：所有桌面 IPC 通道经 `src/main/ipc/handle.ts` 的 `handle(channel, fn)` 注册，不做 `ipcMain.handle` 直连。包装层提供三件事：重抛前统一记 `[ipc] <channel> failed:` 日志（渲染层大量 `void window.api.x()` 调用点的主进程侧唯一现场）；维护**通道注册表**（重复注册立即 throw 并带通道名）；`invokeIpcChannel`/`hasIpcChannel` 供 web 网关以合成 event 复用同一批 handler——不经 `handle()` 注册的通道进不了注册表，网关与对账守卫都看不见。
 - **扩展面板方法登记**：`src/shared/extensions.ts` 的 `EXTENSION_PANEL_METHODS` 和 `isExtensionPanelMethod` 是 preload、web SDK、IPC 与 Host 共用的 typed method registry。`ui.confirm`、`agent.send` 和其他面板 SDK 方法都必须先登记，`extension:panelCall`、`extensionSurface:call` 在到达扩展代码前拒绝未登记方法，新增方法必须先补登记和回归测试。
-- **注册链**：`index.ts` 启动时先挂 3 个早期自救通道（`app:boot:wait`/`app:relaunch`/`app:log-dir`），再按 `ipc.ts` 的 entries 注册表逐域注册（当前 27 个常驻域 + feishu 条件域；每域作为一个 Runtime Kernel 服务域 `ipc:<id>` 注册，顺序即中断波及面：任一域注册期 throw，其后所有域不注册）。
+- **注册链**：`index.ts` 启动时先挂 3 个早期自救通道（`app:boot:wait`/`app:relaunch`/`app:log-dir`），再按 `ipc.ts` 的 entries 注册表逐域注册（域清单以 `entries` 为准；每域作为一个 Runtime Kernel 服务域 `ipc:<id>` 注册，顺序即中断波及面：任一域注册期 throw，其后所有域不注册）。
 - **通道身份**：`ipcCaller(event)` 提供宿主注入的桌面 sender 身份或 WebSocket 连接身份。需要向调用者推送事件的通道可使用 `sendEvent`，如扩展领域事件。渲染层参数不可指定连接身份或事件目的地。
 - **寄信展示**：`mailPresentation:viewport` 和 `mailPresentation:depart` 限主工作台窗口主帧。上飞请求只释放同一寄件视图下由宿主签发的待寄 ID。寄件地址、正文和权限来自原寄信调用。收件界面收到 `messages:activity` 时，邮件已提交到邮箱。
+- **会话信纸正文**：`sessions:readMailBody` 使用账本工作区、邮件 ID 和寄件人匹配普通信件，返回全文或空结果。读取独立于动画、Agent 读信和已读回执。
 - **第二实例转发**：`app:second-instance` 是主进程锁持有者发给渲染层的 typed event，携带原始 `commandLine` 和 `workingDirectory`。主窗口尚未完成加载时由主进程排队，渲染层对绝对路径直接处理，对相对路径按工作目录解析后复用工作区打开入口。
 
 业务视图通过 `useIpcEvent` 订阅同一个 `IpcEventMap`。`src/shared/ipcEvents.ts` 的 `IPC_EVENT_CHANNELS` 为 Electron preload、Web 客户端和 Web 网关提供共同的频道白名单。类型检查要求名单和事件映射中的频道一致，遗漏或拼错频道会报错。实际订阅、转发和调用者身份仍由运行时处理。频道和启用状态决定订阅生命周期，监听函数读取当前已提交的视图状态，关闭或卸载会退订。
 
 渲染层 StoreProvider 使用类型化 IPC 订阅消费推送。启动快照分别读取会话、工作区、配置和运行时，收到启动恢复事件后重试，并丢弃上一轮迟到结果。工作区关闭桥接持有准备事务、界面锁和 IPC 回执，清理时回滚未完成事务。
+
+`src/preload/index.ts` 逐项声明允许调用的通道。无参方法用 `noArgs`，原样转发位置参数的方法用 `forward`。参数元组限定槽位数，调用时省略的可选参数仍传 `undefined`，多余参数会被忽略。需要组装对象或订阅事件的方法单独处理。
+
+### GUI 会话操作的请求编码
+
+桌面 preload 和 Web 的 `ARG_PACKERS` 共用 `src/shared/agentSessionIpc.ts` 中的编码函数。`sessionPayloads` 负责模式、原生配置、模型参数、思考档、排队消息操作、会话分叉和 Codex 模型查询。中断、召回和计划操作另有独立函数，桌面用 `Parameters` 取得调用签名，主进程用 `ReturnType` 接收载荷。普通中断保留字符串会话 ID，保留队列时发送单个对象。召回传会话及可选消息 ID。计划操作保留原卡片 ID 和修订意见。发送端类型无法替代主进程对会话归属、计划版本和动作的运行时检查。回归见 `test/unit/agent-session-transport.spec.ts` 及 `test/unit/node-main/gui-cold-browse.spec.ts`。
 
 ## 2. 返回值合同规范（核心规范）
 

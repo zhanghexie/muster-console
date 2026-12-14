@@ -5,7 +5,7 @@
  * - inline 卡以来源校验过的桥信号确认加载，降级/错误可重试；
  * - 宿主桥消息：resize 高度协商（e.source 校验 + clamp）、followup 派发
  *   ma-ui-followup 事件、主题变更经 subscribeTheme 转发 appearance；
- * - ChatSurfaceView 集成：followup 事件 → 建议胶囊同款机制填入输入框（可编辑再发，
+ * - ChatSurfaceView 集成：followup 事件 → requestComposerInsert 填入输入框（可编辑再发，
  *   不自动发送）；detail.el 不在本表面内不填入（多表面隔离）。
  * 运行: npx vitest run test/unit/ui-widget-card.spec.tsx
  */

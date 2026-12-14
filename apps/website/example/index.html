@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Afterglow • River Valley</title>
+<style>
+* {box-sizing:border-box}
+body {margin:0;background:#121218;color:#f7f7fc;font:16px/1.5 system-ui,sans-serif;color-scheme:dark}
+main {max-width:780px;margin:auto}
+header {isolation:isolate;position:relative;overflow:hidden;display:grid;align-content:center;aspect-ratio:2.25;padding-left:6%;color:#fff5e5}
+svg {width:100%;height:100%;position:absolute;inset:0;z-index:-1}
+header span {font:600 clamp(9px,2.4vw,15px)/1.4 Arial;letter-spacing:.14em}
+h1 {font:italic bold clamp(34px,12vw,90px)/1.25 Georgia,serif;letter-spacing:-.06em;margin:0}
+section {padding:0 6%}
+h2 {display:flex;align-items:center;justify-content:space-between;margin:1.4em 0 .8em;font-size:1.14rem}
+#total {font-size:.9rem;color:#ffd083}
+label {display:flex;align-items:center;gap:5%;border-top:1px solid #ffffff18;padding:1em 0;cursor:pointer}
+small {display:block;color:#b4b4c3;font-size:.82em;font-weight:400;margin-top:2px}
+time {font:500 .94em/1.4 ui-monospace,monospace}
+label b {border-left:2px solid #bdacea;padding-left:4%;flex:1}
+label+label b {border-color:#ffb38f}
+label+label+label b {border-color:#7cc6d9}
+input {appearance:none;display:grid;place-items:center;height:44px;width:44px;margin:0;cursor:pointer;color:#aaa8b5}
+input::after {content:'☆';font:29px/1 system-ui}
+input:checked::after {content:'★';color:#ffd083}
+output {display:block;color:#ffce90;background:#ffc38412;border-radius:9px;padding:12px 15px;margin:1em 0 2em;font-size:.9em}
+output:empty {display:none}
+/* Keep the embedded demo inside its own frame. The recording uses the full page. */
+.embedded main{max-width:none;display:grid;grid-template-rows:1fr auto;height:100vh}
+.embedded header{min-height:118px;aspect-ratio:auto}
+.embedded h1{font-size:clamp(34px,11vw,65px)}
+.embedded h2{margin:.8em 0 .4em}
+.embedded label{padding:.6em 0}
+.embedded output{display:block;margin:.4em 0;padding:6px 10px;min-height:55px;font-size:.77rem}
+.embedded output:empty{background:none}
+.embedded small{font-size:.76rem}
+.embedded time{font-size:.84rem}
+@media(max-width:380px){.embedded body{font-size:14px}}
+</style>
+<main>
+  <header>
+    <svg viewBox="0 0 600 260" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+      <defs>
+        <linearGradient id="sky" x2="0" y2="1"><stop stop-color="#384987"/><stop offset=".4" stop-color="#9986c8"/><stop offset=".7" stop-color="#ff9785"/><stop offset="1" stop-color="#f9c880"/></linearGradient>
+        <linearGradient id="shade"><stop stop-color="#08091e" stop-opacity=".72"/><stop offset=".8" stop-opacity="0"/></linearGradient>
+        <filter id="grain"><feTurbulence type="fractalNoise" baseFrequency=".6" numOctaves="3" seed="27"/></filter>
+      </defs>
+      <rect width="600" height="260" fill="url(#sky)"/>
+      <circle cx="462" cy="134" r="62" fill="#ffecbe"/>
+      <g id="ridges"></g>
+      <rect width="600" height="260" fill="url(#shade)"/>
+      <rect width="600" height="260" filter="url(#grain)" opacity=".16"/>
+    </svg>
+    <span>RIVER VALLEY &nbsp; / &nbsp; 08.16</span>
+    <h1>Afterglow</h1>
+    <span>M U S I C &nbsp; F E S T I V A L</span>
+  </header>
+  <section>
+    <noscript>
+      <p lang="zh-CN">前两场演出在 15:45 到 16:00 重叠。启用 JavaScript 后可以点星标，试试其他组合。</p>
+      <p>The first two sets overlap from 15:45 to 16:00. Enable JavaScript to star sets and try other combinations.</p>
+    </noscript>
+    <h2><span id="title"></span><span id="total"></span></h2>
+    <div id="sets"></div>
+    <output id="warning"></output>
+  </section>
+</main>
+<script>
+const params = new URLSearchParams(location.search);
+if (params.get('embed') === '1') document.documentElement.classList.add('embedded');
+const zh = (params.get('lang') || navigator.language).startsWith('zh');
+document.documentElement.lang = zh ? 'zh-CN' : 'en';
+const text = (cn,en) => zh ? cn : en;
+const byId = id => document.getElementById(id);
+const schedule = [
+  ['Echo Harbor', text('主舞台','Main stage'), '15:00', '16:00'],
+  ['Velvet Pines', text('林间舞台','Forest stage'), '15:45', '16:30'],
+  ['Soft Current', text('湖畔舞台','Lakeside stage'), '16:00', '17:00']
+];
+for (const [i, color] of ['#725484','#4f4076','#27254a','#14162b'].entries()) {
+  const ridge = document.createElementNS('http://www.w3.org/2000/svg', 'polygon');
+  const points = Array.from({length:301}, (_,a) => {
+    const x = 2*a;
+    return [x,125+28*i+23*Math.sin(x/84+i*.8+3)+17*Math.sin(x/45+i*1.4)+4*Math.sin(x/11+i)+8*Math.sin(x*3.6+i)*Math.cos(x*.033)];
+  });
+  ridge.setAttribute('points',points.join(' ')+' 600,260 0,260');
+  ridge.setAttribute('fill',color);
+  byId('ridges').append(ridge);
+}
+byId('title').textContent = text('演出时间表','Saturday lineup');
+const minutes = value => Number(value.slice(0,2))*60 + Number(value.slice(3));
+const controls = schedule.map(([artist,stage,start,end]) => {
+  const label = document.createElement('label');
+  const time = document.createElement('time');
+  time.append(start,document.createElement('small'));
+  time.lastChild.textContent = end;
+  const info = document.createElement('b');
+  info.append(artist,document.createElement('small'));
+  info.lastChild.textContent = stage;
+  const save = document.createElement('input');
+  save.type = 'checkbox';
+  save.setAttribute('aria-label',text('收藏 ','Save ')+artist);
+  save.addEventListener('change',update);
+  label.append(time,info,save);
+  byId('sets').append(label);
+  return save;
+});
+function update() {
+  const saved = schedule.filter((_,i) => controls[i].checked);
+  byId('total').textContent = '★ ' + saved.length;
+  const warnings = [];
+  saved.forEach(([a,,start,end], i) => {
+    for (const [b,,from,to] of saved.slice(i+1)) {
+      const overlap = Math.min(minutes(end),minutes(to))-Math.max(minutes(start),minutes(from));
+      if (overlap > 0) warnings.push(a+' × '+b+text(' 重叠 '+overlap+' 分钟',' overlap by '+overlap+' minutes'));
+    }
+  });
+  byId('warning').textContent = warnings.join(' · ');
+}
+update();
+</script>
+</html>

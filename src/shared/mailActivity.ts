@@ -1,4 +1,4 @@
-/** Ephemeral presentation of a newly committed letter. Never a model message or a read receipt. */
+/** Bounded presentation of a letter, independent of the model and read receipts. */
 export interface MailActivity {
   id: string;
   mailboxWorkspaceId: string;
@@ -10,6 +10,7 @@ export interface MailActivity {
   text: string;
   totalChars: number;
   ts: number;
+  inTranscript?: true;
 }
 
 export interface MailDepartureRequest {
@@ -20,8 +21,19 @@ export interface MailDepartureRequest {
 
 export type MailPresentationResult = { ok: true } | { ok: false; error: string };
 
+/** The storage location of a displayed letter, including cross-workspace sends. */
+export interface MailBodyRef {
+  mailboxWorkspaceId: string;
+  messageId: string;
+  from: string;
+}
+
 export const MAIL_SEND_PREVIEW_MS = 1000;
 export const MAIL_COLLECT_MS = 500;
+
+export function mailActivityKey(letter: Pick<MailActivity, 'mailboxWorkspaceId' | 'id'>): string {
+  return `${letter.mailboxWorkspaceId}:${letter.id}`;
+}
 
 export function canonicalMailboxId(id: string, workspaceId: string): string {
   return id === 'scheduler' ? `orchestrator:${workspaceId}` : id;

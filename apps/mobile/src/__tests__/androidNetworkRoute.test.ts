@@ -7,7 +7,7 @@ jest.mock('expo', () => ({
 }));
 jest.mock('react-native', () => ({ Platform: mockPlatform }));
 
-const { getAndroidNetworkRoute, subscribeAndroidNetworkRoute }: typeof import('../androidNetworkRoute') = require('../androidNetworkRoute');
+const { getMobileNetworkRoute, subscribeMobileNetworkRoute }: typeof import('../networkRoute') = require('../networkRoute');
 
 beforeEach(() => {
   mockPlatform.OS = 'android';
@@ -20,9 +20,9 @@ test('distinguishes a reachable route, no system route and an unavailable bridge
   });
   mockRequireNativeModule.mockReturnValue({ getDefaultNetworkRoute: read });
 
-  expect(getAndroidNetworkRoute()).toBe('172344384402');
-  expect(getAndroidNetworkRoute()).toBeNull();
-  expect(getAndroidNetworkRoute()).toBeUndefined();
+  expect(getMobileNetworkRoute()).toBe('172344384402');
+  expect(getMobileNetworkRoute()).toBeNull();
+  expect(getMobileNetworkRoute()).toBeUndefined();
 });
 
 test('forwards valid Android route changes and unregisters the native observer', () => {
@@ -30,7 +30,7 @@ test('forwards valid Android route changes and unregisters the native observer',
   const addListener = jest.fn((_event: string, _listener: (event: Event) => void) => ({ remove }));
   mockRequireNativeModule.mockReturnValue({ getDefaultNetworkRoute: jest.fn(), addListener });
   const onChange = jest.fn();
-  const dispose = subscribeAndroidNetworkRoute(onChange);
+  const dispose = subscribeMobileNetworkRoute(onChange);
   const [name, callback] = addListener.mock.calls[0]!;
   expect(name).toBe('onNetworkRouteChanged');
 
@@ -47,13 +47,31 @@ test('forwards valid Android route changes and unregisters the native observer',
 test('older Android builds and iOS keep the regular WebRTC fallback', () => {
   const addListener = jest.fn();
   mockRequireNativeModule.mockReturnValue({ addListener });
-  expect(getAndroidNetworkRoute()).toBeUndefined();
-  subscribeAndroidNetworkRoute(jest.fn())();
+  expect(getMobileNetworkRoute()).toBeUndefined();
+  subscribeMobileNetworkRoute(jest.fn())();
   expect(addListener).not.toHaveBeenCalled();
 
   mockRequireNativeModule.mockClear();
   mockPlatform.OS = 'ios';
-  expect(getAndroidNetworkRoute()).toBeUndefined();
-  subscribeAndroidNetworkRoute(jest.fn())();
-  expect(mockRequireNativeModule).not.toHaveBeenCalled();
+  expect(getMobileNetworkRoute()).toBeUndefined();
+  subscribeMobileNetworkRoute(jest.fn())();
+  expect(mockRequireNativeModule).toHaveBeenCalledWith('MusterNetworkRoute');
+  expect(addListener).not.toHaveBeenCalled();
+});
+
+test('iOS distinguishes startup, offline and a changed route without exposing interface details', () => {
+  mockPlatform.OS = 'ios';
+  const remove = jest.fn();
+  const addListener = jest.fn((_event: string, _listener: (event: Event) => void) => ({ remove }));
+  const read = jest.fn().mockReturnValueOnce('').mockReturnValueOnce(null).mockReturnValueOnce('3');
+  mockRequireNativeModule.mockReturnValue({ getDefaultNetworkRoute: read, addListener });
+  expect(getMobileNetworkRoute()).toBeUndefined();
+  expect(getMobileNetworkRoute()).toBeNull();
+  expect(getMobileNetworkRoute()).toBe('3');
+  const changed = jest.fn();
+  const dispose = subscribeMobileNetworkRoute(changed);
+  addListener.mock.calls[0]![1]({ available: true, token: '4' });
+  expect(changed).toHaveBeenCalledWith('4');
+  dispose();
+  expect(remove).toHaveBeenCalledTimes(1);
 });

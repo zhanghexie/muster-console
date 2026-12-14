@@ -48,10 +48,11 @@ import type { PolicyEventView, PolicyMatch } from '../../shared/subscriptionPoli
 import type { TaskSchedule } from '../../shared/types';
 import { workflowGraphInputs, workflowGraphRetryBlocker, workflowGraphWorkerRouting, type WorkflowGraphDefinition, type WorkflowGraphNode, type WorkflowGraphNodeConfig, type WorkflowGraphSnapshot } from '../../shared/workflowGraph';
 import { workflowApprovalAskKey } from '../../shared/workflowApprovalReview';
+import { workflowReportPreview, workflowRunCounts, type WorkflowRunReport, type WorkflowTurnEvidence } from '../../shared/workflowReport';
 import { WorkflowGraphError, workflowGraphErrorMessage } from '../../shared/workflowRunErrors';
 import type { WorkflowGraphActionOptions } from '../../shared/workflowGraphActions';
 import { WorkflowGraphEngine, type WorkflowGraphExecutionContext } from './graphEngine';
-import { graphAgentOutput, graphExpansion, graphWorkerOutputManifest, graphWorkerPredecessors, graphWorkerTask } from './graphWorker';
+import { graphAgentOutput, graphExpansion, graphWorkerOutputManifest, graphWorkerPredecessors, graphWorkerTask, workflowAssistantMessageId } from './graphWorker';
 import { t } from '../../shared/i18n';
 import { getNextRunAt } from '../tasks/schedule';
 import { hasCompletedScheduledWorkers, MAX_SCHEDULED_WORKER_SESSIONS, SCHEDULED_WORKER_SCOPE, scheduledWorkerScope,
@@ -150,6 +151,7 @@ export interface WorkflowRuntimeDeps {
   /** 会话当前相位（waitFor phase 先查现状）；查不到返回 undefined */
   sessionPhase?: (workspaceId: string, sessionId: string) => string | undefined;
   sessionResult?: (workspaceId: string, sessionId: string) => { text: string } | null;
+  workerTurnEvidence?: (workspaceId: string, sessionId: string, messageId: string) => WorkflowTurnEvidence | undefined;
   waitForSessionResult?: (workspaceId: string, sessionId: string, signal: AbortSignal) => Promise<{ text: string } | null>;
   sessionHasStructuredReplies?: (workspaceId: string, sessionId: string) => boolean;
   /** Status from a host-observed Worker execution. The output tool receipt is independent. */
@@ -162,7 +164,7 @@ export interface WorkflowRuntimeDeps {
   preflightWorkerOutput?: (workspaceId: string, definition: WorkflowGraphDefinition, signal?: AbortSignal, reuseScheduledSessions?: boolean) => Promise<void>;
   stopGraphWorker?: (workspaceId: string, sessionId: string, assistantMessageId?: string) => Promise<void>;
   /** The origin is supplied by the host entry point, not workflow parameters. */
-  ensureTrusted: (workspaceId: string, wf: LoadedWorkflow, initiatedBy?: 'human' | 'agent', signal?: AbortSignal) => Promise<WorkflowTrustGrant | undefined>;
+  ensureTrusted: (workspaceId: string, wf: LoadedWorkflow, initiatedBy?: 'human' | 'agent' | 'definition-start', signal?: AbortSignal) => Promise<WorkflowTrustGrant | undefined>;
   deleteSessionAsHuman?: (workspaceId: string, sessionId: string) => Promise<void>;
   /** 不弹窗的信任查询（触发用）：当前指纹已信任 / 信任过旧版本 / 从未信任 */
   trustState: (workspaceId: string, name: string, fingerprint: string) => WorkflowTrustState;
@@ -553,7 +555,14 @@ export class WorkflowRuntime {
     const wf = loadWorkflow(root, name);
     const graph = wf.graph?.definition;
     const exists = fs.existsSync(wf.graphPath);
-    const runs = workflowNavigation(this.records(ws, root), ws).runs.filter(run => run.workflowId === name);
+    const records = this.records(ws, root);
+    const byId = new Map(records.map(record => [record.runId, record]));
+    const runs = workflowNavigation(records, ws).runs.filter(run => run.workflowId === name).map(run => {
+      const record = byId.get(run.runId)!;
+      const preview = workflowReportPreview(record, nodeId => workerOutputSummary(record, nodeId));
+      const counts = record.graph && workflowRunCounts(record.graph);
+      return { ...run, preview, ...(counts ? { completedNodes: counts.done, totalNodes: counts.total } : {}) };
+    });
     if (!exists && !runs.length) return null;
     return {
       definition: exists ? this.definitionOverview(ws, wf, this.now()) : null,
@@ -631,7 +640,7 @@ export class WorkflowRuntime {
         if (visited.has(child.runId)) continue;
         visited.add(child.runId);
         pending.push(child);
-        descendants.push(workflowRunView(child, now, 30, true));
+        descendants.push({ ...workflowRunView(child, now, 30, true), report: this.runReport(child) });
       }
       for (const id of damagedByParent.get(parentRunId) ?? []) {
         if (!availableIds.has(id)) unavailable.set(id, { runId: id, parentRunId, reason: 'corrupt' });
@@ -648,8 +657,39 @@ export class WorkflowRuntime {
         }
       }
     }
-    return { run: workflowRunView(read.record, now, 30, true), descendants,
+    return { run: { ...workflowRunView(read.record, now, 30, true), report: this.runReport(read.record) }, descendants,
       ...(unavailable.size ? { unavailableDescendants: [...unavailable.values()] } : {}) };
+  }
+
+  private runReport(record: WorkflowRunRecord): WorkflowRunReport {
+    const turns: WorkflowRunReport['turns'] = Object.create(null);
+    const readTurn = this.deps.workerTurnEvidence;
+    if (readTurn && record.graph && record.workerOutputProtocol === 'explicit-v1') for (const node of record.graph.definition.nodes) {
+      if (node.type !== 'agent' && node.type !== 'repeat') continue;
+      const instance = record.graph.nodes[node.id];
+      for (const attempt of instance?.attempts ?? []) {
+        const sessions = attempt.sessionIds?.length ? attempt.sessionIds : attempt.sessionId ? [attempt.sessionId] : [];
+        const evidence = sessions.flatMap((sessionId, index) => {
+          const key = node.type === 'repeat' ? `${attempt.creationKey}:iteration:${index + 1}` : attempt.creationKey;
+          const task = workflowDelegateTaskId(record.runId, `graph:delegate:${key}`);
+          const saved = storedWorkerOutput(record, task);
+          const continuation = record.memo[workerContinuationKey(task)] as StoredWorkerContinuation | undefined;
+          const id = saved?.assistantMessageId ?? continuation?.assistantMessageId ?? workflowAssistantMessageId(task);
+          try {
+            const turn = readTurn(record.workspaceId, sessionId, id);
+            return turn ? [turn] : [];
+          } catch (error) {
+            console.warn('[workflow] could not read report evidence', record.runId, attempt.id, error);
+            return [];
+          }
+        });
+        if (evidence.length) turns[attempt.id] = evidence;
+      }
+    }
+    return { turns, preview: workflowReportPreview({ graph: record.graph, error: record.error }, nodeId => {
+      const attempt = record.graph?.nodes[nodeId]?.attempts.at(-1);
+      return workerOutputSummary(record, nodeId) || (attempt && turns[attempt.id]?.at(-1)?.reply);
+    }) };
   }
 
   /** 面板「信任」记录当前指纹（不运行）；定时基准随之重置。 */
@@ -741,7 +781,7 @@ export class WorkflowRuntime {
   private async confirmExecutionTrust(
     ws: string,
     wf: LoadedWorkflow,
-    opts: { interactive: boolean; signal?: AbortSignal }
+    opts: { interactive: boolean; expectedFingerprint?: string; signal?: AbortSignal }
   ): Promise<{ authorization: WorkflowExecutionAuthorization } | { reason: 'declined' | 'revoked' | 'changed' }> {
     if (!opts.interactive) {
       const state = this.deps.trustState(ws, wf.name, wf.fingerprint);
@@ -749,7 +789,7 @@ export class WorkflowRuntime {
       return { reason: state === 'changed' ? 'changed' : 'revoked' };
     }
     const signal = opts.signal ? AbortSignal.any([this.admission.signal, opts.signal]) : this.admission.signal;
-    const grant = await this.deps.ensureTrusted(ws, wf, 'agent', signal);
+    const grant = await this.deps.ensureTrusted(ws, wf, opts.expectedFingerprint ? 'definition-start' : 'agent', signal);
     const authorization = parseWorkflowExecutionAuthorization(grant, wf.fingerprint);
     return authorization ? { authorization } : { reason: 'declined' };
   }

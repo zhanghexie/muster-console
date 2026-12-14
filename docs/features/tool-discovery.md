@@ -73,6 +73,7 @@ GUI、调度和 PTY 的合并更新共用 `projectedSessionTarget.ts` 固定目�
 | 文件 | 职责 |
 |---|---|
 | src/shared/toolDiscovery.ts | 双角色常驻清单（唯一真源）；目录查询纯函数（R5 后为测试/诊断工具） |
+| src/main/capabilities/catalog/registry.ts | 聚合静态定义，`getToolDef` 先查静态再查动态，共用 `withDangerousConfirmParams` 生成确认参数。目录 API 与公开投影直接读取这一层 |
 | src/main/capabilities/catalog/runFactory.ts | run 域工厂：action 枚举投影、per-action 参数预检（可纠正英文错误） |
 | src/main/agent/piToolPaths.ts | Pi 引擎侧工具文件路径解析：`resolvePiToolPath` 对 read 工具做文件名变体探测（NFD/弯引号等，**每次调用最多 4 次 `accessSync` 同步探测、无缓存**，未命中即 4 次失败系统调用——量级小但在主进程热路径）；directoryExtension/approvalExtension 供各文件类工具按调用解析 |
 | src/main/capabilities/catalog/runTools.ts | 十域装配（含 desktop/panel 域壳） |

@@ -7,7 +7,7 @@ import { clipObservationText } from '../../shared/sessionObservation';
 import type { AppContext } from '../context';
 import { currentAgentSessionId, isSchedulerInvocation } from '../agent/agentScope';
 import { agentMailIdForKey, deliverAgentMessage, INITIAL_ASSIGNMENT_KEY } from './deliver';
-import { readAgentMessageLedger, readAgentMessageBody, reserveInitialAssignmentInStore,
+import { mailboxEntries, readAgentMessageEntry, readAgentMessageBody, reserveInitialAssignmentInStore,
   settleInitialAssignmentInStore } from '../metaAgent/messageStore';
 import { requestMailboxWake } from './wake';
 import type { SessionMeta } from '../../shared/types';
@@ -26,7 +26,7 @@ export function resumeLegacyGuiAssignment(ctx: AppContext, target: SessionMeta, 
   const workspace = ctx.workspaces.list().find(candidate => candidate.id === workspaceId);
   if (!workspace) throw new Error('workspace not found: ' + workspaceId);
   const from = currentAgentSessionId() ?? (isSchedulerInvocation() ? `orchestrator:${workspaceId}` : 'host');
-  const existing = findInitialAssignment(readAgentMessageLedger(workspace.path, workspaceId).messages, target, from, workspaceId);
+  const existing = findInitialAssignment(mailboxEntries(workspaceId, { recipient: target.id }), target, from, workspaceId);
   if (!existing) return;
   const initialAssignmentPending = isPendingInitialAssignment(existing);
   if (!existing.read && !existing.initialAssignmentReceipt && (initialAssignmentPending || !existing.notifiedAt)) {
@@ -47,7 +47,7 @@ export async function sendSessionMail(ctx: AppContext, args: { sessionId: string
   let text = args.text;
   const identity = { stored: true as const, sessionId: target.id, name: target.name, runtime: target.runtime };
   if (args.reuseExisting && args.idempotencyKey === INITIAL_ASSIGNMENT_KEY) {
-    const mailbox = readAgentMessageLedger(workspace.path, workspaceId).messages;
+    const mailbox = mailboxEntries(workspaceId, { recipient: target.id });
     const assignment = findInitialAssignment(mailbox, target, from, workspaceId);
     const existing = args.initialAssignment && assignment?.meta?.initialAssignment ? undefined : assignment;
     if (existing) {
@@ -61,7 +61,7 @@ export async function sendSessionMail(ctx: AppContext, args: { sessionId: string
     if (assignment) text = readAgentMessageBody(workspace.path, workspaceId, assignment);
   } else if (args.reuseExisting && args.idempotencyKey) {
     const id = agentMailIdForKey(from, target.id, args.idempotencyKey);
-    const existing = readAgentMessageLedger(workspace.path, workspaceId).messages.find(mail => mail.id === id);
+    const existing = readAgentMessageEntry(workspaceId, id);
     if (existing) text = readAgentMessageBody(workspace.path, workspaceId, existing);
   }
   const result = await deliverAgentMessage(ctx, { from, to: target.id, text, workspaceId,
@@ -116,7 +116,7 @@ export async function reserveInitialAssignment(ctx: AppContext, sessionId: strin
   const workspace = ctx.workspaces?.list().find(candidate => candidate.id === target.workspaceId);
   if (!workspace) return;
   try {
-    const message = readAgentMessageLedger(workspace.path, workspace.id).messages.find(mail =>
+    const message = mailboxEntries(workspace.id, { recipient: sessionId, unread: true }).find(mail =>
       mail.to === sessionId && isPendingInitialAssignment(mail));
     if (!message) return;
     const body = readAgentMessageBody(workspace.path, workspace.id, message);

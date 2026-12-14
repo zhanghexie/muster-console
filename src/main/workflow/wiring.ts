@@ -22,7 +22,7 @@ import { WorkflowRuntime, type WorkflowDelegateResult } from './runtime';
 import { createQueuedDelegateBridge } from './delegateBridge';
 import { resolveLaunchConfiguration } from '../../shared/guiInheritMeta';
 import { isWorkflowTerminalStop, workflowOutputHarnessIssue } from './workerOutputHarness';
-import { reuseScheduledWorkflowWorker, scheduledWorkflowAssistantMessageId } from './scheduledWorker';
+import { reuseScheduledWorkflowWorker } from './scheduledWorker';
 import { publishWorkflowWorkerDelivery } from '../tasks/workerDelivery';
 
 function toDelegateResult(res: DelegateTaskResult): WorkflowDelegateResult {
@@ -139,7 +139,7 @@ export function createWorkflowRuntime(ctx: AppContext, pump: OrchestratorEventPu
               workflowRunId: input.runId, workflowGraphRunId: input.runId, workflowGraphId: input.graphId,
               workflowNodeId: input.nodeId, workflowAttemptId: input.attemptId,
               ...(input.workerOutputProtocol ? { workflowOutputProtocol: input.workerOutputProtocol } : {}),
-              ...(input.reuseScheduledSessions ? { workflowScheduledReuse: '1', workflowAssistantMessageId: scheduledWorkflowAssistantMessageId(input.creationKey) } : {}),
+              ...(input.reuseScheduledSessions ? { workflowScheduledReuse: '1' } : {}),
               ...(input.roleId ? { workflowRoleId: input.roleId } : {})
             },
             select: false,
@@ -193,6 +193,7 @@ export function createWorkflowRuntime(ctx: AppContext, pump: OrchestratorEventPu
       return { status: 'running' };
     },
     sessionResult,
+    workerTurnEvidence: (ws, id, messageId) => hasStructuredReplies(ws, id) ? ctx.agentSessions?.observeWorkflowTurn(id, messageId) : undefined,
     waitForSessionResult: async (ws, sessionId, signal) => {
       const deadline = Date.now() + 30_000;
       if (hasStructuredReplies(ws, sessionId)) {
@@ -269,10 +270,10 @@ export function createWorkflowRuntime(ctx: AppContext, pump: OrchestratorEventPu
           '{{description}}\n\n定义：{{path}}\n版本：{{fingerprint}}\n\n这个工作流可在当前工作区派发 Worker，并执行定义中的命令、工具和其他步骤。确认只对这个版本生效。',
           { description: wf.def?.description ?? '', path: wf.graphPath, fingerprint: wf.fingerprint }
         ) + automatic + operationsDetail,
-        { dangerous: true, signal }
+        { dangerous: true, signal, ...(initiatedBy === 'definition-start' ? { keepCurrentView: true } : {}) }
       );
-      // The definition page already confirms this exact version. Every other
-      // entry point asks the user directly before granting version trust.
+      // The explicit trust action has already confirmed this exact version.
+      // Starts still ask the user before granting version trust.
       const approvalId = initiatedBy === 'human' ? undefined : (await humanConfirm()).approvalId;
       if ((initiatedBy !== 'human' && !approvalId) || signal?.aborted || currentFingerprint() !== wf.fingerprint) return;
 

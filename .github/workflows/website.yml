@@ -1,0 +1,79 @@
+name: Website
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'apps/website/**'
+      - 'apps/mobile-signaling/*.md'
+      - 'apps/mobile-signaling/package*.json'
+      - 'docs/media/readme/**'
+      - 'README*.md'
+      - 'build/icon.png'
+      - 'src/renderer/src/assets/harness-brands/**'
+      - 'src/renderer/src/styles/base.css'
+      - 'src/shared/productIdentity.ts'
+      - '.github/workflows/website.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: website-production
+  cancel-in-progress: true
+
+jobs:
+  website:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - name: Prepare build tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ffmpeg
+          npm ci --ignore-scripts
+      - name: Build and verify the bilingual site
+        env:
+          SITE_URL: ${{ vars.SITE_URL }}
+          CF_WEB_ANALYTICS_TOKEN: ${{ vars.CF_WEB_ANALYTICS_TOKEN }}
+        run: |
+          node apps/website/build.mjs
+          node apps/website/web-video.mjs
+          node apps/website/check.mjs --video
+      - uses: actions/upload-artifact@v7
+        with:
+          name: muster-website
+          path: apps/website/dist
+          retention-days: 7
+          if-no-files-found: error
+      - name: Check publishing configuration
+        id: config
+        env:
+          HAS_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
+          HAS_ACCOUNT: ${{ vars.CLOUDFLARE_ACCOUNT_ID != '' }}
+        run: |
+          if [[ "$HAS_TOKEN" == true && "$HAS_ACCOUNT" == true ]]; then
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Build only. Set CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID to publish."
+            echo 'Build verified. Cloudflare deployment credentials are missing. See apps/website/README.md.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Install pinned Wrangler
+        if: steps.config.outputs.deploy == 'true'
+        run: npm ci --prefix apps/mobile-signaling --ignore-scripts
+      - name: Publish static assets to Cloudflare
+        if: steps.config.outputs.deploy == 'true'
+        working-directory: apps/website
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: ../mobile-signaling/node_modules/.bin/wrangler deploy --config wrangler.jsonc

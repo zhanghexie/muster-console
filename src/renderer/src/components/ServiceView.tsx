@@ -399,7 +399,7 @@ function ServiceViewContent({
   }
 
   return (
-    <div className="service-view task-editor">
+    <div className="service-view task-editor" aria-busy={availability.loading}>
       <div className="task-editor-header">
         <div>
           <div className="task-eyebrow">PROMPT TASK</div>
@@ -568,7 +568,7 @@ function ServiceViewContent({
           </>
         )}
       </div>
-      {availability.loading || availability.error || !(editing ? selectedReady : definitionReady) ? <p className="settings-hint" role="status">
+      {(availability.loading ? !availability.snapshot : availability.error || !(editing ? selectedReady : definitionReady)) ? <p className="settings-hint" role="status">
         {availability.loading ? t('正在检测 Worker…') : availability.error ? t('Worker 检测失败：{{message}}', { message: availability.error })
           : !runtimeOptions.length ? t('暂无可用 Worker，请在设置中安装或配置') : t('所选 Worker 已不可用，请重新选择')}
         {!availability.loading ? <button type="button" disabled={busy} onClick={() => void availability.refresh(true)}>{t('重新检测 Worker')}</button> : null}

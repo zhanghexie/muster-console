@@ -179,14 +179,13 @@ ok=false）；调度面 `chat:send` 恒回受理成功（队满走 notify 弃置
   收起态不能拖拽跨泳道（需先展开）。`test/unit/queue-send-panel-minimize.spec.tsx` 守收起/展开/持久化/清空退场。
 - 视觉：输入区只有外壳一个轮廓，队列继承输入面实底，消息平铺，分组以留白区分。
   队列与正文编辑区之间仅一条浅线；行/立即按钮均中性色，不再套小卡或用强调绿。
-  收起胶囊与建议胶囊共用 `--composer-chip` / `--composer-chip-hover`。
 
 ## 设计与验证
 
 已按 输入与队列简化方案 落地，
 [交互原型](../prototypes/composer-queue-study/composer-queue-study.html) 保留为设计参考。
 `test/unit/composer-solid-layout.spec.tsx` 覆盖菜单/键盘/焦点、拖拽排序与跨组、真实输入壳接线、
-取回消息保留草稿与图片；原队列图片、失败回滚、最小化和建议胶囊用例继续覆盖既有语义。
+取回消息保留草稿与图片；原队列图片、失败回滚、最小化和回复建议用例继续覆盖既有语义。
 `test/unit/composer-keyboard-send.spec.tsx` 覆盖快捷键分流、附件与输入法优先级、兜底取消和受理后保留新草稿。
 `test/e2e/scheduler-send-queue.spec.ts` 用隔离 Electron 和本机模型夹具覆盖自动续发、失败保留、队列行立即插话和 Enter 直接插话。
 `test/e2e/gui-enter-steer-fallback.spec.ts` 用本地 ACP 夹具验证不支持插话时打开弹窗、取消保留草稿和已有队列。

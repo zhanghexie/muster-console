@@ -1,12 +1,19 @@
 // Pure regression guards for real-performance tooling; does not connect to an application.
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import { createHash } from 'node:crypto';
-import { describeApplicationTargets, evaluationErrorMessage, selectAppTarget } from '../.agents/skills/perf-trace/scripts/cdp-client.mjs';
+import { assertLocalSocket, describeApplicationTargets, evaluationErrorMessage, selectAppTarget } from '../.agents/skills/perf-trace/scripts/cdp-client.mjs';
 import { compareCompatibility, compareStepResults, metricDelta, percentile, scrollComparisonIssues, summarize, summarizeFrames } from '../.agents/skills/perf-trace/scripts/metrics.mjs';
 import { disposeOwnedProbe, installProbe, keyEventParameters, readyAssertionsMatch, revealElement, scenarioProvenance, stepError, validateScenario } from '../.agents/skills/perf-trace/scripts/real-bench.mjs';
 
 const target = (id, url, type = 'page') => ({ id, url, type, webSocketDebuggerUrl: `ws://127.0.0.1/${id}` });
+assert.doesNotThrow(() => assertLocalSocket('ws://127.0.0.1:9333/devtools/page/1'));
+assert.throws(() => assertLocalSocket('ws://example.com/devtools/page/1'), /local WebSocket/);
 const bundle = target('bundle', 'file:///E:/Projects/metaagent-workbench/out/renderer/index.html');
 assert.equal(selectAppTarget([bundle, target('preview', 'file:///tmp/preview.html')]).id, 'bundle', 'production bundle target must be discoverable');
 assert.equal(selectAppTarget([target('installed', 'file:///C:/Programs/MetaAgent/resources/app.asar/out/renderer/index.html')]).id, 'installed');
@@ -46,6 +53,12 @@ callbacks.get('wheel')({ type: 'wheel', timeStamp: 290 });
 clock = 320; queuedFrame(275); // The shared rAF frame timestamp may predate receipt of this input.
 const inputWindow = probeWindow.__maRealPerf.stop();
 assert.equal(inputWindow.inputs[0].toNextRaf, 20, 'input-to-callback time must use callback performance.now, not an older frame timestamp');
+clock = 350;
+probeWindow.__maRealPerf.start();
+callbacks.get('wheel')({ type: 'wheel', timeStamp: 345 });
+const pending = probeWindow.__maRealPerf.stop();
+assert.equal(pending.inputs.length, 1, 'receipt does not depend on a later rAF');
+assert.equal(pending.inputs[0].toNextRaf, null);
 probeWindow.__maRealPerf.dispose();
 assert.equal(cancelledFrame, 7);
 assert.equal(callbacks.size, 0, 'probe must clean up its input listeners');
@@ -84,6 +97,10 @@ provenanceInput.prepare[0].revealTarget = false;
 assert.equal(provenance.scenarioDefinition.prepare[0].revealTarget, true, 'saved input snapshot must be detached from later manifest/config edits');
 assert.notEqual(scenarioProvenance(provenanceInput).scenarioHash, provenance.scenarioHash, 'preparation differences must remain identity changes, never be hidden to permit comparison');
 assert.equal(validateScenario(valid), 3);
+for (const rounds of [1, 2]) assert.throws(() => validateScenario({ ...valid, rounds }), /at least 3/);
+assert.equal(validateScenario({ ...valid, cacheState: 'first-entry', rounds: 1 }), 1);
+assert.throws(() => validateScenario({ ...valid, steps: [...valid.steps, ...valid.steps] }), /Duplicate/);
+assert.throws(() => validateScenario({ ...valid, steps: [{ ...valid.steps[0], index: 'invalid' }] }), /index/);
 assert.throws(() => validateScenario({ ...valid, cacheState: 'first-entry' }), /one round/);
 assert.throws(() => validateScenario({ ...valid, steps: [{ name: 'click', kind: 'click', selector: 'button', intent: 'navigate', ready: [] }] }), /nonempty/, 'empty readiness assertion must not produce a false pass');
 assert.throws(() => validateScenario({ ...valid, steps: [{ name: 'click', kind: 'click', selector: 'button', intent: 'navigate', ready: {} }] }), /nonempty/);
@@ -127,13 +144,23 @@ assert.throws(() => keyEventParameters('Enter'), /Only Escape/);
 assert.throws(() => validateScenario({ ...valid, steps: [{ name: 'enter', kind: 'key', key: 'Enter', ready: [{ selector: '.sent' }] }] }), /Only Escape/, 'key automation must not acquire a text/submit route');
 assert.throws(() => validateScenario({ ...valid, steps: [{ name: 'hover', kind: 'hover', selector: '.handle', ready: [] }] }), /nonempty/);
 
-const capture = { schema: 1, toolRevision: 2, status: 'complete', scenarioHash: 'same', environment: { width: 1200 }, profileEnabled: false, calibration: { budgetMs: 8.33 }, results: [] };
+const capture = { schema: 1, toolRevision: 3, diagnostic: 'none', build: 'test', cacheState: 'warm', status: 'complete',
+  ...scenarioProvenance(valid), environment: { width: 1200, height: 800, dpr: 1, hidden: false, userAgent: 'test' }, profileEnabled: false,
+  calibration: { budgetMs: 8.33 }, results: [1, 2, 3].map(round => ({ round, name: 'up', kind: 'scroll', dispatch: { roundtripMs: { count: 30 } } })) };
+for (const diagnostic of ['trace', 'heap', 'cpu', 'invalidations', undefined]) {
+  assert.ok(compareCompatibility(capture, { ...capture, diagnostic }).includes('profiler overhead'));
+}
+for (const change of [{ toolRevision: 2 }, { results: [] }, { build: 'unrecorded' }, { scenarioDefinition: { ...valid, rounds: 1 } }]) {
+  const bad = { ...capture, ...change };
+  assert.ok(compareCompatibility(bad, bad).length, 'two equally incomplete captures are not equivalent');
+}
 assert.deepEqual(compareCompatibility(capture, structuredClone(capture)), []);
 assert.ok(compareCompatibility(capture, { ...capture, status: 'incomplete' }).includes('incomplete capture'));
 assert.ok(compareCompatibility(capture, { ...capture, scenarioHash: 'different' }).includes('scenario'));
 assert.ok(compareCompatibility(capture, { ...capture, calibration: { budgetMs: 16.67 } }).some(reason => reason.includes('cadence')));
 assert.ok(compareCompatibility(capture, { ...capture, profileEnabled: true }).includes('profiler overhead'));
-const scrollSample = { name: 'scroll-up', kind: 'scroll', round: 1, durationMs: 1000, observedInput: { count: 20 }, dispatch: { roundtripMs: { count: 20 }, cadenceMs: { p50: 16, p95: 17 }, latenessMs: { p95: 1 } }, restoration: { method: 'absolute', actualTop: 246 }, before: { scrollTop: 1200, scrollHeight: 5000, witnessHash: 'content-a', witnessChars: 8000 }, frames: { p95: 16, p99: 17, over1_5: 0 }, longtasks: { total: 0 }, readyMs: null, metrics: { durationMs: { TaskDuration: 20 }, gauges: { JSHeapUsedSize: { after: 100 } } } };
+const scrollSample = { name: 'scroll-up', kind: 'scroll', round: 1, durationMs: 1000, observedInput: { count: 20 }, dispatch: { roundtripMs: { count: 20 }, cadenceMs: { p50: 16, p95: 17 }, latenessMs: { p95: 1 } }, restoration: { method: 'absolute', actualTop: 246 }, before: { scrollTop: 1200, scrollHeight: 5000, clientHeight: 700, witnessHash: 'content-a', witnessChars: 8000 },
+  after: { scrollTop: 600, scrollHeight: 5000, clientHeight: 700, witnessHash: 'content-b', witnessChars: 8100, anchor: { attribute: 'data-mid', value: 'm2', offset: 44 } }, frames: { p95: 16, p99: 17, over1_5: 0 }, longtasks: { total: 0 }, readyMs: null, metrics: { durationMs: { TaskDuration: 20 }, gauges: { JSHeapUsedSize: { after: 100 } } } };
 assert.deepEqual(scrollComparisonIssues(scrollSample, structuredClone(scrollSample)), []);
 assert.equal(compareStepResults(scrollSample, structuredClone(scrollSample)).comparable, true);
 for (const mutate of [
@@ -141,6 +168,13 @@ for (const mutate of [
   value => { value.dispatch.latenessMs.p95 = 20; },
   value => { value.observedInput.count = 19; },
   value => { value.durationMs = 1600; },
+  value => { value.after.scrollTop = 1140; value.metrics.durationMs.TaskDuration = 2; },
+  value => { delete value.after; },
+  value => { value.after.witnessHash = 'missing-end'; },
+  value => { value.after.anchor.offset += 12; },
+  value => { value.after.clientHeight = 500; },
+  value => { value.after.images = 2; },
+  value => { value.before.scrollTop -= 2; value.after.scrollTop += 2; },
   value => { value.restoration.method = 'clamped-absolute'; },
   value => { value.restoration.actualTop = 250; }
 ]) {
@@ -152,4 +186,37 @@ for (const mutate of [
   assert.ok(row.reasons.length > 0);
 }
 assert.equal(compareStepResults({ ...scrollSample, kind: 'click', readyMs: 100 }, { ...scrollSample, kind: 'click', readyMs: 50 }, { readinessChanged: true }).readyMs, null, 'new visibility-policy captures must not imply directly comparable legacy readyMs');
-console.log('perf-real-bench: target selection, high-refresh frame budgets, unavailable metrics, readiness, and comparable-capture guards passed');
+// Exercise the CLI exit code and whole-report gate with no app or network.
+const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'perf-compare-'));
+try {
+  const cli = fileURLToPath(new URL('../.agents/skills/perf-trace/scripts/compare.mjs', import.meta.url));
+  const idle = { ...capture, ...scenarioProvenance({ ...valid, steps: [{ name: 'idle', kind: 'idle' }] }),
+    results: [1, 2, 3].map(round => ({ ...structuredClone(scrollSample), round, kind: 'idle', name: 'idle', observedInput: { count: 0 } })) };
+  const compare = (change, expected, limits) => {
+    const after = structuredClone(idle);
+    change(after);
+    for (const [file, data] of Object.entries({ idle, after, limits })) {
+      if (data) fs.writeFileSync(path.join(scratch, file), JSON.stringify(data));
+    }
+    const result = spawnSync(process.execPath, [cli, 'idle', 'after', ...(limits ? ['limits'] : [])],
+      { cwd: scratch, encoding: 'utf8', timeout: 10000 });
+    assert.equal(result.status, expected, result.stderr);
+    return result.stdout ? JSON.parse(result.stdout) : result.stderr;
+  };
+  assert.equal(compare(() => {}, 0).metrics['idle.frameP95'].before.n, 3);
+  for (const change of [
+    r => { r.results[1].observedInput.count = 1; },
+    r => { r.results[1].frames.p95 = null; },
+    r => { r.results[1].durationMs *= 2; }
+  ]) {
+    const report = compare(change, 1);
+    assert.equal(report.incomparableSteps, 1);
+    assert.deepEqual(report.metrics, {});
+  }
+  for (const diagnostic of ['heap', 'trace']) assert.match(compare(r => { r.diagnostic = diagnostic; }, 1), /profiler overhead/);
+  const rule = { absolute: 1, percent: 5 };
+  assert.equal(compare(r => { for (const row of r.results) row.metrics.durationMs.TaskDuration = 50; },
+    1, { 'idle.rendererTaskMs': rule }).status, 'regression');
+  assert.match(compare(() => {}, 1, { typo: rule }), /Unmeasured/);
+} finally { fs.rmSync(scratch, { recursive: true, force: true }); }
+console.log('perf-real-bench: target selection, frame budgets, readiness, capture guards and CLI verdicts passed');

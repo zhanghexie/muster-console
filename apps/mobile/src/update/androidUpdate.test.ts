@@ -1,4 +1,5 @@
 import { Platform } from 'react-native';
+import { applyMobileLanguage } from '../i18n';
 import {
   addAndroidUpdateDownloadListener,
   addAndroidUpdateInstallListener,
@@ -83,4 +84,19 @@ test('removes native progress, terminal download and installer listeners when th
   addAndroidUpdateInstallListener(onInstall)();
   expect(addListener.mock.calls).toEqual([['onDownloadProgress', onProgress], ['onDownloadStatus', onDownload], ['onInstallStatus', onInstall]]);
   expect(remove).toHaveBeenCalledTimes(3);
+});
+
+test('English Android update errors preserve unrelated bridge diagnostics as a safe fallback', async () => {
+  jest.replaceProperty(Platform, 'OS', 'android');
+  const download = jest.fn()
+    .mockRejectedValueOnce(Object.assign(new Error('Update rejected\n→ Caused by: 安装包校验失败，请重新下载。'), {
+      code: 'ERR_UPDATE_REJECTED',
+    }))
+    .mockRejectedValueOnce(new Error('Internal platform details'));
+  mockRequire.mockReturnValue({ download });
+  applyMobileLanguage('en');
+  try {
+    await expect(downloadAndroidUpdate(22)).rejects.toThrow('Package verification failed. Download it again.');
+    await expect(downloadAndroidUpdate(22)).rejects.toThrow('Couldn’t download the update. Try again later.');
+  } finally { applyMobileLanguage('zh-CN'); }
 });

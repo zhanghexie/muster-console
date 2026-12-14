@@ -16,6 +16,8 @@ Core 的每次模型调用在 `harness.calls` 中保留 SDK 的 `stopReason`。�
 
 ### 会话事件写入故障
 
+`host/base.ts` 遇到背压时调用 `HostCore.deferForEventWriteFlush`。`host/eventWriteFault.ts` 管理等待、故障和补写。`SessionEntry.eventWriteFlush` 记录同一会话实例上在途写入的等待和消费方取消信号，阻止重复补写和提前推送。它通过 `HostCore.finishStorageFaultTurn` 同步收口忙碌回合，补写成功后按需调用 `resumeAfterEventWrite`。两个入口由 `AgentSessionHost` 装配，队列推进前复核当前登记的 entry 身份，具体派发仍由 `turn.ts` 处理。旧 entry 的迟到恢复不能推进新会话。回归见 `gui-host-lifecycle.mjs` 和 `test/unit/node-main/gui-cold-browse.spec.ts`。
+
 桌面对话在活动期间收到写失败反馈时，顶部显示具体存储原因与处理办法，暂停发送、插话和自动压缩。已落盘和仍在内存的转写可浏览和复制，用户可提前中断。短故障补写成功后，尚未中断的回合继续工作。故障会话在旧资源释放后提供「带上下文续作」。只要注册表与续作日志可写，即可在旧日志仍补写时续作。续作被存储拒绝时在同一提示区显示原因与重试指引。磁盘空间不足时可在设置的「其他 → 本机存储」查看可回收清单。
 
 故障退出只撤销当前会话的引擎连接、挂起连接、受管后台任务及 NodeREPL。Codex 和内置 Pi 复用已有 Windows Job 和 macOS/Linux 进程组所有权校验，其他适配器沿用自己的 `close` 协议。退役屏障确认前保持工作区占用。超时或失败会保留受阻状态，提示检查旧进程及诊断。中断保留工作树和未提交文件，续作沿现有会话移交流程。自动检测、停止及重试均在主进程执行。
@@ -123,7 +125,7 @@ src/shared/
 src/main/agentSession/
   host.ts                       AgentSessionHost 入口垫片（re-export，import 路径不变）；每会话 turn/queue(≤8)/审批 registry/持久化/fork；board activity 映射；turnStartedAt + injectHostNudge（P5/P11）——实现拆分在 host/ 下
   host/
-    internal.ts                 会话状态合同：SessionEntry/HostCore + migrateMode 纯函数（旧 permissionMode 迁移）
+    internal.ts                 会话状态合同 SessionEntry/HostCore、共享打开状态判断 isOpen、旧 permissionMode 迁移
     base.ts                     横切底层：push/log/syncEntry/syncPart/persistEntry/applySignal/注入队列胶囊/流式落盘节流
     lifecycle.ts                生命周期：open（历史恢复+计划卡重水合）/close/closeAll/flushPersist/purgeEngine/sweepEngineOrphans
     sessionOps.ts               会话操作：release/clear/forkSession（forkTranscriptFromSeeds 纯函数）/队列撤回·改写·重排（reorderQueueItems 纯函数）
@@ -136,7 +138,8 @@ src/main/agentSession/
     usage.ts                    用量：pushContext/rememberUsage/historyUsage/多模态守卫 rejectImagesForSessionModel
     injection.ts                Harness 透明注入：recordInjectionSnapshot/handleInjectionUpdate/currentTurnUserTs
     plan.ts                     计划流：attachPlanCard/capturePlanSubmission/updatePlanAfterTurn
-    agentSessionHost.ts         AgentSessionHost 组装壳（公开方法逐一委托上述模块；test/gui-host-lifecycle.mjs 锁行为）
+    workerRoute.ts              Worker 首次投递重试、失败切换与交接
+    agentSessionHost.ts         装配 HostCore 回调，集中管理每个连接的事件泵，test/gui-host-lifecycle.mjs 锁行为
   workerTreeGuard.ts            needs_you / requestIntegrate 脏树校验与回注（不碰事件管道）
   types.ts                      Driver/Connection/事件合同（send 带 images；tool-result 带 patch；connect 带 seedSource（私有流式上下文描述符）；supportsImages/supportsSeed 能力位）
   prompt.ts                     物化首条宿主说明（shared 模板 + 当前会话已注册工具和目录快照）
@@ -165,7 +168,8 @@ src/renderer/src/agentChat/
 src/renderer/src/components/
   ChatMessageView.tsx           消息视图：parts 交错渲染（连续工具合并栈 + 每段思考卡）+ 悬浮操作条（复制/fork，quiet 观感）
   ToolVisuals.tsx               工具卡可视化：classifyTool（动词+路径/命令）、buildReplaceDiffText（old/new→unified）、MiniDiffView（react-diff-view 无 tokenize）
-  AgentComposer.tsx             Composer 编排壳（实现体在同目录 agentComposer/：左侧加号附件面板（图片/@文件/命令；plusMenu）+ 图片多模态）
+  SessionComposer.tsx           聊天入口，向 AgentComposer 提供当前会话的命令和交接操作
+  AgentComposer.tsx             聊天与新建任务共用的输入组件，装配 agentComposer/ 中的输入逻辑和展示组件
   MarkdownBody.tsx              非 http(s) 链接一律走 onFileLink；```mermaid 围栏渲成图（懒加载 pele）；CJK 强调兼容见 markdown-cjk-emphasis.md
   MermaidBlock.tsx              mermaid 语法 SVG（pele 引擎：懒加载、同步 render、CSS 变量主题零重渲、流式失败回退源码）；点击弹出可缩放查看器
 src/renderer/src/styles/agent-chat.css  会话壳 + 列宽上限（920px 居中）+ quiet/悬浮条样式
@@ -223,6 +227,9 @@ GUI 每次开始回合同步捕获 `WorkspaceExecutionContext`：工作区 ID/�
 
 ## 数据流 / IPC
 
+宿主内部的反向调用通过 `HostCore` 交给 `AgentSessionHost` 装配。连接就绪时 `startEventPump` 按连接对象去重并立即交给 `events.consumeEvents`。回合收口时 `turn.ts` 在原来的空闲检查点请求 `maybeAutoCompact`，压缩仍由 `messaging.ts` 执行。Worker 路由失败时由 `finishWorkerTurnHoldingQueue` 同步结束当前回合并保留排队消息，首投重试和切换成功通过 `startWorkerTurn` 发起下一回合。审批和生命周期共用 `internal.isOpen`，只打开、尚未物化的会话仍能读取审批策略。
+
+
 - 渲染层 → 主进程（invoke）：`agentSession:send / abort / retry / recallAborted / respondApproval / respondUserQuestion / setMode / planAction / getHistoryRange / clear / cancelQueued / fork`（preload `window.api.agentSession`）。send 带 images：先按 driver `supportsImages` 拦 runtime，再按会话生效模型（`modelOverride` > 全局）做多模态守卫；非多模态拒绝且不清草稿。**失败回合重试**走 `retry`（Host 丢掉失败 assistant、复用原用户消息重跑，不追加用户副本）；渲染层不得再 `send(原文)`。手动重试不登记新的桌面用户指令：桌面已停止时文本仍可重试，桌面操作须等待实际收到新用户消息。**终止回合重新编辑**走 `recallAborted`（调度面走 `chat:recallAborted`）：当末轮为手动停止（`assistant.aborted`）且空闲时，对应用户消息悬停操作条露出「重新编辑」按钮，点击后移除该轮用户消息与半截助手回复，并将原消息文本与随文图片填回底部 Composer 输入框。自由画布 Fork 通过 `sessions:canvasFork` 调用 `forkSession`；交接通过 `sessions:canvasHandover` 保存历史并打开任务窗口（见 [free-canvas-create.md](free-canvas-create.md)、[session-model.md](session-model.md)）。**排队三通道合同（2026-10-25，X4-F04）**：`cancelQueued / editQueued / reorderQueued` 返回 `{ok:boolean, error?}`——宿主未就绪带 error 文案（「GUI 会话宿主未就绪」），渲染层 flashTip 上浮；host 结果为 false（消息已不在队/顺序未变等良性场景）不带 error，渲染层静默靠 busy 推送收敛。合同回归 `test/agent-session-queued-ipc.mjs`，渲染层反馈回归 `test/unit/agent-session-queued-errors.spec.tsx`。
 - **默认名会话首条指令自动命名（2026-10-28）**：`agentSession:send` 受理成功（含排队/插话受理）后调 `sessions.autoNameFromInstruction`，把仍是默认名（`SessionMeta.autoNamed: true`）的会话改名为用户原文折叠空白后的前 10 个码点；命名用附件处理改写**之前**的用户原文。只对用户聊天输入生效——邮箱/宿主注入等进程内 `host.send` 调用方不经过此通道，不触发改名。详见 [session-model.md](session-model.md) §3.1。
 - 主进程 → 渲染层（push，`agentSession:event`）：`sync`（全量消息）、`delta`（text/thinking 流式增量，带 **partIndex** 定位）、`busy`、`error`、`context`。与调度 `agent:*` 频道完全分开。
@@ -230,6 +237,7 @@ GUI 每次开始回合同步捕获 `WorkspaceExecutionContext`：工作区 ID/�
 - **parts 消息模型（v2）**：`GuiChatMessage.parts: GuiMessagePart[]`，kind ∈ text/thinking/tool，按事件到达顺序 append（text-delta 尾部非 text part 就新开一段）。v1 扁平历史（text/thinking/tools 字段）在 persist.load 迁移（顺序 thinking→tools→text 保持旧渲染）。纯文本提取用 `guiMessageText()`（计划提取/重试/fork 种子）。**流式 delta**：Host 按 partIndex 推送；渲染层 `applyGuiMessageDelta` 合并——sync 后 assistant 常为 `parts:[]`，首条 delta 须新建片段；超前/kind 漂移的 delta 按「尾部新开一段」落地，绝不静默丢弃（顺序由下次 sync 校正）。
 - **审批与提问**：输入区展示带截止时间的待处理卡。转写用请求到达时的 `anchorPartIndex` 插入答复、审批决定或超时结果。回合出错、流中断或宿主恢复时结算遗留等待。执行物化和冷范围读取分别消毒，范围页保留绝对位置。恢复还会处理 queued 标记、空壳 assistant 与 Cursor task 的历史碎片。 [会话提问与审批](human-interactions.md)
 - **工具卡收口兜底**：回合结束时把仍在运行的工具卡终态化为 cancelled；恢复历史时也把遗留 running 卡标为 cancelled。回归 `test/gui-tool-sweep.mjs`。
+- **邮箱确认**：宿主内部传入 mailbox 时，空闲发送等待当前 executionTurnId 和消息 ID 对应的原生回执。普通聊天仍在写入历史后立即返回。启动失败可复用原历史行，远程用户回合期间暂缓。见 [会话邮箱](session-mailbox.md)。
 - **回合中续发**：Host 先按 `getChatCapabilities(runtimeId).steer` 判断当前 GUI 是否声明真实 turn-scoped steer；只有声明支持的用户「立即」才调用 driver 的 `receiveMessage`，并且必须返回 `steered` 才算成功。Harness 自己的 `queued` 不满足用户插话合同，普通后续消息统一进入工作台队列；宿主邮箱仍可按自己的 RuntimeMessage 合同使用原生队列。内置 Pi GUI 的用户插话经 Pi SDK `steer()` 进入当前回合；`idleOnly` 等待空闲后重新确认。外部 Pi、其他引擎按各自能力处理。聊天输入框普通发送传 `steerOnBusy: false`，忙时一律排队；显式「立即」在确认不支持原生插话时返回 `steerUnsupported`，消息尚未入队，由 GUI 兜底弹窗选择邮箱或中断后发送，详见 [send-queue-panel.md](send-queue-panel.md)。兜底选择中断后发送时保留宿主队列，替代消息受理后再摘掉原排队条目，避免中止收口自动派发造成重复。用户点停止是唯一用户 abort 源；连接建立期停止会补停并阻止迟到发送。关闭、释放或清空会等待会话级进程回收屏障；无法确认时明确报错并阻止新的写入者。
 - **网络/传输中止自动续作（2026-09-17）**：Host 对在飞回合的 `error` / `send` reject 走 `planGuiTurnRetry`（`src/main/agent/turnRetry.ts`），按错误文案分类而不是按 runtime 特判。明确标记为投递状态未知的错误优先停止自动重发、保留排队并提示核对引擎历史；分叉上下文另有持久化状态保护。其余命中 `ECONNRESET` / `ECONNREFUSED` / `ETIMEDOUT` / `[aborted]` / `AbortError` 等网络类：符合续作条件时保持 busy、指数退避（缺省 3 次、2s 起步封顶 30s，`AppConfig.guiTurnRetry` 可配）。尚无进度时，只有适配器明确证明消息未提交才重发原文，否则暂停自动重发；已有思考/正文/工具则向引擎注入续作提示（不重放已执行工具）。用户点停止、401/额度等确定性错误不续作。续作等待期不推 `busy:false`，调度看不到假「回合结束」。用尽后 `outcome=network_error` → `onTurnFailed` → 编排事件 `turn_error`（仅 orchestrated 会话），且不 drain 排队。既有回归文件见 `test/turn-retry.mjs`、`test/gui-host-lifecycle.mjs` 和 `test/orchestrator-turn-end.mjs`；本轮未运行。
 - **队列状态一致性**（2026-08-31 返修）：派发出队时清掉原消息的 `queued` 标记并透传 `images`；`cancelQueued` 除 sync 外补推 `busy`（队列深度）；渲染层排队胶囊**从消息派生**（`messages.filter(queued)`），主进程漏推/重挂载都不会滞留。
@@ -399,7 +407,7 @@ Muster Core connect 用工作台 `resolveLlmConfigWithReload` 解析服务商和
 
 调度面板（AgentFloat，2026-09-05 起）也已接 `onFileLink`：模型自写的相对/绝对路径与 `muster-file:` href 交文件面板闸口打开（相对路径按当前工作区根解析）；调度消息不走 linkify，可点的是模型自己写的 markdown 链接。
 
-**消息图片大图（2026-09-05）**：缩略图点击开 `ImageLightbox`（复用 mermaid 查看器的滚轮缩放/拖动平移/Esc/适应窗口骨架与数学）——此前 `window.open(data:)` 被主进程 setWindowOpenHandler 一律 deny，是死交互。
+**消息图片大图（2026-09-05）**：缩略图点击开 `ImageLightbox`（与 Mermaid 大图共用 `ZoomContent` 做滚轮缩放、拖动平移和适应窗口，外层负责 Esc 关闭）——此前 `window.open(data:)` 被主进程 setWindowOpenHandler 一律 deny，是死交互。
 
 ## 宿主说明随首条引擎输入投递
 

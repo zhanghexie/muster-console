@@ -7,7 +7,6 @@ import { AppConfirmDialog } from '../../src/renderer/src/components/AppConfirmDi
 import { BoardReviewDialog } from '../../src/renderer/src/components/BoardReviewDialog';
 import { ConfirmDialog } from '../../src/renderer/src/components/ConfirmDialog';
 import { CreateWorkspaceModal } from '../../src/renderer/src/components/CreateWorkspaceModal';
-import { EvidencePanel } from '../../src/renderer/src/components/EvidencePanel';
 import { ExtensionUiDialog } from '../../src/renderer/src/components/ExtensionUiDialog';
 import { GitBranchPopover } from '../../src/renderer/src/panels/GitBranchPopover';
 import { GitWorkspaceProvider } from '../../src/renderer/src/panels/gitpanel/GitWorkspaceScope';
@@ -26,7 +25,6 @@ const closedPanels = [
   ['board review', () => <BoardReviewDialog open={false} title="Review" confirmLabel="OK" defaultNote="" onConfirm={() => {}} onCancel={() => {}} />],
   ['host confirm', () => <ConfirmDialog request={null} />],
   ['workspace', () => <CreateWorkspaceModal open={false} onClose={() => {}} onSave={async () => {}} />],
-  ['evidence', () => <EvidencePanel />],
   ['extension', () => <ExtensionUiDialog request={null} onRespond={() => {}} />],
   ['git branch', () => <GitWorkspaceProvider scope={{ workspaceId: 'test', rootsRevision: 0 }}><GitBranchPopover repoPath="/test" dirty={false} open={false} onClose={() => {}} onChanged={() => {}} /></GitWorkspaceProvider>]
 ] as const;

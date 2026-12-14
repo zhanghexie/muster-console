@@ -2,7 +2,7 @@
 // Does not reload, seed data, call window.api, write drafts, collect conversation text, or kill processes.
 import fs from 'node:fs';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { connectCdp, sleep } from './cdp-client.mjs';
 import { metricDelta, summarize, summarizeFrames } from './metrics.mjs';
@@ -16,7 +16,7 @@ function installProbe(ownerToken = null) {
   const observe = (type, callback, options = {}) => {
     if (!supported.includes(type)) return;
     const observer = new PerformanceObserver(list => { if (active) callback(list.getEntries()); });
-    observer.observe({ type, ...options }); observers.push(observer);
+    observer.observe({ type, ...options }); observers.push({ observer, callback });
   };
   observe('longtask', entries => { for (const entry of entries) longtasks.push({ start: entry.startTime, duration: entry.duration }); });
   observe('event', entries => { for (const entry of entries) events.push({ start: entry.startTime, duration: entry.duration, inputDelay: entry.processingStart - entry.startTime, processing: entry.processingEnd - entry.processingStart, name: entry.name }); }, { durationThreshold: 16 });
@@ -30,7 +30,11 @@ function installProbe(ownerToken = null) {
     if (!active) return;
     const windowStart = start, received = performance.now();
     const inputDelay = Math.max(0, received - event.timeStamp);
-    requestAnimationFrame(() => { const callbackAt = performance.now(); if (active && start === windowStart) inputs.push({ type: event.type, inputDelay, toNextRaf: callbackAt - received }); });
+    const input = { type: event.type, inputDelay, toNextRaf: null };
+    inputs.push(input);
+    requestAnimationFrame(() => {
+      if (active && start === windowStart) input.toNextRaf = performance.now() - received;
+    });
   };
   for (const type of ['wheel', 'pointerdown', 'keydown']) addEventListener(type, onInput, { passive: true, capture: true });
   const onVisibility = () => { if (active) visibility.push({ at: performance.now(), hidden: document.hidden }); };
@@ -38,8 +42,12 @@ function installProbe(ownerToken = null) {
   window.__maRealPerf = {
     ownerToken,
     start() { frames = []; longtasks = []; events = []; inputs = []; visibility = []; start = performance.now(); lastFrame = start; active = true; return start; },
-    stop() { const end = performance.now(); active = false; return { start, end, frames, longtasks: longtasks.filter(entry => entry.start + entry.duration > start && entry.start < end), events: events.filter(entry => entry.start >= start && entry.start < end), inputs, visibility, hidden: document.hidden }; },
-    dispose() { active = false; cancelAnimationFrame(raf); for (const observer of observers) observer.disconnect(); for (const type of ['wheel', 'pointerdown', 'keydown']) removeEventListener(type, onInput, true); document.removeEventListener('visibilitychange', onVisibility); delete window.__maRealPerf; }
+    stop() {
+      const end = performance.now();
+      for (const { observer, callback } of observers) callback(observer.takeRecords());
+      active = false;
+      return { start, end, frames, longtasks: longtasks.filter(entry => entry.start + entry.duration > start && entry.start < end), events: events.filter(entry => entry.start >= start && entry.start < end), inputs, visibility, hidden: document.hidden }; },
+    dispose() { active = false; cancelAnimationFrame(raf); for (const { observer } of observers) observer.disconnect(); for (const type of ['wheel', 'pointerdown', 'keydown']) removeEventListener(type, onInput, true); document.removeEventListener('visibilitychange', onVisibility); delete window.__maRealPerf; }
   };
   return { supported };
 }
@@ -60,7 +68,11 @@ function inspectElement(selector, index = 0, witnessSelector) {
   const y = Math.max(1, Math.min(innerHeight - 1, rect.top + rect.height / 2));
   const hit = document.elementFromPoint(x, y);
   if (!hit || !(element === hit || element.contains(hit))) throw new Error('Scenario target is obscured/offscreen');
-  const witness = witnessSelector ? document.querySelector(witnessSelector) : element;
+  const witnesses = witnessSelector ? [...document.querySelectorAll(witnessSelector)].filter(candidate =>
+    candidate.getClientRects().length && !candidate.closest('[hidden],[inert],[aria-hidden="true"]') &&
+    getComputedStyle(candidate).visibility === 'visible') : [element];
+  if (witnesses.length > 1) throw new Error('Ambiguous scenario witness');
+  const witness = witnesses[0];
   if (!witness) throw new Error('Scenario witness missing');
   // Hash locally. Never return content, titles, message text, aria labels, or file contents over CDP.
   const text = witness.textContent || '';
@@ -136,8 +148,17 @@ function validateScenario(config) {
   const rounds = config.rounds ?? 3;
   if (!Number.isInteger(rounds) || rounds < 1 || rounds > 20) throw new Error('rounds must be 1..20');
   if (config.cacheState === 'first-entry' && rounds !== 1) throw new Error('first-entry must have one round; record warm repetitions separately');
+  if (config.cacheState === 'warm' && rounds < 3) throw new Error('warm needs at least 3 rounds');
+  if (new Set(config.steps.map(step => step.name)).size !== config.steps.length) throw new Error('Duplicate measured step name');
+  for (const key of ['settleMs', 'calibrationMs', 'readyTimeoutMs']) {
+    if (config[key] != null && (!Number.isFinite(config[key]) || config[key] < 0)) throw new Error('Invalid scenario time');
+  }
   for (const step of [...(config.prepare || []), ...config.steps]) {
-    if (!step.name || !['idle', 'scroll', 'click', 'key', 'hover'].includes(step.kind)) throw new Error('Every step needs a name and idle/scroll/click/key/hover kind');
+    for (const key of ['beforeMs', 'afterMs', 'durationMs', 'intervalMs']) {
+      if (step[key] != null && (!Number.isFinite(step[key]) || step[key] < 0)) throw new Error('Invalid step time');
+    }
+    if (step.index != null && (!Number.isSafeInteger(step.index) || step.index < 0)) throw new Error('Invalid selector index');
+    if (typeof step.name !== 'string' || !step.name.trim() || !['idle', 'scroll', 'click', 'key', 'hover'].includes(step.kind)) throw new Error('Every step needs a name and idle/scroll/click/key/hover kind');
     if (!['idle', 'key'].includes(step.kind) && !step.selector) throw new Error('Interactive step needs selector');
     if (['click', 'key', 'hover'].includes(step.kind)) {
       const ready = Array.isArray(step.ready) ? step.ready : [step.ready];
@@ -173,12 +194,22 @@ async function main() {
   fs.mkdirSync(path.dirname(path.resolve(outputPath)), { recursive: true });
   const config = JSON.parse(fs.readFileSync(scenarioPath, 'utf8'));
   const rounds = validateScenario(config);
-  const report = { schema: 1, toolRevision: 2, readinessPolicy: 'visible-ancestors-viewport-v1', status: 'incomplete', ...scenarioProvenance(config), scenarioId: config.id, cacheState: config.cacheState, build: config.build || 'unrecorded', profileEnabled: Boolean(config.profile), startedAt: new Date().toISOString(), results: [], errors: [], warnings: [] };
-  const probeOwnerToken = process.env.METAAGENT_PERF_PROBE_OWNER || null;
-  const cdp = await connectCdp(port, config.targetId);
+  const diagnostic = process.env.MUSTER_PERF_DIAGNOSTIC || (config.profile ? 'cpu' : 'none');
+  const report = { schema: 1, toolRevision: 3, diagnostic, targetId: config.targetId || null, readinessPolicy: 'visible-ancestors-viewport-v1', status: 'incomplete', ...scenarioProvenance(config), scenarioId: config.id, cacheState: config.cacheState, build: config.build || 'unrecorded', profileEnabled: Boolean(config.profile), startedAt: new Date().toISOString(), results: [], errors: [], warnings: [] };
+  const probeOwnerToken = process.env.METAAGENT_PERF_PROBE_OWNER || randomUUID();
+  const save = () => {
+    report.finishedAt = new Date().toISOString();
+    fs.writeFileSync(outputPath, JSON.stringify(report, null, 2), { flag: 'wx', mode: 0o600 });
+  };
+  const cdp = await connectCdp(port, config.targetId).catch(error => {
+    report.errors.push(error.message);
+    save();
+    throw error;
+  });
+  report.targetId = cdp.page.id;
   let probeInstalled = false, profilerRunning = false, exceptionCount = 0, consoleErrorCount = 0;
   cdp.onEvent(message => { if (message.method === 'Runtime.exceptionThrown') exceptionCount++; if (message.method === 'Runtime.consoleAPICalled' && ['error', 'assert'].includes(message.params.type)) consoleErrorCount++; });
-  const inspect = step => cdp.evaluate(`(${inspectElement.toString()})(${JSON.stringify(step.selector)},${JSON.stringify(step.index || 0)},${JSON.stringify(step.witnessSelector)})`, { allowedExceptionMessages: ['Visible scenario target missing', 'Scenario target is obscured/offscreen', 'Scenario witness missing'] });
+  const inspect = step => cdp.evaluate(`(${inspectElement.toString()})(${JSON.stringify(step.selector)},${JSON.stringify(step.index || 0)},${JSON.stringify(step.witnessSelector)})`, { allowedExceptionMessages: ['Visible scenario target missing', 'Scenario target is obscured/offscreen', 'Scenario witness missing', 'Ambiguous scenario witness'] });
   const waitReady = async ready => {
     const assertions = Array.isArray(ready) ? ready : [ready];
     const started = performance.now();
@@ -206,6 +237,13 @@ async function main() {
       stage = 'pre-settle'; await sleep(step.beforeMs ?? config.settleMs ?? 500);
       stage = 'inspect-before';
       const before = step.kind === 'idle' || !step.selector ? null : await inspect(step);
+      if (step.ready && ['click', 'key', 'hover'].includes(step.kind)) {
+        stage = 'verify-transition';
+        const assertions = Array.isArray(step.ready) ? step.ready : [step.ready];
+        if (await cdp.evaluate(`(${readyAssertionsMatch.toString()})(${JSON.stringify(assertions)})`)) {
+          throw new Error('Navigation already satisfies all ready conditions before input');
+        }
+      }
       const errorStart = { exceptionCount, consoleErrorCount };
       stage = 'start-profile';
       if (record && config.profile) { await cdp.call('Profiler.start'); profilerRunning = profileStarted = true; }
@@ -263,12 +301,23 @@ async function main() {
       const afterTarget = step.afterSelector ? { ...step, selector: step.afterSelector, index: 0 } : step;
       const after = step.kind === 'idle' || !afterTarget.selector ? null : await inspect(afterTarget);
       stage = 'validate-result';
+      if (step.ready && ['click', 'key', 'hover'].includes(step.kind)) {
+        const assertions = Array.isArray(step.ready) ? step.ready : [step.ready];
+        if (!await cdp.evaluate(`(${readyAssertionsMatch.toString()})(${JSON.stringify(assertions)})`)) {
+          throw new Error('Navigation target no longer ready after settling');
+        }
+      }
       if (probe.hidden || probe.visibility.some(change => change.hidden)) throw new Error('Application became hidden during measurement');
       if (probe.frames.length < 5) throw new Error('Too few renderer frames; result is invalid');
       if (step.kind === 'scroll' && Math.sign(after.scrollTop - before.scrollTop) !== Math.sign(step.deltaY)) throw new Error('Wheel did not move the intended scroller in the requested direction');
+      const inputs = step.kind === 'scroll' ? probe.inputs.filter(input => input.type === 'wheel') : probe.inputs;
+      if (step.kind === 'idle' && inputs.length) throw new Error('Unexpected input during idle measurement');
+      if (step.kind === 'scroll' && (!inputs.length || inputs.length !== probe.inputs.length)) {
+        throw new Error('Missing wheel input or unrelated input during scroll');
+      }
       if (step.assertStableWitness && (before.witnessHash !== after.witnessHash || before.witnessChars !== after.witnessChars)) throw new Error('Content witness changed; performance comparison cannot imply equivalent output');
       if (exceptionCount > errorStart.exceptionCount || consoleErrorCount > errorStart.consoleErrorCount) throw new Error('Renderer emitted an exception/error during the action (text omitted)');
-      result = { name: step.name, round, kind: step.kind, durationMs: probe.end - probe.start, readyMs, before, after, frames: summarizeFrames(probe.frames, report.calibration.budgetMs), firstFrameDelayMs: probe.frames[0] ?? null, longtasks: summarize(probe.longtasks.map(entry => Math.min(probe.end, entry.start + entry.duration) - Math.max(probe.start, entry.start))), eventTiming: { duration: summarize(probe.events.map(entry => entry.duration)), inputDelay: summarize(probe.events.map(entry => entry.inputDelay)), processing: summarize(probe.events.map(entry => entry.processing)) }, observedInput: { clock: 'performance.now-at-callback', count: probe.inputs.length, inputDelay: summarize(probe.inputs.map(input => input.inputDelay)), receivedToNextRaf: summarize(probe.inputs.map(input => input.toNextRaf)) }, dispatch: { requestedIntervalMs: step.kind === 'scroll' ? step.intervalMs ?? 16 : null, maxInFlight: step.kind === 'scroll' ? step.maxInFlight ?? 1 : null, roundtripMs: summarize(dispatchMs), latenessMs: summarize(dispatchLatenessMs), cadenceMs: summarize(dispatchAtMs.slice(1).map((time, index) => time - dispatchAtMs[index])) }, metrics: metricDelta(metricsBefore, metricsAfter, probe.end - probe.start), raw: probe };
+      result = { name: step.name, round, kind: step.kind, durationMs: probe.end - probe.start, readyMs, before, after, frames: summarizeFrames(probe.frames, report.calibration.budgetMs), firstFrameDelayMs: probe.frames[0] ?? null, longtasks: summarize(probe.longtasks.map(entry => Math.min(probe.end, entry.start + entry.duration) - Math.max(probe.start, entry.start))), eventTiming: { duration: summarize(probe.events.map(entry => entry.duration)), inputDelay: summarize(probe.events.map(entry => entry.inputDelay)), processing: summarize(probe.events.map(entry => entry.processing)) }, observedInput: { clock: 'performance.now-at-callback', count: inputs.length, inputDelay: summarize(inputs.map(input => input.inputDelay)), receivedToNextRaf: summarize(inputs.map(input => input.toNextRaf)) }, dispatch: { requestedIntervalMs: step.kind === 'scroll' ? step.intervalMs ?? 16 : null, maxInFlight: step.kind === 'scroll' ? step.maxInFlight ?? 1 : null, roundtripMs: summarize(dispatchMs), latenessMs: summarize(dispatchLatenessMs), cadenceMs: summarize(dispatchAtMs.slice(1).map((time, index) => time - dispatchAtMs[index])) }, metrics: metricDelta(metricsBefore, metricsAfter, probe.end - probe.start), raw: probe };
       if (step.kind === 'scroll' && result.dispatch.latenessMs.p95 > Math.max(2, (step.intervalMs ?? 16) * .25)) report.warnings.push(`Requested input cadence was not maintained for ${step.name}; use actual dispatch cadence and lateness, not the requested interval, when interpreting this capture`);
       if (record) {
         stage = 'write-result';
@@ -307,7 +356,7 @@ async function main() {
   };
   try {
     await cdp.call('Runtime.enable'); await cdp.call('Performance.enable');
-    report.environment = await cdp.evaluate('({width:innerWidth,height:innerHeight,dpr:devicePixelRatio,hidden:document.hidden,userAgent:navigator.userAgent})');
+    report.environment = await cdp.evaluate('({width:innerWidth,height:innerHeight,dpr:devicePixelRatio,hidden:document.hidden,userAgent:navigator.userAgent,reducedMotion:matchMedia("(prefers-reduced-motion: reduce)").matches,motion:document.documentElement.dataset.uiMotion || null})');
     if (report.environment.hidden) throw new Error('Keep the actual application visible and unobscured');
     report.probe = await cdp.evaluate(`(${installProbe.toString()})(${JSON.stringify(probeOwnerToken)})`); probeInstalled = true;
     if (!report.probe.supported.includes('longtask')) report.warnings.push('Long Task API unavailable; count is not proof of no long tasks');
@@ -328,9 +377,8 @@ async function main() {
   finally {
     try { if (profilerRunning) await cdp.call('Profiler.stop'); if (probeInstalled) await cdp.evaluate(`(${disposeOwnedProbe.toString()})(${JSON.stringify(probeOwnerToken)})`); }
     catch (error) { report.status = 'incomplete'; report.errors.push(`Probe cleanup failed: ${error.message}`); }
-    cdp.close(); report.finishedAt = new Date().toISOString();
-    fs.mkdirSync(path.dirname(path.resolve(outputPath)), { recursive: true });
-    fs.writeFileSync(outputPath, JSON.stringify(report, null, 2), { flag: 'wx' });
+    cdp.close();
+    save();
     if (report.status !== 'complete') process.exitCode = 1;
   }
 }

@@ -73,6 +73,7 @@ export type IpcEventMap = {
     requestId: string;
     title: string;
     detail: string;
+    keepCurrentView?: boolean;
     localOnly?: boolean;
     desktopEvidence?: import('./confirmDialog').DesktopEvidencePreview;
     inboundMcpReview?: import('./inboundMcp').InboundMcpReview;

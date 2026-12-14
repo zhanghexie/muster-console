@@ -6,7 +6,7 @@ test.use({ isolatedSandbox: true });
 
 function recordOverviewFrames(page: Page) {
   return page.evaluateHandle(() => {
-    const frames: Array<{ backdrop: number; underlay: number; foreground: number }> = [];
+    const frames: Array<{ backdrop: number; underlay: number; foreground: number; overlap: boolean }> = [];
     const opacity = (element: Element) => Number(getComputedStyle(element).opacity);
     let raf: number;
     const sample = () => {
@@ -17,10 +17,14 @@ function recordOverviewFrames(page: Page) {
         const foreground = overview!.querySelectorAll(
           '.scheduler-overview-card, .scheduler-stage-thumbnail, .scheduler-overview-tools, .scheduler-overview-empty'
         );
+        const columns = Array.from(overview!.querySelectorAll(
+          '.scheduler-overview-track:not([data-stage-manager]) > .scheduler-overview-slot:not([hidden]) .scheduler-overview-card'
+        ), card => card.getBoundingClientRect());
         frames.push({
           backdrop: opacity(backdrop),
           underlay: underlay.content === 'none' ? 1 : Number(underlay.opacity),
-          foreground: Math.max(0, ...Array.from(foreground, opacity))
+          foreground: Math.max(0, ...Array.from(foreground, opacity)),
+          overlap: columns.some((column, index) => index > 0 && column.left < columns[index - 1].right)
         });
       }
       raf = requestAnimationFrame(sample);
@@ -73,6 +77,7 @@ test('布局模式独立保留宽高，磨砂与面板分阶段开合', async ({
     expect(frames.some(frame => frame.foreground > 0.99), phase).toBe(true);
     expect(frames.some(frame => frame.backdrop > 0.05 && frame.backdrop < 0.95 && frame.foreground === 0), phase).toBe(true);
     expect(frames.filter(frame => frame.foreground > 0.01 && (frame.backdrop < 0.99 || frame.underlay < 0.99)), phase).toEqual([]);
+    expect(frames.filter(frame => frame.overlap), phase).toEqual([]);
   };
   const openAndSample = async (phase: string) => {
     await stack.locator('.agent-ws-stack-label').hover();
@@ -80,6 +85,21 @@ test('布局模式独立保留宽高，磨砂与面板分阶段开合', async ({
     await trigger.click();
     await expect(visibleCards.last()).toHaveCSS('opacity', '1');
     await checkSequence(recording, phase);
+    // 核对浏览器实际应用的时长，避开机器负载对逐帧计时的干扰。
+    const timing = await overview.evaluate(root => {
+      const backdrop = getComputedStyle(root.querySelector('.scheduler-overview-backdrop')!);
+      const cards = Array.from(root.querySelectorAll('.scheduler-overview-slot:not([hidden]) .scheduler-overview-card'),
+        card => getComputedStyle(card));
+      const seconds = (value: string) => parseFloat(value) / (value.endsWith('ms') ? 1000 : 1);
+      return {
+        cover: seconds(backdrop.transitionDuration),
+        last: Math.max(...cards.map(card => seconds(card.transitionDuration) + seconds(card.transitionDelay))),
+        micro: seconds(backdrop.getPropertyValue('--dur-micro')),
+        panel: seconds(backdrop.getPropertyValue('--dur-panel'))
+      };
+    });
+    expect(timing.cover, phase).toBeLessThanOrEqual(timing.micro);
+    expect(timing.last, phase).toBeLessThan(timing.panel);
   };
   const closeAndSample = async (phase: string) => {
     const recording = await recordOverviewFrames(win);

@@ -106,3 +106,7 @@ export function graphExpansion(definition: WorkflowGraphDefinition, node: Workfl
   const [{ key, nodes, edges, reason }] = candidates;
   return { key, nodes, edges, reason, expectedRevision: context.revision };
 }
+/** Stable identity for the assistant reply belonging to this workflow assignment. */
+export function workflowAssistantMessageId(creationKey: string): string {
+  return `workflow-assistant-${creationKey}`;
+}

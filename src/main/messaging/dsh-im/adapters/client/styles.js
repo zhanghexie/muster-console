@@ -1,3 +1,5 @@
+import { installStyles } from './install-styles.js';
+
 export const IM_STYLE_ID = 'muster-channel-settings';
 
 const CSS = String.raw`
@@ -841,13 +843,5 @@ const CSS = String.raw`
 `;
 
 export function installImStyles() {
-  if (typeof document === 'undefined') return () => {};
-  const existing = document.querySelector(`style[data-plugin-css="${IM_STYLE_ID}"]`);
-  if (existing) return () => {};
-  const style = document.createElement('style');
-  style.dataset.plugin = '@xmanrui/dsh-im';
-  style.dataset.pluginCss = IM_STYLE_ID;
-  style.textContent = CSS;
-  document.head.appendChild(style);
-  return () => style.remove();
+  return installStyles(IM_STYLE_ID, CSS);
 }

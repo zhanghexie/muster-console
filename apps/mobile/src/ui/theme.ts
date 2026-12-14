@@ -1,13 +1,14 @@
 import * as SecureStore from 'expo-secure-store';
 import { createContext, createElement, type ReactNode, useContext, useEffect, useRef, useState } from 'react';
 import { Appearance, Platform, StyleSheet, useColorScheme } from 'react-native';
+import type { LabelKey } from '../i18n';
 
 export type MobileAppearance = 'system' | 'light' | 'dark';
 
 type AppearancePreference = {
   mode: MobileAppearance;
   saving: boolean;
-  error?: string;
+  error?: LabelKey;
   select: (mode: MobileAppearance) => void;
 };
 
@@ -23,7 +24,7 @@ function applyNativeAppearance(mode: MobileAppearance) {
 export function MobileThemeProvider({ children }: { children: ReactNode }) {
   const [mode, setMode] = useState<MobileAppearance>('system');
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string>();
+  const [error, setError] = useState<LabelKey>();
   const mounted = useRef(false);
   const pending = useRef(false);
   const initialRead = useRef(Promise.resolve());

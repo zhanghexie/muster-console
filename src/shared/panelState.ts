@@ -6,6 +6,12 @@ import type { SplitPaneRef, CenterSnapLayoutId, CenterPaneSlot } from './centerS
 /** A center file target is bound to the current instance and ownership, not a caller-supplied path. */
 export interface CenterFileBinding { sel: string; tabId: string; content: string; centerOnly: boolean; pinned: boolean }
 
+// The host and renderer must compare the same ordered representation across awaits.
+export function backgroundPanelContent(target: Exclude<SplitPaneRef, { kind: 'empty' }>,
+  navigation?: CenterNavigationIdentity, file?: CenterFileBinding): string {
+  return JSON.stringify({ kind: 'center-background', target, navigation, file });
+}
+
 export interface FileEditorSnapshot {
   workspaceId: string;
   path: string;

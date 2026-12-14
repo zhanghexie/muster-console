@@ -111,7 +111,9 @@ module.exports.WebSocketServer = ws.WebSocketServer;
   for (const name of ['jsonc-parser', 'smol-toml', 'yaml', 'fflate', 'zod']) {
     const directory = path.join(tmpDir, 'node_modules', name);
     fs.mkdirSync(directory, { recursive: true });
-    fs.writeFileSync(path.join(directory, 'package.json'), JSON.stringify({ exports: './index.mjs' }));
+    const exports = name === 'zod' ? { '.': './index.mjs', './v4': './v4.mjs' } : './index.mjs';
+    fs.writeFileSync(path.join(directory, 'package.json'), JSON.stringify({ exports }));
+    if (name === 'zod') fs.writeFileSync(path.join(directory, 'v4.mjs'), `export * from ${JSON.stringify(import.meta.resolve('zod/v4'))};\n`);
     fs.writeFileSync(path.join(directory, 'index.mjs'), `export * from ${JSON.stringify(import.meta.resolve(name))};\n`);
   }
 

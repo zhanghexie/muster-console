@@ -1,3 +1,4 @@
+import { harnessCommunication } from '../../../shared/harnessCommunication';
 import type { AppContext } from '../../context';
 import type { WorkerTargetConfig } from '../../../shared/workerRouting';
 import { WORKER_ROUTING_SETTINGS_LOCATION } from '../../../shared/workerRouting';
@@ -60,7 +61,10 @@ export const workerOptionsHost = {
     }
     const failover = (surface: 'cli' | 'gui', runtimeId: string) => surface === 'cli' ? 'before-launch' : runtimeId === 'codex-gui'
       ? 'native-settlement-and-cross-harness-with-user-consent' : 'native-settlement-within-harness';
-    if (mode === 'harnesses') return { harnesses: listWorkerHarnesses(ctx).map(item => ({ ...item, tierFailover: failover(item.surface, item.runtimeId) })) };
+    if (mode === 'harnesses') return { harnesses: listWorkerHarnesses(ctx).map(item => ({
+      ...item, tierFailover: failover(item.surface, item.runtimeId),
+      communication: harnessCommunication(item.surface, item.runtimeId, ctx.runtimes.get(item.runtimeId))
+    })) };
     if ((mode !== 'models' && mode !== 'native-settings') || !optionText(args.harnessId) || (args.surface !== 'gui' && args.surface !== 'cli')) throw new WorkerOptionError('Choose a Harness and its gui or cli surface.');
     const harness = listWorkerHarnesses(ctx).find(item => item.harnessId === args.harnessId && item.surface === args.surface);
     if (!harness?.enabled) throw new WorkerOptionError('Harness or surface unavailable. Read workers.options in harnesses mode.');

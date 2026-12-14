@@ -19,7 +19,7 @@ export function useComposerInsertBinding(draftBucket: string | null, requireTarg
     if (composerInsert.target) onTargetedInsert?.();
     const chunk = composerInsert.text;
     const prev = valueRef.current;
-    // replace（R-20 建议回复点击）：整框替换草稿；缺省仍是追加（划词插入原行为）
+    // replace=true：整框替换草稿；缺省仍是追加（划词插入原行为）
     if (chunk || composerInsert.replace) {
       const next =
         composerInsert.replace || !prev.trim().length

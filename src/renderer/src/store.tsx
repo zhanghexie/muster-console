@@ -352,7 +352,7 @@ export function StoreProvider({ children }: { children: React.ReactNode; }): Rea
   const [chatWorkspaceId, setChatWorkspaceId] = useState<string | null>(null);
   const [confirms, setConfirms] = useState<ConfirmRequest[]>([]);
   // IPC 关闭与点击可能发生在同一帧；同步失效，避免退场快照/旧回调再次发送批准。
-  const pendingConfirmIds = useRef(new Set<string>());
+  const pendingConfirms = useRef(new Map<string, boolean>());
   const confirmQueueListeners = useRef(new Set<ConfirmQueueEvent>());
   const subscribeConfirmQueue = useCallback((listener: ConfirmQueueEvent) => {
     confirmQueueListeners.current.add(listener);
@@ -446,7 +446,7 @@ export function StoreProvider({ children }: { children: React.ReactNode; }): Rea
         return;
       }
       insertNonceRef.current += 1;
-      // replace=true：整框替换草稿（R-20 建议回复「填入可编辑」语义）；
+      // replace=true：整框替换草稿；
       // 缺省仍是追加（划词插入等既有行为不变）
       setComposerInsert({
         text,
@@ -617,15 +617,16 @@ export function StoreProvider({ children }: { children: React.ReactNode; }): Rea
     });
   });
   useIpcEvent('ui:confirm', confirm => {
-    const wasEmpty = pendingConfirmIds.current.size === 0;
-    pendingConfirmIds.current.add(confirm.requestId);
+    const revealScheduler = !confirm.keepCurrentView;
+    const shouldReveal = revealScheduler && !Array.from(pendingConfirms.current.values()).includes(true);
+    pendingConfirms.current.set(confirm.requestId, revealScheduler);
     setConfirms(previous => [...previous, confirm]);
-    if (wasEmpty && activeWorkspaceId) {
+    if (shouldReveal && activeWorkspaceId) {
       confirmQueueListeners.current.forEach(listener => listener(activeWorkspaceId));
     }
   });
   useIpcEvent('ui:confirmClosed', ({ requestId }) => {
-    pendingConfirmIds.current.delete(requestId);
+    pendingConfirms.current.delete(requestId);
     setConfirms(previous => previous.filter(confirm => confirm.requestId !== requestId));
   });
   useIpcEvent('ui:dialog', dialog => setDialogs(previous => [...previous, dialog]));
@@ -660,7 +661,7 @@ export function StoreProvider({ children }: { children: React.ReactNode; }): Rea
       cancelledBy?: ConfirmCancelledBy,
       decision?: PermissionDecision
     ): void => {
-      if (!pendingConfirmIds.current.delete(requestId)) return;
+      if (!pendingConfirms.current.delete(requestId)) return;
       // 仅在带四态应答时追加第 4 参：旧双按钮路径保持 3 参调用形状
       if (decision) window.api.confirmRespond(requestId, confirmed, cancelledBy, decision);
       else window.api.confirmRespond(requestId, confirmed, cancelledBy);
@@ -941,7 +942,7 @@ export function useChatPanelOpen(): boolean {
   return useContext(ChatPanelOpenContext);
 }
 
-/** Subscribe to new empty-to-pending confirmation transitions while the surface is active. */
+/** Subscribe when the first pending confirmation that reveals the scheduler arrives. */
 export function useConfirmQueueOpened(listener: ConfirmQueueEvent): void {
   useExternalEvent(useContext(ConfirmQueueContext), listener);
 }

@@ -114,3 +114,27 @@ test('宿主视图只读取自身工作区账本', async () => {
     assert.ok(counter.count <= 1, `宿主视图重新打开了 ${counter.count} 份自身工作区账本`);
   } finally { counter.restore(); }
 });
+
+test('point lookup, read receipt, reply lookup and targeted wake skip unrelated headers', async t => {
+  const w = world();
+  const { MailboxWakes } = await load('main/messages/wake.ts');
+  const wakes = new MailboxWakes(w.ctx);
+  t.after(() => wakes.dispose());
+  const msg = await w.send('visible');
+  await store.appendAgentMessageToStore(w.dir, 'ws', {
+    from:'elsewhere', to:'other-session', ts:1, text:'unrelated-header-probe', receipt:'stored'
+  });
+  const parse = JSON.parse;
+  let unrelated = 0;
+  t.mock.method(JSON, 'parse', function (value, ...args) {
+    if (typeof value === 'string' && value.includes('unrelated-header-probe')) unrelated++;
+    return parse(value, ...args);
+  });
+  await wakes.flush('b','ws');
+  const result = await w.read({messageId:msg.messageId, mailboxWorkspaceId:'ws'});
+  assert.equal(result.text,'visible');
+  assert.equal(result.read,true);
+  await w.send('answer',{from:'b',to:'a',replyToHandle:msg.messageId,kind:'answer'});
+  assert.equal((await w.read({box:'sent'},'a')).messages[0].processingReceipt.kind,'answer');
+  assert.equal(unrelated,0);
+});

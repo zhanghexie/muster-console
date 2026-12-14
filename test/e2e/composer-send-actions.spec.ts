@@ -37,7 +37,7 @@ const test = base.extend<{ appCtx: AppContext }>({
   }, { scope: 'test' }]
 });
 
-test('调度直接发送：建议行保留且新气泡从输入区飞入', async ({ appCtx }) => {
+test('调度直接发送：行内建议不改变滚动留白且新气泡从输入区飞入', async ({ appCtx }) => {
   const { app, win: page } = appCtx;
   let modelRequests = 0;
   const model = http.createServer((request, response) => {
@@ -73,19 +73,16 @@ test('调度直接发送：建议行保留且新气泡从输入区飞入', async
     await page.emulateMedia({ reducedMotion: 'no-preference' });
     await page.locator('.agent-ws-stack-item.is-active .agent-notify-chat').click();
     const editor = panel.locator('.composer-editable');
-    const header = panel.locator('.chat-input-shell .composer-actions-header');
     const padding = () => panel.locator('.chat-surface-view').evaluate(root => {
       const wrap = root.querySelector<HTMLElement>('.agent-chat-composer-wrap')!;
       const row = wrap.querySelector<HTMLElement>('.chat-input-row')!;
       const list = root.querySelector<HTMLElement>('.chat-list')!;
       return {
-        filler: Number.parseFloat((root as HTMLElement).style.getPropertyValue('--composer-suggestion-filler')),
         bottom: Number.parseFloat(getComputedStyle(list).paddingBottom),
         extraMask: wrap.offsetHeight - row.offsetHeight - Number.parseFloat(getComputedStyle(wrap).paddingBottom)
       };
     });
     await expect(editor).toBeVisible();
-    await expect.poll(async () => (await padding()).filler).toBe(38);
     const empty = await padding();
     expect(empty.extraMask).toBeCloseTo(0, 0);
     const suggestion = '用简短的文本继续';
@@ -94,13 +91,12 @@ test('调度直接发送：建议行保留且新气泡从输入区飞入', async
         id: 'composer-offer', role: 'assistant', content: '请选一个后续操作。', createdAt: Date.now(), suggestedReplies: [suggestion]
       }] });
     }, { workspaceId: previous.workspaceId, suggestion });
-    await expect(header.locator('.suggestion-capsule')).toHaveCount(1);
-    await expect.poll(async () => (await padding()).filler).toBe(0);
+    await expect(panel.locator('.composer-ghost-suggestion')).toHaveText(suggestion);
     await expect.poll(async () => (await padding()).bottom).toBeCloseTo(empty.bottom, 0);
     await editor.focus();
     await editor.press('Tab');
     await expect(editor).toHaveText(suggestion);
-    await expect.poll(async () => (await padding()).filler).toBe(38);
+    await expect(panel.locator('.composer-ghost-suggestion')).toHaveCount(0);
     await expect.poll(async () => (await padding()).bottom).toBeCloseTo(empty.bottom, 0);
 
     const motion = await panel.evaluateHandle(node => {

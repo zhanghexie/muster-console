@@ -19,7 +19,6 @@ for (const [, exports, filename] of source.matchAll(/import \{ ([^}]+) \} from '
     exports.split(',').map(name => `export const ${name.trim()} = {};`).join('\n'));
 }
 compile('main/agentSession/tools/catalogHostTools.ts');
-fs.writeFileSync(path.join(out, 'main/browser/turnShotCapture.mjs'), 'export function recordBrowserToolUse() {}');
 
 const { buildCatalogHostTools } = await load('main/agentSession/tools/catalogHostTools.ts');
 const { buildProjectedGuiTools } = await load('main/agentSession/tools/projectedGuiTools.ts');
