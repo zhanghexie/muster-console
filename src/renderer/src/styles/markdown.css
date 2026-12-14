@@ -42,8 +42,8 @@
   line-height: 1.7;
 }
 
-/* Worker 回复只限制连续阅读的行长。代码、表格、图和部件沿用完整会话列。 */
-:where(.agent-chat-view .assistant.is-avatarless) .md-body.chat-text > :is(p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6, hr) {
+/* Worker 和调度共用正文行长，表格、代码与部件用满各自的可用宽度。 */
+:where(.agent-chat-view .assistant.is-avatarless, .chat-msg.is-scheduler-reply) .md-body.chat-text > :is(p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6, hr) {
   max-inline-size: calc(52 * var(--font-body));
 }
 
@@ -502,6 +502,13 @@
   word-break: keep-all;
 }
 
+/* 回复沿用文档表格的网格。中文说明可在列内换行，列头和长标识符仍可横滚。 */
+:where(.agent-chat-view .assistant.is-avatarless, .chat-msg.is-scheduler-reply) .chat-text .md-table-scroll td {
+  min-inline-size: 5em;
+  word-break: normal;
+  text-wrap: pretty;
+}
+
 /* 表格线 = 白名单内的描边（design.md §3）：外框圆角挂在 table 上，
  * 单元格只补右/下单线（separate 模型不双边），末行/末列去线避让外框 */
 .md-body th,
@@ -523,42 +530,6 @@
 .md-body tbody tr:last-child th,
 .md-body tbody tr:last-child td {
   border-bottom: none;
-}
-
-/* Worker 表格与正文左对齐，横线区分行。保留列头词组及长标识符的局部横滚。 */
-:where(.agent-chat-view .assistant.is-avatarless) .md-body.chat-text p:has(+ .md-table-scroll) {
-  margin-bottom: 0.5em;
-}
-
-:where(.agent-chat-view .assistant.is-avatarless) .chat-text .md-table-scroll > table {
-  border: none;
-  border-radius: 0;
-  font-size: var(--font-control);
-}
-
-:where(.agent-chat-view .assistant.is-avatarless) .chat-text .md-table-scroll :is(th, td) {
-  padding: 7px 10px;
-  min-inline-size: 5em;
-  vertical-align: top;
-  border-right: none;
-}
-
-:where(.agent-chat-view .assistant.is-avatarless) .chat-text .md-table-scroll th {
-  font-weight: 500;
-  border-bottom-color: var(--border-control);
-}
-
-:where(.agent-chat-view .assistant.is-avatarless) .chat-text .md-table-scroll td {
-  word-break: normal;
-}
-
-:where(.agent-chat-view .assistant.is-avatarless) .chat-text .md-table-scroll :is(th, td):first-child {
-  padding-inline-start: 0;
-  text-wrap: balance;
-}
-
-:where(.agent-chat-view .assistant.is-avatarless) .chat-text .md-table-scroll :is(th, td):last-child {
-  padding-inline-end: 0;
 }
 
 .md-body input[type='checkbox'] {
