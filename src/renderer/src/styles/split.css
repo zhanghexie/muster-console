@@ -236,6 +236,10 @@
 .center-panel.is-split:has(> .center-utility-layer.utility-placement-center:not([data-mp-stage='out'])) > .right-dock-home > .right-dock-surface > .xfade.is-shown {
   opacity: 1; visibility: visible;
 }
+/* Before the first split, contain the composer's own z-index under the preview too.
+ * A lifted source still floats above it via its inline z-index. */
+.center-panel:has(> .center-drag-scrim) > .xfade,
+.center-panel:has(> .center-drag-scrim) > .right-dock-home > .right-dock-surface > .xfade,
 .center-panel.is-split > .terminal-wrap, .center-panel.is-split > .agent-chat-view,
 .center-panel.is-split > .right-dock-home > .right-dock-surface > .terminal-wrap,
 .center-panel.is-split > .right-dock-home > .right-dock-surface > .agent-chat-view { z-index: 0; }

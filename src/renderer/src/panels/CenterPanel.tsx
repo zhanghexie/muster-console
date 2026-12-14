@@ -1006,7 +1006,9 @@ function CenterPanelInner({
   const actionRect = edgeAction === 'fullscreen' ? full : edgeAction === 'close'
     ? { ...full, top: Math.max(0, size.height - 112), height: Math.min(112, size.height) } : null;
   const previewRect = actionRect ?? (snapCell ? pixelRect(snapCell) : null);
-  const dragDecor = usePresenceValue(previewRect ? { rect: previewRect, action: edgeAction ?? ('layout' as const) } : null, MOTION.exitMs);
+  // A keyboard or button preview has no pointer to release. Freeze the hint with its drop target on exit.
+  const dropAction = edgeAction ?? (gesture.drag || nativeDrag ? 'layout' as const : null);
+  const dragDecor = usePresenceValue(previewRect ? { rect: previewRect, action: dropAction } : null, MOTION.exitMs);
   const nativePreviewFor = (target: CenterSnapTarget) => nativeDrag
     ? deriveCenterSplitIncomingSnapLayout(nativeDrag.primary, nativeDrag.original, nativeDrag.ref, target) : null;
   const nativeRefs = nativeDrag ? getCenterSplitPaneRefs(nativeDrag.primary, nativeDrag.original) : [];
@@ -1116,7 +1118,7 @@ function CenterPanelInner({
         <div className={`center-pane-blur center-pane-preview mp-scrim${dragDecor.value.action === 'close' ? ' is-close' : ''}`}
           {...dragDecor.presence.spread} style={dragDecor.value.rect} data-testid="center-snap-preview" />
       </div>}
-      {dragDecor.presence.mounted && dragDecor.value && <div className="center-drag-hint-pos" aria-hidden>
+      {dragDecor.presence.mounted && dragDecor.value?.action && <div className="center-drag-hint-pos" aria-hidden>
         <div className={`center-drag-hint mp-pop${dragDecor.value.action === 'close' ? ' is-close' : ''}`} {...dragDecor.presence.spread}>
           {dragDecor.value.action === 'close' ? <IconClose size={18}/> : <IconLayout size={18}/>}
           {t(({ left: '松开后左侧分屏', right: '松开后右侧分屏', fullscreen: '松开后全屏显示', close: '松开后关闭面板', layout: '松开后应用布局' })[dragDecor.value.action])}

@@ -2,6 +2,7 @@
  * native DataTransfer and iframe routing are not asserted here; their Chromium capture was retired in the
  * 2026-11-29 suite trim (see docs/features/testing.md), so jsdom 层只保留事件/几何契约。 */
 import React from 'react';
+import { readFileSync } from 'node:fs';
 import { act, createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { vi } from 'vitest';
 import { StoreProvider } from '../../src/renderer/src/store';
@@ -669,6 +670,27 @@ describe('hover pane toolbar', () => {
     expect(within(screen.getByRole('toolbar', { name: '定时任务' })).queryByRole('button', { name: '查找会话消息' })).toBeNull();
   });
 
+  it('单屏 GUI 选择布局时输入框层级留在会话内，键盘和悬停预选都不提示松手', async () => {
+    rows[0] = session('a', 'gui');
+    await mount();
+    const view = content('a');
+    expect(view.classList.contains('agent-chat-view')).toBe(true);
+    fireEvent.click(within(screen.getByRole('toolbar', { name: '会话甲' })).getByRole('button', { name: '选择分屏布局' }));
+    await waitFor(() => expect(main().dataset.snapTarget).toBe('halves:0'));
+    expect(getCenterSplitState().open).toBe(false);
+    // Check the stacking boundary on the real view root. jsdom does not paint the backdrop.
+    render(<style>{readFileSync('src/renderer/src/styles/split.css', 'utf8')}</style>);
+    expect(getComputedStyle(view).zIndex).toBe('0');
+    expect(Number(getComputedStyle(screen.getByTestId('center-drag-scrim')).zIndex)).toBeGreaterThan(0);
+    expect(screen.queryByText('松开后应用布局')).toBeNull();
+    fireEvent.pointerEnter(cell('halves', 1));
+    expect(screen.getByTestId('center-snap-preview').style.left).toBe('400px');
+    expect(screen.queryByText('松开后应用布局')).toBeNull();
+    fireEvent.keyDown(cell('halves', 0), { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByTestId('center-drag-scrim')).toBeNull());
+    expect(content('a')).toBe(view);
+  });
+
   it('分屏按钮直接打开布局条并支持Escape返回，中央三点保留菜单', async () => {
     await mount(); const toolbar = screen.getByRole('toolbar', { name: '会话甲' });
     fireEvent.click(within(toolbar).getByRole('button', { name: '选择分屏布局' }));
@@ -837,6 +859,7 @@ describe('production split: native drop contract and content focus (R2/R8/R9/R12
     expect(over.event.defaultPrevented).toBe(true); expect(over.dataTransfer.dropEffect).toBe(effect);
     expect(screen.getByTestId('center-native-drop-shield')).toBeTruthy();
     expect(main().dataset.snapTarget).toBe('halves:1');
+    expect(screen.getByText('松开后应用布局')).toBeTruthy();
     expect(screen.getByTestId('center-snap-preview').style.left).toBe('400px');
     expect(getCenterSplitState().open).toBe(false);
     dragEvent('drop', main(), ...cellPoint('stack', 0), payload, false, effect);
@@ -1116,6 +1139,7 @@ describe('production split: 6px pointer handle and reversible candidate layout',
     pointer(handle(1), 'pointermove', ...cellPoint('focus', 2));
     expect(main().dataset.snapTarget).toBe('focus:2');
     expect(content('b').style.transform).toContain('scale(0.32)'); expectFull(content('a'));
+    expect(screen.getByText('松开后应用布局')).toBeTruthy();
     expect(dimensions(screen.getByTestId('center-snap-preview'))).toEqual({ left: 400, top: 300, width: 400, height: 300 });
     expect(getCenterSplitState().dir).toBe('row'); expect(getCenterSplitState().ratio).toBe(0.65);
     fireEvent.keyDown(handle(1), { key: 'Escape' });
