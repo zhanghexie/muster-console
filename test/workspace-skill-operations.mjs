@@ -88,17 +88,6 @@ try {
   const { result: changed } = await listSkills('ws', 'claude-cli', cliSession.id);
   cliSession.cwd = a; resolveSkills([{ name: 'stale', description: '' }]);
   assert.match((await changed).error, /会话已变化/); assert.deepEqual(roots(), []);
-  cliSession.cliSuggestedReplies = { messageId: 'new', replies: ['新建议'] };
-  ctx.sessions.clearCliSuggestedReplies = (id, expected) => {
-    assert.equal(id, cliSession.id);
-    if (cliSession.cliSuggestedReplies?.messageId === expected) delete cliSession.cliSuggestedReplies;
-  };
-  const oldClear = await invokeIpcChannel('suggestions:clear', [{ kind: 'cli', targetId: cliSession.id, messageId: 'old', replies: ['旧建议'] }]);
-  assert.deepEqual(oldClear, { ok: true, cleared: false });
-  assert.equal(cliSession.cliSuggestedReplies.messageId, 'new', 'late clear cannot remove a newer batch');
-  const clear = await invokeIpcChannel('suggestions:clear', [{ kind: 'cli', targetId: cliSession.id, messageId: 'new', replies: ['新建议'] }]);
-  assert.deepEqual(clear, { ok: true, cleared: true });
-  assert.equal(cliSession.cliSuggestedReplies, undefined);
   const invalidTarget = await invokeIpcChannel('agent:listSkills', ['ws', 'unknown-runtime']);
   assert.deepEqual(invalidTarget.skills, []); assert.match(invalidTarget.error, /技能入口无效/);
   assert.deepEqual(roots(), [], 'invalid target cannot acquire a root lease');

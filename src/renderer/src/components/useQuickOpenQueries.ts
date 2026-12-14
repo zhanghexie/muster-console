@@ -80,7 +80,7 @@ function empty<T>(scope: string): QueryState<T> { return { scope, loading: false
 
 export function useQuickOpenFiles(workspaceId: string, revision: number, enabled: boolean, query = ''): QueryState<WorkspaceListedFile> {
   const scope = JSON.stringify([workspaceId, revision, query]);
-  const [state, setState] = useState<QueryState<WorkspaceListedFile>>(() => empty(scope));
+  const [state, setState] = useState<QueryState<WorkspaceListedFile>>(() => ({ scope, loading: enabled }));
   const cached = useRef<QueryState<WorkspaceListedFile>>();
   useEffect(() => {
     if (!enabled) return;
@@ -115,7 +115,7 @@ export function useQuickOpenFiles(workspaceId: string, revision: number, enabled
 export function useQuickOpenContent(workspaceId: string, revision: number, enabled: boolean,
   query: string, caseSensitive: boolean): QueryState<WorkspaceSearchHit> {
   const scope = JSON.stringify([workspaceId, revision, query, caseSensitive]);
-  const [state, setState] = useState<QueryState<WorkspaceSearchHit>>(() => empty(scope));
+  const [state, setState] = useState<QueryState<WorkspaceSearchHit>>(() => ({ scope, loading: enabled && !!query }));
   useEffect(() => {
     if (!enabled || !query) { setState(empty(scope)); return; }
     let alive = true;

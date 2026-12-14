@@ -113,3 +113,19 @@ it('手机提交前重检失败不创建，重新检测后用实际可用 ACP �
   fireEvent.click(await screen.findByRole('button', { name: 'ACP' }));
   await waitFor(() => expect(api.mockOf('sessions.create')).toHaveBeenCalledWith({ runtime: 'acp', piModeId: 'codex', workspaceId: 'own', rootId: 'b', rootsRevision: 3 }));
 });
+
+it('keeps the mobile session choices visible and disabled while rechecking Workers', async () => {
+  const api = currentApiMock();
+  render(view(p()));
+  await open();
+  const button = screen.getByRole('button', { name: 'Pi' });
+  let finish!: (value: unknown) => void;
+  api.override('runtimes.availability', () => new Promise(resolve => { finish = resolve; }));
+  act(() => api.emit('runtimes:availabilityChanged', {}));
+  expect(screen.getByRole('button', { name: 'Pi' })).toBe(button);
+  expect(button).toHaveProperty('disabled', true);
+  expect(screen.queryByText('正在检测 Worker…')).toBeNull();
+  await act(async () => finish({ runtimes: [], acpAgents: [], checkedAt: 2 }));
+  expect(screen.queryByRole('button', { name: 'Pi' })).toBeNull();
+  expect(screen.getByRole('button', { name: '重新检测 Worker' })).toBeTruthy();
+});

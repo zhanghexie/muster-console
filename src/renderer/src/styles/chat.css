@@ -1631,75 +1631,6 @@ div.scheduler-background-turn {
 }
 
 /* 输入区：纯色哑光面与中性细描边，队列和建议操作共用此壳。 */
-.chat-input-shell,
-.agent-composer-qip,
-.msg-note-bubble,
-.plan-card-revise-box,
-.ac-uq {
-  --fg-primary: var(--input-fg-primary);
-  --border-focus: var(--input-border-focus);
-  --fg-secondary: var(--input-fg-secondary);
-  --fg-muted: var(--input-fg-muted);
-  --fg-selected-primary: var(--input-fg-selected-primary);
-  --fg-selected-secondary: var(--input-fg-selected-secondary);
-  --fg-selected-muted: var(--input-fg-selected-muted);
-  --interaction-hover: var(--input-interaction-hover);
-  --interaction-pressed: var(--input-interaction-pressed);
-  --interaction-selected: var(--input-interaction-selected);
-  --interaction-selected-hover: var(--input-interaction-selected-hover);
-  --status-neutral-bg: var(--input-status-neutral-bg);
-  --status-neutral-fg: var(--input-status-neutral-fg);
-  --status-neutral-border: var(--input-status-neutral-border);
-  --status-success-bg: var(--input-status-success-bg);
-  --status-success-fg: var(--input-status-success-fg);
-  --status-success-border: var(--input-status-success-border);
-  --status-warning-bg: var(--input-status-warning-bg);
-  --status-warning-fg: var(--input-status-warning-fg);
-  --status-warning-border: var(--input-status-warning-border);
-  --status-danger-bg: var(--input-status-danger-bg);
-  --status-danger-fg: var(--input-status-danger-fg);
-  --status-danger-border: var(--input-status-danger-border);
-  --status-info-bg: var(--input-status-info-bg);
-  --status-info-fg: var(--input-status-info-fg);
-  --status-info-border: var(--input-status-info-border);
-}
-
-.composer-plus-menu,
-.agent-mode-menu,
-.agent-preset-menu,
-.agent-composer-menu,
-.agent-composer-model-menu,
-.chat-find-results,
-.ext-nav-menu,
-.ext-nav-dialog,
-.extension-task-tray > .acc {
-  --fg-primary: var(--overlay-fg-primary);
-  --border-focus: var(--overlay-border-focus);
-  --fg-secondary: var(--overlay-fg-secondary);
-  --fg-muted: var(--overlay-fg-muted);
-  --fg-selected-primary: var(--overlay-fg-selected-primary);
-  --fg-selected-secondary: var(--overlay-fg-selected-secondary);
-  --fg-selected-muted: var(--overlay-fg-selected-muted);
-  --interaction-hover: var(--overlay-interaction-hover);
-  --interaction-pressed: var(--overlay-interaction-pressed);
-  --interaction-selected: var(--overlay-interaction-selected);
-  --interaction-selected-hover: var(--overlay-interaction-selected-hover);
-  --status-neutral-bg: var(--overlay-status-neutral-bg);
-  --status-neutral-fg: var(--overlay-status-neutral-fg);
-  --status-neutral-border: var(--overlay-status-neutral-border);
-  --status-success-bg: var(--overlay-status-success-bg);
-  --status-success-fg: var(--overlay-status-success-fg);
-  --status-success-border: var(--overlay-status-success-border);
-  --status-warning-bg: var(--overlay-status-warning-bg);
-  --status-warning-fg: var(--overlay-status-warning-fg);
-  --status-warning-border: var(--overlay-status-warning-border);
-  --status-danger-bg: var(--overlay-status-danger-bg);
-  --status-danger-fg: var(--overlay-status-danger-fg);
-  --status-danger-border: var(--overlay-status-danger-border);
-  --status-info-bg: var(--overlay-status-info-bg);
-  --status-info-fg: var(--overlay-status-info-fg);
-  --status-info-border: var(--overlay-status-info-border);
-}
 
 .chat-input-shell {
   position: relative;
@@ -1912,6 +1843,7 @@ div.scheduler-background-turn {
 .composer-ghost-suggestion {
   position: absolute;
   inset: 10px 14px 2px;
+  user-select: none;
   overflow: hidden;
   color: var(--fg-muted);
   font-family: inherit;

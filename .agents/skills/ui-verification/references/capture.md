@@ -1,62 +1,40 @@
 # 真实组件截图与真 app 验证
 
-## 组件夹具：最常用的局部 UI 验证
+## 选择入口
 
-脚本 `scripts/capture-component.mjs` 用 esbuild 打包 TSX，在回环地址的动态端口提供本次夹具。Playwright 启动有独立临时 profile 的 Chromium，每组主题和宽度使用独立浏览器上下文。脚本使用生产 CSS，输出 PNG、`manifest.json` 和 `index.html`，结束时关闭浏览器和服务器，删除本次临时构建目录。
+在仓库根目录设置 `S=.agents/skills/ui-verification/scripts`。PowerShell 用 `$S = '.agents/skills/ui-verification/scripts'`。根据改动文件名找预设和相关测试。匹配只提供线索，未命中和跨组件行为需手动核实。
 
-```powershell
-# 默认示例：AgentComposer / ChatMessageView，空、编辑、列表续写、发送后四个状态
-node .agents/skills/ui-verification/scripts/capture-component.mjs
-
-# 确定输出位置；只选择当前风险需要的主题/宽度
-node .agents/skills/ui-verification/scripts/capture-component.mjs --out .tmp/ui-captures/my-task --themes light,dark --widths 780,390
-
-# 指向自定义生产组件夹具和动作模块
-node .agents/skills/ui-verification/scripts/capture-component.mjs --fixture .tmp/my-task/fixture.tsx --scenario .tmp/my-task/scenario.mjs --target .my-panel --styles base,chat,float --out .tmp/ui-captures/my-task
+```sh
+node "$S/scenarios.mjs" src/renderer/src/components/CustomSelect.tsx
+node "$S/capture-component.mjs" --preset picker --themes light,dark --widths 780,390
+node "$S/capture-component.mjs" --preset editor --themes dark --widths 390 --locale en --zoom 1.1 --strict
 ```
 
-默认使用与项目 Playwright 版本匹配的 Chromium Headless Shell。缺失时执行 `npx playwright install --only-shell chromium`，Linux 一并安装 Playwright 所需系统依赖。指定 `--chrome EXE` 或设置 `CHROME_EXECUTABLE` 可显式切换可执行文件。启动失败会记录原始错误并重试一次。
+| --preset | 主要动作 |
+|---|---|
+| composer（默认） | 输入、列表续写与退出、发送原文与消息排版 |
+| editor | 首键、撤销重做、指针拖选、中英文长行与换行 |
+| picker | 生产 CustomSelect、真实顶层、禁用项、焦点、快速反转及减少动态效果 |
+| overlay / focus | 菜单子层、键盘和提示框 / 导航树焦点环和强制颜色 |
+| motion / activity | 中间帧、反转、分段选择 / 活动指示器与完成态卸载 |
+| markdown / tasks | 代码块和复制 / 后台任务、终端和输入区 |
 
-### TSX 夹具契约
+默认各组独立上下文。按风险覆盖典型与极限状态，不把所有维度相乘。--widths 是视口，--height 默认 900，--container 单独指定 #root 的 CSS 宽度。--scale 指设备像素比，--zoom 是根 CSS zoom，两者范围 0.5–3，都不能替代 OS 缩放真机验收。--locale zh-CN 或 en 设置浏览器语言和夹具初始缓存；依赖中文名称的场景换语言需适配断言。--motion reduce 模拟系统偏好，部分动效专项会在动作中主动切换偏好。--show-scrollbars 保留滚动条。
 
-- 模块自行挂载到 `#root`，导入**本次生产组件**；`@workbench/` 由脚本映射到仓库根。复制随附 `assets/composer-fixture.tsx` 到 `.tmp/` 时一起复制 `fixture-api.ts`（本地相对 import），再替换目标组件和场景。
-- 在首个生产模块求值前装好必需 `window.api` mock。随附 `assets/fixture-api.ts` 记录调用，读取返回符合 store 形状；未知调用记录到 `window.__uiFixture.unmocked`，不能据此断言真实 IPC 正常。
-- 从 query 取 `theme`，通过生产 `applyTheme(builtinTheme(theme))` 应用主题，不只改 `data-theme`；需要本次真实工作区色时在夹具中走对应生产逻辑。
-- 生产字体由 base.css 加载；有用户自定义字体时走实际初始化或指定 `--font`。以真实已加载的 FontFace 与目标 computed family 共同确认，不能凭字体名出现在 CSS 中宣称加载成功。
-- 模拟发送回调只收集草稿；若要证明 app 管线，升级为 Electron。
-- CSS 顺序与当前 `src/renderer/src/styles.css` 对照。只加载用到的 CSS；弹层、队列、批注往往还需 `float`、`agent-chat` 等文件。
+## 自定义生产组件
 
-### 动作模块契约
-
-导出默认 async 函数，参数 `{ page, theme, width, capture, assert }`。用真实 locator/按键进入状态，在关键点调用 `await capture('editing')`。可以读取夹具收集的回调值并断言最终内容。
-
-```js
-export default async function ({ page, capture, assert }) {
-  const editor = page.getByRole('textbox');
-  await editor.waitFor();
-  await capture('empty');
-  await editor.click();
-  await editor.pressSequentially('1. xxxx');
-  await editor.press('Shift+Enter');
-  assert.equal(await editor.locator('[data-md="ordered"]').last().getAttribute('data-marker'), '2.');
-  await capture('continued');
-}
+```sh
+node "$S/capture-component.mjs" --fixture .tmp/example/fixture.tsx --scenario .tmp/example/scenario.mjs --target .panel --styles base,float,dialogs --out .tmp/ui-captures/example
 ```
 
-默认 `capture` 等待两个绘制帧，隐藏闪烁光标并禁动画。中间态/动画验证使用 `capture('mid-motion', { animations: 'allow', caret: 'initial' })`，场景自己控制截取时机；脚本不自动冻结整个 app。
-
-`--target` 决定测量元素，PNG 仍保留整个 viewport 的上下文；需要对照边距时保留共同父框。每张记录 viewport、目标边界/scroll 尺寸、computed 字体/颜色/背景和页面溢出情况。脚本不替你判断审美或所有可访问性问题。
-
-### 字体与错误口径
-
-- 使用 `base.css` 和默认 OPPO Sans 时，夹具在挂载前下载生产样式引用的 WOFF2，同一批截图复用实际字体字节。字体下载各最多两次，默认要求 400/500 FontFace 已加载，且 `--target` 的首选 computed family 使用它。
-- 仅验证行为、且明确允许字体回退时传 `--allow-fallback-font`；manifest 标记回退风险。不能用这次图片证明 OPPO 字体可读性通过。
-- `manifest.json` 记录浏览器版本、夹具地址、字体状态、页面错误、失败请求、未知 mock 调用和清理错误。启动、字体、场景断言及清理失败会以非零状态退出并输出具体错误。单个场景的错误记录到对应主题和宽度，一并保留已生成的截图。失败请求和未知 mock 需要结合场景判断。
-- `visualReview` 始终初始为 `pending`。打开实际 PNG 后在产物目录写简短 `review.md`，注明看过哪些图、对应预期、问题及未覆盖状态。不要预先写「已通过」。
+- 从 assets/composer-fixture.tsx 和 fixture-api.ts 起步。夹具挂载到 #root，@workbench 指仓库根，最先导入模拟 API，再导入实际组件。通过 query 的 theme 调用生产 applyTheme 和 builtinTheme。传入场景的 API 见[断言接口](checks.md)。
+- 脚本用 esbuild、回环端口和 Playwright Chromium。挂载前按 src/renderer/src/styles.css 加载全部入口样式。显式传 --styles 时仅加载指定文件并按入口排序。TooltipHost 记得 dialogs，不能漏掉父容器、浮层和键盘样式。局部选择不能证明整套 CSS 兼容。启动与默认 OPPO 字体预取各可重试一次。缺浏览器时用 `npx playwright install --only-shell chromium`，Linux 另检查系统依赖。--chrome 或 CHROME_EXECUTABLE 可显式指定。
+- 想只生成图片时加 --capture-only。正常模式没调用 capture 会自动截 current，但仍需行为断言。场景失败保留已拍的图片和可取得的失败截图。未知模拟 API 默认失败，先补正确返回值和调用断言，必要时用 --allow-api 跟逗号分隔的已核实无关读取名。页面及清理错误非零，--strict 另把未声明的布局风险和失败请求升为失败。不要以允许列表跳过关键写入。
+- --font 默认 OPPO Sans。明确接受字体回退时用 --allow-fallback-font，不能据此验收字体或做正式对比。核对控制台、请求和 mock 证据。产物位于仓库 .tmp/ 下，如果指定目录已非空会创建子目录，使用控制台实际路径。详见[对比与复核](review.md)。
 
 ## 完整应用 / Electron
 
-先读 `docs/features/ui-capture.md`。本仓 `npm run capture:ui` 会启动**真实 userData 的非沙盒实例**并遍历主要页面，导航可持久化布局/页签；它不是隔离组件测试，也不是每个 UI 修改的必跑项。用户要求整 app 审查或局部夹具不足时才选择它，先了解现有运行实例/数据范围。
+先读 `docs/features/ui-capture.md`。本仓 `npm run capture:ui` 会启动**真实 userData 的非沙盒实例**并遍历主要页面，导航可持久化布局/页签；它不是隔离组件测试，也不是每个 UI 修改的必跑项。只在明确授权使用真实数据且不触及受限内容时考虑，优先隔离验证。
 
 需要主进程链路时，复用 `test/e2e/fixtures/electron.ts` 的 dev-sandbox 隔离，并执行本次 spec：
 
@@ -65,7 +43,7 @@ npm run build
 npx playwright test test/e2e/composer-send-actions.spec.ts
 ```
 
-只用新构建验证新的源码；不能拿安装版旧产物的图验收当前补丁。沙盒夹具共享 `.dev-sandbox` 且会重置数据，因此不要和其他 Electron E2E 并行跑；先确认该沙盒没有被别人占用。
+只用新构建验证新的源码；不能拿安装版旧产物的图验收当前补丁。未启用独立模式的沙盒夹具共享 `.dev-sandbox` 且会重置数据，因此不要和其他 Electron E2E 并行跑；先确认该沙盒没有被别人占用。
 
 已经有合适的真 app/CDP 实例时可以聚焦目标状态截图，避免为了一个控件重跑全页面。附加后不关闭自己没有启动的应用，不改真实会话/任务来造数据，除非任务已有授权。只有性能/掉帧任务才另读项目 `perf-trace` 技能。
 

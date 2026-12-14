@@ -2,6 +2,7 @@ import { usePendingDecision } from '../hooks/usePendingDecision';
 import { composerFileReference, composerSkillReference } from '../../../shared/noteAnnotations';
 import { ErrorTip } from './ErrorTip';
 import React, { useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import type { GuiWorkerMode } from '../../../shared/types';
 import type { Props } from './agentComposer/composerTypes';
@@ -21,7 +22,7 @@ import { useQuickInputPhrases } from './agentComposer/useQuickInputPhrases';
 import { useComposerMenus } from './agentComposer/useComposerMenus';
 import { useComposerSlashMenu } from './agentComposer/useComposerSlashMenu';
 import { useComposerCommands } from './agentComposer/useComposerCommands';
-import { useComposerSessionActions } from './agentComposer/useComposerSessionActions';
+import type { useComposerSessionActions } from './agentComposer/useComposerSessionActions';
 import { useSessionStore, useWorkspaceStore, useUiActionsStore } from '../store';
 import { isWebGateway } from '../webGatewayEnvironment';
 import { useComposerSubmit } from './agentComposer/useComposerSubmit';
@@ -46,19 +47,16 @@ import { ComposerContextUsage } from './agentComposer/ComposerContextUsage';
 import { ComposerModelCluster } from './agentComposer/ComposerModelCluster';
 import { ComposerSendButtons } from './agentComposer/ComposerSendButtons';
 import { SteerFallbackDialog } from './agentComposer/SteerFallbackDialog';
-import { ComposerReplySuggestions } from './agentComposer/ComposerReplySuggestions';
-import { useReplySuggestions } from './agentComposer/useReplySuggestions';
 import { MOTION, usePresenceValue } from './motion';
 
-/**
- * AgentComposer 编排壳：状态钩子装配 + 余量 JSX（对外导出与行为契约不变）。
- * 实现体按输入框职责区块拆在同目录 agentComposer/：composerTypes/composerHelpers
- * （类型与纯函数）+ 8 个状态钩子 + 8 个纯展示组件；详见 docs/features/composer-rich-input.md。
- */
 export { getLastFocusedDraftBucket } from './agentComposer/focusBucket';
 export type { ComposerPreset, ComposerPresetItem } from './agentComposer/composerTypes';
 
+type InputProps = Props & { sessionActions?: ReturnType<typeof useComposerSessionActions> };
+
+/** Shared input for chat and new tasks. Only a live chat supplies session commands. */
 function AgentComposerInner({
+  sessionActions,
   workspaceId, sessionId, creation,
   workerRoutingScope,
   reminders,
@@ -70,10 +68,8 @@ function AgentComposerInner({
   disabled,
   placeholder,
   interactionActive = true,
-  replySuggestions,
-  reserveReplySuggestions = false,
+  suggestedReply,
   pendingQuestion,
-  onClearReplySuggestions,
   bgTasks,
   pendingInsert,
   onPendingInsertConsumed,
@@ -118,7 +114,7 @@ function AgentComposerInner({
   skillTarget,
   engineSlashCommands,
   chatStatus
-}: Props): React.JSX.Element {
+}: InputProps): React.JSX.Element {
   const { t } = useTranslation();
   const { sessions } = useSessionStore();
   const { workspaces } = useWorkspaceStore();
@@ -126,9 +122,6 @@ function AgentComposerInner({
   const receiverRuntime = sessions.find(s => s.id === sessionId)?.runtime;
   const objectsAvailable = !creation && !isWebGateway() && (surfaceKind === 'dispatch' || !!receiverRuntime &&
     (!isChatRuntimeId(receiverRuntime) || getChatCapabilities(receiverRuntime).hostToolsAvailable !== false));
-  const sessionActions = useComposerSessionActions({ workspaceId, sessionId, sessions,
-    workCommands: surfaceKind === 'gui-session' ? 'gui' : undefined,
-    enabled: !creation && interactionActive && !disabled && !isWebGateway() && (!!sessionId || surfaceKind === 'dispatch') });
   const draftBucket = creation ? null : draftKey ?? workspaceId;
   const inputPendingQuestion = !!pendingQuestion;
   const backgroundBusy = surfaceKind === 'dispatch' && busy && !!schedulerBackground;
@@ -264,7 +257,7 @@ function AgentComposerInner({
     onOpenHarness: modelMention.available ? modelMention.open : undefined,
     harnessTerms: [harnessId, chatStatus?.modelId, chatStatus?.modelLabel, chatStatus?.providerId],
     objectReferences: objectsAvailable,
-    sessionItems: sessionActions.items
+    sessionItems: sessionActions?.items
   });
   const cmds = useComposerCommands({
     menu,
@@ -283,7 +276,7 @@ function AgentComposerInner({
       slash.replaceTrigger({ type: 'object', label: '@' + reference.title, serializedText: encodeComposerObjectReference(reference) });
       return true;
     },
-    executeSessionAction: sessionActions.execute,
+    executeSessionAction: sessionActions?.execute,
     durableFiles: !creation && !isWebGateway(),
     skillSelection: creation?.skillFileReference ? item => item.skillFilePath ? {
       type: 'skill', name: item.id.slice(6), title: item.skillFilePath,
@@ -325,7 +318,7 @@ function AgentComposerInner({
     cycleMentionFilter: slash.cycleMentionFilter,
     canCompletePath: slash.canCompletePath,
     openHarness: () => slash.openHarness('draft'),
-    executeSessionCommand: sessionActions.executeText,
+    executeSessionCommand: sessionActions?.executeText,
     engineSlashCommands,
     runClear: cmds.runClear,
     runCompact: cmds.runCompact,
@@ -365,13 +358,8 @@ function AgentComposerInner({
   });
 
   const inputLocked = !!disabled || cmds.clearing;
-  const [replySelection, setReplySelection] = useState<{ messageId: string; index: number } | null>(null);
-  const replyState = useReplySuggestions(draftBucket ?? '', replySuggestions, onClearReplySuggestions, notifyComposerError);
-  const visibleReplies = draftEmpty && imgs.images.length === 0 && !imgs.loading && !cmds.clearing && !qip.cmdMode ? replyState.visible : null;
-  const { presence: replyPresence, value: replySnapshot } = usePresenceValue(visibleReplies);
-  const replyIndex = replySnapshot && replySelection?.messageId === replySnapshot.messageId
-    ? Math.min(replySelection.index, replySnapshot.replies.length - 1) : 0;
-  const ghostReply = visibleReplies?.replies[replyIndex];
+  const ghostReply = draftEmpty && !imgs.images.length && !imgs.loading && !cmds.clearing && !qip.cmdMode
+    ? suggestedReply : null;
 
   // 状态条数据面（ChatSurfaceView 装配；缺数据时无模型按钮）
   const statusModel = (chatStatus?.modelLabel ?? '').trim();
@@ -433,28 +421,25 @@ function AgentComposerInner({
       />
   </>;
 
+  const taskSubmit = creation && <button type="button" className="ui-btn primary task-composer-submit"
+    aria-keyshortcuts="Control+Enter Meta+Enter"
+    disabled={inputLocked || creation.submitDisabled || !!qip.cmdMode || imgs.loading || send.submitting || (!draft.hasText && !imgs.images.length && !creation.allowEmpty)}
+    onClick={() => void send.submit()}>
+    {creation.submitLabel}
+    <kbd className="new-task-shortcut" aria-hidden="true">{/Mac/i.test(navigator.platform) ? '⌘ Enter' : 'Ctrl + Enter'}</kbd>
+  </button>;
+
   return (
     <>
     <div className="agent-composer" ref={qip.composerRef}
-      data-reserve-reply-suggestions={reserveReplySuggestions && !creation ? 'true' : undefined}
       style={flyoutAnchor ? { anchorName } as React.CSSProperties : undefined} onDragOver={inserts.onDragOver} onDrop={inserts.onDrop}>
       {flyoutAnchor ? interactionActive && !modelMention.request && (trigger.presence.mounted || qip.qipPresence.mounted) &&
         <ComposerFlyout anchor={flyoutAnchor}>{suggestions}</ComposerFlyout> : suggestions}
-      {sessionActions.node}
+      {sessionActions?.node}
       <div className="chat-input-row">
         <div className="chat-input-shell">
           {!creation && <QueueSendPanel
             renderHeader={capsule => <div className="composer-actions-header">
-              {(replyPresence.mounted || visibleReplies) && replySnapshot ? (
-                <div className={`acc${visibleReplies || replyPresence.stage === 'in' ? ' is-open' : ''}`}
-                  style={visibleReplies ? { transition: 'none' } : undefined}
-                  aria-hidden={replyPresence.stage === 'out' || !!disabled} {...(replyPresence.stage === 'out' || disabled ? { inert: '' } : {})}>
-                  <div className="acc-body"><ComposerReplySuggestions suggestions={replySnapshot} selectedIndex={replyIndex}
-                    clearing={replyState.clearing} onSelect={index => {
-                      setReplySelection({ messageId: replySnapshot.messageId, index }); editableRef.current?.focus();
-                    }} onClear={onClearReplySuggestions ? () => { editableRef.current?.focus(); void replyState.clear(replySnapshot); } : undefined}/></div>
-                </div>
-              ) : null}
               {capsule}
               <ComposerCommandChip cmdMode={qip.cmdMode} onExitCmdMode={() => qip.exitCmdMode()}/>
               {requestRecordingShortcut}
@@ -513,29 +498,17 @@ function AgentComposerInner({
                         : backgroundBusy
                           ? t('后台处理中，发送后将排队…')
                           : t('Agent 正在工作，输入内容发送后将排队…')
-                    : allowImages
-                      ? t('对 Agent 说点什么（可粘贴/选择文件，/ 快捷指令，Enter 发送）')
-                      : t('对 Agent 说点什么（/ 快捷指令，Enter 发送）'))
+                    : surfaceKind === 'dispatch'
+                      ? t('和调度一起工作（/ 快捷指令，@ 选择文件、Harness 等）')
+                      : t('和 Worker 一起工作（/ 快捷指令，@ 选择文件、Harness 等）'))
               }
               onChange={inserts.onEditorChange}
               onCaretMove={inserts.onEditorCaretMove}
               onKeyDown={event => {
                 send.onKeyDown(event);
                 if (event.defaultPrevented || event.key !== 'Tab' || event.ctrlKey || event.altKey || event.metaKey ||
-                    event.nativeEvent.isComposing || draft.valueRef.current !== '' || inputLocked || !visibleReplies) return;
-                if (event.shiftKey) {
-                  if (visibleReplies.replies.length < 2) return;
-                  event.preventDefault();
-                  if (!event.repeat) {
-                    setReplySelection(previous => {
-                      const index = previous?.messageId === visibleReplies.messageId
-                        ? Math.min(previous.index, visibleReplies.replies.length - 1) : 0;
-                      return { messageId: visibleReplies.messageId, index: (index + 1) % visibleReplies.replies.length };
-                    });
-                  }
-                  return;
-                }
-                if (event.repeat || !ghostReply) return;
+                    event.nativeEvent.isComposing || draft.valueRef.current !== '' || inputLocked) return;
+                if (event.shiftKey || event.repeat || !ghostReply) return;
                 event.preventDefault();
                 editableRef.current?.insertText(ghostReply);
               }}
@@ -551,7 +524,7 @@ function AgentComposerInner({
                 workspaces, openFile: requestOpenWorkspaceFile, showWorkspace: requestShowWorkspace
               }).catch(error => notifyComposerError(String(error))); }}
             />
-            {ghostReply ? <div className="composer-ghost-suggestion" aria-hidden="true">{ghostReply}</div> : null}
+            {ghostReply ? <div className="composer-ghost-suggestion">{ghostReply}</div> : null}
           </div>
           {modelMention.error ? <ErrorTip message={modelMention.error} /> : null}
           <div className={`agent-composer-toolbar${compactToolbar ? ' is-compact' : ''}`}>
@@ -618,9 +591,8 @@ function AgentComposerInner({
                 />
               ) : null}
               {creation?.targetButton}
-              {creation ? <button type="button" className="git-btn primary task-composer-submit"
-                disabled={inputLocked || creation.submitDisabled || !!qip.cmdMode || imgs.loading || send.submitting || (!draft.hasText && !imgs.images.length && !creation.allowEmpty)}
-                onClick={() => void send.submit()}>{creation.submitLabel}</button> : <div className="composer-send-actions" role="group" aria-label={t('发送操作')}>
+              {creation ? (creation.submitContainer === undefined && taskSubmit)
+                : <div className="composer-send-actions" role="group" aria-label={t('发送操作')}>
                 <ComposerDraftCapsules
                   hasText={draft.hasText}
                   hasImages={imgs.images.length > 0}
@@ -671,6 +643,7 @@ function AgentComposerInner({
         </div>
       </div>
       </div>
+      {creation?.submitContainer && createPortal(taskSubmit, creation.submitContainer)}
       <SteerFallbackDialog
         text={fallbackText === null ? null : summarizeComposerObjectReferences(summarizeWorkerModelMentions(fallbackText))}
         onCancel={() => settleFallback('cancelled')}

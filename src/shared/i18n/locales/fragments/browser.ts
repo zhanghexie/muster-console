@@ -256,7 +256,7 @@ export const frag: Record<string, string> = {
   '录制标签网页为 WebM 视频（异步任务）：start 开始（需 tabId）/ stop 停止并合成（产物 .webm 文件用户可见）/ status 查询 / cancel 取消丢弃。录制期间目标标签应保持可见；时长上限 120s。详见 browser.help("browser.recording")。':
     'Record a tab as a WebM video (async job): start (requires tabId) / stop to finalize (.webm artifact, user-visible) / status / cancel. Keep the target tab visible while recording; duration cap 120s. See browser.help("browser.recording").',
   // 浏览器工具/生命周期错误与崩溃错误态（存量欠账清偿 2026-10-08）
-  // 录屏（browser.recording）与回合截图（任务 D/E）
+  // 录屏（browser.recording）
   '该标签已有进行中的录制：{{id}}': 'A recording is already running on this tab: {{id}}',
   '浏览器标签尚未挂载，稍后重试': 'The browser tab is not mounted yet; retry shortly',
   '浏览器调试通道未就绪，稍后重试': 'The browser debug channel is not ready; retry shortly',

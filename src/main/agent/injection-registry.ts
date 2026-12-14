@@ -102,7 +102,7 @@ export const INJECTION_REGISTRY: readonly InjectionSource[] = [
   { id: 'worker.turn-prefix.suggested-replies', target: 'worker', channel: 'turn-prefix', mode: 'conditional', survivesCompact: false,
     note: 'GUI 与 CLI Worker 的首条宿主输入提示在工具可用时于用户答复结束前调用一次 host.ui.suggestReplies。参数由注册工具定义提供。src/shared/guiWorkerPrompt.ts + src/shared/workerBrief.ts。' },
   { id: 'scheduler.system.suggested-replies', target: 'scheduler', channel: 'system', mode: 'conditional', survivesCompact: true,
-    note: '交互式调度在每条用户答复结束前调用一次 host.ui.suggestReplies，按实际可选方向提供 1–3 条可编辑草稿。src/main/agent/systemPrompt.ts + src/shared/suggestedReplyGuidance.ts。' },
+    note: '交互式调度在每条用户答复结束前调用一次 host.ui.suggestReplies，提供一条最可能的用户回复草稿。src/main/agent/systemPrompt.ts + src/shared/suggestedReplyGuidance.ts。' },
   { id: 'chat.reset-memory-request', target: 'both', channel: 'turn-prefix', mode: 'conditional', survivesCompact: false,
     note: '用户在调度/记忆会话重置确认框点击填入记忆提示词时，仅追加到当前输入草稿；用户另行发送后才进入模型上下文。请求整理有依据的有价值记忆并报告结果，不自动发送或重置、不扩大工具权限。src/renderer/src/components/ChatResetDialog.tsx。' },
   { id: 'github.tool-schema', target: 'both', channel: 'tool-schema', mode: 'conditional', survivesCompact: true,

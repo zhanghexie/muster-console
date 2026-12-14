@@ -22,7 +22,6 @@ export type StoragePurpose =
   | 'memory'
   | 'cache'
   | 'logs'
-  | 'evidence'
   | 'dev-sandbox'
   | 'themes'
   | 'conversation-attachments'
@@ -70,7 +69,6 @@ const PURPOSE_SEGMENT: Record<StoragePurpose, string> = {
   memory: 'memory',
   cache: 'cache',
   logs: 'logs',
-  evidence: 'evidence',
   'dev-sandbox': 'dev-sandbox',
   'themes': 'themes',
   'conversation-attachments': 'conversation-attachments',

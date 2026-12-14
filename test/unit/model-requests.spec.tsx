@@ -277,3 +277,24 @@ it('ignores a compression response from an earlier session', async () => {
   await act(async () => finish([]));
   expect(screen.getByText('这条记录没有可核对的压缩来源')).toBeTruthy();
 });
+
+it('keeps raw view and formatting selection while refreshing the same request', async () => {
+  const api = currentApiMock();
+  api.mockOf('agentSession.modelRequests').mockResolvedValue([{ id: 2, at: 2, model: 'unit', bytes: 20, protocol: 'test', complete: true }]);
+  api.mockOf('agentSession.modelRequestRecording').mockResolvedValue(false);
+  let finish!: (value: string) => void;
+  api.mockOf('agentSession.modelRequestBody').mockResolvedValueOnce('{"value":"old"}')
+    .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  render(<RequestsDialog sessionId="same" open onClose={vi.fn()} />);
+  fireEvent.click(await screen.findByRole('button', { name: '原始请求体' }));
+  const check = screen.getByRole('checkbox', { name: '格式化 JSON' });
+  fireEvent.click(check);
+  fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+  await waitFor(() => expect(finish).toBeDefined());
+  expect(screen.getByRole('button', { name: '刷新' }).querySelector('.brand-loader')).toBeTruthy();
+  expect(screen.getByRole('checkbox', { name: '格式化 JSON' })).toBe(check);
+  expect(document.querySelector('.request-source pre')?.textContent).toContain('old');
+  await act(async () => finish('{"value":"new"}'));
+  expect(check).toHaveProperty('checked', false);
+  expect(document.querySelector('.request-source pre')?.textContent).toContain('new');
+});

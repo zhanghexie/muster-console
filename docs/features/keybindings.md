@@ -121,7 +121,7 @@ AppConfig.keybindings ──► resolveBinding ──► KeybindingHost capture 
 
 终端聚焦且没有弹层时，Esc 必须交给 TUI（用于 CLI 打断/取消）。xterm 有文本选区时同步清选区，不能吞掉第一次 Esc；其他终端的残留选区也不能通过全局监听消费按键或抢焦点。实现与回归见 [终端本地键盘输入](terminal-control.md#本地-tui-键盘输入)。
 
-使用 presence 的常驻弹窗必须以 `presence.mounted && presence.stage !== 'out'` 注册 Esc。`usePresence(false)` 初始状态以及退场卸载后的状态都是 `mounted=false, stage='enter'`；只判断 `stage !== 'out'` 会把不可见弹窗永久放进栈，消费终端 Esc 却不产生可见响应。AppConfirmDialog、BoardReviewDialog、ConfirmDialog、CreateWorkspaceModal、EvidencePanel、ExtensionUiDialog 与 GitBranchPopover 共用此条件。`test/unit/overlay-presence-escape.spec.tsx` 覆盖这七个生产组件的初始关闭状态、普通/减少动态效果，以及关闭完成后重新打开的栈生命周期。
+使用 presence 的常驻弹窗必须以 `presence.mounted && presence.stage !== 'out'` 注册 Esc。`usePresence(false)` 初始状态以及退场卸载后的状态都是 `mounted=false, stage='enter'`；只判断 `stage !== 'out'` 会把不可见弹窗永久放进栈，消费终端 Esc 却不产生可见响应。AppConfirmDialog、BoardReviewDialog、ConfirmDialog、CreateWorkspaceModal、ExtensionUiDialog 与 GitBranchPopover 共用此条件。`test/unit/overlay-presence-escape.spec.tsx` 覆盖这七个生产组件的初始关闭状态、普通/减少动态效果，以及关闭完成后重新打开的栈生命周期。
 
 **点外判定（2026-09-16）**：portal 到 `document.body` 的浮层不在面板 `contains(target)` 里，不能按类名（`.sel-bar` 等）逐个豁免。合同在 `overlayStack.ts`：浮层根挂 `data-overlay-root`（或 `registerOverlayRoot`），点外关闭一律问 `isInsideOverlay(target)`。已挂根：划词浮条、爆炸遮罩、文件批注录入框、壳层/应用确认框。消费方：GlobalBoard、SelectionMenuHost 自身外点（**AgentFloat 调度面板 2026-09-18 起不再点外关闭**，只走头像/气泡「收起」）。新 portal 浮层只需挂属性，不必改各面板的 closest 清单。
 

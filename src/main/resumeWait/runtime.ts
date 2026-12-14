@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import { onAgentMessageAppended } from '../metaAgent/messageStore';
 import { deliverAgentMessage, mailboxStores } from '../messages/deliver';
 import { currentGuiExecutionTurn, currentSchedulerDesktopExecutionTurn, runOutsideAgentScope } from '../agent/agentScope';
-import { readAgentMessageLedger } from '../metaAgent/messageStore';
+import { mailboxEntries } from '../metaAgent/messageStore';
 import { sendMailboxWake } from '../messages/transport';
 import { deliverMailboxNotice } from '../messages/communication';
 import { watchedSession } from '../messages/watch';
@@ -330,8 +330,8 @@ export function attachResumeWait(ctx: AppContext, userDataDir: string): () => vo
     }
   };
   const scanMail = () => {
-    for (const { root, workspaceId } of mailboxStores(ctx)) {
-      for (const message of readAgentMessageLedger(root, workspaceId).messages) if (!message.read) service.mail(workspaceId, message);
+    for (const { workspaceId } of mailboxStores(ctx)) {
+      for (const message of mailboxEntries(workspaceId, { unread: true })) service.mail(workspaceId, message);
     }
   };
   const off = [onAgentMessageAppended((ws, message) => { service.mail(ws, message); request(); }),

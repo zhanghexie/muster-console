@@ -15,6 +15,9 @@ const id = 'c59b630de8f9b038c9814f8afafa5a47';
 const fields = { pairingId: 'a'.repeat(42) + 'A', exchangeToken: 'b'.repeat(42) + 'A' };
 const links = {
   lan: formatMobilePairingCode({ ...fields, endpoint: local })!,
+  regional: formatMobilePairingCode({
+    ...fields, endpoint: official, alternates: ['https://signal.musterconsole.cn/mobile/v1/connect', local]
+  })!,
   official: formatMobilePairingCode({ ...fields, endpoint: official })!
 };
 const fixture = { links, qrDataUrl: '', createInviteCalls: 0, route: 'official' as keyof typeof links };
@@ -27,7 +30,7 @@ Object.assign(window, {
       createInvite: async () => {
         fixture.createInviteCalls++;
         return { ok: true, status: status(), invite: {
-          id, endpoint: fixture.route === 'official' ? official : local, link: links[fixture.route],
+          id, endpoint: fixture.route === 'lan' ? local : official, link: links[fixture.route],
           qrDataUrl: fixture.qrDataUrl, expiresAt: Date.now() + 120_000
         } };
       }

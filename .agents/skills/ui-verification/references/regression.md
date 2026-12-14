@@ -4,7 +4,7 @@
 
 - 测试分工与门禁：`docs/features/testing.md`。
 - 组件样板：`test/unit/confirm-dialog.spec.tsx`、`test/unit/helpers/api-mock.ts`。
-- 真实原生输入与发送：`test/composer-newlines-visual.mjs`（2026-11-29 随发布前套件瘦身退役，仅存历史结论）、`test/unit/composer-live-markdown.spec.tsx`。
+- 真实原生输入与发送：composer、editor 预设及 `test/e2e/composer-send-actions.spec.ts`、`test/unit/composer-live-markdown.spec.tsx`。
 - 拖动快照与实用功能选中态：`test/left-selection-resize-visual.mjs`（CSS 最小夹具，不是整 app）。
 - 动画生命周期：`test/unit/motion-presence.spec.tsx`；不要新增独立动画体系。
 - 完整应用：`test/e2e/fixtures/electron.ts` 和对应 spec。
@@ -49,24 +49,23 @@ npx vitest run test/unit/composer-live-markdown.spec.tsx test/unit/composer-note
 node test/run.mjs --changed-files .tmp/my-ui-changed-files.txt
 ```
 
-TS/接口变化时检查涉及的配置；提交门禁还会检查三套：
+TS 或接口变化时按影响选择配置。
 
 ```powershell
 npx tsc --noEmit -p tsconfig.web.json
 npx tsc --noEmit -p tsconfig.test.json
 ```
 
-仅 CSS/文案可先运行对应 CSS/字体守卫和必要截图。不要主动使用 `--full`/`TEST_FULL=1`。改到测试基建/构建配置时允许 runner 自动升全量，解释原因即可。
+仅 CSS/文案可先运行对应 CSS/字体守卫和必要截图。不要主动使用 `--full`/`TEST_FULL=1`。测试基建、构建配置、删除变更均不自动升全量。按影响点名定向测试。同一 checkout 测试命令互斥。
 
 ## 回归用例是否能拦住旧 bug
 
 优先保存修复前的失败证据：同一用例在旧行为转红、修复后转绿。若确需做负向验证，使用隔离暂存快照/临时 worktree 或内存编译旧模块；不要在并发工作区 `git checkout`/`git restore` 覆盖别人的修改。限定相关用例并保留失败原因，不能靠任意编译错误充当复现成功。
 
-## 提交与异常
+## 验证工具本身
 
-- 提交前检查 `git diff --cached --stat` 与 `--name-only`；仅暂存自己负责的文件/块，不 `git add .`、不 stash 其他工作。
-- 共用 journal 或文档使用分块暂存；不能把未审阅的并发条目顺带提交。
-- 提交门禁测暂存快照，所以未加进索引的新文件也可能使门禁失败。核对文件清单，不通过时修复并正常重试，不 `--no-verify`/`SKIP_TESTS=1`。
-- 测试/字体/脚本/构建失败及时说明实际错误，保留日志，不把脚本继续跑到末尾当成功。
-- 索引锁先查活跃 Git 进程和创建时间；有进程时等待。只有确认无持有者、路径正确且是残留锁时才清理；不要看到锁就删除。
-- 成功提交后读最新 SHA，并确认本次文件没有未提交修改；不要声称其他未提交文件已提交。
+```sh
+node test/run.mjs ui-verification-infrastructure ui-verification-ttf ui-verification-visual ui-verification-plan
+```
+
+入口变更后按影响运行现有的 keyboard-focus-visual、activity-indicators-visual、select-badge-visual 等定向用例。打开本次相关的截图，分别报告测试和复核结果。测试钩子默认关闭，不依赖提交时补测。只在有授权时提交本次内容，不操作私有记录。

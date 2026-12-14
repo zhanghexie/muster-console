@@ -196,8 +196,6 @@ export const frag: Record<string, string> = {
   '清除已发现的模型和参数缓存。内置目录会重新加载，外部目录可重新刷新。': 'Clear cached model and parameter catalogs. Built-in catalogs will reload. External catalogs can be refreshed.',
   '工具结果全文缓存': 'Full tool output cache',
   '删除上下文裁剪前保存的全文。历史回复中的摘要仍可查看，原全文链接会失效。': 'Delete full outputs saved before context trimming. Historical summaries stay available and full-output links expire.',
-  '会话证据': 'Conversation evidence',
-  '清除会话证据索引和其中保存的切片。历史证据页中的对应记录将不可用。': 'Clear conversation evidence indexes and saved excerpts. The corresponding evidence history will become unavailable.',
   '桌面截图和采集记录': 'Desktop captures and records',
   '删除桌面采集文件和相应索引。历史截图链接会失效。': 'Delete desktop captures and their indexes. Historical screenshot links will expire.',
   '使用统计和明细': 'Usage totals and history',

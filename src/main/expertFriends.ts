@@ -139,13 +139,15 @@ export function editExpertFriend(ctx: AppContext, { workspaceId, id }: ExpertSes
   });
 }
 
+export class ExpertHasDependentsError extends Error {}
+
 export async function deleteExpertFriend(ctx: AppContext, expert: ExpertSession, signal?: AbortSignal): Promise<{ expertId: string; deleted: true }> {
   const { id, workspaceId } = expert;
   const validateOwnership = () => {
     const workers = ctx.sessions.listByWorkspace(workspaceId).filter(session => session.parentSessionId === id);
     const timers = ctx.tasks.list(workspaceId).filter(task => task.expertSessionId === id);
     if (workers.length || timers.length) {
-      throw new Error('Take over this expert’s Workers and timers first with experts.takeOver. Use experts.inspect to find their IDs.');
+      throw new ExpertHasDependentsError('Take over this expert’s Workers and timers first with experts.takeOver. Use experts.inspect to find their IDs.');
     }
   };
   await ctx.sessions.deleteExpertPermanently(id, workspaceId, validateOwnership, signal);

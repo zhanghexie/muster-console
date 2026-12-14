@@ -1,3 +1,5 @@
+import { installStyles } from '../../install-styles.js';
+
 export const WECOM_STYLE_ID = 'muster-channel-wecom-settings';
 
 const CSS = String.raw`
@@ -7,13 +9,5 @@ const CSS = String.raw`
 `;
 
 export function installWecomStyles() {
-  if (typeof document === 'undefined') return () => {};
-  const existing = document.querySelector(`style[data-plugin-css="${WECOM_STYLE_ID}"]`);
-  if (existing) return () => {};
-  const style = document.createElement('style');
-  style.dataset.plugin = '@xmanrui/dsh-im';
-  style.dataset.pluginCss = WECOM_STYLE_ID;
-  style.textContent = CSS;
-  document.head.appendChild(style);
-  return () => style.remove();
+  return installStyles(WECOM_STYLE_ID, CSS);
 }

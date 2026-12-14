@@ -1483,7 +1483,7 @@ function ChatTranscriptInner<
     const el = scrollRef.current;
     if (!el || !interactionActiveRef.current) return;
     const surface = el.closest<HTMLElement>('.chat-surface-view');
-    const composerInset = surface ? `${surface.style.getPropertyValue('--composer-overlay-h')}/${surface.style.getPropertyValue('--composer-suggestion-filler')}` : '';
+    const composerInset = surface ? surface.style.getPropertyValue('--composer-overlay-h') : '';
     const previousComposer = composerLayoutRef.current;
     const composerChanged = previousComposer?.node === el && previousComposer.inset !== composerInset;
     composerLayoutRef.current = { node: el, inset: composerInset };

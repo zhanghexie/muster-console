@@ -98,34 +98,6 @@
 }
 
 .usage-card {
-  --fg-primary: var(--raised-fg-primary);
-  --border-focus: var(--raised-border-focus);
-  --fg-secondary: var(--raised-fg-secondary);
-  --fg-muted: var(--raised-fg-muted);
-  --fg-selected-primary: var(--raised-fg-selected-primary);
-  --fg-selected-secondary: var(--raised-fg-selected-secondary);
-  --fg-selected-muted: var(--raised-fg-selected-muted);
-  --interaction-hover: var(--raised-interaction-hover);
-  --interaction-selected: var(--raised-interaction-selected);
-  --interaction-selected-hover: var(--raised-interaction-selected-hover);
-  --interaction-pressed: var(--raised-interaction-pressed);
-  --status-neutral-fg: var(--raised-status-neutral-fg);
-  --status-neutral-bg: var(--raised-status-neutral-bg);
-  --status-neutral-border: var(--raised-status-neutral-border);
-  --status-success-fg: var(--raised-status-success-fg);
-  --status-success-bg: var(--raised-status-success-bg);
-  --status-success-border: var(--raised-status-success-border);
-  --status-warning-fg: var(--raised-status-warning-fg);
-  --status-warning-bg: var(--raised-status-warning-bg);
-  --status-warning-border: var(--raised-status-warning-border);
-  --status-danger-fg: var(--raised-status-danger-fg);
-  --status-danger-bg: var(--raised-status-danger-bg);
-  --status-danger-border: var(--raised-status-danger-border);
-  --status-info-fg: var(--raised-status-info-fg);
-  --status-info-bg: var(--raised-status-info-bg);
-  --status-info-border: var(--raised-status-info-border);
-
-
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -297,34 +269,6 @@
 
 /* ---------- 能力调用排行 ---------- */
 .usage-tool-list {
-  --fg-primary: var(--raised-fg-primary);
-  --border-focus: var(--raised-border-focus);
-  --fg-secondary: var(--raised-fg-secondary);
-  --fg-muted: var(--raised-fg-muted);
-  --fg-selected-primary: var(--raised-fg-selected-primary);
-  --fg-selected-secondary: var(--raised-fg-selected-secondary);
-  --fg-selected-muted: var(--raised-fg-selected-muted);
-  --interaction-hover: var(--raised-interaction-hover);
-  --interaction-selected: var(--raised-interaction-selected);
-  --interaction-selected-hover: var(--raised-interaction-selected-hover);
-  --interaction-pressed: var(--raised-interaction-pressed);
-  --status-neutral-fg: var(--raised-status-neutral-fg);
-  --status-neutral-bg: var(--raised-status-neutral-bg);
-  --status-neutral-border: var(--raised-status-neutral-border);
-  --status-success-fg: var(--raised-status-success-fg);
-  --status-success-bg: var(--raised-status-success-bg);
-  --status-success-border: var(--raised-status-success-border);
-  --status-warning-fg: var(--raised-status-warning-fg);
-  --status-warning-bg: var(--raised-status-warning-bg);
-  --status-warning-border: var(--raised-status-warning-border);
-  --status-danger-fg: var(--raised-status-danger-fg);
-  --status-danger-bg: var(--raised-status-danger-bg);
-  --status-danger-border: var(--raised-status-danger-border);
-  --status-info-fg: var(--raised-status-info-fg);
-  --status-info-bg: var(--raised-status-info-bg);
-  --status-info-border: var(--raised-status-info-border);
-
-
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -388,34 +332,6 @@
 
 /* ---------- 无头 Agent 运行列表 ---------- */
 .usage-run-list {
-  --fg-primary: var(--raised-fg-primary);
-  --border-focus: var(--raised-border-focus);
-  --fg-secondary: var(--raised-fg-secondary);
-  --fg-muted: var(--raised-fg-muted);
-  --fg-selected-primary: var(--raised-fg-selected-primary);
-  --fg-selected-secondary: var(--raised-fg-selected-secondary);
-  --fg-selected-muted: var(--raised-fg-selected-muted);
-  --interaction-hover: var(--raised-interaction-hover);
-  --interaction-selected: var(--raised-interaction-selected);
-  --interaction-selected-hover: var(--raised-interaction-selected-hover);
-  --interaction-pressed: var(--raised-interaction-pressed);
-  --status-neutral-fg: var(--raised-status-neutral-fg);
-  --status-neutral-bg: var(--raised-status-neutral-bg);
-  --status-neutral-border: var(--raised-status-neutral-border);
-  --status-success-fg: var(--raised-status-success-fg);
-  --status-success-bg: var(--raised-status-success-bg);
-  --status-success-border: var(--raised-status-success-border);
-  --status-warning-fg: var(--raised-status-warning-fg);
-  --status-warning-bg: var(--raised-status-warning-bg);
-  --status-warning-border: var(--raised-status-warning-border);
-  --status-danger-fg: var(--raised-status-danger-fg);
-  --status-danger-bg: var(--raised-status-danger-bg);
-  --status-danger-border: var(--raised-status-danger-border);
-  --status-info-fg: var(--raised-status-info-fg);
-  --status-info-bg: var(--raised-status-info-bg);
-  --status-info-border: var(--raised-status-info-border);
-
-
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -478,34 +394,6 @@
 }
 
 .usage-run-detail-output {
-  --fg-primary: var(--input-fg-primary);
-  --border-focus: var(--input-border-focus);
-  --fg-secondary: var(--input-fg-secondary);
-  --fg-muted: var(--input-fg-muted);
-  --fg-selected-primary: var(--input-fg-selected-primary);
-  --fg-selected-secondary: var(--input-fg-selected-secondary);
-  --fg-selected-muted: var(--input-fg-selected-muted);
-  --interaction-hover: var(--input-interaction-hover);
-  --interaction-selected: var(--input-interaction-selected);
-  --interaction-selected-hover: var(--input-interaction-selected-hover);
-  --interaction-pressed: var(--input-interaction-pressed);
-  --status-neutral-fg: var(--input-status-neutral-fg);
-  --status-neutral-bg: var(--input-status-neutral-bg);
-  --status-neutral-border: var(--input-status-neutral-border);
-  --status-success-fg: var(--input-status-success-fg);
-  --status-success-bg: var(--input-status-success-bg);
-  --status-success-border: var(--input-status-success-border);
-  --status-warning-fg: var(--input-status-warning-fg);
-  --status-warning-bg: var(--input-status-warning-bg);
-  --status-warning-border: var(--input-status-warning-border);
-  --status-danger-fg: var(--input-status-danger-fg);
-  --status-danger-bg: var(--input-status-danger-bg);
-  --status-danger-border: var(--input-status-danger-border);
-  --status-info-fg: var(--input-status-info-fg);
-  --status-info-bg: var(--input-status-info-bg);
-  --status-info-border: var(--input-status-info-border);
-
-
   margin: 0;
   padding: 8px 10px;
   border-radius: var(--radius-small);
@@ -525,34 +413,6 @@
 }
 
 .usage-llm-msg {
-  --fg-primary: var(--input-fg-primary);
-  --border-focus: var(--input-border-focus);
-  --fg-secondary: var(--input-fg-secondary);
-  --fg-muted: var(--input-fg-muted);
-  --fg-selected-primary: var(--input-fg-selected-primary);
-  --fg-selected-secondary: var(--input-fg-selected-secondary);
-  --fg-selected-muted: var(--input-fg-selected-muted);
-  --interaction-hover: var(--input-interaction-hover);
-  --interaction-selected: var(--input-interaction-selected);
-  --interaction-selected-hover: var(--input-interaction-selected-hover);
-  --interaction-pressed: var(--input-interaction-pressed);
-  --status-neutral-fg: var(--input-status-neutral-fg);
-  --status-neutral-bg: var(--input-status-neutral-bg);
-  --status-neutral-border: var(--input-status-neutral-border);
-  --status-success-fg: var(--input-status-success-fg);
-  --status-success-bg: var(--input-status-success-bg);
-  --status-success-border: var(--input-status-success-border);
-  --status-warning-fg: var(--input-status-warning-fg);
-  --status-warning-bg: var(--input-status-warning-bg);
-  --status-warning-border: var(--input-status-warning-border);
-  --status-danger-fg: var(--input-status-danger-fg);
-  --status-danger-bg: var(--input-status-danger-bg);
-  --status-danger-border: var(--input-status-danger-border);
-  --status-info-fg: var(--input-status-info-fg);
-  --status-info-bg: var(--input-status-info-bg);
-  --status-info-border: var(--input-status-info-border);
-
-
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -605,34 +465,6 @@
 
 /* 日历弹层（mp-pop 只管进出场 transform/opacity，容器样式在此） */
 .usage-cal {
-  --fg-primary: var(--raised-fg-primary);
-  --border-focus: var(--raised-border-focus);
-  --fg-secondary: var(--raised-fg-secondary);
-  --fg-muted: var(--raised-fg-muted);
-  --fg-selected-primary: var(--raised-fg-selected-primary);
-  --fg-selected-secondary: var(--raised-fg-selected-secondary);
-  --fg-selected-muted: var(--raised-fg-selected-muted);
-  --interaction-hover: var(--raised-interaction-hover);
-  --interaction-selected: var(--raised-interaction-selected);
-  --interaction-selected-hover: var(--raised-interaction-selected-hover);
-  --interaction-pressed: var(--raised-interaction-pressed);
-  --status-neutral-fg: var(--raised-status-neutral-fg);
-  --status-neutral-bg: var(--raised-status-neutral-bg);
-  --status-neutral-border: var(--raised-status-neutral-border);
-  --status-success-fg: var(--raised-status-success-fg);
-  --status-success-bg: var(--raised-status-success-bg);
-  --status-success-border: var(--raised-status-success-border);
-  --status-warning-fg: var(--raised-status-warning-fg);
-  --status-warning-bg: var(--raised-status-warning-bg);
-  --status-warning-border: var(--raised-status-warning-border);
-  --status-danger-fg: var(--raised-status-danger-fg);
-  --status-danger-bg: var(--raised-status-danger-bg);
-  --status-danger-border: var(--raised-status-danger-border);
-  --status-info-fg: var(--raised-status-info-fg);
-  --status-info-bg: var(--raised-status-info-bg);
-  --status-info-border: var(--raised-status-info-border);
-
-
   position: absolute;
   top: calc(100% + 6px);
   left: 0;
@@ -795,34 +627,6 @@
 }
 
 .usage-detail-body {
-  --fg-primary: var(--raised-fg-primary);
-  --border-focus: var(--raised-border-focus);
-  --fg-secondary: var(--raised-fg-secondary);
-  --fg-muted: var(--raised-fg-muted);
-  --fg-selected-primary: var(--raised-fg-selected-primary);
-  --fg-selected-secondary: var(--raised-fg-selected-secondary);
-  --fg-selected-muted: var(--raised-fg-selected-muted);
-  --interaction-hover: var(--raised-interaction-hover);
-  --interaction-selected: var(--raised-interaction-selected);
-  --interaction-selected-hover: var(--raised-interaction-selected-hover);
-  --interaction-pressed: var(--raised-interaction-pressed);
-  --status-neutral-fg: var(--raised-status-neutral-fg);
-  --status-neutral-bg: var(--raised-status-neutral-bg);
-  --status-neutral-border: var(--raised-status-neutral-border);
-  --status-success-fg: var(--raised-status-success-fg);
-  --status-success-bg: var(--raised-status-success-bg);
-  --status-success-border: var(--raised-status-success-border);
-  --status-warning-fg: var(--raised-status-warning-fg);
-  --status-warning-bg: var(--raised-status-warning-bg);
-  --status-warning-border: var(--raised-status-warning-border);
-  --status-danger-fg: var(--raised-status-danger-fg);
-  --status-danger-bg: var(--raised-status-danger-bg);
-  --status-danger-border: var(--raised-status-danger-border);
-  --status-info-fg: var(--raised-status-info-fg);
-  --status-info-bg: var(--raised-status-info-bg);
-  --status-info-border: var(--raised-status-info-border);
-
-
   display: flex;
   flex-direction: column;
   gap: 16px;

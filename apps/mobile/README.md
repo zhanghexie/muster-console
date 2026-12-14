@@ -1,6 +1,6 @@
 # Muster 手机 App
 
-[功能与配对说明](../../docs/features/muster-mobile-app.md)
+[功能与配对说明](../../docs/features/muster-mobile-app.md) · [自托管部署与排查](../mobile-signaling/SELF-HOSTING.zh-CN.md)
 
 手机工程使用 Expo development build 和自带 JS bundle 的 Release。首次安装依赖后，在本目录运行：
 

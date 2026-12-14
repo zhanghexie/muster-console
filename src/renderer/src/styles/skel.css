@@ -3,33 +3,6 @@
 
 /* 骨架铺满胶片格 */
 .ws-pane-skel .ws-skeleton {
-  --fg-primary: var(--canvas-fg-primary);
-  --border-focus: var(--canvas-border-focus);
-  --fg-secondary: var(--canvas-fg-secondary);
-  --fg-muted: var(--canvas-fg-muted);
-  --fg-selected-primary: var(--canvas-fg-selected-primary);
-  --fg-selected-secondary: var(--canvas-fg-selected-secondary);
-  --fg-selected-muted: var(--canvas-fg-selected-muted);
-  --interaction-hover: var(--canvas-interaction-hover);
-  --interaction-selected: var(--canvas-interaction-selected);
-  --interaction-selected-hover: var(--canvas-interaction-selected-hover);
-  --interaction-pressed: var(--canvas-interaction-pressed);
-  --status-neutral-fg: var(--canvas-status-neutral-fg);
-  --status-neutral-bg: var(--canvas-status-neutral-bg);
-  --status-neutral-border: var(--canvas-status-neutral-border);
-  --status-success-fg: var(--canvas-status-success-fg);
-  --status-success-bg: var(--canvas-status-success-bg);
-  --status-success-border: var(--canvas-status-success-border);
-  --status-warning-fg: var(--canvas-status-warning-fg);
-  --status-warning-bg: var(--canvas-status-warning-bg);
-  --status-warning-border: var(--canvas-status-warning-border);
-  --status-danger-fg: var(--canvas-status-danger-fg);
-  --status-danger-bg: var(--canvas-status-danger-bg);
-  --status-danger-border: var(--canvas-status-danger-border);
-  --status-info-fg: var(--canvas-status-info-fg);
-  --status-info-bg: var(--canvas-status-info-bg);
-  --status-info-border: var(--canvas-status-info-border);
-
   position: absolute;
   inset: 0;
   z-index: auto;
@@ -94,33 +67,6 @@
 
 /* 模拟真实左栏（L1，与主区色差分界，不画线，design.md §3） */
 .ws-skel-left {
-  --fg-primary: var(--canvas-fg-primary);
-  --border-focus: var(--canvas-border-focus);
-  --fg-secondary: var(--canvas-fg-secondary);
-  --fg-muted: var(--canvas-fg-muted);
-  --fg-selected-primary: var(--canvas-fg-selected-primary);
-  --fg-selected-secondary: var(--canvas-fg-selected-secondary);
-  --fg-selected-muted: var(--canvas-fg-selected-muted);
-  --interaction-hover: var(--canvas-interaction-hover);
-  --interaction-selected: var(--canvas-interaction-selected);
-  --interaction-selected-hover: var(--canvas-interaction-selected-hover);
-  --interaction-pressed: var(--canvas-interaction-pressed);
-  --status-neutral-fg: var(--canvas-status-neutral-fg);
-  --status-neutral-bg: var(--canvas-status-neutral-bg);
-  --status-neutral-border: var(--canvas-status-neutral-border);
-  --status-success-fg: var(--canvas-status-success-fg);
-  --status-success-bg: var(--canvas-status-success-bg);
-  --status-success-border: var(--canvas-status-success-border);
-  --status-warning-fg: var(--canvas-status-warning-fg);
-  --status-warning-bg: var(--canvas-status-warning-bg);
-  --status-warning-border: var(--canvas-status-warning-border);
-  --status-danger-fg: var(--canvas-status-danger-fg);
-  --status-danger-bg: var(--canvas-status-danger-bg);
-  --status-danger-border: var(--canvas-status-danger-border);
-  --status-info-fg: var(--canvas-status-info-fg);
-  --status-info-bg: var(--canvas-status-info-bg);
-  --status-info-border: var(--canvas-status-info-border);
-
   flex: 0 0 auto;
   height: 100%;
   padding: 12px;
@@ -159,33 +105,6 @@
 }
 
 .ws-skel-main {
-  --fg-primary: var(--canvas-fg-primary);
-  --border-focus: var(--canvas-border-focus);
-  --fg-secondary: var(--canvas-fg-secondary);
-  --fg-muted: var(--canvas-fg-muted);
-  --fg-selected-primary: var(--canvas-fg-selected-primary);
-  --fg-selected-secondary: var(--canvas-fg-selected-secondary);
-  --fg-selected-muted: var(--canvas-fg-selected-muted);
-  --interaction-hover: var(--canvas-interaction-hover);
-  --interaction-selected: var(--canvas-interaction-selected);
-  --interaction-selected-hover: var(--canvas-interaction-selected-hover);
-  --interaction-pressed: var(--canvas-interaction-pressed);
-  --status-neutral-fg: var(--canvas-status-neutral-fg);
-  --status-neutral-bg: var(--canvas-status-neutral-bg);
-  --status-neutral-border: var(--canvas-status-neutral-border);
-  --status-success-fg: var(--canvas-status-success-fg);
-  --status-success-bg: var(--canvas-status-success-bg);
-  --status-success-border: var(--canvas-status-success-border);
-  --status-warning-fg: var(--canvas-status-warning-fg);
-  --status-warning-bg: var(--canvas-status-warning-bg);
-  --status-warning-border: var(--canvas-status-warning-border);
-  --status-danger-fg: var(--canvas-status-danger-fg);
-  --status-danger-bg: var(--canvas-status-danger-bg);
-  --status-danger-border: var(--canvas-status-danger-border);
-  --status-info-fg: var(--canvas-status-info-fg);
-  --status-info-bg: var(--canvas-status-info-bg);
-  --status-info-border: var(--canvas-status-info-border);
-
   flex: 1;
   min-width: 0;
   height: 100%;
@@ -200,33 +119,6 @@
 }
 
 .ws-skel-main.is-peek {
-  --fg-primary: var(--canvas-fg-primary);
-  --border-focus: var(--canvas-border-focus);
-  --fg-secondary: var(--canvas-fg-secondary);
-  --fg-muted: var(--canvas-fg-muted);
-  --fg-selected-primary: var(--canvas-fg-selected-primary);
-  --fg-selected-secondary: var(--canvas-fg-selected-secondary);
-  --fg-selected-muted: var(--canvas-fg-selected-muted);
-  --interaction-hover: var(--canvas-interaction-hover);
-  --interaction-selected: var(--canvas-interaction-selected);
-  --interaction-selected-hover: var(--canvas-interaction-selected-hover);
-  --interaction-pressed: var(--canvas-interaction-pressed);
-  --status-neutral-fg: var(--canvas-status-neutral-fg);
-  --status-neutral-bg: var(--canvas-status-neutral-bg);
-  --status-neutral-border: var(--canvas-status-neutral-border);
-  --status-success-fg: var(--canvas-status-success-fg);
-  --status-success-bg: var(--canvas-status-success-bg);
-  --status-success-border: var(--canvas-status-success-border);
-  --status-warning-fg: var(--canvas-status-warning-fg);
-  --status-warning-bg: var(--canvas-status-warning-bg);
-  --status-warning-border: var(--canvas-status-warning-border);
-  --status-danger-fg: var(--canvas-status-danger-fg);
-  --status-danger-bg: var(--canvas-status-danger-bg);
-  --status-danger-border: var(--canvas-status-danger-border);
-  --status-info-fg: var(--canvas-status-info-fg);
-  --status-info-bg: var(--canvas-status-info-bg);
-  --status-info-border: var(--canvas-status-info-border);
-
   padding: 0;
   border-radius: 0;
   box-shadow: inset 1px 0 0 var(--border-subtle);
@@ -321,33 +213,6 @@
 
 /* 模拟真实 Git 工具面板（L1） */
 .ws-skel-git {
-  --fg-primary: var(--canvas-fg-primary);
-  --border-focus: var(--canvas-border-focus);
-  --fg-secondary: var(--canvas-fg-secondary);
-  --fg-muted: var(--canvas-fg-muted);
-  --fg-selected-primary: var(--canvas-fg-selected-primary);
-  --fg-selected-secondary: var(--canvas-fg-selected-secondary);
-  --fg-selected-muted: var(--canvas-fg-selected-muted);
-  --interaction-hover: var(--canvas-interaction-hover);
-  --interaction-selected: var(--canvas-interaction-selected);
-  --interaction-selected-hover: var(--canvas-interaction-selected-hover);
-  --interaction-pressed: var(--canvas-interaction-pressed);
-  --status-neutral-fg: var(--canvas-status-neutral-fg);
-  --status-neutral-bg: var(--canvas-status-neutral-bg);
-  --status-neutral-border: var(--canvas-status-neutral-border);
-  --status-success-fg: var(--canvas-status-success-fg);
-  --status-success-bg: var(--canvas-status-success-bg);
-  --status-success-border: var(--canvas-status-success-border);
-  --status-warning-fg: var(--canvas-status-warning-fg);
-  --status-warning-bg: var(--canvas-status-warning-bg);
-  --status-warning-border: var(--canvas-status-warning-border);
-  --status-danger-fg: var(--canvas-status-danger-fg);
-  --status-danger-bg: var(--canvas-status-danger-bg);
-  --status-danger-border: var(--canvas-status-danger-border);
-  --status-info-fg: var(--canvas-status-info-fg);
-  --status-info-bg: var(--canvas-status-info-bg);
-  --status-info-border: var(--canvas-status-info-border);
-
   height: 100%;
   position: relative;
   min-width: 0;

@@ -28,6 +28,7 @@ interface MobileRendezvousOptions {
   official?: boolean;
   hostId: string;
   exchangeSignal: (offer: unknown) => Promise<{ status: number; body: unknown }>;
+  onTurnGrant?: (grant?: unknown) => void;
   onStatus?: (status: MobileRendezvousStatus) => void;
 }
 
@@ -95,9 +96,9 @@ export function startMobileRendezvousClient(options: MobileRendezvousOptions): {
   function retry(): void {
     if (stopped) return;
     publish({ ready: false, reason: 'unavailable' });
-    retryTimer = setTimeout(connect, retryMs);
+    retryTimer = setTimeout(connect, Math.round(retryMs * (0.8 + Math.random() * 0.2)));
     retryTimer.unref();
-    retryMs = Math.min(retryMs * 2, 30_000);
+    retryMs = Math.min(retryMs * 2, 12_000);
   }
 
   function disconnect(ws: WebSocket): void {
@@ -176,9 +177,14 @@ export function startMobileRendezvousClient(options: MobileRendezvousOptions): {
         }
         resumeKey = frame.resumeKey;
         registered = true;
+        options.onTurnGrant?.(frame.turn);
         clearTimeout(handshake);
         retryMs = 1_000;
         publish({ ready: true });
+        return;
+      }
+      if (frame.type === 'turn') {
+        options.onTurnGrant?.(frame.turn);
         return;
       }
       if (frame.type !== 'offer' || typeof frame.id !== 'string' || !MOBILE_CREDENTIAL_ID.test(frame.id)) {

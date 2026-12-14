@@ -43,7 +43,7 @@ export async function sendSchedulerMailboxWake(ctx: AppContext, workspaceId: str
 }
 
 export async function sendMailboxWake(ctx: AppContext, recipient: string, workspaceId: string,
-  text: string, messageId: string, stillNeeded: () => boolean, notification?: HostNotificationDelivery): Promise<boolean> {
+  text: string, messageId: string, stillNeeded: () => boolean, notification?: HostNotificationDelivery, signal?: AbortSignal): Promise<boolean> {
   if (recipient.startsWith('orchestrator:')) {
     return (await sendSchedulerMailboxWake(ctx, workspaceId, text, messageId, stillNeeded, notification)).status === 'accepted';
   }
@@ -55,7 +55,11 @@ export async function sendMailboxWake(ctx: AppContext, recipient: string, worksp
     if (!ctx.agentSessions.isOpen(recipient)) ctx.agentSessions.open(session);
     if (!stillNeeded()) return false;
     const result = await ctx.agentSessions.send(recipient, text, undefined,
-      { host: true, messageId, requireIdle: true });
+      {
+        host: true, messageId, requireIdle: true,
+        // Legacy assignment kickoffs have their own independent native receipt.
+        ...(!messageId.startsWith('assignment-start-') ? { mailbox: { signal, stillNeeded } } : {})
+      });
     if (!result.ok && result.error !== 'busy') throw new Error(result.error || '宿主提醒未受理');
     return result.ok;
   }

@@ -4,34 +4,6 @@
 /* 划词浮条：页内由 h-strip 定位并平移，独立表面用视口 fixed。
  * 浮层规范（design.md §7/§10）：L3 底 + shadow-pop + radius-card */
 .sel-bar {
-  --fg-primary: var(--overlay-fg-primary);
-  --border-focus: var(--overlay-border-focus);
-  --fg-secondary: var(--overlay-fg-secondary);
-  --fg-muted: var(--overlay-fg-muted);
-  --fg-selected-primary: var(--overlay-fg-selected-primary);
-  --fg-selected-secondary: var(--overlay-fg-selected-secondary);
-  --fg-selected-muted: var(--overlay-fg-selected-muted);
-  --interaction-hover: var(--overlay-interaction-hover);
-  --interaction-selected: var(--overlay-interaction-selected);
-  --interaction-selected-hover: var(--overlay-interaction-selected-hover);
-  --interaction-pressed: var(--overlay-interaction-pressed);
-  --status-neutral-fg: var(--overlay-status-neutral-fg);
-  --status-neutral-bg: var(--overlay-status-neutral-bg);
-  --status-neutral-border: var(--overlay-status-neutral-border);
-  --status-success-fg: var(--overlay-status-success-fg);
-  --status-success-bg: var(--overlay-status-success-bg);
-  --status-success-border: var(--overlay-status-success-border);
-  --status-warning-fg: var(--overlay-status-warning-fg);
-  --status-warning-bg: var(--overlay-status-warning-bg);
-  --status-warning-border: var(--overlay-status-warning-border);
-  --status-danger-fg: var(--overlay-status-danger-fg);
-  --status-danger-bg: var(--overlay-status-danger-bg);
-  --status-danger-border: var(--overlay-status-danger-border);
-  --status-info-fg: var(--overlay-status-info-fg);
-  --status-info-bg: var(--overlay-status-info-bg);
-  --status-info-border: var(--overlay-status-info-border);
-
-
   position: fixed;
   z-index: var(--z-menu);
   display: flex;
@@ -52,34 +24,6 @@
 }
 
 .sel-bar-drag {
-  --fg-primary: var(--input-fg-primary);
-  --border-focus: var(--input-border-focus);
-  --fg-secondary: var(--input-fg-secondary);
-  --fg-muted: var(--input-fg-muted);
-  --fg-selected-primary: var(--input-fg-selected-primary);
-  --fg-selected-secondary: var(--input-fg-selected-secondary);
-  --fg-selected-muted: var(--input-fg-selected-muted);
-  --interaction-hover: var(--input-interaction-hover);
-  --interaction-selected: var(--input-interaction-selected);
-  --interaction-selected-hover: var(--input-interaction-selected-hover);
-  --interaction-pressed: var(--input-interaction-pressed);
-  --status-neutral-fg: var(--input-status-neutral-fg);
-  --status-neutral-bg: var(--input-status-neutral-bg);
-  --status-neutral-border: var(--input-status-neutral-border);
-  --status-success-fg: var(--input-status-success-fg);
-  --status-success-bg: var(--input-status-success-bg);
-  --status-success-border: var(--input-status-success-border);
-  --status-warning-fg: var(--input-status-warning-fg);
-  --status-warning-bg: var(--input-status-warning-bg);
-  --status-warning-border: var(--input-status-warning-border);
-  --status-danger-fg: var(--input-status-danger-fg);
-  --status-danger-bg: var(--input-status-danger-bg);
-  --status-danger-border: var(--input-status-danger-border);
-  --status-info-fg: var(--input-status-info-fg);
-  --status-info-bg: var(--input-status-info-bg);
-  --status-info-border: var(--input-status-info-border);
-
-
   flex: 1 1 100%;
   min-width: 0;
   max-width: 100%;
@@ -114,34 +58,6 @@
 }
 
 .sel-bang-panel {
-  --fg-primary: var(--overlay-fg-primary);
-  --border-focus: var(--overlay-border-focus);
-  --fg-secondary: var(--overlay-fg-secondary);
-  --fg-muted: var(--overlay-fg-muted);
-  --fg-selected-primary: var(--overlay-fg-selected-primary);
-  --fg-selected-secondary: var(--overlay-fg-selected-secondary);
-  --fg-selected-muted: var(--overlay-fg-selected-muted);
-  --interaction-hover: var(--overlay-interaction-hover);
-  --interaction-selected: var(--overlay-interaction-selected);
-  --interaction-selected-hover: var(--overlay-interaction-selected-hover);
-  --interaction-pressed: var(--overlay-interaction-pressed);
-  --status-neutral-fg: var(--overlay-status-neutral-fg);
-  --status-neutral-bg: var(--overlay-status-neutral-bg);
-  --status-neutral-border: var(--overlay-status-neutral-border);
-  --status-success-fg: var(--overlay-status-success-fg);
-  --status-success-bg: var(--overlay-status-success-bg);
-  --status-success-border: var(--overlay-status-success-border);
-  --status-warning-fg: var(--overlay-status-warning-fg);
-  --status-warning-bg: var(--overlay-status-warning-bg);
-  --status-warning-border: var(--overlay-status-warning-border);
-  --status-danger-fg: var(--overlay-status-danger-fg);
-  --status-danger-bg: var(--overlay-status-danger-bg);
-  --status-danger-border: var(--overlay-status-danger-border);
-  --status-info-fg: var(--overlay-status-info-fg);
-  --status-info-bg: var(--overlay-status-info-bg);
-  --status-info-border: var(--overlay-status-info-border);
-
-
   width: min(640px, 100%);
   max-height: min(70vh, 520px);
   display: flex;
@@ -177,34 +93,6 @@
 
 .sel-bang-chips,
 .sel-bang-chip {
-  --fg-primary: var(--input-fg-primary);
-  --border-focus: var(--input-border-focus);
-  --fg-secondary: var(--input-fg-secondary);
-  --fg-muted: var(--input-fg-muted);
-  --fg-selected-primary: var(--input-fg-selected-primary);
-  --fg-selected-secondary: var(--input-fg-selected-secondary);
-  --fg-selected-muted: var(--input-fg-selected-muted);
-  --interaction-hover: var(--input-interaction-hover);
-  --interaction-selected: var(--input-interaction-selected);
-  --interaction-selected-hover: var(--input-interaction-selected-hover);
-  --interaction-pressed: var(--input-interaction-pressed);
-  --status-neutral-fg: var(--input-status-neutral-fg);
-  --status-neutral-bg: var(--input-status-neutral-bg);
-  --status-neutral-border: var(--input-status-neutral-border);
-  --status-success-fg: var(--input-status-success-fg);
-  --status-success-bg: var(--input-status-success-bg);
-  --status-success-border: var(--input-status-success-border);
-  --status-warning-fg: var(--input-status-warning-fg);
-  --status-warning-bg: var(--input-status-warning-bg);
-  --status-warning-border: var(--input-status-warning-border);
-  --status-danger-fg: var(--input-status-danger-fg);
-  --status-danger-bg: var(--input-status-danger-bg);
-  --status-danger-border: var(--input-status-danger-border);
-  --status-info-fg: var(--input-status-info-fg);
-  --status-info-bg: var(--input-status-info-bg);
-  --status-info-border: var(--input-status-info-border);
-
-
   border: 1px solid var(--border-control);
   background: var(--surface-input);
   color: var(--fg-primary);
@@ -258,34 +146,6 @@
 }
 
 .sel-bang-drag {
-  --fg-primary: var(--input-fg-primary);
-  --border-focus: var(--input-border-focus);
-  --fg-secondary: var(--input-fg-secondary);
-  --fg-muted: var(--input-fg-muted);
-  --fg-selected-primary: var(--input-fg-selected-primary);
-  --fg-selected-secondary: var(--input-fg-selected-secondary);
-  --fg-selected-muted: var(--input-fg-selected-muted);
-  --interaction-hover: var(--input-interaction-hover);
-  --interaction-selected: var(--input-interaction-selected);
-  --interaction-selected-hover: var(--input-interaction-selected-hover);
-  --interaction-pressed: var(--input-interaction-pressed);
-  --status-neutral-fg: var(--input-status-neutral-fg);
-  --status-neutral-bg: var(--input-status-neutral-bg);
-  --status-neutral-border: var(--input-status-neutral-border);
-  --status-success-fg: var(--input-status-success-fg);
-  --status-success-bg: var(--input-status-success-bg);
-  --status-success-border: var(--input-status-success-border);
-  --status-warning-fg: var(--input-status-warning-fg);
-  --status-warning-bg: var(--input-status-warning-bg);
-  --status-warning-border: var(--input-status-warning-border);
-  --status-danger-fg: var(--input-status-danger-fg);
-  --status-danger-bg: var(--input-status-danger-bg);
-  --status-danger-border: var(--input-status-danger-border);
-  --status-info-fg: var(--input-status-info-fg);
-  --status-info-bg: var(--input-status-info-bg);
-  --status-info-border: var(--input-status-info-border);
-
-
   flex: 1 1 100%;
   min-width: 0;
   max-width: 100%;
@@ -314,34 +174,6 @@
 
 /* 文本工具结果卡：贴浮条原位的轻量浮层（TextToolResultCard portal 到 body） */
 .tt-card {
-  --fg-primary: var(--overlay-fg-primary);
-  --border-focus: var(--overlay-border-focus);
-  --fg-secondary: var(--overlay-fg-secondary);
-  --fg-muted: var(--overlay-fg-muted);
-  --fg-selected-primary: var(--overlay-fg-selected-primary);
-  --fg-selected-secondary: var(--overlay-fg-selected-secondary);
-  --fg-selected-muted: var(--overlay-fg-selected-muted);
-  --interaction-hover: var(--overlay-interaction-hover);
-  --interaction-selected: var(--overlay-interaction-selected);
-  --interaction-selected-hover: var(--overlay-interaction-selected-hover);
-  --interaction-pressed: var(--overlay-interaction-pressed);
-  --status-neutral-fg: var(--overlay-status-neutral-fg);
-  --status-neutral-bg: var(--overlay-status-neutral-bg);
-  --status-neutral-border: var(--overlay-status-neutral-border);
-  --status-success-fg: var(--overlay-status-success-fg);
-  --status-success-bg: var(--overlay-status-success-bg);
-  --status-success-border: var(--overlay-status-success-border);
-  --status-warning-fg: var(--overlay-status-warning-fg);
-  --status-warning-bg: var(--overlay-status-warning-bg);
-  --status-warning-border: var(--overlay-status-warning-border);
-  --status-danger-fg: var(--overlay-status-danger-fg);
-  --status-danger-bg: var(--overlay-status-danger-bg);
-  --status-danger-border: var(--overlay-status-danger-border);
-  --status-info-fg: var(--overlay-status-info-fg);
-  --status-info-bg: var(--overlay-status-info-bg);
-  --status-info-border: var(--overlay-status-info-border);
-
-
   position: fixed;
   z-index: var(--z-menu);
   width: min(480px, calc(100vw - 16px));

@@ -2,7 +2,7 @@ import {
   MOBILE_PROTOCOL_VERSION, type MobileConnectAnswer, type MobileConnectOffer
 } from '../../../packages/mobile-protocol/index';
 import {
-  MOBILE_CREDENTIAL_ID, MOBILE_SECRET, mobilePlatform, ownObject, parseMobileOffer
+  MOBILE_CREDENTIAL_ID, MOBILE_SECRET, mobilePlatform, ownObject, parseMobileOffer, validMobileTransport
 } from '../../../packages/mobile-protocol/wire';
 
 export const HOST_PATH = '/mobile/v1/host';
@@ -33,16 +33,16 @@ export function configured(key: unknown): key is string {
   return typeof key === 'string' && DEPLOY_KEY.test(key);
 }
 
-function directDataSdp(value: string): boolean {
+function dataSdp(value: string): boolean {
   if (!/^v=0\r?\n/.test(value) || value.length > 65_536 || /[\u0000]/.test(value)) return false;
   const media = value.match(/^m=.*$/gim) ?? [];
   return media.length === 1 && /^m=application[ \t]+\d{1,5}[ \t]+(?:UDP\/)?DTLS\/SCTP[ \t]+(?:webrtc-datachannel|\d{1,5})[ \t]*\r?$/i.test(media[0]!) &&
-    !/^a=candidate:.*[ \t]typ[ \t]+relay\b/im.test(value);
+    validMobileTransport(value);
 }
 
 export function signalOffer(value: unknown): MobileConnectOffer | null {
   const offer = parseMobileOffer(value);
-  return offer && Object.keys(offer).length === 7 && directDataSdp(offer.sdp) ? offer : null;
+  return offer && Object.keys(offer).length === 7 && dataSdp(offer.sdp) ? offer : null;
 }
 
 function signalAnswer(value: unknown, hostId: string): MobileConnectAnswer | null {
@@ -51,7 +51,7 @@ function signalAnswer(value: unknown, hostId: string): MobileConnectAnswer | nul
   if (!answer || Object.keys(answer).length !== 4 || answer.v !== MOBILE_PROTOCOL_VERSION ||
       !host || Object.keys(host).length !== 3 || host.id !== hostId ||
       typeof host.name !== 'string' || !host.name.trim() || host.name.length > 96 || !mobilePlatform(host.platform) ||
-      typeof answer.sdp !== 'string' || !directDataSdp(answer.sdp) || !validResumeKey(answer.proof)) return null;
+      typeof answer.sdp !== 'string' || !dataSdp(answer.sdp) || !validResumeKey(answer.proof)) return null;
   return { v: MOBILE_PROTOCOL_VERSION, host: { id: hostId, name: host.name, platform: host.platform }, sdp: answer.sdp, proof: answer.proof };
 }
 

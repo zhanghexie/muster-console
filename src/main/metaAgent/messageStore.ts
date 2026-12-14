@@ -13,12 +13,22 @@ import {
   type AgentMessageOutboxResult, type AppendAgentMessageInput, type InitialAssignmentReceipt
 } from '../../shared/agentMessage';
 
+// Keep the partial index predicate identical in scans and targeted wake queries.
+const PENDING_SQL = `json_extract(entry_json,'$.read') IS NOT 1
+  AND json_extract(entry_json,'$.notifiedAt') IS NULL
+  AND json_extract(entry_json,'$.wakePaused') IS NOT 1
+  AND json_extract(entry_json,'$.initialAssignmentReceipt') IS NULL`;
 const MAILBOX_SCHEMA = `
   CREATE TABLE IF NOT EXISTS mailbox_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS mailbox_message (
     sequence INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, entry_json TEXT NOT NULL, body_path TEXT
   );
-  CREATE INDEX IF NOT EXISTS mailbox_message_id ON mailbox_message(id);
+  CREATE INDEX IF NOT EXISTS mailbox_recipient ON mailbox_message(json_extract(entry_json,'$.to'), sequence);
+  CREATE INDEX IF NOT EXISTS mailbox_sender ON mailbox_message(json_extract(entry_json,'$.from'), sequence);
+  CREATE INDEX IF NOT EXISTS mailbox_unread ON mailbox_message(json_extract(entry_json,'$.to'), sequence)
+    WHERE json_extract(entry_json,'$.read') IS NOT 1;
+  CREATE INDEX IF NOT EXISTS mailbox_pending ON mailbox_message(json_extract(entry_json,'$.to'), sequence) WHERE ${PENDING_SQL};
+  CREATE INDEX IF NOT EXISTS mailbox_ask ON mailbox_message(json_extract(entry_json,'$.meta.askId'));
   CREATE TABLE IF NOT EXISTS mailbox_wake_failure (
     id TEXT PRIMARY KEY, attempts INTEGER NOT NULL, expired INTEGER NOT NULL DEFAULT 0,
     body_pending INTEGER NOT NULL DEFAULT 0
@@ -42,8 +52,11 @@ export function legacyAgentMessagesFilePath(root: string): string { return path.
 export function listAgentMessageWorkspaceIds(): string[] {
   try {
     const root = userDataStorage(userDataDir()).resolve('app', 'agent-messages');
+    const known = new Map([...mailboxConnections.values()].map(item => [item.file, item.workspaceId]));
     return fs.readdirSync(root).filter(name => name.endsWith('.sqlite')).map(name => {
       const file = path.join(root, name);
+      const cached = known.get(file);
+      if (cached) return cached;
       try {
         const db = new DatabaseSync(sqliteFilePath(file));
         const value = (db.prepare("SELECT value FROM mailbox_meta WHERE key='workspace_id'").get() as { value?: string } | undefined)?.value;
@@ -54,7 +67,7 @@ export function listAgentMessageWorkspaceIds(): string[] {
   }
   catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw error; }
 }
-type Opened = { db: DatabaseSync; file: string; size: number; mtimeMs: number };
+type Opened = { workspaceId: string; db: DatabaseSync; file: string; size: number; mtimeMs: number };
 function openMailbox(workspaceId: string, create: boolean): Opened | undefined {
   const file = agentMessagesFilePath(workspaceId);
   const cached = mailboxConnections.get(file);
@@ -91,7 +104,7 @@ function openMailbox(workspaceId: string, create: boolean): Opened | undefined {
       AND NOT EXISTS (SELECT 1 FROM mailbox_message WHERE id=failure.id)`).all() as { id: string }[];
     removeExpiredMailBodies(db, workspaceId, pendingBodies.map(row => row.id));
     const stat = fs.statSync(file);
-    const opened = { db, file, size: stat.size, mtimeMs: stat.mtimeMs }; mailboxConnections.set(file, opened); return opened;
+    const opened = { db, file, workspaceId, size: stat.size, mtimeMs: stat.mtimeMs }; mailboxConnections.set(file, opened); return opened;
   } catch (error) {
     if (db) close(db);
     throw new Error(`邮箱索引读取失败，已保留原文件：${error instanceof Error ? error.message : String(error)}`, { cause: error });
@@ -116,6 +129,45 @@ function ledger(db: DatabaseSync): AgentMessageLedger {
   return { schemaVersion: 1, seq: Math.max(seq, messages.at(-1)?.sequence ?? 0), messages };
 }
 export function readAgentMessageLedger(_root: string, workspaceId: string): AgentMessageLedger { const opened = openMailbox(workspaceId, false); if (!opened) return emptyAgentMessageLedger(); try { return ledger(opened.db); } catch (error) { throw new Error(`邮箱索引读取失败，已保留原文件：${error instanceof Error ? error.message : String(error)}`); } finally { close(opened.db); } }
+export function mailboxEntries(workspaceId: string, query: {
+  recipient?: string; sender?: string; askId?: string; pending?: boolean; unread?: boolean;
+  after?: number;
+}): AgentMessageLedgerEntry[] {
+  const opened = openMailbox(workspaceId, false);
+  if (!opened) return [];
+  try {
+    const conditions: string[] = [];
+    const values: (string | number)[] = [];
+    if (query.recipient !== undefined) {
+      const alias = query.recipient === `orchestrator:${workspaceId}`;
+      conditions.push(`json_extract(entry_json,'$.to') IN (${alias ? '?,?' : '?'})`);
+      values.push(query.recipient);
+      if (alias) values.push('scheduler');
+    }
+    if (query.sender !== undefined) {
+      conditions.push("json_extract(entry_json,'$.from')=?");
+      values.push(query.sender);
+    }
+    if (query.askId !== undefined) {
+      conditions.push("json_extract(entry_json,'$.meta.askId')=?");
+      values.push(query.askId);
+    }
+    if (query.pending) conditions.push(PENDING_SQL);
+    if (query.unread) conditions.push("json_extract(entry_json,'$.read') IS NOT 1");
+    if (query.after !== undefined) {
+      conditions.push("(sequence > ? OR json_extract(entry_json,'$.read') IS NOT 1)");
+      values.push(query.after);
+    }
+    const where = conditions.length ? ' WHERE ' + conditions.join(' AND ') : '';
+    const rows = opened.db.prepare('SELECT sequence,entry_json FROM mailbox_message' + where + ' ORDER BY sequence').all(...values);
+    return rows.map(row => {
+      const entry = decode(String(row.entry_json));
+      if (entry.sequence !== row.sequence) throw new Error('邮箱收件位置无效，需要修复原文件');
+      return entry;
+    });
+  } finally { close(opened.db); }
+}
+
 export function hasAgentMessageInStore(workspaceId: string, id: string): boolean {
   const opened = openMailbox(workspaceId, false);
   if (!opened) return false;
@@ -162,10 +214,19 @@ function ensureImmutableBody(workspaceId: string, messageId: string, body: strin
   try {
     const fd = fs.openSync(file, 'wx', 0o600);
     try {
-      const bytes = Buffer.from(body, 'utf8');
-      fs.writeSync(fd, bytes, 0, bytes.length, null);
-      fs.fsyncSync(fd);
-    } finally { fs.closeSync(fd); }
+      try {
+        const bytes = Buffer.from(body, 'utf8');
+        for (let offset = 0; offset < bytes.length;) {
+          const count = fs.writeSync(fd, bytes, offset, bytes.length - offset, null);
+          if (count <= 0) throw new Error('信件正文写入未完成');
+          offset += count;
+        }
+        fs.fsyncSync(fd);
+      } finally { fs.closeSync(fd); }
+    } catch (error) {
+      fs.rmSync(file, { force: true });
+      throw error;
+    }
     return { file, created: true };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
@@ -178,13 +239,18 @@ function bodyFor(workspaceId: string, db: DatabaseSync, entry: AgentMessageLedge
   const row = db.prepare('SELECT body_path FROM mailbox_message WHERE id=?').get(entry.id) as { body_path?: string | null } | undefined;
   const expected = path.basename(messageBodyPath(workspaceId, entry.id));
   if (row?.body_path !== expected) throw new Error(`信件 ${entry.id} 正文读取失败：正文索引不存在`);
-  try { return fs.readFileSync(messageBodyPath(workspaceId, entry.id), 'utf8'); }
+  try {
+    const body = fs.readFileSync(messageBodyPath(workspaceId, entry.id), 'utf8');
+    if (body.length !== entry.bodyChars) throw new Error('正文长度与邮箱索引不一致');
+    return body;
+  }
   catch (error) { throw new Error(`信件 ${entry.id} 正文读取失败：${error instanceof Error ? error.message : String(error)}`); }
 }
 export class AgentMessageReplyToNotFound extends Error { constructor(replyTo: string) { super(`replyTo 引用的消息不存在：${replyTo}（host.mail.read 可查现有消息 id）`); this.name = 'AgentMessageReplyToNotFound'; } }
 export function appendAgentMessageToStore(_root: string, workspaceId: string, input: AppendAgentMessageInput, options?: {
   replyValidated?: boolean;
   reuseInitialAssignment?: boolean;
+  resumePaused?: boolean;
   attachToTranscript?: (entry: AgentMessageLedgerEntry, body: string) => boolean;
 }): Promise<AgentMessageLedgerEntry> {
   const file = agentMessagesFilePath(workspaceId); return enqueue(file, () => { const opened = openMailbox(workspaceId, true)!; let createdBodyFile: string | undefined; try {
@@ -194,7 +260,23 @@ export function appendAgentMessageToStore(_root: string, workspaceId: string, in
       const current = { schemaVersion: 1, seq, messages: [] } as AgentMessageLedger;
       const duplicateRow = input.id ? opened.db.prepare('SELECT entry_json FROM mailbox_message WHERE id=?').get(input.id) as { entry_json: string } | undefined : undefined;
       const duplicate = duplicateRow ? decode(duplicateRow.entry_json) : undefined;
-      if (duplicate) { if (options?.reuseInitialAssignment && duplicate.meta?.initialAssignment && duplicate.to === input.to) return duplicate; const desired = appendAgentMessage(current, input).entry; if (duplicate.from !== input.from || duplicate.to !== input.to || duplicate.kind !== (input.kind ?? 'notice') || duplicate.replyTo !== input.replyTo || JSON.stringify(duplicate.meta) !== JSON.stringify(desired.meta) || bodyFor(workspaceId, opened.db, duplicate) !== input.text) throw new Error('相同寄信标识对应不同内容，请使用新的标识'); return duplicate; }
+      if (duplicate) {
+        if (options?.reuseInitialAssignment && duplicate.meta?.initialAssignment && duplicate.to === input.to) return duplicate;
+        const desired = appendAgentMessage(current, input).entry;
+        if (duplicate.from !== input.from || duplicate.to !== input.to || duplicate.kind !== desired.kind ||
+            duplicate.subject !== desired.subject || duplicate.replyTo !== input.replyTo ||
+            JSON.stringify(duplicate.meta) !== JSON.stringify(desired.meta) || bodyFor(workspaceId, opened.db, duplicate) !== input.text)
+          throw new Error('相同寄信标识对应不同内容，请使用新的标识');
+        if (duplicate.wakePaused && options?.resumePaused && !duplicate.read && !duplicate.notifiedAt && !duplicate.wakeUncertain) {
+          opened.db.prepare('DELETE FROM mailbox_wake_failure WHERE id=? AND expired=0').run(duplicate.id);
+          return updateEntry(opened.db, duplicate.id, entry => {
+            delete entry.wakePaused;
+            delete entry.wakeError;
+            return entry;
+          })!;
+        }
+        return duplicate;
+      }
       if (input.id && opened.db.prepare('SELECT 1 FROM mailbox_wake_failure WHERE id=? AND expired=1').get(input.id)) {
         throw new Error('信件因收信提醒重试耗尽已删除，重新寄信请使用新的标识');
       }
@@ -223,52 +305,62 @@ export function settleInitialAssignmentInStore(_root: string, workspaceId: strin
 
 /** Count explicit wake failures against each still-unread letter in the attempted batch. */
 export function recordAgentMessageWakeFailureInStore(workspaceId: string, ids: readonly string[], error: string,
-  maxAttempts: number): Promise<{ changed: boolean; expired: number }> {
+  maxAttempts: number): Promise<{ changed: boolean; paused: number }> {
   return enqueue(agentMessagesFilePath(workspaceId), () => {
     const opened = openMailbox(workspaceId, false);
-    if (!opened) return { changed: false, expired: 0 };
+    if (!opened) return { changed: false, paused: 0 };
     const { db } = opened;
     try {
       const errorText = error.slice(0, 500);
-      const bodies: string[] = [];
-      const result = tx(db, () => {
-        const select = db.prepare('SELECT entry_json,body_path FROM mailbox_message WHERE id=?');
+        const result = tx(db, () => {
+        const select = db.prepare('SELECT entry_json FROM mailbox_message WHERE id=?');
         const setError = db.prepare('UPDATE mailbox_message SET entry_json=? WHERE id=?');
         const increment = db.prepare(`INSERT INTO mailbox_wake_failure(id,attempts) VALUES (?,1)
           ON CONFLICT(id) DO UPDATE SET attempts=attempts+1 RETURNING attempts`);
-        const expire = db.prepare('UPDATE mailbox_wake_failure SET expired=1,body_pending=? WHERE id=?');
-        const remove = db.prepare('DELETE FROM mailbox_message WHERE id=?');
-        let changed = false, expired = 0;
+        let changed = false, paused = 0;
         for (const id of new Set(ids)) {
-          const row = select.get(id) as { entry_json: string; body_path: string | null } | undefined;
+          const row = select.get(id) as { entry_json: string } | undefined;
           if (!row) continue;
           const message = decode(row.entry_json);
           if (message.receipt !== 'stored' || message.read || message.notifiedAt !== undefined || message.wakeUncertain ||
-              message.deliveryMethod || message.initialAssignmentReceipt) continue;
+              message.wakePaused || message.deliveryMethod || message.initialAssignmentReceipt) continue;
           if (!message.meta?.initialAssignment && !message.meta?.interrupt && !message.interruption && !isHostNotification(message)) {
             const { attempts } = increment.get(id) as { attempts: number };
             if (attempts >= maxAttempts) {
-              expire.run(row.body_path ? 1 : 0, id);
-              remove.run(id);
-              if (row.body_path) bodies.push(id);
-              expired++;
-              continue;
+              message.wakePaused = true;
+              paused++;
             }
           }
-          if (message.wakeError !== errorText || message.wakeDeferred) {
+          if (message.wakePaused || message.wakeError !== errorText || message.wakeDeferred) {
             message.wakeError = errorText;
             delete message.wakeDeferred;
             setError.run(JSON.stringify(message), id);
             changed = true;
           }
         }
-        return { changed: changed || expired > 0, expired };
+        return { changed, paused };
       });
-      // Commit the index change and cleanup marker before unlinking immutable bodies.
-      removeExpiredMailBodies(db, workspaceId, bodies);
-      if (result.expired) emitChanged(workspaceId);
+      if (result.paused) emitChanged(workspaceId);
       return result;
     } finally { close(db); }
+  });
+}
+
+export function recordMailProcessing(workspaceId: string, originalId: string,
+  receipt: import('../../shared/agentMessage').MailProcessingReceipt): Promise<void> {
+  return enqueue(agentMessagesFilePath(workspaceId), () => {
+    const opened = openMailbox(workspaceId, false);
+    if (!opened) throw new Error('原信邮箱不可用');
+    try {
+      tx(opened.db, () => {
+        const entry = updateEntry(opened.db, originalId, message => {
+          // A later answer must not downgrade an explicit final handoff.
+          if (message.processingReceipt?.kind === 'handoff' || message.processingReceipt?.kind === receipt.kind) return message;
+          return { ...message, processingReceipt: receipt };
+        });
+        if (!entry) throw new Error('原信不存在');
+      });
+    } finally { close(opened.db); }
   });
 }
 
@@ -292,6 +384,7 @@ export function updateAgentMessageWakeInStore(_root: string, workspaceId: string
             if (result.atIdle) next.wakeAtIdle = true;
             if (result.notifiedAt !== undefined) {
               next.notifiedAt = result.notifiedAt;
+              delete next.wakePaused;
               delete next.wakeError;
               delete next.wakeDeferred;
               delete next.wakeAtIdle;
@@ -322,7 +415,11 @@ export function markAgentMessagesReadInStore(_root: string, workspaceId: string,
     try {
       const changed = tx(db, () => {
         const wanted = new Set(ids.map(id => id.trim()).filter(Boolean));
-        const messages = ledger(db).messages.filter(message => wanted.has(message.id));
+        const select = db.prepare('SELECT entry_json FROM mailbox_message WHERE id=?');
+        const messages = [...wanted].flatMap(id => {
+          const row = select.get(id);
+          return row ? [decode(String(row.entry_json))] : [];
+        });
         if (messages.length < wanted.size) {
           const expired = db.prepare('SELECT 1 FROM mailbox_wake_failure WHERE id=? AND expired=1');
           if ([...wanted].some(id => expired.get(id))) throw new Error('信件已删除，请重新查询邮箱');
@@ -330,7 +427,10 @@ export function markAgentMessagesReadInStore(_root: string, workspaceId: string,
         const unread = messages.filter(message => !message.read);
         const clearFailure = db.prepare('DELETE FROM mailbox_wake_failure WHERE id=? AND expired=0');
         for (const message of unread) {
-          updateEntry(db, message.id, item => markAgentMessagesRead({ schemaVersion: 1, seq: 0, messages: [item] }, [item.id]).messages[0]!);
+          updateEntry(db, message.id, item => {
+            delete item.wakePaused;
+            return markAgentMessagesRead({ schemaVersion: 1, seq: 0, messages: [item] }, [item.id]).messages[0]!;
+          });
           clearFailure.run(message.id);
         }
         return unread.length > 0;

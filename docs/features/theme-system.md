@@ -98,6 +98,8 @@
 
 ## 3. 架构与数据流
 
+`styles/base.css` 按 canvas、raised、input、overlay 四类表面分组维护选择器，每组一次绑定完整的 26 个前景、焦点、交互和状态色变量。看板列的专用配色组在 `styles/board.css`。添加同类表面时把原选择器放进对应列表，保留其自身优先级。局部状态覆盖和有条件的样式仍跟随组件。代表性选择器的配色配对由 `test/color-surfaces-css.mjs` 校验。
+
 ```text
 src/shared/theme.ts      主题模型 + 内置深/浅定义 + parseTheme 校验/回填 + formatThemeJson 格式化
         ▲（主/渲染共享）

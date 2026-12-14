@@ -4,6 +4,10 @@ export const MOBILE_PAIR_SCHEME = 'muster-mobile:';
 export const MOBILE_PAIRING_CODE_MAX_BYTES = 190;
 export const MOBILE_PAIRING_LIFETIME_MS = 120_000;
 export const MOBILE_DEFAULT_PUBLIC_STUN = 'stun:stun.cloudflare.com:3478';
+// Stable route aliases keep multi-region QR codes within the v2 size budget.
+export const MOBILE_GLOBAL_ORIGIN = 'https://muster-mobile-signaling.1479406235.workers.dev';
+export const MOBILE_CN_ORIGIN = 'https://signal.musterconsole.cn';
+export const MOBILE_CN_STUN = 'stun:turn.musterconsole.cn:3478';
 export const MOBILE_CHANNEL_LABEL = 'muster-mobile-v1';
 export const MOBILE_WORKSPACE_AVATAR_PREFIX = 'muster-mobile-avatar:';
 export const MOBILE_ATTACHMENT_CHUNK_BYTES = 192 * 1024;

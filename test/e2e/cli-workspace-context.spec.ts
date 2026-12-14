@@ -51,7 +51,7 @@ const idle = async () => {
 const suggest = async () => {
   const response = await fetch(process.env.MUSTER_TOOL_URL, { method: 'POST',
     headers: { 'content-type': 'application/json', authorization: 'Bearer ' + process.env.MUSTER_SESSION_TOKEN },
-    body: JSON.stringify({ name: 'host.ui.suggestReplies', arguments: { replies: ['继续检查', '整理结果'] } }) });
+    body: JSON.stringify({ name: 'host.ui.suggestReplies', arguments: { replies: ['继续检查'] } }) });
   record({ kind: 'suggest', ok: response.ok, result: await response.text() });
 };
 const prompt = text => { const i = text.indexOf('请使用 UTF-8 编码读取并立即执行任务文件：'); return i < 0 ? '' : fs.readFileSync(text.slice(i + '请使用 UTF-8 编码读取并立即执行任务文件：'.length).trim(), 'utf8'); };
@@ -329,21 +329,8 @@ export function resolveLaunch({ extraArgs }) { return { command: ${JSON.stringif
     await cli.getByRole('button', { name: '展开输入框' }).click();
     await expect.poll(async () => Math.abs((await dialog.boundingBox())!.width - afterResize.width)).toBeLessThan(2);
     await expect.poll(async () => Math.abs((await editor.boundingBox())!.height - resizedEmptyEditorHeight)).toBeLessThan(2);
-    await expect(cli.getByRole('button', { name: '继续检查' })).toBeVisible();
-    const previousSuggestion = await win.evaluate(async id =>
-      (await (window as any).api.sessions.list()).sessions.find((s: { id: string }) => s.id === id)?.cliSuggestedReplies?.messageId, sessionId);
-    expect(previousSuggestion).toBeTruthy();
-    await dialog.getByRole('button', { name: '清除本轮建议' }).click();
-    await expect(cli.locator('.composer-ghost-suggestion')).toHaveCount(0);
-    await expect.poll(() => win.evaluate(async id =>
-      (await (window as any).api.sessions.list()).sessions.find((s: { id: string }) => s.id === id)?.cliSuggestedReplies ?? null, sessionId)).toBeNull();
-    await win.evaluate(async id => (window as any).api.pty.input(id, 'FIXTURE_SUGGEST\r'), sessionId);
-    await expect.poll(() => win.evaluate(async id =>
-      (await (window as any).api.sessions.list()).sessions.find((s: { id: string }) => s.id === id)?.cliSuggestedReplies?.messageId ?? '', sessionId)).not.toBe('');
-    const nextSuggestion = await win.evaluate(async id =>
-      (await (window as any).api.sessions.list()).sessions.find((s: { id: string }) => s.id === id)?.cliSuggestedReplies?.messageId, sessionId);
-    expect(nextSuggestion).not.toBe(previousSuggestion);
-    await expect(cli.getByRole('button', { name: '继续检查' })).toBeVisible();
+    await expect(cli.locator('.composer-ghost-suggestion')).toHaveText('继续检查');
+    await expect(dialog.locator('.composer-ta-wrap button, .composer-ta-wrap kbd')).toHaveCount(0);
     await dialog.getByRole('button', { name: '识屏' }).click();
     await expect(cli.locator('.term-scan-mask')).toBeVisible();
     await editor.click(); // 命中测试：识屏遮罩不能覆盖输入框
@@ -388,12 +375,12 @@ export function resolveLaunch({ extraArgs }) { return { command: ${JSON.stringif
     await expect(editor).toBeVisible();
     await expect(cli.locator('.term-scan-mask')).toHaveCount(0);
     await editor.fill('');
-    await expect(cli.getByRole('button', { name: '继续检查' })).toBeVisible();
+    await expect(cli.locator('.composer-ghost-suggestion')).toHaveText('继续检查');
     await editor.focus();
     await editor.press('Shift+Tab');
-    await expect(cli.locator('.composer-ghost-suggestion')).toHaveText('整理结果');
+    await expect(cli.locator('.composer-ghost-suggestion')).toHaveText('继续检查');
     await editor.press('Tab');
-    await expect(editor).toHaveText('整理结果');
+    await expect(editor).toHaveText('继续检查');
     await editor.fill('首行\n第二行，完整保留');
     await cli.getByRole('button', { name: '收起输入框' }).click();
     await cli.getByRole('button', { name: '展开输入框' }).click();

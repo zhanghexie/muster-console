@@ -32,7 +32,7 @@ HTTP+WebSocket 网关：浏览器打开网页后拿到与桌面壳等价的 `win
 | `src/renderer/src/webApiShim.ts` | 浏览器里的 `window.api` 替身：两层 Proxy 把 `ns.method(...)` 映射到 invoke 通道，`on()` 走网关事件；心跳半开重连 / 可靠 outbox / last-good 候选 / token 只认 query+Cookie；必须在 `main.tsx` 第一个 import（ES 求值顺序先于 i18n/theme） |
 | `src/shared/randomUuid.ts` | 渲染层 UUID：优先使用原生 `randomUUID`，普通 HTTP 远程页面使用 `getRandomValues` 生成 UUIDv4；无安全随机源时显式失败，不降级为 `Math.random` |
 | `src/shared/wsProtocol.ts` | WS 控制帧（hello/filter/ping/pong）、caps 过滤、send 可靠性与 outbox、token 解析、候选地址、心跳常量——shim 与 server 共用契约 |
-| `src/shared/webApiPacking.ts` | `ARG_PACKERS`：桌面位置参数 → 主进程单对象 payload（steerOnBusy / editQueued / reorderQueued 等字段齐全） |
+| `src/shared/webApiPacking.ts` | `ARG_PACKERS` 将位置参数打成主进程载荷，会话设置、队列操作、分叉及 Codex 模型查询与桌面共用 `agentSessionIpc.ts` 中的编码函数 |
 | `src/renderer/src/components/settings/RemoteAccessSettings.tsx` | 远程访问页依次显示原生手机 App 配对、网页连接与密钥重置、Channel 远程输入和 Webhook。网页端可查看网页与 Webhook 设置 |
 | `src/renderer/src/onboarding/ResumeSetupLinks.tsx` | [首次设置](first-run.md)完成页入口跳转至正式的远程访问设置，查看网址、二维码和网关状态 |
 | `src/main/ipc/app.ts` | `webAccess:status`（状态+URL+推荐地址二维码 dataURL+hook 信息）/ `webAccess:rotate`（换 token 踢客户端；落盘失败时 ok=false 保留旧凭证，R2）/ `webAccess:rotateHook`（换 hook token）/ `webAccess:setHookSecret`（设置/清除签名密钥；同判据） |
@@ -93,6 +93,7 @@ HTML `srcDoc` 保留不开放同源的沙箱，无法依赖父页 SameSite Cooki
   `app.logDir→app:log-dir`、`usage.llmCall→usage:llm-call`）。多位置参数通道由
   `shared/webApiPacking.ts` 的 `ARG_PACKERS` 打成主进程单对象（尤其
   `agentSession:send` 必须带 `steerOnBusy`、`editQueued`/`reorderQueued` 字段齐全）。
+  GUI 的 `abort`、`recallAborted` 和 `planAction` 调用[桌面共用的参数转换](ipc-contract.md#gui-会话操作的请求编码)，中断保队列、召回消息和修订计划不再单独维护 Web 字段表。
   GUI 会话历史保持桌面端的位置参数顺序 `sessionId, before, limit, targetMessageId`。
   invoke 客户端超时 **30s**（`INVOKE_TIMEOUT_MS`）后 reject 并清 pending，半开时 UI 不永久转圈。
 - **send 语义通道**：preload 里走 `ipcRenderer.send`（`ipcMain.on` 注册、不在 handle

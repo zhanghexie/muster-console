@@ -1,16 +1,13 @@
-// node discover.mjs [port ...] -- OS discovery is Windows-only; no reload, launch, or app API calls.
-import { execFileSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+// node discover.mjs [port ... | --pid <verified-main-pid>] -- no reload, launch, or app API calls.
+import { discoverCandidates, portsForPid } from './process-tree.mjs';
 import { describeApplicationTargets, listTargets } from './cdp-client.mjs';
 
 try {
-  let candidates = process.argv.slice(2).map(port => ({ port: Number(port) }));
-  if (!candidates.length) {
-    if (process.platform !== 'win32') throw new Error('Pass the known CDP port on non-Windows hosts');
-    const raw = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-File', fileURLToPath(new URL('./discover-ports.ps1', import.meta.url))], { encoding: 'utf8', timeout: 15000, windowsHide: true }).trim();
-    const parsed = raw ? JSON.parse(raw) : [];
-    candidates = Array.isArray(parsed) ? parsed : [parsed];
-  }
+  const args = process.argv.slice(2);
+  if (args[0] === '--pid' && args.length !== 2) throw new Error('Pass --pid and one verified main PID');
+  const candidates = !args.length ? discoverCandidates() : args[0] === '--pid'
+    ? portsForPid(Number(args[1])) : args.map(port => ({ port: Number(port) }));
+  if (!candidates.length) throw new Error('No debugging port discovered. Pass the known port explicitly, without restarting the app.');
   const results = await Promise.allSettled(candidates.map(async candidate => ({ ...candidate, targets: describeApplicationTargets(await listTargets(candidate.port)) })));
   const available = results.filter(result => result.status === 'fulfilled' && result.value.targets.length).map(result => result.value);
   if (!available.length) throw new Error('No local CDP endpoint found; do not restart or attach a different instance without checking');

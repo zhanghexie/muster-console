@@ -339,6 +339,24 @@ test('expert friends coordinate Workers and reply to the scheduler through the s
     await confirm.getByRole('button', { name: '确认执行' }).click();
     await expect.poll(async () => (await roster()).map(expert => expert.id)).toEqual([expertId, otherExpertId]);
     await expect(disposable).toBeHidden();
+
+    await trigger.click();
+    await list.getByRole('button', { name: '新建专家' }).click();
+    await create.getByRole('textbox', { name: '名称' }).fill('编辑页删除验收');
+    await create.getByRole('button', { name: '创建', exact: true }).click();
+    const manual = page.getByRole('dialog', { name: '编辑页删除验收' });
+    await manual.getByRole('button', { name: '编辑专家资料' }).click();
+    await setting.fill('取消删除时保留这段修改');
+    const remove = edit.getByRole('button', { name: '删除专家' });
+    await remove.click();
+    await expect(confirm.getByText(/编辑页删除验收/)).toBeVisible();
+    await confirm.getByRole('button', { name: '取消', exact: true }).click();
+    await expect(setting).toHaveValue('取消删除时保留这段修改');
+    await remove.click();
+    await confirm.getByRole('button', { name: '确认执行' }).click();
+    await expect.poll(async () => (await roster()).map(expert => expert.id)).toEqual([expertId, otherExpertId]);
+    await expect(manual).toBeHidden();
+    await expect(edit).toBeHidden();
   } finally {
     await app?.close().catch(() => {});
     server.closeAllConnections();

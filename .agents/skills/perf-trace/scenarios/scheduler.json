@@ -1,0 +1,1 @@
+{ "kind": "scheduler", "pairs": 5, "rows": 10000, "textBytes": 1024, "tokens": 300, "settleMs": 1000 }

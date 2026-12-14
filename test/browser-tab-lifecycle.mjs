@@ -394,7 +394,7 @@ try {
     guest.emit('paint', {}, {}, { toDataURL: () => assert.fail('native pages must not encode preview frames') });
     svc.setAgentBusy(id, true); svc.setAgentBusy(id, false);
     assert.ok(!sent.some(event => event.channel === 'browser:execution-frame'));
-    assert.equal(svc.tabLive(id), true); assert.equal(unexpectedWindows, 0);
+    assert.equal(svc.isCurrentGuest(id, guest.id), true); assert.equal(unexpectedWindows, 0);
   });
   await check('agent and delayed file choosers stay intercepted and consume their hint once', async () => {
     const { svc, id, guest } = await nativePage(); await svc.prepareAgentInput(id);
@@ -507,7 +507,7 @@ try {
     let executed = false; const pending = svc.runOperation(id, () => { executed = true; }), cancelled = rejectsSoon(pending, /关闭|取消/);
     svc.closeTab(id); await cancelled;
     assert.equal(guest.isDestroyed(), false, 'an eager main close races the webview DOM teardown');
-    assert.equal(guest.debugger.isAttached(), false); assert.equal(svc.tabLive(id), false); assert.equal(await svc.ensureGuest(id), null);
+    assert.equal(guest.debugger.isAttached(), false); assert.equal(svc.isCurrentGuest(id, guest.id), false); assert.equal(await svc.ensureGuest(id), null);
     guest.close(); gate.resolve('original-finished'); assert.equal(await active, 'original-finished');
     assert.equal(executed, false); await assert.rejects(svc.runOperation(id, () => {}), /关闭|换代/);
   });

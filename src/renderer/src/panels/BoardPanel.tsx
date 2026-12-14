@@ -53,7 +53,6 @@ import { useArchiveFlow } from '../components/sessionArchiveFlow';
 import { useSessionDeleteFlow } from '../components/sessionDeleteFlow';
 import { archivedWorktreeLabel, useSessionWorktreeFlow } from '../components/sessionWorktreeFlow';
 import { useHoverPinMenu } from '../hooks/useHoverPinMenu';
-import { openEvidenceView } from './evidenceViewStore';
 import { useChordLabel } from '../keybindings/KeybindingHost';
 import { forkSupportOf } from '../../../shared/forkCapability';
 import { runtimeSurface } from '../../../shared/types';
@@ -894,7 +893,6 @@ const renderCard = (item: CardItem): React.JSX.Element => {
                   { id: 'gate-force', label: t('强制验收（跳过维度门）'), danger: true }
                 ]
               : []),
-            { id: 'evidence', label: t('查看证据') },
             ...sessionRestartActions(ctxMenu.session, runtimes, t),
             ...(ctxMenu.orphanWorktree
               ? [
@@ -951,8 +949,6 @@ const renderCard = (item: CardItem): React.JSX.Element => {
               requestArchive(ctxMenu.session, !ctxMenu.archived);
             } else if (id === 'respawn' || id === 'new-conversation') {
               void runSessionRestart(ctxMenu.sessionId, id).catch(reportError);
-            } else if (id === 'evidence') {
-              openEvidenceView({ sessionId: ctxMenu.sessionId, sessionName: ctxMenu.session.name });
             } else if (id === 'discard-worktree') {
               setDiscardConfirm({
                 sessionId: ctxMenu.sessionId,

@@ -23,10 +23,10 @@ interface AvailabilityOptions {
 
 type AvailabilityJob = { id: string; preset?: string; inspectDisabledChat?: boolean };
 
-/** One startup snapshot, retained until an explicit user refresh. */
+/** Share local preflight results until their inputs change or the user requests a rescan. */
 export class RuntimeAvailabilityReader {
-  private cached?: { manifestKey: string; snapshot: RuntimeAvailabilitySnapshot };
-  private pending?: { manifestKey: string; forced: boolean; promise: Promise<RuntimeAvailabilitySnapshot> };
+  private cached?: { probeKey: string; snapshot: RuntimeAvailabilitySnapshot };
+  private pending?: { probeKey: string; forced: boolean; promise: Promise<RuntimeAvailabilitySnapshot> };
   private queuedForced?: Promise<RuntimeAvailabilitySnapshot>;
   private generation = 0;
   private invalidation = 0;
@@ -34,7 +34,6 @@ export class RuntimeAvailabilityReader {
   private readonly presets: NonNullable<AvailabilityOptions['presets']>;
   private readonly now: () => number;
   private readonly probeTimeoutMs: number;
-  private initialError?: Error;
 
   constructor(private readonly deps: PreflightDeps, options: AvailabilityOptions = {}) {
     this.probe = options.probe ?? preflightRuntime;
@@ -62,13 +61,20 @@ export class RuntimeAvailabilityReader {
   }
 
   async read(force = false): Promise<RuntimeAvailabilitySnapshot> {
-    const manifestKey = JSON.stringify(this.deps.runtimes.list().filter(entry => entry.manifest));
-    if (!force && this.cached?.manifestKey === manifestKey) {
+    // Events reread this snapshot without forcing discovery. Include probe inputs,
+    // not cosmetic names or per-preset visibility (applied by selectableSnapshot).
+    const cfg = this.deps.config.get();
+    const probeKey = crypto.createHash('sha256').update(JSON.stringify([
+      this.invalidation, this.deps.runtimes.list().map(entry => [entry.id, entry.enabled, entry.manifest]),
+      cfg.llm, cfg.openai, cfg.cursor, cfg.claude, cfg.externalPi, cfg.externalHarness,
+      process.env.PATH, process.env.PATHEXT
+    ])).digest('hex');
+    if (!force && this.cached?.probeKey === probeKey) {
       return this.selectableSnapshot(this.cached.snapshot);
     }
-    if (this.cached && this.cached.manifestKey !== manifestKey) force = true;
+    if (this.cached && this.cached.probeKey !== probeKey) force = true;
     if (this.pending) {
-      if (this.pending.manifestKey === manifestKey && (!force || this.pending.forced)) {
+      if (this.pending.probeKey === probeKey && (!force || this.pending.forced)) {
         return this.selectableSnapshot(await this.pending.promise);
       }
       // A click during the startup scan must run a fresh scan after it, since
@@ -88,15 +94,7 @@ export class RuntimeAvailabilityReader {
       }
       return structuredClone(await this.queuedForced);
     }
-    if (!force && this.initialError) throw this.initialError;
-    let state: ReturnType<RuntimeAvailabilityReader['state']>;
-    try { state = this.state(); }
-    catch (error) {
-      const failure = error instanceof Error ? error : new Error(String(error));
-      if (!this.cached) this.initialError = failure;
-      throw failure;
-    }
-    const { entries, presets, key } = state;
+    const { entries, presets, key } = this.state();
     const host = this.deps.agentSessions;
     const generation = ++this.generation;
     const invalidation = this.invalidation;
@@ -104,13 +102,10 @@ export class RuntimeAvailabilityReader {
       if (invalidation !== this.invalidation || key !== this.state().key || host !== this.deps.agentSessions) {
         throw new Error(t('Worker 配置在检测期间变化，请手动重新检测'));
       }
-      if (generation === this.generation) { this.cached = { manifestKey, snapshot }; this.initialError = undefined; }
+      if (generation === this.generation) this.cached = { probeKey, snapshot };
       return snapshot;
-    }).catch(error => {
-      if (!this.cached) this.initialError = error instanceof Error ? error : new Error(String(error));
-      throw error;
     });
-    const pending = { manifestKey, forced: force, promise };
+    const pending = { probeKey, forced: force, promise };
     this.pending = pending;
     try { return this.selectableSnapshot(await promise); }
     finally { if (this.pending === pending) this.pending = undefined; }

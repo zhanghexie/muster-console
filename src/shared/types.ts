@@ -420,26 +420,7 @@ import type { GuiThinkingLevel } from './thinkingLevels';
 export type { GuiThinkingLevel } from './thinkingLevels';
 export { GUI_THINKING_LEVELS } from './thinkingLevels';
 
-/**
- * GUI（chat surface）Worker 会话的初始态：建会话时一次性落上 SessionMeta 的会话级配置。
- * 两条来源：delegate / 新建任务面板「高级选项」开局指定；fork 从源会话延续。
- * piModeId 产生首条消息后锁死，只能在创建时给——这也是它进创建参数面的原因。
- */
-export interface GuiSessionInitialMeta {
-  modelParameters?: import('./modelParameters').ModelParameterValues;
-  configurePermissions?: boolean;
-  nativeConfig?: import('./nativeSessionConfig').NativeConfigIntent;
-  piModeId?: string;
-  guiMode?: GuiWorkerMode;
-  modelOverride?: {
-    providerId: string;
-    modelId: string;
-    /** Cursor GUI 模型参数；Pi 忽略 */
-    params?: Array<{ id: string; value: string; }>;
-  };
-  /** 会话级思考档，仅 Pi 生效（需服务商配置思考映射） */
-  thinkingLevel?: GuiThinkingLevel;
-}
+export type { GuiSessionInitialMeta } from './guiWorker';
 
 /**
  * GUI Worker 会话模式。旧 default/ask/plan/auto 的持久化含义保持不变；
@@ -738,7 +719,7 @@ export interface ChatMessage {
   userQuestion?: ChatUserQuestionView;
   interactionHistory?: import('./humanInteraction').HumanInteraction[];
   /**
-   * 当前 assistant 的建议回复（≤3）：空输入框内预览，Tab 才写入草稿。
+   * 当前 assistant 的建议回复（最多一条）：空输入框内预览，Tab 才写入草稿。
    * 调度由 ui.suggestReplies 写入；问答待答期间隐藏并清理旧建议。
    */
   suggestedReplies?: string[];
@@ -1311,8 +1292,6 @@ export interface AppConfig {
   notify?: import('./notifyDecision').NotifyPrefs;
   /** 内置浏览器（虚拟屏浏览器页）：标签恢复与 CDP 桥开关 */
   browser?: import('./browser').BrowserConfig;
-  /** 证据归集（T4.4）：pty 翻转切片与 bgTasks 摘要默认开；browser 截图证据默认关（手动改 config 开启，设置页见 T4.5） */
-  evidence?: import('./evidence').EvidenceConfig;
   /**
    * 当前色彩主题 id：内置 dark/light 或 userData/themes/<id>.json 自定义主题。
    * 由设置「主题外观」页即时维护，不随设置表单草稿回写。

@@ -72,3 +72,28 @@ it('reports an unavailable extension without opening a dialog or retrying the co
   expect(run).toHaveBeenCalledOnce();
   expect(button.hasAttribute('disabled')).toBe(false);
 });
+
+it('retains the open menu and focus while revalidating, and blocks execution until ownership is checked', async () => {
+  const api = currentApiMock();
+  const snapshot = { workspaceId: 'a', sourceRootId: 'one', selectionRevision: 0,
+    items: [{ id: 'dev', name: '动作', scope: 'project', menu: [{ id: 'start', label: '启动' }] }] };
+  let finish!: (value: typeof snapshot) => void;
+  api.mockOf('extensions.toolbar').mockResolvedValueOnce(snapshot)
+    .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+    .mockResolvedValueOnce({ ...snapshot, sourceRootId: 'two', selectionRevision: 1 });
+  render(<ExtensionChromeActions />);
+  const button = await screen.findByRole('button', { name: '动作' });
+  button.focus();
+  fireEvent.click(button);
+  const item = screen.getByRole('menuitem', { name: /启动/ });
+  act(() => api.emit('extensions:changed', {}));
+  expect(document.activeElement).toBe(button);
+  expect(screen.getByRole('menuitem')).toBe(item);
+  fireEvent.click(item);
+  expect(api.mockOf('extensions.runToolbar')).not.toHaveBeenCalled();
+  await act(async () => finish(snapshot));
+  expect(screen.getByRole('menuitem')).toBe(item);
+  expect(item.getAttribute('aria-disabled')).toBe('false');
+  await act(async () => api.emit('extensions:changed', {}));
+  expect(screen.queryByRole('menuitem')).toBeNull();
+});

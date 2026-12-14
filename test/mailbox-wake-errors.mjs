@@ -94,7 +94,7 @@ test('a failing wake writes the error once and never rewrites the same reason', 
   assert.equal(w.broadcasts(), 1, 'same failing reason must not rewrite or re-broadcast');
 });
 
-test('a paused Worker gets four wake retries, then the letter and its body are deleted', async t => {
+test('a paused Worker gets four wake retries, then automatic reminders pause without deleting the letter', async t => {
   const w = world();
   const input = { id: 'm-1', from: 'a', to: 'c', text: '一直未能送达的提醒' };
   const message = await w.seed(input);
@@ -111,15 +111,21 @@ test('a paused Worker gets four wake retries, then the letter and its body are d
   assert.equal(fs.existsSync(body), true);
 
   await wakes.flush('c', 'ws');
-  assert.deepEqual(w.ledger().messages, []);
-  assert.equal(fs.existsSync(body), false);
+  assert.equal(w.ledger().messages[0].wakePaused, true);
+  assert.equal(fs.existsSync(body), true);
   const warnings = warn.mock.callCount();
-  assert.equal(warnings, 2, 'log the first failure and the final removal');
+  assert.equal(warnings, 2, 'log the first failure and the final pause');
   wakes.scan('c');
   await wakes.flush('c', 'ws');
   assert.equal(send.mock.callCount(), 5);
   assert.equal(warn.mock.callCount(), warnings);
-  await assert.rejects(w.seed(input), /已删除/);
+  assert.equal((await w.seed(input)).wakePaused, true);
+  store.resetMessageStoreChainsForTest();
+  await wakes.flush('c', 'ws');
+  assert.equal(send.mock.callCount(), 5);
+  const received = await readMailbox(w.ctx, {}, { id: 'c', hostView: false, workspaceId: 'ws' });
+  assert.equal(received.messages[0].text, input.text);
+  assert.equal(w.ledger().messages[0].wakePaused, undefined);
   assert.ok((await w.seed({ ...input, id: undefined })).sequence > message.sequence);
 });
 
@@ -147,8 +153,8 @@ test('reopening the mailbox keeps the old letter budget and gives newly batched 
 
   outcome = { status: 'unsupported', reason: '当前接入未提供原生消息通道' };
   await after.flush('c', 'ws');
-  assert.deepEqual(w.ledger().messages.map(mail => mail.id), [latest.id]);
-  assert.equal(fs.existsSync(store.agentMessageBodyPath('ws', original.id)), false);
+  assert.deepEqual(w.ledger().messages.map(mail => mail.wakePaused), [true, undefined]);
+  assert.equal(store.readAgentMessageBody(w.dir, 'ws', original), 'old letter');
   assert.equal(store.readAgentMessageBody(w.dir, 'ws', latest), 'new letter');
 });
 
@@ -183,33 +189,23 @@ test('a read during the final failed attempt protects the letter and an uncertai
   assert.equal(store.readAgentMessageBody(w.dir, 'ws', uncertain), 'no native receipt');
 });
 
-test('expiration yields a retriable read conflict and finishes a busy body unlink on reopen', async t => {
+test('a matching explicit retry reactivates a paused wake without replacing its body', async t => {
   const w = world();
-  const first = await w.seed({ from: 'a', to: 'c', text: 'expires before the read receipt' });
-  const second = await w.seed({ from: 'a', to: 'c', text: 'still unread after the conflict' });
-  const body = store.agentMessageBodyPath('ws', first.id);
-  const rm = fs.rmSync;
-  const busy = t.mock.method(fs, 'rmSync', (file, options) => {
-    if (file === body) throw Object.assign(new Error('file in use'), { code: 'EBUSY' });
-    return rm(file, options);
-  });
-  const warn = t.mock.method(console, 'warn', () => {});
-  const expiration = store.recordAgentMessageWakeFailureInStore('ws', [first.id], 'transport rejected', 1);
-  const receive = readMailbox(w.ctx, {}, { id: 'c', hostView: false, workspaceId: 'ws' });
-  await assert.rejects(receive, /信件已删除，请重新查询邮箱/);
-  await expiration;
-  assert.deepEqual(w.ledger().messages.map(mail => [mail.id, mail.read]), [[second.id, false]]);
-  assert.equal(fs.existsSync(body), true, 'the live index stays consistent even while unlink is unavailable');
-  assert.equal(warn.mock.callCount(), 1);
-
-  busy.mock.restore();
-  store.resetMessageStoreChainsForTest();
-  const next = await readMailbox(w.ctx, {}, { id: 'c', hostView: false, workspaceId: 'ws' });
-  assert.deepEqual(next.messages.map(mail => mail.id), [second.id]);
-  assert.equal(fs.existsSync(body), false);
+  const { deliverAgentMessage } = await load('main/messages/deliver.ts');
+  const { attachMailboxWakes } = await load('main/messages/wake.ts');
+  const owner = attachMailboxWakes(w.ctx);
+  t.after(async () => { owner(); await owner.drain(); });
+  const input = { from: 'a', to: 'c', text: 'keep me', subject: 'A', idempotencyKey: 'retry' };
+  const original = await deliverAgentMessage(w.ctx, input);
+  await store.recordAgentMessageWakeFailureInStore('ws', [original.messageId], 'transport rejected', 1);
+  assert.equal(w.ledger().messages[0].wakePaused, true);
+  await assert.rejects(deliverAgentMessage(w.ctx, { ...input, subject: 'B' }), /不同内容/);
+  assert.equal(w.ledger().messages[0].wakePaused, true);
+  assert.equal((await deliverAgentMessage(w.ctx, input)).messageId, original.messageId);
+  assert.deepEqual(w.ledger().messages.map(m => m.wakePaused), [undefined]);
 });
 
-test('expiration of an unselected letter allows a batch read to finish', async () => {
+test('pausing an unselected letter allows a batch read to finish', async () => {
   const w = world();
   const first = await w.seed({ from: 'a', to: 'c', text: 'selected letter' });
   const second = await w.seed({ from: 'a', to: 'c', text: 'expires during the batch read' });
@@ -217,7 +213,8 @@ test('expiration of an unselected letter allows a batch read to finish', async (
   const received = await readMailbox(w.ctx, { limit: 1 }, { id: 'c', hostView: false, workspaceId: 'ws' });
   await expiration;
   assert.deepEqual(received.messages.map(mail => [mail.id, mail.read]), [[first.id, true]]);
-  assert.deepEqual(w.ledger().messages.map(mail => mail.id), [first.id]);
+  assert.deepEqual(w.ledger().messages.map(mail => mail.id), [first.id, second.id]);
+  assert.equal(w.ledger().messages[1].wakePaused, true);
 });
 
 test('letters to a plain shell terminal get a definite wakeError instead of silent stranding', async () => {

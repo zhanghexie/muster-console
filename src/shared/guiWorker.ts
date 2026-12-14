@@ -4,10 +4,14 @@
  * 依赖仅共享纯函数与类型（test/*.mjs 即时转译导入）。
  */
 import type {GuiInjectionView,GuiInjectionSummary,GuiHistoryMetadataStatus,GuiHistoryMetadataCounts} from './guiHistoryMetadata';
-import type { GuiWorkerMode, PlanCard, ChatImageAttachment } from './types';
+import type { GuiWorkerMode, PlanCard, ChatImageAttachment, SessionMeta } from './types';
 import type { ChatTranscriptSource } from './chatMessageSource';
 import { coerceSourceAgentIdentity, type SourceAgentIdentity } from './subagentCharacters';
 import type { CheckpointReason, CheckpointState, TurnCheckpoint } from './turnCheckpoint';
+
+/** Delegate, new-task and fork may initialize only these fields. piModeId locks after the first message. */
+export type GuiSessionInitialMeta = Pick<SessionMeta,
+  'modelParameters' | 'configurePermissions' | 'nativeConfig' | 'piModeId' | 'guiMode' | 'modelOverride' | 'thinkingLevel'>;
 
 /** 工具调用卡（结构化事件渲染；status 由主进程落定） */
 export interface GuiToolCallView {
@@ -347,7 +351,7 @@ export interface GuiChatMessage {
   checkpointState?: CheckpointState;
   checkpointReason?: CheckpointReason;
   /**
-   * assistant 回复携带 ≤3 条建议：空输入框内灰字预览，切换胶囊后按 Tab 接受，
+   * assistant 回复携带一条建议：空输入框内灰字预览，按 Tab 接受，
    * 不自动发送。交互 GUI Worker 由 ui.suggestReplies 写入当前回合并持久化；
    * 调度提问卡选项不会写入建议。
    */
@@ -355,26 +359,15 @@ export interface GuiChatMessage {
   ts: number;
 }
 
-/** 建议回复数量上限。 */
-export const MAX_SUGGESTED_REPLIES = 3;
-
-/**
- * 规整模型路建议回复：去空白项、去重、截上限；非法输入返回空。
- * 消息映射（toDisplayMessage）与测试共用，保证「上限 3」在链路上只算一次。
- */
+/** 保留数组协议，兼容旧会话中有多条建议的情况。 */
 export function sanitizeSuggestedReplies(list: unknown): string[] {
   if (!Array.isArray(list)) return [];
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const v of list) {
-    if (typeof v !== 'string') continue;
-    const text = v.trim();
-    if (!text || seen.has(text)) continue;
-    seen.add(text);
-    out.push(text);
-    if (out.length >= MAX_SUGGESTED_REPLIES) break;
+  for (const value of list) {
+    if (typeof value !== 'string') continue;
+    const reply = value.trim();
+    if (reply) return [reply];
   }
-  return out;
+  return [];
 }
 
 /** 构造一条进转写的用户消息（Host.send / 注入管线共用，保证 source 不丢） */

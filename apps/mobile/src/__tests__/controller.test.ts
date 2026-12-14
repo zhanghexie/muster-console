@@ -1,6 +1,6 @@
 import { Buffer } from 'buffer';
 import { sha256 } from '@noble/hashes/sha2.js';
-import { MOBILE_DEFAULT_PUBLIC_STUN, type MobileAction, type MobileConversation, type MobileSnapshot, type MobileThread } from '@muster/mobile-protocol';
+import { MOBILE_CN_ORIGIN, MOBILE_CN_STUN, MOBILE_GLOBAL_ORIGIN, MOBILE_CONNECT_PATH, MOBILE_DEFAULT_PUBLIC_STUN, type MobileAction, type MobileConversation, type MobileSnapshot, type MobileThread } from '@muster/mobile-protocol';
 import { formatMobileInvite, formatMobilePairingCode, type MobileInvite, type MobileSignalRoutes } from '@muster/mobile-protocol/wire';
 import { MobileActionError, MobileConnectionError } from '../connection';
 import { MobileController } from '../controller';
@@ -96,11 +96,11 @@ jest.mock('../conversationCache', () => ({
 const host = 'a'.repeat(32);
 const otherHost = 'b'.repeat(32);
 
-function shortCode(record: MobileInvite): string {
+function shortCode(record: MobileInvite, alternates?: string[]): string {
   function compact(hex: string) {
     return Buffer.from(hex, 'hex').toString('base64').replace(/=+$/, '').replace(/\+/g, '-').replace(/\//g, '_');
   }
-  const link = formatMobilePairingCode({ endpoint: record.endpoints[0]!, pairingId: compact(record.host.id + record.credentialId),
+  const link = formatMobilePairingCode({ endpoint: record.endpoints[0]!, alternates, pairingId: compact(record.host.id + record.credentialId),
     exchangeToken: compact(record.secret) });
   if (!link) throw new Error('Invalid pairing fixture');
   return link;
@@ -3192,4 +3192,49 @@ test('the first locked poll detects a silently lost route before using either ol
   expect(peers.map(peer => peer.close.mock.calls.length)).toEqual([1, 1]);
   expect(client.getSnapshot().recent).toHaveLength(2);
   client.setKeepConnected(false);
+});
+
+test('first-use auto pairing supplies both regions and local route and returns to direct after a route switch', async () => {
+  jest.useFakeTimers();
+  mockReadHosts.mockResolvedValueOnce([]);
+  const endpoints = [MOBILE_CN_ORIGIN + MOBILE_CONNECT_PATH, MOBILE_GLOBAL_ORIGIN + MOBILE_CONNECT_PATH,
+    'http://192.168.1.2:7950/mobile/v1/connect'];
+  const record = { ...invite(host), endpoints };
+  const relay = { online: true, close: jest.fn(), request: jest.fn(async () => snapshot()), diagnostics: { path: '加密中继' } };
+  const direct = { ...relay, diagnostics: { path: '直连' } };
+  const info = { endpoint: endpoints[0], host: record.host };
+  mockConnect.mockResolvedValueOnce({ ...info, connection: relay, pairedSecret: 'e'.repeat(64) })
+    .mockResolvedValueOnce({ ...info, connection: direct });
+  const client = new MobileController();
+  client.updateNetworkRoute('cell');
+  await client.start();
+  client.setForeground(true);
+  await client.getSnapshot().pair(shortCode(record, endpoints.slice(1)));
+  expect(mockConnect.mock.calls[0]![0]).toMatchObject({ endpoints, stunUrls: [MOBILE_CN_STUN, MOBILE_DEFAULT_PUBLIC_STUN] });
+  expect(client.getSnapshot().devices[0]!.diagnostics?.path).toBe('加密中继');
+  client.updateNetworkRoute('wifi');
+  await jest.advanceTimersByTimeAsync(0);
+  expect(client.getSnapshot().devices[0]!.diagnostics?.path).toBe('直连');
+  expect(mockSaveHost).toHaveBeenCalledTimes(1);
+  expect(relay.close).toHaveBeenCalledTimes(1);
+  client.setForeground(false);
+});
+
+test('foreground reconnect starts within a second and is cancelled while the phone has no route', async () => {
+  jest.useFakeTimers();
+  mockReadHosts.mockResolvedValueOnce([invite(host)]);
+  mockConnect.mockRejectedValue(new MobileConnectionError('offline'));
+  const client = new MobileController();
+  client.updateNetworkRoute('wifi');
+  await client.start();
+  client.setForeground(true);
+  await jest.advanceTimersByTimeAsync(0);
+  const first = mockConnect.mock.calls.length;
+  expect(first).toBeGreaterThan(0);
+  await jest.advanceTimersByTimeAsync(1_001);
+  expect(mockConnect.mock.calls.length).toBe(first + 1);
+  client.updateNetworkRoute(null);
+  await jest.advanceTimersByTimeAsync(16_000);
+  expect(mockConnect.mock.calls.length).toBe(first + 1);
+  client.setForeground(false);
 });

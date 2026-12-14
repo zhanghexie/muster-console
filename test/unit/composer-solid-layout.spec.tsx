@@ -72,20 +72,14 @@ describe('纯色输入区：队列管理', () => {
 });
 
 describe('纯色输入区：真实 Composer 装配', () => {
-  it('打开期间建议先占据完整高度，启用后不重播展开', async () => {
+  it('启用输入框时保持原位预览', async () => {
     const props = { workspaceId: 'opening-suggestion', surfaceKind: 'gui-session' as const, busy: false,
-      onSend: async () => true, onClear: async () => {}, replySuggestions: { messageId: 'a1', replies: ['继续检查'] } };
+      onSend: async () => true, onClear: async () => {}, suggestedReply: '继续检查' };
     let view!: ReturnType<typeof render>;
     await act(async () => { view = render(<StoreProvider><AgentComposer {...props} disabled /></StoreProvider>); });
-    const fold = view.container.querySelector('.composer-reply-suggestions')!.closest('.acc') as HTMLElement;
-    expect(fold.classList.contains('is-open')).toBe(true);
-    expect(fold.style.transition).toBe('none');
-    expect(fold.hasAttribute('inert')).toBe(true);
+    const preview = screen.getByText('继续检查');
     await act(async () => { view.rerender(<StoreProvider><AgentComposer {...props} disabled={false} /></StoreProvider>); });
-    expect(fold.classList.contains('is-open')).toBe(true);
-    expect(fold.style.transition).toBe('none');
-    expect(fold.hasAttribute('inert')).toBe(false);
-    expect(screen.getByRole('group', { name: '建议回复' })).toBeTruthy();
+    expect(screen.getByText('继续检查')).toBe(preview);
   });
   it('会话建议、队列和草稿动作在同一输入壳，取回编辑合并文图', async () => {
     const onSend = vi.fn(async () => true);
@@ -95,15 +89,15 @@ describe('纯色输入区：真实 Composer 装配', () => {
       render(<StoreProvider><AgentComposer workspaceId="solid-ws" surfaceKind="gui-session" busy={false}
         queuedItems={autoItems.map(item => ({ ...item, imageCount: 1 }))}
         getQueuedImages={id => [image(id)]} onCancelQueued={onCancelQueued} onSend={onSend} onClear={async () => {}}
-        replySuggestions={{ messageId: 'a1', replies: ['继续检查'] }} /></StoreProvider>);
+        suggestedReply="继续检查" /></StoreProvider>);
     });
     const shell = document.querySelector('.chat-input-shell')!;
-    expect(shell.contains(screen.getByRole('group', { name: '建议回复' }))).toBe(true);
+    expect(shell.contains(screen.getByText('继续检查'))).toBe(true);
     expect(shell.contains(document.querySelector('.agent-composer-qspanel'))).toBe(true);
     const editor = screen.getByRole('textbox');
     const header = shell.querySelector('.composer-actions-header');
     expect(header).not.toBeNull();
-    expect(header!.contains(screen.getByRole('group', { name: '建议回复' }))).toBe(true);
+    expect(header!.contains(screen.getByText('继续检查'))).toBe(false);
     const draftActions = screen.getByRole('toolbar', { name: '入队建议' });
     expect(header!.contains(draftActions)).toBe(false);
     const sendActions = screen.getByRole('group', { name: '发送操作' });

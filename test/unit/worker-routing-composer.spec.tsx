@@ -110,6 +110,34 @@ describe('Worker model reference', () => {
     expect(document.activeElement).toBe(editor);
     expect(onSend).not.toHaveBeenCalled();
   });
+  it('模型引用和新建任务共用会话类型切换，目录返回时焦点留在选中的页签', async () => {
+    const api = mockCatalog();
+    api.override('agentSession.listHarnessPickerChoices', async () => ({ checkedAt: 1, choices: [
+      { harnessId: 'muster-core', runtimeId: 'pi', surface: 'gui', label: 'Muster Core', available: true, status: 'available' },
+      { harnessId: 'codex', runtimeId: 'codex', surface: 'cli', label: 'Codex CLI', available: true, status: 'available' }
+    ] }));
+    const { editor } = composer();
+    typeInto(editor, '请用 @harness');
+    fireEvent.keyDown(editor, { key: 'Enter' });
+    const dialog = within(await screen.findByRole('dialog', { name: '插入模型引用' }));
+    const gui = dialog.getByRole('tab', { name: 'GUI' });
+    const cli = dialog.getByRole('tab', { name: 'CLI' });
+    await dialog.findByRole('tab', { name: 'Muster Core' });
+    expect(cli.tabIndex).toBe(-1);
+    gui.focus();
+    fireEvent.keyDown(gui, { key: 'End' });
+    await within(dialog.getByRole('tabpanel', { name: 'CLI' })).findByRole('tab', { name: 'Codex CLI' });
+    expect(document.activeElement).toBe(cli);
+    expect(gui.tabIndex).toBe(-1);
+    fireEvent.keyDown(cli, { key: 'ArrowLeft' });
+    await within(dialog.getByRole('tabpanel', { name: 'GUI' })).findByRole('tab', { name: 'Muster Core' });
+    expect(document.activeElement).toBe(gui);
+    expect(api.mockOf('workerRouting.reference')).not.toHaveBeenCalled();
+    fireEvent.keyDown(gui, { key: 'Escape' });
+    expect(document.activeElement).toBe(editor);
+    expect(editor.textContent).toBe('请用 @harness');
+  });
+
   it('关闭选择器后迟到的模型引用不会写入草稿', async () => {
     const api = mockCatalog();
     let finish!: (value: { targetRef: string; config: WorkerTargetConfig }) => void;
@@ -187,9 +215,17 @@ describe('Worker model reference', () => {
     expect((await findAppTip()).textContent).toContain('已失效');
     expect(onSend).not.toHaveBeenCalled();
     expect(editor.textContent).toContain(label);
+    let rejectValidation!: (reason: Error) => void;
+    api.override('workerRouting.validate', () => new Promise((_, reject) => { rejectValidation = reject; }));
     fireEvent.keyDown(restored, { key: 'Enter' });
     const edit = await screen.findByRole('dialog', { name: '编辑模型引用' });
+    expect(within(edit).getByRole('status').textContent).toContain('正在校验');
+    const summary = within(edit).getByText('查看调用方法');
+    expect(summary.getAttribute('aria-disabled')).toBe('true');
+    await act(async () => rejectValidation(new Error('stale')));
     expect(await screen.findByText('此模型引用已失效，请重新选择。')).toBeTruthy();
+    expect(within(edit).getByText('查看调用方法')).toBe(summary);
+    expect(summary.hasAttribute('aria-disabled')).toBe(false);
     fireEvent.keyDown(within(edit).getByRole('searchbox'), { key: 'Escape' });
     expect(screen.queryByRole('dialog', { name: '编辑模型引用' })).toBeNull();
     expect(editor.textContent).toContain(label);

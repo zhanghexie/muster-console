@@ -65,7 +65,7 @@ if (batch.hasMore) {
 host.waitFor({ condition: { kind: 'mail', from: childId }, note: '收到回信后核对结果' });
 ```
 
-- `hasMore` 根据本次查询的快照判断剩余邮件与当前信件的正文续页。长信即使已写入已读回执，正文有剩余时仍返回 `hasMore: true`。最后一页和空页都返回 `hasMore: false`，并提供可保存的 `nextCursor`。脚本应设读取次数上限，收到 `reason: "empty"` 或游标未前进时也停止。等待新信使用 `host.waitFor`。
+- `hasMore` 根据本次查询的快照判断剩余邮件与当前信件的正文续页。首次部分读取会将本工作区的安全位置推进到该信之前，续读不会回到此前跳过的已读信。越界正文位置不写已读。长信即使已写入已读回执，正文有剩余时仍返回 `hasMore: true`。最后一页和空页都返回 `hasMore: false`，并提供可保存的 `nextCursor`。脚本应设读取次数上限，收到 `reason: "empty"` 或游标未前进时也停止。等待新信使用 `host.waitFor`。
 - 游标绑定可信邮箱、box 和 mailboxWorkspaceId，带每个存储工作区的单调 sequence、可选正文偏移和 since。重启后无需会话内存即可续收；新邮件、已读变化或系统时钟倒退不会挤动已有位置。多个工作区按队首时间合并，始终保持各自 sequence 前缀，不因时间回退漏信。
 - `cursor` 可重放已读正文，`nextCursor` 记录下一次读取的起点。指定游标后不再按 unreadOnly 过滤，避免已写回执但响应丢失的信无法重取；首次无游标才按 unreadOnly 筛选。`since` 只在首次设置，游标续收沿用；批量模式不用 offset。cursor=start 的请求可重试，首次无游标响应丢失时也可从 start 或单封 ID 恢复。
 - 计数有各自时点：读信提醒是该次通知批次的新信数，不是持续变化的总未读数；正文结果 `unread` 已扣除本次打开的未读信。预览列表 `total`/`unread` 则统计筛选后的结果；默认 inbox 只看未读。28 封未读打开 8 封后返回 20，再打开 3 封返回 17；游标取到此前已读的信时，未读数不下降。机械态势的 `scheduler unread mail` 只数调度普通来信，收信/已读落盘后合并刷新，旧上下文里的快照不是实时计数。
@@ -132,12 +132,18 @@ Claude TUI 的用户中断不会触发厂商 Stop hook。兼容停止可由当�
 4. communication.ts 传递意图，当前连接或运行时脚本的可选 receiveMessage 实现原生通信。GUI 空闲仍复用 send 回合合同。没有原生通道的 PTY 使用键入或 relaunch-resume 兜底。停止的 CLI 经通用 respawn 按原生 ID 恢复，确认 idle 后提醒。缺少恢复能力或原记录时保留信件与失败原因。携带简报的 relaunch-resume 也检查原生 ID 和 cwd。唤醒不改变选中会话或焦点，blocked/quiet 不发回车。ACP 等接入复用既有宿主，无厂商专用协作工具。
 5. 调度提醒继续经过自治回合闸，调度有待答提问卡时暂缓。延迟准入保留通知身份与 idle 条件，实际发起前重查未读。调度自己的 `needs_you` 相位允许空闲唤醒，开回合时在原始读信指令前附上用户待办及状态更新提示。调度处理后台事项时可以接收插话；用户或 IM 发起的前台回合、等待人工答复期间，信件保留到调度空闲再投递。
 6. 调度正忙、等待用户回答或接入明确要求稍后投递时，未读邮件返回 `wakeDeferred: { reason, retryWhileUnread: true }`。宿主先按 500/1500/4000ms 退避，之后每 30 秒检查一次，直到受理、信已读、目标关闭或工作区退出。新信和 idle 边沿可以提前触发，相同原因复用现有记录。暂缓等候不计入投递失败次数。原生回执不确定时保留信件与 `wakeUncertain`，须核对收件会话。归档、删除和关闭工作区停止唤醒并保留信件，已删除会话仍可凭结束墓碑收信留档。
-7. 常规读信提醒明确未能提交时，宿主记录 `wakeError`，沿同一退避安排最多四次重试。第五次明确失败后，删除本批耗尽额度且仍未读、未曾受理提醒的普通信件。失败次数按信件持久保存，新信并批、空闲边沿和重启均不重置旧信的计数。同一错误持续发生时不重复打印堆栈，删除时记录一次收件人和删除数量。打断类信、旧版首封任务和调度内部通知仍由各自的投递回执管理。
+7. 普通信提醒明确未提交时，宿主记录 `wakeError`，最多再试四次。第五次明确失败后，只暂停该信的自动提醒（`wakePaused=true`），保留原信、正文和失败原因。计数按信跨重启保存。收件方仍可主动打开。寄件方用同一 idempotencyKey、收发双方、主题、正文、类型及回复关系重试，可以恢复已暂停的提醒并重置失败计数。无幂等键的信可通过原 ID 读取，不能用新键重寄来恢复原信。已读、已通知及结果不确定的信不重新启动提醒。旧版本已经删除的信保留删除标识。
 8. 普通终端（`launchKind=shell`）不接收唤醒：投递扫描时对其信件写确定性 `wakeError`（「普通 shell 终端不接收唤醒」），不再静默滞留。
 
-`deliveryMethod` 区分 `sent`（宿主回合受理）、`steered`（原生插话受理）、`queued`（原生队列受理）、`stopped-and-sent`（接入停止后投递）和 `written`（写入通道或终端）。`notifiedAt` 记录提醒受理。未读的摘要和正文查询可显示当前唤醒回执，首次存信可返回 `wake: pending`，寄件方可查询 sent 取得更新。邮件已读后，各查询仅呈现 `read/readAt` 作为当前收信状态。账本保留已有唤醒记录，已知的旧版暂缓文案会按暂缓解释。
+`deliveryState` 依次表达可观察到的存信或收信状态。stored 表示已存，deferred 表示暂缓，paused 表示自动提醒已暂停，uncertain 表示未能确认，queued 和 written 分别表示原生入队、通道写入，notified 表示提醒得到该路径的受理回执，read 表示收件人已打开正文。细分路径见 `deliveryMethod` 的 sent、steered、queued、stopped-and-sent 和 written。寄件人用 box=sent 或原信 ID 查询。已读后不再显示旧的唤醒诊断。
 
-路由暂停的 Worker 仍可收信。Core 首轮明确因参数被拒时，`wakeError` 指向 `host.sessions.recover({sessionId, retryInitialDelivery:true})`。调度修正配置后用它重试原任务。Worker 再次空闲时，仍在邮箱内的未读信沿正常路径提醒。[Worker 自动派活与候选池](worker-routing.md#运行与交接)
+`processingReceipt` 独立记录原收件人向原寄件人显式 replyTo 的第一封 answer 或 handoff 的 kind、messageId、workspaceId、at。最终 handoff 优先于 answer。跨工作区先保存回复再更新原信，更新失败在 semanticError 中报告，可用同键重试修复。处理回执是收件方报告，任务验收仍由寄件方负责。无关联回复、自动提醒、已读及回合结束都不会代填处理回执。
+
+GUI 普通提醒与空闲时的打断提醒复用历史消息 ID，分别通过 gui.delivery 和 mailbox.wake 的语义记录去重。宿主受理、进入驱动提交和原生回执分别发生。host.sessions.observe 详情的 communication.mailboxTurn 可查看正在等待确认的执行回合。匹配的原生开始、有效输出或正常完成才确认。冷启动明确失败可重试，准备期间已读时不再提交。等待原生确认上限 90 秒，打断的外层准入仍有 10 秒上限。超时或已提交但无法确认时不自动重放。
+
+后台重试按意图分批。远程用户占用既有 GUI 回合时暂缓，不能打断远程输入。无权限的打断信单独记录错误。延迟后才返回 unsupported 的打断改在空闲边界提醒，不中止后来启动的回合。普通信的准入、失败计数和回执与原生打断分开。
+
+路由暂停的 Worker 仍可收信。Core 首轮明确因参数被拒时，`wakeError` 指向 `host.sessions.recover({sessionId, retryInitialDelivery:true})`。调度修正配置后用它重试原任务。Worker 再次空闲时，未暂停的未读信沿正常路径提醒。[Worker 自动派活与候选池](worker-routing.md#运行与交接)
 
 原生最终回复保留在原会话，由 observe 读取。需要向别人交付时由模型显式寄信。对登记了完成回执的调度派活，宿主复用该 Worker 已保存的交付信，或保存一封带会话引用的待验收通知。同一派活已有宿主回执时，稍后保存的交付信作为摘要随其他通知发出。普通回合、进度、恢复、已读回执留在各自的查询入口。多个正常寄信保留独立正文和回复链。[Worker 创建与任务投递](worker-inject.md)
 
@@ -150,9 +156,9 @@ Claude TUI 的用户中断不会触发厂商 Stop hook。兼容停止可由当�
 | Pi GUI | 等待空闲后重新检查未读并发送提醒 | 普通邮件沿原路径；host.waitFor 的宿主事件可经内置 Pi 隐藏 custom message 插话 | SDK 离线模型覆盖原生隐藏插话；外部 Pi 同样可用 host.waitFor 的普通发送，未声明抢占能力则等回合边界；完整 GUI Worker 链待真实验收 |
 | Cursor GUI | 等 ACP `session/prompt` 收口后续发 | `session/cancel` → 原请求结束 → 同会话续发 | ACP 离线回放覆盖取消；当前账号无法验证成功推理和原生续聊 |
 | Claude GUI | 适配器 FIFO，收到上一条 result 后再给 PromptFeed | Query.interrupt → result 确认 → 优先队列输入 | 多 result 回归，队列未清空不释放 Host busy；PromptFeed 不再冒充 steer |
-| Codex GUI | 等回合结束，沿原 thread.runStreamed | 现用 exec SDK 不支持运行中输入：AbortSignal/执行容器释放确认后在同 thread 续发 | 官方 SDK/真实进程生命周期用例；不另起 app-server 写这个 SDK 的 thread |
+| Codex GUI | 受管 app-server 在原 thread 续发 | 原生插话返回 unsupported，宿主确认停止后唤醒 | 回放和生命周期测试，不能借用同产品 TUI 的 steer |
 | ACP GUI（OpenCode/Gemini 预设） | 等 session/prompt 响应后续发 | session/cancel → 原 prompt 响应结束 → 同 session/prompt | ACP v1 没有协商 queue/steer；NDJSON/权限/取消/关闭回放；未把 cancel 通知当停止确认 |
-| Codex TUI | 同一私有 app-server 的 thread/queue/add 原生后续队列；不支持队列的旧 server 才在 idle 后 turn/start | 原生 turn/steer + expectedTurnId | 已安装 0.162.1 真 TUI、本地模型请求和同终端回答；后台 MCP 环境与子会话身份也经真进程验证；不支持认证 remote 的旧 CLI 才退回兼容输入 |
+| Codex TUI | 普通邮箱设置 idleOnly，同一私有 app-server 确认 idle 后 turn/start | 原生 turn/steer + expectedTurnId | 已安装 0.162.1 真 TUI、本地模型请求和同终端回答；后台 MCP 环境与子会话身份也经真进程验证；不支持认证 remote 的旧 CLI 才退回兼容输入 |
 | OpenCode TUI | 当前 TUI 自带 HTTP server 的 prompt_async；忙时等待 | 原生 abort → session/status 确认 idle → prompt_async | 真 TUI + 本地模型、API/终端相同会话，确认未用键入递送正文 |
 | Claude Code TUI | 默认确认 idle 后键入；厂商已开放且显式启用 Channels 时用原生 MCP 通知 | Channels 没有 cancel/steer：默认 Esc → 确认 idle，再经选定通道递送 | 真实 CLI 2.1.308 + 本地模型验证默认 Esc 停止和原终端续发；MCP 初始化成功仍可能显示 Channels are not currently available；不得默认当原生通道已启用。MCP stdio/鉴权/去重/资源回收已测 |
 | Cursor CLI TUI | 同会话 resume + 原生 argv prompt | Ctrl+C → idle/退出确认 → 同会话 resume + prompt | 已安装 CLI 的 agent acp 是独立接入；未发现能附着当前交互 TUI 的入站 IPC。真实通用 PTY 与恢复/argv 回归，未调用在线 Cursor 模型 |
@@ -160,7 +166,7 @@ Claude TUI 的用户中断不会触发厂商 Stop hook。兼容停止可由当�
 
 原生队列受理不切开正在输出的 assistant。支持消费回执的适配器（如 Claude）在开始下一条输入时发 native-message-start，复用稳定消息 ID 在真正消费边界切开转写；先消费后收到受理回执的竞态也只保留一条消息。原生队列由适配器维护到真正 settled，不复制进 Host 的普通输入队列。Pi GUI 当前不提交原生队列消息。
 
-Codex TUI 使用带随机 capability-token 的私有 loopback app-server，TUI 自己创建/resume/fork 会话；新会话保留配置的权限参数，远程 resume/fork 则沿用服务端线程已保存的权限，不把 TUI 权限覆盖参数再传给 Codex（0.166.0 会拒绝并退出）；宿主发现该 server 唯一的实际 thread 并回填临时句柄，不先制造无法被 TUI resume 的空 thread。普通消息用与官方 codex queue 相同的 thread/queue/add，稳定 clientUserMessageId 与队列回执匹配后才确认受理，空闲时由 server 自动启动。活动 turn ID 优先来自 turn/started；未收到通知时仅从 API 指定的原生 rollout 末尾最多 1 MiB 读取结构化 turn ID，再用 expectedTurnId 原子校验，不解析模型正文推测状态。thread/read 提供活动状态，不请求当前版本尚未支持的完整 turns；其绑定线程的快照也补偿遗漏的回合状态通知，直接经启动租约送宿主。后台继承该子会话的可信宿主环境，其 owned processIds 在 TUI 启动前登记入站 MCP 身份，随启动租约回收，避免消息已送达而读信工具归错会话。已有全局 daemon 不受管理；兼容启动在支持时使用 `--no-daemon` 防止复用共享后台，引擎会话由宿主句柄绑定，终端内手动另切 thread 不作为跨会话路由契约。
+Codex TUI 使用带随机 capability-token 的私有 loopback app-server，TUI 自己创建/resume/fork 会话；新会话保留配置的权限参数，远程 resume/fork 则沿用服务端线程已保存的权限，不把 TUI 权限覆盖参数再传给 Codex（0.166.0 会拒绝并退出）；宿主发现该 server 唯一的实际 thread 并回填临时句柄，不先制造无法被 TUI resume 的空 thread。仅未要求 idleOnly 且支持原生队列的普通输入使用 thread/queue/add，稳定 clientUserMessageId 与队列回执匹配后才确认受理，空闲时由 server 自动启动。活动 turn ID 优先来自 turn/started；未收到通知时仅从 API 指定的原生 rollout 末尾最多 1 MiB 读取结构化 turn ID，再用 expectedTurnId 原子校验，不解析模型正文推测状态。thread/read 提供活动状态，不请求当前版本尚未支持的完整 turns；其绑定线程的快照也补偿遗漏的回合状态通知，直接经启动租约送宿主。后台继承该子会话的可信宿主环境，其 owned processIds 在 TUI 启动前登记入站 MCP 身份，随启动租约回收，避免消息已送达而读信工具归错会话。已有全局 daemon 不受管理；兼容启动在支持时使用 `--no-daemon` 防止复用共享后台，引擎会话由宿主句柄绑定，终端内手动另切 thread 不作为跨会话路由契约。
 
 OpenCode 预分配与实际 TUI 的 server 都使用随机 Basic 密码，只绑定 127.0.0.1；请求固定 sessionId 与实际 directory。每次进程启动独立绑定 receiver/env/dispose；预检 probe 不开服务、占端口或落凭据。准备被取代、spawn 失败、PTY 退出/替换均回收；旧进程回调不能改新代句柄。PTY 自然退出也关闭 ConPTY 残留句柄，退出/显式关闭/替换按进程仅清理一次，已确认退出后不再按旧 PID taskkill。PTY 后端保持原配置。Windows 对已确认退出的 node-pty 1.1 进程，用能力探测跳过已失效的 AttachConsole 旧 PID 枚举，再经原 kill 关闭 PTY/conout worker；活进程保留原进程树清理。此兼容处理集中在 PTY 适配层，macOS/Linux 不进入该分支。Windows cmd 参数已转义时交给 node-pty 原始命令行，避免 URL/空格路径二次加引号；POSIX 保持 argv 数组。
 
@@ -191,7 +197,8 @@ Claude Channels 为厂商研究预览：仅在启动参数明确提供 `--danger
 ```
 
 - `shared/agentMessage.ts`：邮件头、稳定 sequence、旧格式解析和问答派生；新 ID 为 `mail-<UUID>`，旧 m-N 保留可读。无 sequence 的历史索引由原有 seq 与追加顺序稳定推导，新写入后持久化；不按消息时间戳定位。幂等键绑定可信寄件身份和收件地址，同一寄收双方、同键同内容返回原信，同键换内容或元数据明确冲突。
-- `main/metaAgent/messageStore.ts`：`userData/agent-messages/<safeScopedKey>.sqlite` 保存邮箱行和可增量更新状态，同 purpose 下 `<safeScopedKey>-bodies/<sha256(messageId)>.txt` 保存不可变完整正文。每个 mailbox 进程内复用 SQLite 连接，正文文件先 fsync 再提交行事务。常规提醒耗尽重试时，在同一事务内复核是否仍未读、删除邮箱行并登记待清理正文，随后移除正文文件。文件暂时被占用时在下次打开邮箱续清理。保留删除标识防止同一幂等请求复活旧信，邮箱 sequence 继续单调增长。邮箱不按旧 200 条上限淘汰历史。userData 目录由 `index.ts` 启动时注入；注入状态放 `globalThis` 进程级单例，不能退回模块级 `let`。旧 `.muster/messages.json` 只由显式 pre-release reset 清理，运行时不读取或迁移。
+- `main/messages/mailbox.ts` 提供读取参数和寄件人身份解析。`read.ts` 的单封正文与 `receive.ts` 的批量收信共用这一逻辑。历史信缺少寄件人快照时，先查活动会话，再查已结束会话。
+- `main/metaAgent/messageStore.ts`：`userData/agent-messages/<safeScopedKey>.sqlite` 保存邮箱行和可增量更新状态，同 purpose 下 `<safeScopedKey>-bodies/<sha256(messageId)>.txt` 保存不可变完整正文。每个 mailbox 进程内复用 SQLite 连接，正文文件先 fsync 再提交行事务。正文写入循环检查字节进度，异常清理未写完的文件。读取核对字符数，损坏时拒绝标读。首次打开旧库时自动建立寄件、收件、未读、待唤醒和 askId 表达式索引，单封、回复及已读更新按 ID 定位。重试耗尽在事务内复核状态并暂停提醒。旧的待清理删除标识仍兼容。邮箱不按旧 200 条上限淘汰历史。userData 目录由 `index.ts` 启动时注入；注入状态放 `globalThis` 进程级单例，不能退回模块级 `let`。旧 `.muster/messages.json` 只由显式 pre-release reset 清理，运行时不读取或迁移。
 - `shared/runtimeCommunication.ts`、`main/messages/{communication,transport}.ts`：意图、回执校验、动态接入与兼容兜底；只有明确不支持才换路径，未知投递不重放。
 - `main/messages/{deliver,read,receive,cursor,watch,wake}.ts`：统一寄信、权限过滤、正文批量/分页、游标、观察投影、批次调度。一次性等待与抢占投递分别位于 `main/resumeWait/`、`main/agentSession/delivery.ts`。GUI/PTY/ACP 的工具身份绑定继续复用 `shared/hostTools/meta.ts` 和现有能力鉴权。
 - `main/messages/{departure,presentation}.ts`、`shared/mailActivity.ts`：寄件视图资格、等待上飞的待写入请求、超时和前后台回退、存信后的展示投影。`MailEnvelopeViewport.tsx`、`components/envelope/*`、`styles/mail-envelope.css`：前台注册、有界合并、阅读停留、原型共用纸封网格与双向轨道。
@@ -204,13 +211,17 @@ Claude Channels 为厂商研究预览：仅在启动参数明确提供 `--danger
 
 ## 验证与边界
 
+- `test/harness-communication-matrix.mjs` 自动校核内置声明，使用宿主工具处理器和临时 SQLite 测试 GUI 与 CLI 模拟端点双向收发、并发幂等、取消、跨区权限、重开续页和 handoff 回执。各厂商真实接入仍需按 [接入验收](gui-harness-integration.md) 单独验证。
+- `test/gui-host-lifecycle.mjs` 的 GUI mailbox receipt 组覆盖启动失败、远程占用、旧回执、未知结果及准备期间已读。`test/mailbox-scan-domain.mjs` 验证定向路径不解析无关信头。可显式运行 `node test/integration/mailbox-read-benchmark.mjs` 测量 0 至 10000 封无关信的单封读取耗时，使用临时邮箱。
+
+
 - `test/builtin-native-communication.mjs`：真实 HTTP/WS/MCP 子进程，覆盖原生路由、身份与鉴权、旧版本、未知结果和资源回收。
 - `test/integration/builtin-tui-native.mjs codex codex-legacy opencode claude-code`：显式运行已安装的真 TUI + 生产 PTY + 本地受控模型；临时 HOME/XDG/配置与假 key，不调用供应商在线模型。Codex 的私有 server 与 `--no-daemon` 兼容路径分别验证 MCP 可信环境和 PID 祖先身份，私有 server 另验证 Worker HTTP 不可用时的宿主 activity；Claude 模式验终端兜底，Channels 预览需另行显式开启。
 - `test/inbound-mcp-pid-scope.mjs`：后台进程身份、PID 复用/跨实例覆盖保护、准备失败回收、Windows WMIC 缺失转 CIM 与 macOS/Linux 祖先查询分支。
 - `test/mailbox-runtime-communication.mjs`：真实 RuntimeHost 的内置 TUI 通道，普通原生队列、父对子原生插话、同信并发去重、Pi 消息接收、deferred 恢复、未知/无效/换代回执留信且不切键盘。`gui-host-lifecycle.mjs` 覆盖 Host 路由、可信身份与迟到受理不制造幽灵回合。
 
 - `test/mailbox-scheduler.mjs` 运行真实调度 send/gate 管线，验证延迟准入、固定通知 ID、满输入队列不接提醒和已读取消；`test/mailbox.mjs`：12 封信不占队列、长正文分页还原、读信身份、寄件回执、跨区回复、幂等、同批去重、失败留信、200 条以上保留、坏索引、停止 CLI 与 blocked 守卫。
-- `test/mailbox-wake-errors.mjs` 验证 Worker 路由暂停的重试上限、按信件跨重启计数、正文删除和占用后的续清理，以及并发已读与不确定回执的保护。
+- `test/mailbox-wake-errors.mjs` 验证 Worker 路由暂停的重试上限、按信件跨重启计数、保留正文和同键恢复，以及并发已读与不确定回执的保护。
 - `test/mailbox-receive.mjs`：立即取信、末页与空页结束标记、断点续收、响应总预算、未返回信保留未读、长信游标还原、旧游标重放、跨区时钟倒退、旧索引序号稳定、超时/取消清理、回执写前取消、观察失败/启动/删除/调度收口和历史完成去重。
 - `test/worker-initial-assignment.mjs`：空会话无唤醒、短信无需读正文工具、有界长信偏移、并发及换调用方重试复用首信、实际投递与已读分离、未知状态重启不重放、旧首信和普通来信兼容。
 - `test/mailbox-interrupt.mjs`、`test/mailbox-interrupt-pty.mjs`：调度和父子权限、同信重试/不同信并发、先存信、GUI abort 失败；真实受控 Node PTY 的 Ctrl+C、idle/退出后读信和写入失败留信。真实外部 CLI 的状态上报差异须另验。

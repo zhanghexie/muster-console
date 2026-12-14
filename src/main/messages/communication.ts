@@ -31,14 +31,15 @@ async function deliver(ctx: AppContext, recipient: string, workspaceId: string,
       // Ordinary notices must never survive in a native follow-up queue after
       // the running agent has already read its mailbox itself.
       if (message.intent === 'normal') {
-        const accepted = await sendMailboxWake(ctx, recipient, workspaceId, text, messageId, stillNeeded);
+        const accepted = await sendMailboxWake(ctx, recipient, workspaceId, text, messageId, stillNeeded, undefined, options.signal);
         return accepted ? { status: 'accepted', method: 'sent' } : deferred('等待当前回合结束后重查未读信');
       }
       if (!host.isOpen(recipient)) host.open(session);
       if (host.deliverMessage) {
         let result: Awaited<ReturnType<typeof host.deliverMessage>>;
-        try { result = await boundedAdmission(host.deliverMessage(recipient, message), options.signal); }
+        try { result = await boundedAdmission(host.deliverMessage(recipient, message, { signal: options.signal, stillNeeded }), options.signal); }
         catch (error) { throw Object.assign(error instanceof Error ? error : new Error(String(error)), { deliveryUncertain: true }); }
+        if (result.steerUnsupported) return deferred('远程回合进行中，等待空闲后提醒');
         if (result.ok) return { status: 'accepted', method: result.delivery ?? (result.steered ? 'steered' : result.queued ? 'queued' : 'sent') };
         if (result.error === 'native-unsupported') return options.nativeOnly ? unsupported() : deferred('当前接入等待回合结束');
         return deferred(result.error || '宿主提醒暂未受理');
@@ -97,7 +98,7 @@ async function deliver(ctx: AppContext, recipient: string, workspaceId: string,
   if (recipient.startsWith('orchestrator:')) {
     return sendSchedulerMailboxWake(ctx, workspaceId, text, messageId, stillNeeded, options.notification);
   }
-  const accepted = await sendMailboxWake(ctx, recipient, workspaceId, text, messageId, stillNeeded);
+  const accepted = await sendMailboxWake(ctx, recipient, workspaceId, text, messageId, stillNeeded, undefined, options.signal);
   return accepted ? { status: 'accepted', method: ctx.sessions.isChatRuntime(ctx.sessions.get(recipient)?.runtime) ? 'sent' : 'written' }
     : deferred('当前接入尚未就绪或未确认空闲，等待状态变化');
 }

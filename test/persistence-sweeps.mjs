@@ -145,8 +145,6 @@ function testPruneBrowserCaptures() {
 function testWiringCallsSweeps() {
   // 接线面（source 断言，同 gui-host-lifecycle 的源码核对模式）：写路径/启动路径确实挂了清扫
   const src = (rel) => fs.readFileSync(path.join(root, 'src', rel), 'utf8');
-  const turnShot = src('main/browser/turnShotCapture.ts');
-  assert.ok(turnShot.includes('pruneBrowserCaptures('), 'turnShotCapture 写路径挂 pruneBrowserCaptures');
   const recording = src('main/browser/browserRecording.ts');
   assert.ok(recording.includes('pruneBrowserCaptures('), 'browserRecording 写路径挂 pruneBrowserCaptures');
   const store = src('main/store.ts');

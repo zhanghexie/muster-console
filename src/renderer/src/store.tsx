@@ -446,7 +446,7 @@ export function StoreProvider({ children }: { children: React.ReactNode; }): Rea
         return;
       }
       insertNonceRef.current += 1;
-      // replace=true：整框替换草稿（R-20 建议回复「填入可编辑」语义）；
+      // replace=true：整框替换草稿；
       // 缺省仍是追加（划词插入等既有行为不变）
       setComposerInsert({
         text,

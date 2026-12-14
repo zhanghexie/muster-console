@@ -33,7 +33,6 @@ import { ThemeService } from './themes';
 import { initializeWindowMaterial } from './windowMaterial';
 import { PtyManager } from './pty/manager';
 import { SessionsService } from './sessions';
-import { EvidenceCollector } from './sessions/evidence';
 import { startTurnChangesCleanupSweeper } from './turnChanges/cleanup';
 import { turnChanges } from './turnChanges/runtime';
 import { PipelineStallScanner } from './pipeline/stallScanner';
@@ -976,10 +975,6 @@ app.whenReady().then(async () => {
         bindBgTasks(m) {
           ctx.bgTasks = m;
         },
-        evidence: null,
-        bindEvidence(c) {
-          ctx.evidence = c;
-        },
         webAccess: null,
         bindWebAccess(s) {
           ctx.webAccess = s;
@@ -1071,15 +1066,6 @@ app.whenReady().then(async () => {
       });
       bindWorkspaceRootDependencies(ctx);
 
-      // 证据归集器（T4.4）：pty 翻转切片 + bgTasks 摘要 + browser 截图（默认关），7 天滚动清理
-      const evidence = new EvidenceCollector({
-        userDataDir: app.getPath('userData'),
-        getPtyTail: (sid: string, maxChars: number) => pty.getBufferTail(sid, maxChars),
-        isBrowserShotEnabled: () => config.get().evidence?.browserShots === true
-      });
-      ctx.bindEvidence(evidence);
-      sessions.attachEvidence(evidence);
-      runtimeKernel.scope.add(() => evidence.stop());
       // Retain each surviving session's latest usable snapshot; purge deleted owners.
       startTurnChangesCleanupSweeper(ctx, app.getPath('userData'), turnChanges());
       stallScannerRef = new PipelineStallScanner({ ctx });
@@ -1143,8 +1129,6 @@ app.whenReady().then(async () => {
           userDataDir: app.getPath('userData')
         });
         ctx.bindBgTasks(bgTasks);
-        // 构建/测试输出摘要进证据链（T4.4；收集器只收 shell 类）
-        bgTasks.onTaskFinished = (task) => ctx.evidence?.recordBgTaskFinished(task);
         bgTasksRef = bgTasks;
         runtimeKernel.scope.add(() => bgTasks.shutdown());
       }
@@ -1509,7 +1493,6 @@ app.whenReady().then(async () => {
         registerHostDomains,
         eventRouter: ctx.eventRouter!,
         stallScanner,
-        evidence,
         messagingChannels,
         orchestratorEvents: orchPump,
         orchestrator,

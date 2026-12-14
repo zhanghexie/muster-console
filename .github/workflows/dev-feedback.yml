@@ -1,0 +1,48 @@
+name: dev-feedback
+
+on:
+  push:
+    branches: [dev]
+    paths:
+      - 'src/**'
+      - 'test/**'
+      - 'scripts/**'
+      - 'packages/mobile-protocol/**'
+      - 'package*.json'
+      - 'tsconfig*.json'
+      - 'vitest.config.ts'
+      - '.github/workflows/dev-feedback.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dev-feedback-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  feedback:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: node scripts/release-build-retry.mjs npm-ci
+      - name: Preview affected desktop tests
+        env:
+          MUSTER_CI_TEST_BASE: ${{ github.event.before }}
+          MUSTER_CI_PLAN: '1'
+        run: node test/run.mjs --list
+      - name: Check source cycles, test selection and Web argument packing
+        run: node test/run.mjs source-cycles.mjs impact-select.mjs web-api-packing.mjs
+      - name: Exercise session and panel contracts
+        run: >-
+          npm run test:unit --
+          agent-session-transport.spec.ts gui-cold-browse.spec.ts
+          session-persister.spec.ts agent-right-panel-control.spec.tsx

@@ -1,57 +1,37 @@
 ---
 name: ui-verification
-description: "验证 metaagent-workbench 的 UI 修改和交互 bug：选择受影响测试、用真实组件或 Electron 复现、截图查看深浅主题与窄布局，并补回归用例。用于输入框、列表、弹层、虚拟屏、配色、字体可读性等修改的验收，不自动扩展成全仓审计。"
+description: 验收 Muster Console 的界面改动、交互故障和视觉回归。按改动匹配定向测试，在真实 Chromium 组件或隔离 Electron 里复现，检查布局、字体、焦点与动画，生成和复核前后截图。
 ---
 
 # UI 测试与视觉验收
 
-把用户指出的现象变成能复现的动作、能断言的结果和实际看过的截图。适用于本项目；从仓库根运行下述命令，技能资源路径均相对本目录。
+先查 [能力地图](../../../docs/README.md) 和相关功能文档。测试分工见[测试体系](../../../docs/features/testing.md)，字体与视觉规范见 [design.md](../../../design.md)。开合与切换先读[动画系统](../../../docs/features/animation-system.md)，下拉与悬浮读[菜单约定](../../../docs/features/menus-and-tooltips.md)。
 
-## 开始前
+## 从用户的动作出发
 
-- 先读 `docs/README.md` 对应功能入口与功能文档，再看代码；测试分工以 `docs/features/testing.md` 为准，视觉 token/字体以根 `design.md` 为准。涉及开合/切换时读 `docs/features/animation-system.md`。
-- `git status --short` 确认已有修改。记录自己要改的文件；测试范围按本次文件清单或指定 spec，避免把其他人的未提交工作纳入本次验证。
-- 写下当前问题的触发步骤与可见预期。例如「输入 `1. xxxx` → Shift+Enter → 输入框出现 `2. ` → 发送保留换行」。不要将「发送后能显示列表」当作「输入时能预览列表」的验收。
+1. 明确哪一步、什么状态、应该看到什么。例如输入列表后按 Shift+Enter，发送前检查新编号，发送后核对收到的原文。先保留失败证据和同条件基线。
+2. 用本次涉及的文件名找现有入口。只选覆盖风险的组合。改交互补组件用例，修 bug 补能拦住旧行为的回归。分层与用例见[回归指南](references/regression.md)。
+3. 使用生产组件、样式、实际按键与鼠标复现。按风险选择深浅主题、窄容器、长文本、英文、缩放、减少动态效果等。场景选择和参数见[采集指南](references/capture.md)。
+4. 分开报告行为断言、几何与字体、截图复核和未覆盖范围。先看整图，再查局部。修复发现的问题后，用新目录重测。正式计时另用 [perf-trace](../perf-trace/SKILL.md)。
 
-## 选择验证层
+## 从仓库根目录运行
 
-| 需要确认什么 | 选用什么 | 能证明的范围 |
-|---|---|---|
-| 数据转换、字符串、顺序、序列化 | `test/*.mjs` / 现有纯函数用例 | 输入与输出，不证明浏览器绘制 |
-| React 状态、事件、队列、键盘、卸载 | `test/unit/*.spec.tsx` + 现有 API mock | 组件接线；jsdom 不证明排版和原生 contenteditable |
-| 真实输入、光标、undo、CSS、字体、覆盖层 | 生产组件 + Chromium 夹具 | 真实浏览器行为；mock IPC 不证明主进程/原生窗口 |
-| IPC、全应用层级、窗口/侧栏联动、原生视图 | 指定 Electron E2E / 聚焦的真 app 操作 | 对应 app 链路；需当前构建产物 |
-
-选择能覆盖风险的最小组合。交互 bug 要有组件回归；原生编辑、层叠/模糊、几何和字体问题再补真实浏览器证据。只改文案/token 时，可按仓库规约豁免组件行为测试。
-
-## 执行与查看
-
-1. **先复现，再修改。** 使用真实入口；若难以稳定触发，先把失败现象固定到测试/夹具。截图与 DOM 原文、序列化值、回调/IPC 参数结合定位，不要只凭像素猜数据链路。
-2. **补行为回归。** 用实际 `click`、`press`、`pressSequentially`、鼠标拖动触发。`innerHTML`/合成事件可以覆盖某种 DOM 形状，但应标明模拟范围；原生输入 bug 还要真实键盘测试。细节见 [references/regression.md](references/regression.md)。
-3. **截图关键状态。** 使用当前生产组件和 CSS，不复制一个「看起来类似」的产品 UI。纯 CSS 最小夹具只证明该 CSS 条件；需要装配层级时升级为真实父组件或 Electron。脚本与实例见 [references/capture.md](references/capture.md)。
-4. **打开图片查看。** 通过当前环境的本地图片查看工具逐张看相关截图（本环境为 `view_image`），先整图再必要的局部。检查用户指出位置、选中态、正文/辅助字、边距、裁切、换行、覆盖与重影。生成 PNG 或检查 CSS 数值都不能替代看图；无法查看时明确留下视觉验收未完成。
-5. **收口。** 修正发现的问题，重跑相关失败项；达到预期且受影响测试通过就停止追加可选测试。同步功能文档与 journal。存在提交授权时，只暂存本次内容，正常提交让门禁验证暂存快照；不要跳过门禁。
-
-## 选择状态，不机械铺矩阵
-
-- 主题/材质/可读性：深色 + 浅色；涉及主题色时再选一个启用工作区色的状态。
-- 响应式/输入栏：常用宽度 + 真实窄容器。组件起步可用 780/390px，整 app 用实际窗口尺寸；容器查询看容器宽度，不能只看 viewport。
-- 输入区：空 → 输入 → 换行 → 清空，发送/排队/取回编辑按改动选择；看首字是否额外抬高、是否横向溢出。
-- 开合/动画：展开/折叠/悬浮、连续切换与中途反转；稳定态截图可以禁动画，动画验收要保留动画并覆盖中间态。
-- 层叠/拖动：截图包含背景文字和覆盖层；改变下面的活内容，确认固定快照没有透出第二套文字。不要以 `z-index` 数字代替绘制结果。
-
-## 可复用入口
-
-```powershell
-# 单文件组件回归（换成此次相关的 spec）
-npx vitest run test/unit/composer-live-markdown.spec.tsx
-
-# 本技能：真实 Composer 组件、真实键盘、多状态截图、字体/几何/错误清单
-node .agents/skills/ui-verification/scripts/capture-component.mjs
+```sh
+S=.agents/skills/ui-verification/scripts
+node "$S/scenarios.mjs" src/renderer/src/components/AgentComposer.tsx
+node "$S/capture-component.mjs" --preset editor --locale en --themes dark --widths 390 --strict
 ```
 
-第二条默认运行随附的 Composer 示例，产物在 `.tmp/ui-captures/`；它是复用示例，不是全 app 或全部 UI 问题的验收。替换 `--fixture` / `--scenario` 验证本次组件，详见截图参考。
+PowerShell 用 `$S = '.agents/skills/ui-verification/scripts'`。不带参数的 `scenarios.mjs` 列出预设。它只推荐，不执行。传 `--fixture` 和 `--scenario` 可换成自己的生产组件与动作。
 
-## 交付说明
+| 任务 | 参考 |
+|---|---|
+| 输入、撤销、拖选、菜单、焦点、响应式、真实窗口 | [场景与隔离](references/capture.md) |
+| 遮挡、换行、间距、设计 token、字体、动画中间帧 | [断言接口](references/checks.md) |
+| 同条件前后对照、像素差异、逐图结论 | [对比与复核](references/review.md) |
 
-最终说明：改了什么、真实触发动作与结果、跑过的测试/类型检查、实际看过的截图路径、模拟边界或剩余问题，以及有提交时的 SHA。截图用绝对路径链接；截图可能含真实会话，保持本地，不自动上传。测试通过和视觉验收分别报告；不把没有截图或没有看的状态写成已通过。
+## 证据边界
+
+- 默认行为模式至少需要一个传入的 `assert` 或显式 `check`。只拍图用 `--capture-only`。意外隐藏、页面异常、未知 mock 或断言失败都要调查。不能删除失败轮、放宽预期或用静态仿制品换取通过。
+- 打开需要验收的本地 PNG，按实际观察填写输出目录的 `review.json`，再运行 `node "$S/review-ui.mjs" <目录>`。待检或无法看图时如实列出。自动生成 PNG、零像素差异、脚本退出成功均不足以证明观感符合需求。
+- 只运行可信夹具。原始证据保留在忽略的 `.tmp/`，不上传、不提交。禁止访问工作区私有存储。组件夹具使用模拟 IPC。真机输入法、窗口层级、主进程、webview 等需要相应的 Electron 或现场验证。真实数据实例不得擅自启动、改动、重启或关闭。

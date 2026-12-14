@@ -54,14 +54,15 @@ export function useTaskSource(open: boolean, workspace?: WorkspaceInfo, initialS
   };
 }
 
-export function TaskSourceField({ source, disabled, showError = true }: {
+export function TaskSourceField({ source, disabled, showError = true, labelIcon }: {
   source: ReturnType<typeof useTaskSource>;
   disabled: boolean;
   showError?: boolean;
+  labelIcon?: React.ReactNode;
 }): React.JSX.Element {
   const { t } = useTranslation();
   return <div className="task-source-field" title={source.root?.path}>
-    <span>{t('运行位置')}</span>
+    <span>{labelIcon}{t('运行位置')}</span>
     <CustomSelect ariaLabel={t('运行位置')} menuClassName="task-source-menu" className="task-path-select"
       value={source.root?.id ?? ''} placeholder={t('请选择源文件夹')}
       disabled={disabled || source.locked || (source.roots.length === 1 && !!source.root)}

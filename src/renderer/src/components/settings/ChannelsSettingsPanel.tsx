@@ -19,11 +19,11 @@ function ExistingChannelAccounts({ workspaceId, active }: { workspaceId: string;
   const { t } = useTranslation();
   const [revision, setRevision] = useState(0);
   const result = useAsyncQuery(active ? [workspaceId, revision] : null, () => window.api.agentApps.snapshot(workspaceId));
-  const snapshot = result.loading ? null : result.data;
+  const snapshot = result.data?.workspaceId === workspaceId ? result.data : null;
   const error = !result.loading && result.error ? String(result.error instanceof Error ? result.error.message : result.error) : '';
   if (error) return <><ErrorTip message={t('无法读取已有连接：{{message}}', { message: error })} /><button type="button" className="btn tiny" onClick={() => setRevision(value => value + 1)}>{t('重试')}</button></>;
   if (!snapshot?.connections.length) return null;
-  return <PhoneLegacyChannelSources workspaceId={workspaceId} snapshot={snapshot} refresh={() => setRevision(value => value + 1)} />;
+  return <PhoneLegacyChannelSources refreshing={result.loading} workspaceId={workspaceId} snapshot={snapshot} refresh={() => setRevision(value => value + 1)} />;
 }
 
 type ChannelsSettingsProps = {

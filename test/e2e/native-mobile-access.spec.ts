@@ -49,7 +49,8 @@ async function launchGateway({ corruptPairing = false, modelBaseUrl, rendezvous,
     MUSTER_SANDBOX: '1', MUSTER_INSTANCE_ID: path.basename(cwd),
     MUSTER_WEB: '1', MUSTER_WEB_HOST: '127.0.0.1', MUSTER_WEB_PORT: '0'
   };
-  for (const key of ['ELECTRON_RUN_AS_NODE', 'ELECTRON_RENDERER_URL', 'MUSTER_NO_SANDBOX',
+  // This prebuilt app's parent is Playwright. Dev-server shutdown would kill it on restart.
+  for (const key of ['ELECTRON_RUN_AS_NODE', 'ELECTRON_RENDERER_URL', 'NODE_ENV_ELECTRON_VITE', 'MUSTER_NO_SANDBOX',
     'MUSTER_DEV_MOBILE_WS', 'MUSTER_DEVTOOLS_PORT', 'MUSTER_MOBILE_RENDEZVOUS_URL',
     'MUSTER_MOBILE_RENDEZVOUS_KEY', 'MUSTER_MOBILE_STUN_URLS', 'MUSTER_MOBILE_DEV_OFFICIAL_ORIGIN']) delete env[key];
   if (officialOrigin) env.MUSTER_MOBILE_DEV_OFFICIAL_ORIGIN = officialOrigin;
@@ -884,6 +885,7 @@ test('official mobile pairing generates a working first QR without configuration
   const gateway = await launchGateway({ officialOrigin: packagedExecutable ? undefined : origin, packagedExecutable });
   let phone: Awaited<ReturnType<typeof connectPhone>> | undefined;
   try {
+    expect(await gateway.app.evaluate(() => process.env.NODE_ENV_ELECTRON_VITE)).toBeUndefined();
     const page = await gateway.app.firstWindow();
     await expect(page.locator('.app-shell')).toBeVisible();
     if (packagedExecutable) {

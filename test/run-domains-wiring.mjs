@@ -25,14 +25,6 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'run-domains-wiring-'));
 const compile = createSharedCompiler(root, tmp);
 const read = rel => import(pathToFileURL(compile(rel)).href);
 
-// electron 桩包：turnShotCapture 顶层 import { app } from 'electron'（模块级不调用）
-{
-  const dir = path.join(tmp, 'node_modules', 'electron');
-  fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'electron', type: 'module', main: 'index.js' }));
-  fs.writeFileSync(path.join(dir, 'index.js'), 'export const app = { getPath: () => tmp };\n');
-}
-
 // 替身 host handler + 其余 host 桩空（同 test/browser-run-tool.mjs 手法）：
 // R5：hosts/discovery 已删，全部 host 置桩（executor 内的 run 展开用真实实现）；八域 host 覆写为记录替身。
 const SESSION_ACTIONS = ['select', 'recoverInterrupted', 'restartConversation', 'setModel', 'setThinking', 'setOrchestrated', 'setPinned'];

@@ -137,12 +137,18 @@ try {
   const handover = await readSession({ harness: terminalHarness, model: model('backup-test') });
   assert.deepEqual(handover.currentHarness, harness);
   assert.deepEqual(handover.harness, terminalHarness);
+  assert.equal(handover.catalogAdapter.runtimeId, 'claude', 'CLI listens for the native catalog adapter, not the terminal id');
   assert.equal(handover.sessionStamp, current.sessionStamp);
   assert.equal(handover.commitStamp, undefined);
   assert.equal(handover.selectedModel, null);
   assert.deepEqual(handover.selectedParameters, {});
   assert.equal(handover.models.find(option => option.modelId === 'backup-test')?.nativeLaunchModel, 'backup-test');
   assert.equal((await readLaunch({ source: { ...scope, cwd: nested } })).state, 'missing', 'nested source never reads the parent directory cache');
+  const coldSelection = await readLaunch({ source: { ...scope, cwd: nested }, model: model('default-test') });
+  assert.equal(coldSelection.state, 'missing', 'a saved model must not turn a missing catalog into a fatal preview error');
+  assert.equal(coldSelection.canRefresh, true);
+  assert.deepEqual(coldSelection.models, []);
+  assert.equal(coldSelection.parameterState, 'not-requested');
   const availability = await listHarnessPickerChoices(ctx);
   assert.ok(availability.choices.some(choice => choice.runtimeId === 'claude' && choice.available));
   assert.ok(!availability.choices.some(choice => choice.runtimeId === 'codex-gui'));

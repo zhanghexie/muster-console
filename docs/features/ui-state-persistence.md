@@ -80,7 +80,7 @@
 | 面板开合：侧栏 Files\|Git\|Browser | **已落地** | `workspace.json` `sideToolsTab` | |
 | 面板开合：文件树开关 / Git 仓列表开关 / 拖宽 | **已落地** | `workspace.json` `filesTreeOpen` / `filesSplitRatio` / `git.repoListOpen` / `git.repoListSplitRatio` | SplitPane 松手再写，见 §1.1 |
 | Git 显示已隐藏仓 | **本轮已修** | `workspace.json` `git.hiddenView` | 三态，见 §1.1 |
-| 面板开合：全局看板浮层 / 调度对话 / 设置窗 / 证据页 | **会话态该丢** | 无 | 一次性浮层；重启不自动弹开符合心智 |
+| 面板开合：全局看板浮层 / 调度对话 / 设置窗 | **会话态该丢** | 无 | 一次性浮层；重启不自动弹开符合心智 |
 | 面板开合：中栏实用功能（`utilityPanel`） | **会话态该丢**（已拍板） | 无 | 一次性面板，重启弹开吵；与面板历史同属导航态 |
 | 置顶 / 归档 | **已落地** | `sessions.json`（`SessionMeta.pinned` / `archived`） | Git 仓置顶/隐藏走 `workspace.json` `git.pinnedRepos` / `hiddenRepos` |
 | 状态胶囊 | **已落地** | `sessions.json` 的 `liveStatus`；调度走 `scheduler-status.json` | 胶囊是会话投影字段，不是渲染层玩具 state |
@@ -127,7 +127,6 @@
 | 文件面板当前打开的文件 | 已拍板：有未保存时走 autosave；空编辑器更干净。跨工作区已经刻意清打开态。 |
 | 命令面板上次查询 / 分类 | 已拍板：命令面板是瞬态搜索。 |
 | `hStripBusyStore` | 切页忙碌脉冲，几秒就灭。 |
-| 证据页打开目标（`evidenceViewStore`） | 一次性查看浮层。 |
 | 设置页色盘**编辑稿** | 实时预览，点保存才落主题。 |
 | 通知 45s 去重账本 / 800ms 短窗 | 信号账本，重启重评即可。 |
 | `share.set` 公示栏 | 合同：会话关闭即删、不进 git。 |

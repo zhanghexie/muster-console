@@ -1,5 +1,6 @@
 import React from 'react';
 import { useTranslation } from 'react-i18next';
+import { IconCheck, IconSearch } from './icons';
 import type { ModelParameterState } from '../../../shared/modelParameters';
 
 export type PickerColumnId = 'harness' | 'models' | 'parameters';
@@ -127,8 +128,14 @@ export function ModelPickerLayout({ columns, query, searchLabel, onQuery, onConf
   return <div className="harness-picker" ref={root} onKeyDown={onKeyDown} onBlur={event => {
     if (event.relatedTarget !== event.target) awaitingColumn.current = null;
   }}>
-    <input ref={search} className="model-picker-search" aria-label={searchLabel} placeholder={searchLabel}
-      type="search" value={query} onChange={event => onQuery(event.target.value)} />
+    <div className="model-picker-toolbar">
+      <label className="model-picker-search-box">
+        <IconSearch size={15} />
+        <input ref={search} className="model-picker-search" aria-label={searchLabel} placeholder={searchLabel}
+          type="search" aria-keyshortcuts="/" value={query} onChange={event => onQuery(event.target.value)} />
+        {!query && <kbd aria-hidden="true">/</kbd>}
+      </label>
+    </div>
     {columns.length > 1 ? <nav className="harness-picker-stages" aria-label={searchLabel}>
       {columns.map(column => <button key={column.id} type="button" className="btn tiny" aria-current={column.id === current ? 'step' : undefined} disabled={column.pending}
         onClick={() => enter(column.id)}>{column.label}</button>)}
@@ -149,29 +156,32 @@ export function ModelPickerLayout({ columns, query, searchLabel, onQuery, onConf
 }
 
 /** Parameter values come from the selected model's descriptor, never a fixed list. */
-export function ModelPickerParameterFields({ controls, disabled, pending, onChange }: {
+export function ModelPickerParameterFields({ controls, disabled, pending, preserveSelection, onChange }: {
   controls: ModelParameterState[];
   disabled?: boolean;
   pending?: boolean;
+  preserveSelection?: boolean;
   onChange: (id: string, value: string | null) => void;
 }): React.JSX.Element {
   const { t } = useTranslation();
+  const changingModel = pending && !preserveSelection;
   const sources = { session: t('本会话'), model: t('模型默认'), runtime: t('运行时默认'), engine: t('引擎默认') };
   return <div role="group" aria-label={t('模型参数')} aria-busy={pending || undefined}>
     {controls.map(({ descriptor, override, effectiveValue, source }) => {
       const effective = descriptor.options.find(option => option.value === effectiveValue)?.label;
       return <div key={descriptor.id} className="model-picker-parameter-group">
-        <div className="model-picker-heading" title={pending ? t('读取中…') : `${sources[source]} · ${t('运行中修改将在下一轮生效')}`}>
-          <span>{descriptor.label}{pending ? ` · ${t('读取中…')}` : effective ? ` · ${effective}` : ''}</span>
-        </div>
+        <h3 className="model-picker-heading" title={pending ? t('读取中…') : `${sources[source]} · ${t('运行中修改将在下一轮生效')}`}>
+          <span>{descriptor.label}</span>
+          {effective && <span className="picker-effective">{effective}</span>}
+        </h3>
         <div role="radiogroup" aria-label={descriptor.label}>
-          {descriptor.supportsDefault ? <button type="button" role="radio" aria-checked={!pending && override === null}
+          {descriptor.supportsDefault ? <button type="button" role="radio" aria-checked={!changingModel && override === null}
             data-picker-choice={`${descriptor.id}:default`} className="model-picker-option" disabled={disabled || pending}
-            onClick={() => onChange(descriptor.id, null)}>{t('跟随默认')}</button> : null}
+            onClick={() => onChange(descriptor.id, null)}><span>{t('跟随默认')}</span><IconCheck size={13} className="picker-check" /></button> : null}
           {descriptor.options.map(option => <button key={option.value} type="button" role="radio"
-            aria-checked={!pending && override === option.value} className="model-picker-option" disabled={disabled || pending}
+            aria-checked={!changingModel && override === option.value} className="model-picker-option" disabled={disabled || pending}
             data-picker-choice={`${descriptor.id}:value:${option.value}`}
-            title={option.label} onClick={() => onChange(descriptor.id, option.value)}>{option.label}</button>)}
+            title={option.label} onClick={() => onChange(descriptor.id, option.value)}><span>{option.label}</span><IconCheck size={13} className="picker-check" /></button>)}
         </div>
       </div>;
     })}

@@ -1,0 +1,1 @@
+{ "kind": "ipc", "pairs": 3, "rows": 1000, "textBytes": 1024, "iterations": 100 }

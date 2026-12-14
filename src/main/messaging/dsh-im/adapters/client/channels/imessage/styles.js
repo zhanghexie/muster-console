@@ -1,3 +1,5 @@
+import { installStyles } from '../../install-styles.js';
+
 export const IMESSAGE_STYLE_ID = 'muster-channel-imessage-settings';
 const CSS = String.raw`
 .dim-pageIMessage { --ddt-accent: #32a852; --ddt-accent-deep: #248a40; --ddt-accent-wash: #edf9f0; }
@@ -10,10 +12,5 @@ const CSS = String.raw`
 .dim-imessagePermissionSteps a { color: var(--ddt-accent-deep); }
 `;
 export function installIMessageStyles() {
-  if (typeof document === 'undefined') return () => {};
-  const existing = document.querySelector(`style[data-plugin-css="${IMESSAGE_STYLE_ID}"]`);
-  if (existing) return () => {};
-  const style = document.createElement('style'); style.dataset.plugin = '@xmanrui/dsh-im';
-  style.dataset.pluginCss = IMESSAGE_STYLE_ID; style.textContent = CSS; document.head.appendChild(style);
-  return () => style.remove();
+  return installStyles(IMESSAGE_STYLE_ID, CSS);
 }

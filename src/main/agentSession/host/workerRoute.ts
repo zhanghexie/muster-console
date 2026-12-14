@@ -14,7 +14,6 @@ import { preflightRuntime } from '../../runtime/preflight';
 import { getDriver, log, push } from './base';
 import type { HostCore, SessionEntry } from './internal';
 import { retireConnection, retirementBarrier } from './retirement';
-import { finishTurn, startTurn } from './turn';
 import { nativeConfigIdentity } from './nativeConfigState';
 import { sameNativeConfigIdentity } from '../../../shared/nativeSessionConfig';
 import { noteWorkerCandidate, workerCandidateFailureCode } from '../../tasks/workerCandidateDiagnostics';
@@ -146,7 +145,7 @@ export async function retryInitialWorkerDelivery(host: HostCore, sessionId: stri
     assertCurrent();
     entry.workerSwitch = undefined;
     host.ctx.sessions.touchUsed(sessionId);
-    void runOutsideAgentScope(() => startTurn(host, entry, { text, images, userMessageId: rejected.task.id, retryInitialDelivery: true }))
+    void runOutsideAgentScope(() => host.startWorkerTurn(entry, { text, images, userMessageId: rejected.task.id, retryInitialDelivery: true }))
       .catch(error => log(host, entry, 'error', `Initial Worker delivery retry could not start: ${String(error)}`));
     return { ok: true, sessionId, attempt: nextAttempt, state: 'starting' };
   } finally {
@@ -251,7 +250,7 @@ export function handleWorkerRouteFailure(host: HostCore, entry: SessionEntry, me
     const hint = uncertain ? ' Delivery or tool settlement is uncertain. Check existing results before continuing.' :
       retryInitialDelivery ? ` ${retryInitialDeliveryHint}` : '';
     block(reason, `${message}${hint}`, failureDetails);
-    finishTurn(host, entry, { holdQueue: true });
+    host.finishWorkerTurnHoldingQueue(entry);
     return true;
   }
 
@@ -272,7 +271,7 @@ export function handleWorkerRouteFailure(host: HostCore, entry: SessionEntry, me
   // Detach before finishTurn, revoking this connection's host tool authority.
   // The next engine cannot connect until the old driver confirms retirement.
   retireConnection(host, entry);
-  finishTurn(host, entry, { holdQueue: true });
+  host.finishWorkerTurnHoldingQueue(entry);
   void (async () => {
     await releaseAssignment;
     const target = await resolveSessionTarget(host.ctx.config.get(), route.plan.scope);
@@ -352,7 +351,7 @@ export function handleWorkerRouteFailure(host: HostCore, entry: SessionEntry, me
       entry.workerSwitchAbort = undefined;
       const user = createGuiUserMessage({ id: `worker-route-${randomUUID()}`, text: 'Continue the existing Worker task.', host: true, ts: Date.now() });
       entry.messages.push(user);
-      await startTurn(host, entry, { text: 'Continue the existing Worker task.', userMessageId: user.id });
+      await host.startWorkerTurn(entry, { text: 'Continue the existing Worker task.', userMessageId: user.id });
       return;
     }
     if (current()) {

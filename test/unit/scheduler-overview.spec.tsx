@@ -406,6 +406,23 @@ describe('调度并排对话', () => {
     expect(currentApiMock().mockOf('chat.send')).not.toHaveBeenCalled();
   });
 
+  it('展开只按筛选后的列错峰，台前主面板无需等待前面的缩略图', async () => {
+    const trigger = await renderWorkbench([ALPHA, BETA, GAMMA]);
+    fireEvent.click(trigger);
+    const { dialog, panel, button, thumbnail } = expandedOverview();
+    const steps = () => Array.from(dialog.querySelectorAll<HTMLElement>('.scheduler-overview-slot:not([hidden])'),
+      slot => slot.style.getPropertyValue('--scheduler-stagger'));
+    expect(steps()).toEqual(['0', '1', '2']);
+    fireEvent.click(within(panel('Alpha')).getByRole('button', { name: '更改面板状态（未标记）' }));
+    fireEvent.click(within(panel('Alpha')).getByRole('button', { name: '进行中' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: '按状态筛选' }));
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: '进行中' }));
+    expect(steps()).toEqual(['0', '1']);
+    await act(async () => { fireEvent.click(button); });
+    await act(async () => { fireEvent.click(thumbnail('Gamma')); });
+    expect(steps()).toEqual(['0', '0']);
+  });
+
   it('悬停选状态，按颜色筛选并保留被隐藏列的草稿和编辑器', async () => {
     const trigger = await renderWorkbench();
     fireEvent.click(trigger);

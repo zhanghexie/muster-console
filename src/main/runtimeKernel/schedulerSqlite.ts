@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import { sqliteFilePath } from '../sqliteFilePath';
+import { applySchedulerDisplayEdit, type SchedulerDisplayEdit } from './schedulerDisplayEdit';
 import { userDataStorage } from './storageRootResolver';
 import { resolveChatHistoryBounds } from '../../shared/chatHistory';
 import { isLegacyMailboxReply, isSchedulerBackgroundMessage, projectSchedulerForegroundMessage, schedulerConversationMessage, type SchedulerHistoryScope } from '../../shared/schedulerForeground';
@@ -104,6 +105,7 @@ const SCHEMA = `
   );
   CREATE INDEX IF NOT EXISTS scheduler_message_ordinal ON scheduler_message(ordinal);
   CREATE INDEX IF NOT EXISTS scheduler_foreground_ordinal ON scheduler_message(ordinal) WHERE ${FOREGROUND};
+  CREATE INDEX IF NOT EXISTS scheduler_legacy_part ON scheduler_part(message_id) WHERE kind!='text';
   CREATE INDEX IF NOT EXISTS scheduler_tool_message_ordinal ON scheduler_tool(message_id, ordinal);
   INSERT OR IGNORE INTO scheduler_meta(key, value) VALUES
     ('api_json', '[]'), ('revision', '0');
@@ -156,28 +158,33 @@ function toToolCall(tool: StoredTool): ToolCallRecord {
 
 function restoreMessage(row: StoredMessage, parts: StoredPart[], tools: StoredTool[],
   meta = JSON.parse(row.meta_json) as Omit<ChatMessage, 'id' | 'role' | 'content' | 'createdAt'>): ChatMessage {
-  const text = parts.filter(part => part.kind === 'text' && part.text !== null).map(part => part.text).join('');
-  const thinking = parts.filter(part => part.kind === 'thinking' && part.text !== null).map(part => part.text).join('');
   const message: ChatMessage = {
     ...meta,
     id: row.id,
     role: row.role,
-    content: text,
+    content: '',
     createdAt: row.created_at,
     ...(row.finished_at === null ? {} : { finishedAt: row.finished_at })
   };
   if (row.archived) {
+    for (const part of parts) if (part.kind === 'text') message.content += part.text ?? '';
     message.archived = true;
     if (typeof meta.archiveSummary === 'string' && meta.archiveSummary) message.archiveSummary = meta.archiveSummary;
     message.archivedTools = archivedToolSummaries(tools);
     return message;
   }
   const restoredParts: ChatDisplayPart[] = [];
+  const byId = tools.length ? new Map(tools.map(tool => [tool.tool_id, tool])) : undefined;
+  let thinking = '';
   for (const part of parts) {
     if (part.kind === 'tool') {
-      const tool = tools.find(item => item.tool_id === part.tool_id);
+      const tool = part.tool_id === null ? undefined : byId?.get(part.tool_id);
       if (tool) restoredParts.push({ kind: 'tool', toolCall: toToolCall(tool) });
-    } else if (part.text !== null) restoredParts.push({ kind: part.kind, text: part.text });
+    } else if (part.text !== null) {
+      if (part.kind === 'text') message.content += part.text;
+      else thinking += part.text;
+      restoredParts.push({ kind: part.kind, text: part.text });
+    }
   }
   if (restoredParts.length) message.parts = restoredParts;
   if (tools.length) message.toolCalls = tools.sort((a, b) => a.ordinal - b.ordinal).map(toToolCall);
@@ -189,6 +196,12 @@ export class SchedulerSqliteStore {
   readonly file: string;
   private readonly db: DatabaseSync;
   private closed = false;
+  // Reuse only the fixed statements in the per-token transaction.
+  private readRevision?: StatementSync;
+  private updateRevision?: StatementSync;
+  private readTail?: StatementSync;
+  private extendText?: StatementSync;
+  private insertText?: StatementSync;
 
   constructor(rootDir: string, readonly sessionId: string) {
     this.file = schedulerSqlitePath(rootDir, sessionId);
@@ -205,29 +218,42 @@ export class SchedulerSqliteStore {
       this.transaction(() => {
         // Only old dedicated mailbox wakes and their immediate successors need
         // inspection. No message parts or tool bodies are opened or rewritten.
-        const pairs = this.db.prepare(`SELECT wake.id AS wake_id, wake.meta_json AS wake_meta,
-          reply.id AS reply_id, reply.meta_json AS reply_meta FROM scheduler_message wake
-          JOIN scheduler_message reply ON reply.ordinal=wake.ordinal+1 AND reply.role='assistant'
-          WHERE wake.id GLOB 'mailbox-wake-*' AND wake.role='user'`).all();
-        const mark = this.db.prepare("UPDATE scheduler_message SET meta_json=json_set(meta_json,'$.schedulerBackground',json('true')) WHERE id=?");
-        for (const pair of pairs) {
-          const wake = { ...JSON.parse(String(pair.wake_meta)), id: pair.wake_id, role: 'user' };
-          const reply = { ...JSON.parse(String(pair.reply_meta)), id: pair.reply_id, role: 'assistant' };
-          if (isLegacyMailboxReply(reply, wake)) mark.run(pair.reply_id);
-        }
+        this.markMailboxReplies(0);
         this.db.exec('PRAGMA user_version=2');
       });
     }
   }
 
+  private markMailboxReplies(from: number): void {
+    const pairs = this.db.prepare(`SELECT wake.id AS wake_id, wake.meta_json AS wake_meta,
+      reply.id AS reply_id, reply.meta_json AS reply_meta FROM scheduler_message wake
+      JOIN scheduler_message reply ON reply.ordinal=wake.ordinal+1 AND reply.role='assistant'
+      WHERE wake.id GLOB 'mailbox-wake-*' AND wake.role='user' AND wake.ordinal>=?`).all(from);
+    const mark = this.db.prepare("UPDATE scheduler_message SET meta_json=json_set(meta_json,'$.schedulerBackground',json('true')) WHERE id=?");
+    for (const pair of pairs) {
+      const wake = { ...JSON.parse(String(pair.wake_meta)), id: pair.wake_id, role: 'user' };
+      const reply = { ...JSON.parse(String(pair.reply_meta)), id: pair.reply_id, role: 'assistant' };
+      if (reply.schedulerBackground !== true && isLegacyMailboxReply(reply, wake)) mark.run(pair.reply_id);
+    }
+  }
+
+  hasMessage(id: string): boolean {
+    return !!this.db.prepare('SELECT 1 FROM scheduler_message WHERE id=?').get(id);
+  }
+
+  message(id: string): ChatMessage | undefined {
+    const row = this.db.prepare('SELECT * FROM scheduler_message WHERE id=?').get(id) as StoredMessage | undefined;
+    return row && this.readMessages([row], false)[0];
+  }
+
   get hasData(): boolean {
-    if (Number((this.db.prepare('SELECT COUNT(*) AS n FROM scheduler_message').get() as { n: number }).n) > 0) return true;
+    if (this.db.prepare('SELECT 1 FROM scheduler_message LIMIT 1').get()) return true;
     const row = this.db.prepare("SELECT key,value FROM scheduler_meta WHERE key IN ('api_json','pi_session_file','fork_json')").all() as Array<{ key: string; value: string | null }>;
     return row.some(item => item.key !== 'api_json' ? !!item.value : !!item.value && item.value !== '[]');
   }
 
   get revision(): number {
-    const value = this.db.prepare("SELECT value FROM scheduler_meta WHERE key='revision'").get() as { value?: string } | undefined;
+    const value = (this.readRevision ??= this.db.prepare("SELECT value FROM scheduler_meta WHERE key='revision'")).get() as { value?: string } | undefined;
     const revision = Number(value?.value ?? 0);
     if (!Number.isSafeInteger(revision) || revision < 0) throw new Error('Invalid scheduler SQLite revision');
     return revision;
@@ -256,7 +282,7 @@ export class SchedulerSqliteStore {
 
   private bumpRevision(preservesHistoryPrefix = false): number {
     const next = this.revision + 1;
-    this.db.prepare("UPDATE scheduler_meta SET value=? WHERE key='revision'").run(String(next));
+    (this.updateRevision ??= this.db.prepare("UPDATE scheduler_meta SET value=? WHERE key='revision'")).run(String(next));
     if (preservesHistoryPrefix) {
       this.db.prepare(`INSERT INTO scheduler_meta(key,value) VALUES('prefix_preserving_writes','1')
         ON CONFLICT(key) DO UPDATE SET value=CAST(value AS INTEGER)+1`).run();
@@ -270,16 +296,21 @@ export class SchedulerSqliteStore {
     let appended = false;
     if (ordinal === undefined) {
       if (index !== undefined) {
-        const shifted = this.db.prepare('UPDATE scheduler_message SET ordinal=-ordinal-1 WHERE ordinal>=?').run(Math.max(0, index));
+        ordinal = Math.min(this.lastOrdinal + 1, Math.max(0, Math.trunc(index) || 0));
+        const shifted = this.db.prepare('UPDATE scheduler_message SET ordinal=-ordinal-1 WHERE ordinal>=?').run(ordinal);
         appended = shifted.changes === 0;
         if (!appended) this.db.prepare('UPDATE scheduler_message SET ordinal=-ordinal WHERE ordinal<0').run();
-        ordinal = Math.max(0, index);
       } else {
         const row = this.db.prepare('SELECT COALESCE(MAX(ordinal)+1,0) AS ordinal FROM scheduler_message').get() as { ordinal: number };
         ordinal = row.ordinal;
         appended = true;
       }
     }
+    this.putMessage(message, ordinal);
+    return appended;
+  }
+
+  private putMessage(message: ChatMessage, ordinal: number): void {
     this.db.prepare(`INSERT INTO scheduler_message(id,ordinal,role,created_at,finished_at,archived,meta_json)
       VALUES(?,?,?,?,?,?,?)
       ON CONFLICT(id) DO UPDATE SET ordinal=excluded.ordinal,role=excluded.role,
@@ -288,7 +319,6 @@ export class SchedulerSqliteStore {
       .run(message.id, ordinal, message.role, message.createdAt, message.finishedAt ?? null,
         0, messageMeta(message));
     this.replaceTextParts(message);
-    return appended;
   }
 
   private replaceTextParts(message: ChatMessage): void {
@@ -307,14 +337,72 @@ export class SchedulerSqliteStore {
     });
   }
 
+  /** Apply the same order as the live bucket, reading only IDs in the
+   * affected suffix. Negative ordinals free occupied slots before a swap.
+   * No intermediate order or partial body can escape the transaction. */
+  writeEdit(edit: SchedulerDisplayEdit): number {
+    return this.transaction(() => {
+      const ordinalOf = this.db.prepare('SELECT ordinal FROM scheduler_message WHERE id=?');
+      const removed = new Set(edit.removeIds);
+      const updates = new Map<string, ChatMessage>();
+      let start = this.lastOrdinal + 1;
+      for (const id of [...removed, ...(edit.moveToTail ?? [])]) {
+        const row = ordinalOf.get(id);
+        if (row) start = Math.min(start, Number(row.ordinal));
+      }
+      const fixed = new Map<string, number>();
+      for (const { message, index } of edit.upsert ?? []) {
+        updates.set(message.id, schedulerConversationMessage(message));
+        const row = ordinalOf.get(message.id);
+        if (row && !removed.has(message.id)) fixed.set(message.id, Number(row.ordinal));
+        else if (index !== undefined) start = Math.min(start, Math.max(0, Math.trunc(index) || 0));
+      }
+
+      // An update before the first structural change cannot move any row.
+      for (const [id, ordinal] of fixed) {
+        if (ordinal < start) this.putMessage(updates.get(id)!, ordinal);
+      }
+      const suffix = this.db.prepare('SELECT id,ordinal FROM scheduler_message WHERE ordinal>=? ORDER BY ordinal')
+        .all(start) as Array<{ id: string; ordinal: number }>;
+      const next = applySchedulerDisplayEdit<{ id: string }>(suffix, {
+        ...edit,
+        upsert: edit.upsert?.filter(({ message }) => (fixed.get(message.id) ?? start) >= start)
+          .map(({ message, index }) => ({ message, index: index === undefined ? undefined : index - start }))
+      });
+      const drop = this.db.prepare('DELETE FROM scheduler_message WHERE id=?');
+      for (const id of removed) drop.run(id);
+      const positions = new Map(suffix.map(row => [row.id, row.ordinal]));
+      const park = this.db.prepare('UPDATE scheduler_message SET ordinal=-ordinal-1 WHERE id=?');
+      const move = this.db.prepare('UPDATE scheduler_message SET ordinal=? WHERE id=?');
+      for (const [i, row] of next.entries()) {
+        if (positions.has(row.id) && positions.get(row.id) !== start + i) park.run(row.id);
+      }
+      for (const [i, row] of next.entries()) {
+        const message = updates.get(row.id);
+        if (message) this.putMessage(message, start + i);
+        else if (positions.get(row.id) !== start + i) move.run(start + i, row.id);
+      }
+      // A removal may make a reply adjacent to a legacy wake. Include the
+      // predecessor of the edited range even when no wake was edited.
+      for (const ordinal of fixed.values()) start = Math.min(start, ordinal);
+      this.markMailboxReplies(Math.max(0, start - 1));
+      return this.bumpRevision();
+    });
+  }
+
   writeDelta(id: string, token: string, extend: boolean): number {
     return this.transaction(() => {
-      const tail = this.db.prepare('SELECT ordinal,kind FROM scheduler_part WHERE message_id=? ORDER BY ordinal DESC LIMIT 1').get(id) as { ordinal: number; kind: string } | undefined;
+      const tail = (this.readTail ??= this.db.prepare(
+        'SELECT ordinal,kind FROM scheduler_part WHERE message_id=? ORDER BY ordinal DESC LIMIT 1'
+      )).get(id) as { ordinal: number; kind: string } | undefined;
       if (extend && tail?.kind === 'text') {
-        this.db.prepare('UPDATE scheduler_part SET text=COALESCE(text,\'\') || ? WHERE message_id=? AND ordinal=?').run(token, id, tail.ordinal);
+        (this.extendText ??= this.db.prepare(
+          "UPDATE scheduler_part SET text=COALESCE(text,'') || ? WHERE message_id=? AND ordinal=?"
+        )).run(token, id, tail.ordinal);
       } else {
-        this.db.prepare("INSERT INTO scheduler_part(message_id,ordinal,kind,text) VALUES(?,?,'text',?)")
-          .run(id, (tail?.ordinal ?? -1) + 1, token);
+        (this.insertText ??= this.db.prepare(
+          "INSERT INTO scheduler_part(message_id,ordinal,kind,text) VALUES(?,?,'text',?)"
+        )).run(id, (tail?.ordinal ?? -1) + 1, token);
       }
       return this.bumpRevision();
     });
@@ -397,9 +485,9 @@ export class SchedulerSqliteStore {
 
   archiveExpired(cutoff: number): { ids: string[]; revision: number | null } {
     const rows = this.db.prepare(`SELECT id,meta_json FROM scheduler_message
-      WHERE role='assistant' AND archived=0 AND created_at<=? AND finished_at IS NOT NULL
-        AND (EXISTS(SELECT 1 FROM scheduler_tool WHERE message_id=scheduler_message.id)
-          OR EXISTS(SELECT 1 FROM scheduler_part WHERE message_id=scheduler_message.id AND kind!='text'))
+      WHERE id IN (SELECT message_id FROM scheduler_part WHERE kind!='text'
+                   UNION SELECT message_id FROM scheduler_tool)
+        AND role='assistant' AND archived=0 AND created_at<=? AND finished_at IS NOT NULL
       ORDER BY ordinal`).all(cutoff) as Array<{ id: string; meta_json: string }>;
     if (!rows.length) return { ids: [], revision: null };
     return this.transaction(() => {
@@ -426,10 +514,27 @@ export class SchedulerSqliteStore {
   }
 
   snapshot(): SchedulerSqliteSnapshot {
-    const rows = this.db.prepare('SELECT * FROM scheduler_message ORDER BY ordinal').all() as StoredMessage[];
-    const partStmt = this.db.prepare('SELECT ordinal,kind,text,tool_id FROM scheduler_part WHERE message_id=? ORDER BY ordinal');
-    const toolStmt = this.db.prepare('SELECT tool_id,ordinal,name,arguments,input_json,result,status,preview_path,patch,started_at,finished_at FROM scheduler_tool WHERE message_id=? ORDER BY ordinal');
-    const display = rows.map(row => restoreMessage(row, partStmt.all(row.id) as StoredPart[], toolStmt.all(row.id) as StoredTool[]));
+    // Stream the ordered join. Common text-only databases need one cursor
+    // instead of two additional SQLite calls per message. Legacy tools still
+    // load by message, independently of the number of parts.
+    const rows = this.db.prepare(`SELECT m.*,p.ordinal AS part_ordinal,p.kind,p.text,p.tool_id
+      FROM scheduler_message m LEFT JOIN scheduler_part p ON p.message_id=m.id
+      ORDER BY m.ordinal,p.ordinal`).iterate() as Iterable<StoredMessage & Omit<StoredPart, 'ordinal'> & { part_ordinal: number | null }>;
+    const tools = this.db.prepare('SELECT 1 FROM scheduler_tool LIMIT 1').get()
+      ? this.db.prepare('SELECT * FROM scheduler_tool WHERE message_id=? ORDER BY ordinal') : undefined;
+    const display: ChatMessage[] = [];
+    let current: StoredMessage | undefined;
+    let parts: StoredPart[] = [];
+    const finish = (row: StoredMessage) => {
+      display.push(restoreMessage(row, parts, tools ? tools.all(row.id) as StoredTool[] : []));
+      parts = [];
+    };
+    for (const row of rows) {
+      if (current && row.ordinal !== current.ordinal) finish(current);
+      current = row;
+      if (row.part_ordinal !== null) parts.push({ ordinal: row.part_ordinal, kind: row.kind, text: row.text, tool_id: row.tool_id });
+    }
+    if (current) finish(current);
     const apiRow = this.db.prepare("SELECT value FROM scheduler_meta WHERE key='api_json'").get() as { value?: string } | undefined;
     const piRow = this.db.prepare("SELECT value FROM scheduler_meta WHERE key='pi_session_file'").get() as { value?: string } | undefined;
     const forkRow = this.db.prepare("SELECT value FROM scheduler_meta WHERE key='fork_json'").get() as { value?: string } | undefined;

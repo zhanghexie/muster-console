@@ -1,6 +1,7 @@
 import React from 'react';
 import { act, fireEvent, render, screen, within, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { CapabilityManagementPane } from '../../src/renderer/src/components/settings/CapabilityManagementPane';
 import { CapabilityCatalog } from '../../src/renderer/src/components/settings/CapabilityCatalog';
 import { closeTopOverlay } from '../../src/renderer/src/keybindings/overlayStack';
 import type { CatalogToolInfo } from '../../src/shared/types';
@@ -142,4 +143,28 @@ describe('应用能力目录', () => {
     act(() => { closeTopOverlay(); });
     await waitFor(() => expect(screen.getByText('选一项查看详情')).toBeTruthy());
   });
+});
+
+it('preserves the catalog filter and selected tool while refreshing', async () => {
+  const api = currentApiMock();
+  api.override('inboundMcp.status', async () => ({ ok: true, engines: [] }));
+  api.override('capabilityManagement.skillsList', async () => ({ skills: [], warnings: [], errors: [], conflicts: [], revision: 1 }));
+  api.override('capabilityManagement.mcpList', async () => ({ servers: [], enabled: true }));
+  let finish!: (value: unknown) => void;
+  api.mockOf('catalog.get').mockResolvedValueOnce({ tools, version: '1' })
+    .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  render(<CapabilityManagementPane cfg={await window.api.config.get()} focusItem="cap-catalog" active />);
+  const tool = () => screen.getByRole('button', { name: '查看 sessions.delete' });
+  await waitFor(() => expect(tool()).toBeTruthy());
+  const search = document.querySelector('.cm-catalog-search input')!;
+  fireEvent.change(search, { target: { value: 'sessions' } });
+  fireEvent.click(tool());
+  fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+  await waitFor(() => expect(finish).toBeDefined());
+  expect(tool().closest('.is-selected')).toBeTruthy();
+  expect(screen.getByRole('button', { name: '刷新' }).querySelector('.brand-loader')).toBeTruthy();
+  expect(document.querySelector('.cm-catalog-search input')).toBe(search);
+  await act(async () => finish({ tools, version: '2' }));
+  expect(tool().closest('.is-selected')).toBeTruthy();
+  expect(document.querySelector('.cm-catalog-search input')).toHaveProperty('value', 'sessions');
 });

@@ -10,7 +10,6 @@ try {
   const load = f => import(pathToFileURL(compile('main/' + f)).href);
   const { StorageInventory } = await load('storage/inventory.ts');
   const { RuntimeHost } = await load('runtime/host.ts');
-  const { EvidenceCollector } = await load('sessions/evidence.ts');
   const { HarnessModelSelectionStore } = await load('agentSession/harnessModelSelectionStore.ts');
   const { setAlwaysRulesUserDataDir } = await load('capabilities/alwaysRules.ts');
   const mail = await load('metaAgent/messageStore.ts');
@@ -23,7 +22,6 @@ try {
   for (const action of [
     () => new StorageInventory({ userData: old }),
     () => new RuntimeHost({ userDataDir: old, builtinsDir: 'unused' }),
-    () => new EvidenceCollector({ userDataDir: old, getPtyTail: () => undefined, isBrowserShotEnabled: () => false }),
     () => new HarnessModelSelectionStore(old),
     () => setAlwaysRulesUserDataDir(old),
     () => { mail.setAgentMessagesUserDataDir(old); return mail.agentMessagesFilePath('workspace'); }

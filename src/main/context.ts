@@ -91,9 +91,6 @@ export interface AppContext {
   desktopEngineDelivery?: () => import('./desktop/globalEngineDelivery').GlobalEngineDelivery;
   /** 调度会话 phase/胶囊（按工作区；不进 SessionMeta / 看板） */
   schedulerStatus: import('./schedulerStatusStore').SchedulerStatusStore;
-  /** 证据归集器（T4.4）：晚绑定（依赖 userData 与 pty；GUI browser 工具挂钩用） */
-  evidence: import('./sessions/evidence').EvidenceCollector | null;
-  bindEvidence: (c: import('./sessions/evidence').EvidenceCollector) => void;
   /** 网页访问网关（远程连接 · 网址连接）：晚绑定（在 registerIpc 之后启动） */
   webAccess: WebAccessServer | null;
   bindWebAccess: (s: WebAccessServer) => void;

@@ -772,28 +772,6 @@ export class BrowserTabService {
     return this.liveGuest(tabId)?.id === webContentsId;
   }
 
-  /** tab 壳存在且有活 guest webContents（回合截图证据的「目标仍存活」判定） */
-  tabLive(tabId: string): boolean {
-    return this.tabs.has(tabId) && this.liveGuest(tabId) != null;
-  }
-
-  /**
-   * 回合结束截图证据（任务 D）：对活 guest 抓当前帧 PNG + tab 当前 URL。
-   * 目标已关 / 未挂载 / 抓帧失败 / 空帧一律返回 null（调用方静默跳过），绝不抛错。
-   */
-  async captureTurnShot(tabId: string): Promise<{ png: Buffer; url: string } | null> {
-    const tab = this.tabs.get(tabId);
-    const wc = this.liveGuest(tabId);
-    if (!tab || !wc) return null;
-    try {
-      const png = (await wc.capturePage()).toPNG();
-      if (!png.length) return null;
-      return { png, url: tab.url };
-    } catch {
-      return null;
-    }
-  }
-
   private currentGuest(tabId: string, wc: WebContents, generation: number): boolean {
     const current = this.guestRecord(tabId);
     return this.tabs.has(tabId) && current?.webContentsId === wc.id && current.generation === generation && !wc.isDestroyed();

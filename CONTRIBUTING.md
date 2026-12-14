@@ -36,6 +36,10 @@ Use the narrowest useful validation for the change. The [testing guide](docs/fea
 - Choose **Merge pull request** by default. Use a merge commit for Muster-managed worktree branches so the original commits remain reachable for safe worktree cleanup.
 - Verify the `main` CI run for the merge commit before closing out the change and deleting its remote work branch. If `main` turns red, open a focused fix or revert PR and link the failing run.
 
+### Maintainer integration
+
+Maintainers can integrate a release candidate on `dev` using the [release guide](docs/features/release-process.md). Keep fixes, test retirement and independent features separately reviewable and reversible. Desktop pushes to `dev` trigger [early feedback](.github/workflows/dev-feedback.yml) on Linux. The summary previews the affected test plan. Separate steps run a small fixed suite. Include relevant Electron E2E results or unverified scenarios in the PR. Release candidates still go through a PR to `main` and the platform checks above.
+
 ## Pull requests
 
 Describe the user-visible problem, the resulting behavior, and the validation you ran. Call out platform-specific limits, unverified release paths, or changes that need a maintainer decision. Keep the title specific enough to find later in the changelog.

@@ -150,8 +150,6 @@ export class BackgroundTaskManager {
   /** 注册表落盘节流 */
   private persistTimer: NodeJS.Timeout | null = null;
   private readonly persistPath: string;
-  /** 任务终态回调（证据归集器 T4.4 挂钩；传快照，异常自负） */
-  onTaskFinished?: (task: BgTaskRecord) => void;
 
   constructor(
     private ctx: AppContext,
@@ -546,11 +544,6 @@ export class BackgroundTaskManager {
       }
       console.error('[bgTasks] terminal fact failed', error);
     }), task.id);
-    try {
-      this.onTaskFinished?.(structuredClone(task));
-    } catch (e) {
-      console.warn('[bgTasks] 任务终态回调失败', e);
-    }
     this.scheduleSnapshot(task.parentSessionId);
     this.pushMessages(taskId);
     this.persistSoon();
@@ -800,7 +793,6 @@ export class BackgroundTaskManager {
         const results = await Promise.allSettled([...this.operations]);
         for (const result of results) if (result.status === 'rejected') errors.push(result.reason);
       }
-      this.onTaskFinished = undefined;
       try { this.persistNow(true); } catch (error) { errors.push(error); }
       errors.push(...[...this.cleanupErrors.values()].map(failure => failure.error));
       if (errors.length) throw new AggregateError(errors, 'Background task shutdown failed');

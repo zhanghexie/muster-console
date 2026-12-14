@@ -5,7 +5,7 @@ import { applySchedulerDisplayEdit, type SchedulerDisplayEdit } from '../../runt
  */
 import type { OrchestratorHost } from './internal';
 import type { AgentHistoryEvent, ChatMessage } from '../../../shared/types';
-import { isSchedulerBackgroundMessage, projectSchedulerForegroundMessage, schedulerConversationMessage, schedulerForegroundHistoryPage } from '../../../shared/schedulerForeground';
+import { hasSchedulerForegroundMessage, isSchedulerBackgroundMessage, projectSchedulerForegroundMessage, schedulerConversationMessage, schedulerForegroundHistoryPage } from '../../../shared/schedulerForeground';
 
 // Card updates may ride ordinary tool progress on their private owner. Publish a
 // card once per visible change; the bucket owns the lifetime of the original row.
@@ -63,7 +63,8 @@ export function emit(o: OrchestratorHost, channel: string, payload: unknown): vo
     const session = bucket?.schedulerSession;
     if (session) {
       const insertionIndex = channel === 'agent:message' && typeof record.id === 'string' && !session.hasMessage(record.id)
-        ? bucket.display.findIndex(message => message.id === record.id) : undefined;
+        ? (bucket.display.at(-1)?.id === record.id ? bucket.display.length - 1 : bucket.display.findIndex(message => message.id === record.id))
+        : undefined;
       session.recordDisplayEvent(channel, record,
         insertionIndex !== undefined && insertionIndex >= 0 ? insertionIndex : undefined);
     }
@@ -81,7 +82,7 @@ export function commitDisplayEdit(o: OrchestratorHost, workspaceId: string, edit
   let visibleMove = false;
   if (removedIds || moved.size) {
     for (const [i, row] of bucket.display.entries()) {
-      if (!projectSchedulerForegroundMessage(row, bucket.display[i - 1])) continue;
+      if (!hasSchedulerForegroundMessage(row, bucket.display[i - 1])) continue;
       if (removedIds?.has(row.id)) {
         if (firstRemovedIndex < 0) firstRemovedIndex = visibleIndex;
         visibleRemoved.push(row.id);
@@ -94,7 +95,7 @@ export function commitDisplayEdit(o: OrchestratorHost, workspaceId: string, edit
   bucket.display = applySchedulerDisplayEdit(bucket.display, edit);
   if (bucket.streamingAssistant) bucket.streamingAssistant = bucket.display.find(message => message.id === bucket.streamingAssistant!.id);
   committed?.();
-  if (visibleRemoved.length || visibleMove || edit.upsert?.some(item => projectSchedulerForegroundMessage(item.message))) {
+  if (visibleRemoved.length || visibleMove || edit.upsert?.some(item => hasSchedulerForegroundMessage(item.message))) {
     publishCurrentHistory(o, workspaceId, visibleRemoved.length ? { ids: visibleRemoved, from: firstRemovedIndex } : undefined);
   }
 }
@@ -149,7 +150,7 @@ function publish(o: OrchestratorHost, channel: string, payload: unknown): void {
           // A queued human message may already follow this previously invisible
           // owner. Inserting the card at its durable index keeps page cursors valid.
           const index = bucket.display.indexOf(owner);
-          if (!previous && index >= 0 && bucket.display.slice(index + 1).some(item => projectSchedulerForegroundMessage(item))) {
+          if (!previous && index >= 0 && bucket.display.slice(index + 1).some(item => hasSchedulerForegroundMessage(item))) {
             publishCurrentHistory(o, record.workspaceId);
             return;
           }

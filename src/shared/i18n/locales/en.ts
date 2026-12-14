@@ -31,7 +31,6 @@ import { frag as memoryFrag } from './fragments/memory';
 import { frag as mobileFrag } from './fragments/mobile';
 import { frag as browserFrag } from './fragments/browser';
 import { frag as updaterFrag } from './fragments/updater';
-import { frag as evidenceFrag } from './fragments/evidence';
 import { frag as notifyFrag } from './fragments/notify';
 import { frag as prFrag } from './fragments/pr';
 import { frag as multirepoFrag } from './fragments/multirepo';
@@ -411,7 +410,6 @@ export const en: Record<string, string> = {
   '移除附件': 'Remove attachment',
   '添加文件（支持直接拖拽/粘贴）': 'Add files (drag or paste)',
   '添加附件（文件 / 引用文件 / 命令）': 'Add attachments (files / references / commands)',
-  '对 Agent 说点什么（可粘贴/选择文件，/ 快捷指令，Enter 发送）': 'Message the Agent (paste or select files, / commands, Enter to send)',
   '原生输入优先；PDF/PPT 优先页面图，其次文字。自动预览有预算，模型可按需继续转换。': 'Use native inputs first; preview PDF/PPT as page images before text. Automatic previews are bounded; the model can convert more on demand.',
   '缩减自动预览的文件阈值（MiB）': 'File size threshold for reduced previews (MiB)',
   '每条消息自动预览页数': 'Automatic preview pages per message',
@@ -1137,7 +1135,6 @@ export const en: Record<string, string> = {
     'Dimension gate red: {{badge}}\n{{detail}}\nConfirming force-accepts this session and logs dimension-gate-override in the acceptance ledger.',
 
   // ── 回复建议 ──
-  '建议回复': 'Suggested replies',
   'decision 必须是 passed | rejected | deferred | processed':
     'decision must be passed | rejected | deferred | processed',
   '提交（分支）': 'Commits (branch)',
@@ -1609,7 +1606,6 @@ export const en: Record<string, string> = {
   ...mobileFrag,
   ...browserFrag,
   ...updaterFrag,
-  ...evidenceFrag,
   ...notifyFrag,
   ...prFrag,
   ...multirepoFrag,

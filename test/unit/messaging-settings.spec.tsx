@@ -117,3 +117,63 @@ it('reports a status read failure and retries the account inventory', async () =
   fireEvent.click(screen.getByRole('button', { name: '重试' }));
   await screen.findByRole('button', { name: '填写 Bot Token' });
 });
+
+it.each([
+  { key: 'qq', label: 'QQ', id: 'AppID', secret: 'AppSecret', payload: { appId: 'bot', appSecret: 'fixture' } },
+  { key: 'wecom', label: '企业微信', id: 'Bot ID', secret: 'Secret', payload: { botId: 'bot', secret: 'fixture' } }
+])('$label 取消扫码后仍能手动绑定并管理正确的机器人', async ({ key, label, id, secret, payload }) => {
+  const api = currentApiMock();
+  api.override('messaging.status', async () => ({ state: 'ready', channels: [{ key, label, supported: true }] }));
+  let bound = false;
+  api.override('messaging.call', async (channel, method) => {
+    if (channel === 'channels') return { ok: true, value: [] };
+    if (method === 'provision.begin') return { ok: true, value: { status: 'pending', attemptId: 'scan-1' } };
+    if (method === 'bot.bind-credentials') bound = true;
+    const bots = [{ botId: 'fixture', connected: true, bot: { name: '测试账号' } }];
+    if (method === 'bot.reconnect') return { ok: true, value: { bots, testMessage: { sent: true } } };
+    return { ok: true, value: bound ? { bots } : snapshot };
+  });
+  const view = render(<ChannelsSettingsPanel workspaceId="ws" />);
+  await openChannelAccounts();
+  fireEvent.click(await screen.findByRole('button', { name: /扫码接入.*机器人/ }));
+  fireEvent.click(await screen.findByRole('button', { name: '取消' }));
+  expect(api.mockOf('messaging.call')).toHaveBeenCalledWith(key, 'provision.cancel', { attemptId: 'scan-1' }, expect.any(String));
+  await waitFor(() => expect(screen.queryByText('重新生成二维码')).toBeNull());
+  fireEvent.click(screen.getByRole('button', { name: /使用 .*绑定/ }));
+  fireEvent.change(screen.getByLabelText(id), { target: { value: 'bot' } });
+  fireEvent.change(screen.getByLabelText(secret), { target: { value: 'fixture' } });
+  fireEvent.click(screen.getByRole('button', { name: '绑定并连接' }));
+  await screen.findByText('测试账号', { selector: 'h3' });
+  expect(api.mockOf('messaging.call')).toHaveBeenCalledWith(key, 'bot.bind-credentials', payload, expect.any(String));
+  fireEvent.click(screen.getByRole('button', { name: '展开账号管理' }));
+  fireEvent.click(await screen.findByRole('button', { name: '检查连接' }));
+  const feedback = key === 'qq' ? '测试消息已发送，请到对应机器人会话中确认。' : '企业微信连接检查完成，测试消息已发送。';
+  await screen.findByText(feedback, { selector: '.dim-cardFeedback' });
+  expect(api.mockOf('messaging.call')).toHaveBeenCalledWith(key, 'bot.reconnect', { botId: 'fixture', sendTest: true }, expect.any(String));
+  fireEvent.click(await screen.findByRole('button', { name: '移除接入' }));
+  expect(screen.getByRole('alertdialog').textContent).toContain(key === 'qq' ? '腾讯平台' : '企业微信平台');
+  expect(document.querySelectorAll(`style[data-plugin-css="muster-channel-${key}-settings"]`)).toHaveLength(1);
+  view.unmount();
+  expect(document.querySelector(`style[data-plugin-css="muster-channel-${key}-settings"]`)).toBeNull();
+});
+
+it.each(['qq', 'wecom'])('%s 恢复已有扫码任务，退出设置时取消在途轮询', async key => {
+  const api = currentApiMock();
+  api.override('messaging.status', async () => ({ state: 'ready', channels: [{ key, label: key, supported: true }] }));
+  api.override('messaging.cancel', async () => ({ ok: true }));
+  const provisioning = { attemptId: 'restored', status: 'pending', pollIntervalMs: 500 };
+  api.override('messaging.call', async (channel, method) => {
+    if (channel === 'channels') return { ok: true, value: [] };
+    if (method === 'provision.poll') return new Promise<never>(() => {});
+    return { ok: true, value: { ...snapshot, provisioning } };
+  });
+  const view = render(<ChannelsSettingsPanel workspaceId="ws" />);
+  await openChannelAccounts();
+  await screen.findByRole('button', { name: '重新生成二维码' });
+  const polls = () => api.mockOf('messaging.call').mock.calls.filter(([, method]) => method === 'provision.poll');
+  await waitFor(() => expect(polls()).toHaveLength(1), { timeout: 2500 });
+  const [provider, , args, requestId] = polls()[0];
+  expect([provider, args]).toEqual([key, { attemptId: 'restored' }]);
+  view.unmount();
+  expect(api.mockOf('messaging.cancel')).toHaveBeenCalledWith(requestId);
+});

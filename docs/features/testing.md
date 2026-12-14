@@ -19,6 +19,8 @@
 
 Electron 消息专项使用隔离应用数据和替代传输。`logical-channels.spec.ts` 验证全局 Channel、工作区绑定和远程权限，`phone-feishu-setup.spec.ts` 用专用 CLI 夹具验证旧手机来源。测试入口向各夹具传递统一截止时刻和构建加载所需的环境变量。
 
+`native-mobile-access.spec.ts` 启动已构建的桌面端时清除 `NODE_ENV_ELECTRON_VITE`，避免重启配对测试中的桌面进程退出时把 Playwright 父进程当成开发服务器关闭。构建阶段保留原环境。
+
 `CustomSelect` 有现代 picker 与旧浏览器主题回退两条路径。jsdom 默认缺少 base-select，原有组件测试覆盖回退；`custom-select-native.spec.tsx` 显式启用能力桩，验证现代分支 React/DOM 接线。UA 的选择、滚动、Tab/Escape、顶层布局和动画必须使用 `test/fixtures/custom-select-native.tsx` + `custom-select-native-scenario.mjs` 的真实 Chromium 夹具；不能将 jsdom change 或 Playwright selectOption 当成原生 picker 交互验收。浏览器/Electron 的现代触发器按 combobox 定位，打开态用 `select:open`，选项使用实际 click/键盘；不要再假设 body portal 的命名 listbox。
 
 ## 日常验证与显式专项（2026-10-05）
@@ -45,22 +47,34 @@ npm run test:full -- --full       # 显式类型检查 + 全部离线测试 + �
 日常档由 `test/helpers/profiles.mjs` 管理：
 
 - `test/helpers/impact.mjs` 仍构建源码依赖闭包；配置/基建/删除改动在底层判定为宽泛影响，但日常入口改用**冒烟 + 可解析的相关回归子集**，不自动启动全套。
-- 默认最多 **16 个离线文件 + 6 个组件 spec**（audit 守卫并入与直接改动测试另计，见下两条）。直接修改的测试/spec **无论档位**始终保留——audit/integration/visual 专项档与新建未跟踪测试也一样（EXCLUDE 手动脚本除外），可超过数量上限，但仍受时间预算约束。额外相关离线测试打印延期数量，结果只代表日常范围加并入项。
+- 日常抽样基准为 **16 个离线文件 + 6 个 Vitest spec**（audit 守卫、直接改动与关键回归可超出）。直接修改的测试/spec **无论档位**始终保留——audit/integration/visual 专项档与新建未跟踪测试也一样（EXCLUDE 手动脚本除外），可超过数量上限，但仍受时间预算约束。额外相关离线测试打印延期数量，结果只代表日常范围加并入项。
 - **audit 静态守卫按改动闭包并入默认档**（2026-10-25，修 D14 审计 P2「audit 档守卫永不在默认档可见」）：扫描型守卫（i18n-coverage、packaging-file-filters、test-hygiene 等 15 个）随任意 src 改动入选；闭包型守卫（sessions-slide-css、catalog-public-surface、surface-parity、updater-notify-wiring、impact-select）在其目标文件改动时入选；宽泛/删除改动全带。守卫均为秒级静态断言——实测整档 20 个约 8s（并发 2），并入默认档后墙钟增量约 +2~8s，55s 日常预算内可承受。
 - i18n 日常守卫核对全仓 `t()` 字面量和重复键，按 TypeScript 语法树检查渲染层裸中文、JSX 文本/属性及已登记的数据驱动文案；只遮盖翻译调用、正则与已验证的数据键。主进程和共享层的原文字面量由显式 `node test/i18n-coverage.mjs --audit` 检查；该扫描同时包含模型协议和持久数据，需要结合实际展示路径判断。日常门禁不会证明所有主进程错误都已翻译，已知用户可见错误通过对应字典与 IPC/组件回归核对。共享模块渲染安全守卫区分类型与运行时导入，也检查 Node 内置模块和真实 `process` 引用。
 - 真实 Git 进程测试与 Chromium 测试仍不进默认抽样（但被直接修改时会跑，见「无论档位」条）；长耗时集成专项可能吃满日常 55s 预算，预算耗尽按既有语义记 failed 而非静默跳过，完整验证用 `test:integration` / `test:visual` / `test:audit` 显式执行。专项数量和入口在输出中可见，`--list` 可查看每档实际清单与并入明细。
-- 组件日常档保留确认框与 presence 冒烟，优先直接修改的 spec，再按源码文件名/读文件补边挑选有限相关 spec。它是抽样验证，不等同于 Vitest 模块图的完整相关集合。完整组件覆盖通过 `test:unit` 或强制全量执行。
+- 组件日常档优先保留直接修改和高风险路径对应的 spec，其余名额依次考虑确认框与 presence 冒烟、直接依赖和文件名匹配。改动主进程时，`impact.mjs` 用 TypeScript 扫描 `test/unit/node-main` 的直接相对导入，单改 `chatHistorySearch.ts` 也可选中分页和 IPC 用例。动态拼接及多层间接依赖仍需定向验证。它是抽样验证，不等同于 Vitest 模块图的完整相关集合。完整组件覆盖通过 `test:unit` 或强制全量执行。
 - 纯文档和手机、信令专属改动只执行渲染层 Effect 边界守卫。混合改动仍按桌面文件选取，手机单测可从 `apps/mobile` 显式运行。`test/run.mjs --changed-files <清单>` 读取一行一个相对路径，供手动暂存区门禁和定向验证使用。
 - `test/helpers/runScope.mjs` 让 AI 的 `--all` 和未过滤的 Vitest 请求降级日常档。现已识别 `CODEX_THREAD_ID` / `CODEX_SESSION_ID`，以及 Cursor、Claude、MetaAgent、Gemini、OpenCode 标记。`--full` / `TEST_FULL=1` 能显式执行完整覆盖，并使用全量预算。
 - `test/design-lint.mjs` 用 PostCSS 按完整值检查圆角；当前分屏短标记只允许指定的隐藏态和对应焦点态，工作区短竖线只允许在切区按钮持有 `aria-current="true"` 的行上显示。内置日报检查读取 `resources/extensions/daily-report/ui/panel.html` 发布源码，不读取工作区安装副本。
 
 原生下拉禁用检查`capability-ui-controls.mjs`是小型 UI 契约例外：渲染代码改动时日常必跑，不会被 16 项抽样省略；`native-select-policy.mjs`验证该选择规则。
 
+关键回归映射集中在 `test/helpers/profiles.mjs`，覆盖会话启动与隔离、严格保存、故障恢复、跨端参数及面板请求。直接修改的测试占满名额时仍保留对应回归。`--list` 和 Actions 日常任务显示选择计划，区分入选数、延期候选及其中的依赖命中，并列出变更的 E2E 路径数（含删除，最多展示 30 个常规路径）。计划不能作为执行结果。E2E 由单独入口验证。
+
+### 性能工具定向回归
+
+`node test/run.mjs perf-real-bench perf-process-tree perf-paired-bench perf-trace-analysis perf-heap-capture` 在离线夹具中验证前后测量等价性、诊断隔离、跨平台进程信息、配对统计、预算和 trace/堆分析。实际性能测量另按[性能测试方法](performance.md#5-性能测试方法)显式执行。脚本通过只说明判定逻辑通过，真机采集和被测功能验收需独立记录。
+
 ### 组件视觉专项
 
-可将多个明确文件名传给 `node test/run.mjs` 一次执行，runner 会展开文件声明的所有分片。共享组件采集的准备、诊断和截图位置见 [UI 截图采集](ui-capture.md#局部组件验证与技能)。`ui-verification-infrastructure.mjs` 用本机回环服务和受控失败检查浏览器启动重试、生产字体字节复用、独立端口和活动连接清理。`ui-verification-ttf.mjs` 用真实 Headless Chromium 验证本地 TTF 的打包、加载及截图。
+可将多个明确文件名传给 `node test/run.mjs` 一次执行，runner 会展开文件声明的所有分片。共享组件采集的准备、诊断和截图位置见 [UI 截图采集](ui-capture.md#局部组件验证与技能)。工具自身用 `node test/run.mjs ui-verification-plan ui-verification-infrastructure ui-verification-ttf ui-verification-visual`。覆盖入口匹配、产物隔离、启动重试与回环服务清理、生产字体复用、本地 TTF、空场景、预期隐藏、意外遮挡、缩放换算、动效跳变、图像差异与复核完整性。真实组件按影响点名运行，例如 `node test/run.mjs keyboard-focus-visual`。浏览器回归通过与实际看图分别报告。
 
 活动指示器等到退场 DOM 卸载后检查完成态，同时验证退出中的图标已离开活动状态。看板预览使用行中心区分实际两行与被裁切的第三行字形度量，仍检查换行、水平边界和悬停/聚焦高度。扩展管理夹具在准备就绪后刷新清单，验证限时冲突提示和保留现场流程。中栏分屏按深浅主题在独立进程中各执行一遍完整布局、拖放、草稿和像素断言。
+
+### 源码循环依赖
+
+`node test/run.mjs source-cycles.mjs` 扫描 `src/` 的 JS、TS 和 JSX、TSX 实现文件。esbuild 用单个内存入口解析运行时导入图，不执行应用代码。检查覆盖静态导入、再导出以及可解析的 `require()` 与 `import()`，包含自引用。纯类型引用、资源文本和外部包不计入。动态计算且构建时无法解析的模块名不在检查范围内。`launch.ts` 和 `demo/boot.ts` 引用的编译入口按 `electron.vite.config.ts` 映射回源码。
+
+检查归入 audit，在 `npm test` 检测到源码改动时自动入选。失败输出列出每个互相可达组的文件及组内导入方向。先将共同使用的定义下沉，或将需要回调上层的操作交给装配入口。修改后同时跑依赖检查和涉及的行为测试。
 
 ### 渲染层 Effect 边界
 
@@ -133,7 +147,7 @@ npm run test:full -- --full       # 显式类型检查 + 全部离线测试 + �
 | `chat-opening-visual.mjs` | 165s | `test/unit/chat-transcript-initial-layout.spec.tsx`（首批不足一屏、超大单行、隐藏重显、分帧贴底）、`chat-transcript-progressive.spec.tsx`（长跳只动画最后一屏、8px 停靠点）、`chat-transcript-window.spec.tsx` |
 | `center-split-production-visual.mjs`、`session-pane-toolbar-visual.mjs`、`center-pane-fullscreen-visual.mjs` | 56s + 31s + 18s | `test/unit/center-split-panel.spec.tsx`、`center-split-model/store/selection/sources/subagent/prefs/keybinding` 等 10 个 spec、`panel-relay.spec.ts`、`split-pane-persist.spec.tsx`、`split-expand-trigger.spec.tsx` |
 | `extensions-manager-visual.mjs`、`extensions-toolbar-visual.mjs`、`extension-ui-dialog-cancel-visual.mjs` | 52s + 19s + 19s | `test/unit/extensions-manager.spec.tsx`、`extensions-manager-container.spec.tsx`、`extensions-toolbar.spec.tsx`、`extension-ui-dialog-cancel.spec.tsx`、`test/ui-dialog-cancellation.mjs` |
-| `reply-suggestions-height-visual.mjs`、`reply-suggestions-visual.mjs` | 57s + 22s | `test/unit/suggestion-capsules.spec.tsx`、`orchestrator-suggested-replies.spec.tsx`、`test/unit/node-main/suggested-replies-host.spec.ts`、`clear-reply-suggestions.spec.ts` |
+| `reply-suggestions-height-visual.mjs`、`reply-suggestions-visual.mjs` | 57s + 22s | `test/unit/suggestion-capsules.spec.tsx`、`orchestrator-suggested-replies.spec.tsx`、`test/unit/node-main/suggested-replies-host.spec.ts`、`test/unit/cli-session-view.spec.tsx` |
 | `workspace-reorder-visual.mjs`、`selection-controls-visual.mjs` | 49s + 22s | `test/unit/workspace-reorder.spec.tsx`、`ws-stack-collapse.spec.tsx`、`agent-ws-scheduler-entry.spec.tsx`、`list-keyboard-nav.spec.tsx` |
 | `harness-model-groups-visual.mjs`、`session-harness-visual.mjs`、`agent-float-status-width-visual.mjs` | 40s + 26s + 16s | `test/unit/harness-model-presentation.spec.tsx`、`left-panel-harness-icon.spec.tsx`、`agent-float-chat-toggle.spec.tsx` |
 | `session-reminders-composer-visual.mjs` | 38s | `test/unit/session-reminders-composer.spec.tsx`、`session-reminders.spec.tsx`、`test/unit/node-main/session-reminders.spec.ts`、`test/session-reminders-lifecycle.mjs` |
@@ -185,7 +199,7 @@ npm run test:full -- --full       # 显式类型检查 + 全部离线测试 + �
 
 **残余风险（本轮不再有自动门禁）**
 
-- 分屏、看板、设置、本机存储、扩展管理、会话提醒、建议胶囊、输入条、侧栏的**真实布局与像素**只剩组件契约和少量 smoke；拖放、分隔线几何、Gaussian 像素对照、beam 彩色像素占比、材质 alpha、胶囊逐帧高度弹簧改由真机走查承担。
+- 分屏、看板、设置、本机存储、扩展管理、会话提醒、回复建议、输入条、侧栏的**真实布局与像素**只剩组件契约和少量 smoke；拖放、分隔线几何、Gaussian 像素对照、beam 彩色像素占比、材质 alpha、胶囊逐帧高度弹簧改由真机走查承担。
 - 首开/重开的逐帧滚动位置（曾抓 165.50px 漂移）不再有 Chromium 断言，仅剩 jsdom 初始布局契约。
 - `mapped-worktree-lifecycle` 的延迟借用释放、`worktree-management` 的锁后重试与嵌套 Worker 兜底提交不再有真实 Git 直接断言。
 
@@ -293,6 +307,8 @@ PR 和 `main` 推送自动运行质量检查。工作分支通过 PR 触发质�
 
 Actions 结果用于确认对应 runner 已执行，GPU、真实用户桌面、硬件驱动和系统输入法仍需在发布记录中单独标记。
 
+[dev-feedback](../../.github/workflows/dev-feedback.yml) 在推送 dev 并触及桌面源码、共享协议、测试或相关配置时提供 Linux 快速反馈。同分支的新推送会取消旧任务。按推送前的 SHA 预览影响范围并写入 Actions 摘要，再独立执行源码循环依赖、选测规则、Web 参数、冷会话、会话保存和面板控制的固定回归。这个任务不打包，不发布，不用于替代三平台质量检查。
+
 PR 和 `main` 推送先由 `scripts/ci-test-scope.mjs` 比对 PR 合并基线或推送前的提交与检出的 HEAD，再按下表启动检查。删除会计入原路径，改名会计入两条路径。只有说明文档改动时，工作流只运行轻量的范围判断。
 
 | 变更 | 触发的检查 |
@@ -339,7 +355,7 @@ CI 类型检查步骤用 `NODE_OPTIONS=--max-old-space-size=4096` 为冷缓存�
 1. 默认套件里 `setTimeout(..., ≥10s)` 必须 `.unref()` 或被 `clearTimeout`——直接拦上面这个 bug（还原修复即转红）；
 2. 默认套件里不得 `listen(<固定端口>)`——守住并行化依赖的端口隔离前提。
 
-实现上用括号配对扫描定位 `setTimeout` 实参，而不是惰性正则：回调里出现 `setTimeout(r, ms)` 这种非字面量 delay 时，`[\s\S]*?` 会跨行吃到文件后面某个数字上，报出根本不存在的违规（`evidence.mjs` 首次即误报）。注释在扫描前剥掉（换成等量换行保住行号），否则文档里的示例代码会自触发。
+实现上用括号配对扫描定位 `setTimeout` 实参，而不是惰性正则：回调里出现 `setTimeout(r, ms)` 这种非字面量 delay 时，`[\s\S]*?` 会跨行吃到文件后面某个数字上，报出根本不存在的违规。注释在扫描前剥掉（换成等量换行保住行号），否则文档里的示例代码会自触发。
 
 ## 不在本期范围
 

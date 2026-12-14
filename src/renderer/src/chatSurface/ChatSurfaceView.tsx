@@ -39,10 +39,11 @@ import { useSmoothComposerHeight } from './smoothComposerHeight';
 import { useChatSendMotion } from './useChatSendMotion';
 import { ChatFindBar } from './ChatFindBar';
 import { chatFindIdFor, useChatFind } from './useChatFind';
-import { currentSuggestedReplies, type ComposerReplySuggestions } from './currentSuggestedReplies';
+import { currentSuggestedReply } from './currentSuggestedReplies';
 import { findAskQuestionAnchor } from '../../../shared/orchestratorAskQuestion';
 import { UI_FOLLOWUP_EVENT, type UiFollowupDetail } from './uiWidgetEvents';
-import { AgentComposer, type ComposerPresetItem } from '../components/AgentComposer';
+import type { ComposerPresetItem } from '../components/AgentComposer';
+import { SessionComposer } from '../components/SessionComposer';
 import { guiSkillTargetForRuntime } from '../../../shared/capabilityManagement';
 import { guiPermissionOptions } from '../../../shared/guiPermissionOptions';
 import { NativeSessionConfigControl } from '../components/NativeSessionConfig';
@@ -199,14 +200,13 @@ export function ChatSurfaceView(props: {
   const focusComposer = useCallback(() => {
     composerWrapRef.current?.querySelector<HTMLElement>('[contenteditable="true"]')?.focus();
   }, []);
-  // 输入条高度弹簧（2026-10-31）：内容高度变化经弹簧逐帧写 wrap 显式 height，
-  // 建议回复轮次变化时先按自然高度定位；其他高度变化由 RO 联动平滑让位。
+  // 输入条高度弹簧（2026-10-31）：内容高度变化经弹簧逐帧写 wrap 显式 height。
   const foregroundBusy = busy && !s.schedulerBackground;
-  const replySuggestions = useMemo(
-    () => currentSuggestedReplies(s.messages, foregroundBusy, caps.surfaceKind),
+  const suggestedReply = useMemo(
+    () => currentSuggestedReply(s.messages, foregroundBusy, caps.surfaceKind),
     [s.messages, foregroundBusy, caps.surfaceKind]
   );
-  useSmoothComposerHeight(composerWrapRef, props.interactionActive !== false && props.live !== false, replySuggestions?.messageId);
+  useSmoothComposerHeight(composerWrapRef, props.interactionActive !== false && props.live !== false);
 
   // 输入条悬浮盖在转写上：只量 wrap 高度写入 --composer-overlay-h，
   // 转写 padding-bottom / 跳底按钮让位（避免末条被挡）。
@@ -226,12 +226,9 @@ export function ChatSurfaceView(props: {
     apply();
     const ro = new ResizeObserver(apply);
     ro.observe(wrap);
-    const measuredComposer = wrap.querySelector('[data-reserve-reply-suggestions]');
-    if (measuredComposer) ro.observe(measuredComposer);
     return () => {
       ro.disconnect();
       root.style.removeProperty('--composer-overlay-h');
-      root.style.removeProperty('--composer-suggestion-filler');
     };
   }, [surfaceNode]);
 
@@ -582,11 +579,6 @@ export function ChatSurfaceView(props: {
         .map(option => [option.mode, true])) : caps.modeDisabled
     };
   }, [permissionChoices, caps.modeOrder, caps.modeLabels, caps.modeDescriptions, caps.modeDisabled, s.mode]);
-  const onClearReplySuggestions = useCallback((snapshot: ComposerReplySuggestions) => window.api.suggestions.clear({
-    kind: caps.surfaceKind === 'dispatch' ? 'dispatch' : 'gui',
-    targetId: caps.surfaceKind === 'dispatch' ? caps.draftKey : surface.sessionId,
-    messageId: snapshot.messageId, replies: snapshot.replies
-  }), [caps.surfaceKind, caps.draftKey, surface.sessionId]);
   const permissionChangeRef = useRef(permissionConfiguration.change);
   permissionChangeRef.current = permissionConfiguration.change;
   const onPermissionChange = useCallback((enabled: boolean) => { void permissionChangeRef.current(enabled); }, []);
@@ -606,7 +598,7 @@ export function ChatSurfaceView(props: {
     onOpenSource={(messageId: string) => openReminderSourceRef.current(messageId)} /> : null,
     [props.remindersEnabled, gui, surface.sessionId, props.workspaceId, props.interactionActive, props.live, props.disabled]);
   const composer = (
-    <AgentComposer
+    <SessionComposer
       workspaceId={props.workspaceId ?? surface.sessionId}
       sessionId={gui ? surface.sessionId : undefined}
       workerRoutingScope={props.remindersEnabled === false || isWebGateway() ? undefined : gui
@@ -634,10 +626,8 @@ export function ChatSurfaceView(props: {
       plusMenu={caps.plusMenu}
       busy={busy}
       schedulerBackground={s.schedulerBackground}
-      replySuggestions={replySuggestions}
-      reserveReplySuggestions={gui || caps.surfaceKind === 'dispatch'}
+      suggestedReply={suggestedReply}
       pendingQuestion={pendingSingleQuestion}
-      onClearReplySuggestions={onClearReplySuggestions}
       disabled={composerDisabled}
       placeholder={writeFault ? '' : undefined}
       queuedItems={s.queuedItems}

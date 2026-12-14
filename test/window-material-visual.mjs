@@ -197,6 +197,23 @@ try {
         framePixel(pixel(png, 6, 42), accent, `${label}: closed sidebar does not leak through the frame`);
       }
     }
+    if (scenario.name === 'ordinary' && theme.appearance === 'light') {
+      // The open board samples an opaque frame behind the single shell tint.
+      // Check the exposed sidebar with and without workspace color.
+      await page.evaluate(() => {
+        const scrim = document.createElement('div');
+        scrim.className = 'mp-scrim-layer backdrop-blur-overlay mp-scrim';
+        scrim.dataset.mpStage = 'in';
+        document.body.append(scrim);
+      });
+      const sidebar = async () => pixel(PNG.sync.read(await page.screenshot({
+        omitBackground: true, animations: 'disabled', clip: { x: 100, y: 300, width: 1, height: 1 }
+      })), 0, 0);
+      const mica = await sidebar();
+      assert.equal(mica[3], 255, `${label}: open scrim has an opaque frame behind it`);
+      await page.evaluate(() => { document.documentElement.dataset.nativeMaterial = 'vibrancy'; });
+      assert.deepEqual(await sidebar(), mica, `${label}: light Vibrancy must match the light Mica frame under blur`);
+    }
     count++;
   }
   console.log(`window-material-visual: OK (${count} whole-frame raw/tinted dark/light pixel cases, opaque cards/drawers, resize, peek, settings underlay)`);

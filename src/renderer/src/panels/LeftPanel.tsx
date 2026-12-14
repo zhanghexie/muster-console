@@ -42,7 +42,6 @@ import type { TaskSourceTarget } from '../components/TaskSourceField';
 import { useArchiveFlow } from '../components/sessionArchiveFlow';
 import { useSessionDeleteFlow } from '../components/sessionDeleteFlow';
 import { archivedWorktreeLabel, hasRetainedWorktree, useSessionWorktreeFlow } from '../components/sessionWorktreeFlow';
-import { openEvidenceView } from './evidenceViewStore';
 import { jumpToSession } from '../sessionJump';
 import { markNeedsUnread, useNeedsRead } from './needsReadStore';
 import { KeyChordHint, useChordLabel, useKeybinding, useOverlayDismiss } from '../keybindings/KeybindingHost';
@@ -1265,7 +1264,6 @@ function LeftPanelInner({
                 : [{ id: 'mark-done', label: t('标记完成') }]
               : []),
             { id: 'archive', label: ctxMenu.archived ? t('取消归档') : t('归档') },
-            { id: 'evidence', label: t('查看证据') },
             ...sessionRestartActions(ctxMenu.session, runtimes, t),
             ...(ctxMenu.session.interruptSnapshot
               ? [{ id: 'resume-interrupted', label: t('带上下文续作') }]
@@ -1310,8 +1308,6 @@ function LeftPanelInner({
               void window.api.sessions.setPhase(s.id, { value: cancel ? 'idle' : 'done' }).catch(reportError);
             } else if (id === 'archive') {
               archiveFromRail(ctxMenu.session, !ctxMenu.archived);
-            } else if (id === 'evidence') {
-              openEvidenceView({ sessionId: ctxMenu.sessionId, sessionName: ctxMenu.session.name });
             } else if (id === 'respawn' || id === 'new-conversation') {
               void runSessionRestart(ctxMenu.sessionId, id).catch(reportError);
             } else if (id === 'resume-interrupted') {

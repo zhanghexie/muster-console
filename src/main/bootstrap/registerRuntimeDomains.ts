@@ -5,18 +5,12 @@ type Startable = {
   shutdown(): void | Promise<void>;
 };
 
-type AsyncStartable = {
-  start(): void | Promise<void>;
-  stop(): void | Promise<void>;
-};
-
 export type RuntimeDomainBindings = {
   domains: DomainRegistry;
   registerIpcDomains: () => string[];
   registerHostDomains: () => void;
   eventRouter: Startable;
   stallScanner: Startable;
-  evidence: AsyncStartable;
   messagingChannels: {
     start(): void;
     stopAdmission(): void;
@@ -53,7 +47,6 @@ export async function registerRuntimeDomains(bindings: RuntimeDomainBindings): P
     domains,
     eventRouter,
     stallScanner,
-    evidence,
     messagingChannels,
     orchestratorEvents,
     orchestrator,
@@ -67,10 +60,8 @@ export async function registerRuntimeDomains(bindings: RuntimeDomainBindings): P
     start: (_runtimeContext, scope) => {
       scope.add(() => eventRouter.shutdown());
       scope.add(() => stallScanner.shutdown());
-      scope.add(() => evidence.stop());
       eventRouter.start();
       stallScanner.start();
-      evidence.start();
     }
   });
 

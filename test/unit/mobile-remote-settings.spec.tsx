@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { MobileRemoteSettings } from '../../src/renderer/src/components/settings/MobileRemoteSettings';
 import { MOTION } from '../../src/renderer/src/components/motion';
 import { KeybindingProvider } from '../../src/renderer/src/keybindings/KeybindingHost';
+import { applyLocaleSetting } from '../../src/shared/i18n';
 import type { MobileRemoteStatus } from '../../src/shared/mobileRemoteAccess';
 import { formatMobilePairingCode } from '../../packages/mobile-protocol/wire';
 import { currentApiMock } from './helpers/api-mock';
@@ -65,6 +66,37 @@ describe('Native mobile pairing in desktop settings', () => {
     await screen.findByText('自托管信令');
     await userEvent.setup().click(screen.getByRole('button', { name: '生成配对码' }));
     expect(await screen.findByText('这个配对码仅限局域网。公网信令恢复后可以重新生成。')).toBeTruthy();
+  });
+
+  it('links to the localized GitHub guide without submitting or clearing the draft', async () => {
+    const user = userEvent.setup();
+    const api = currentApiMock();
+    api.override('mobileRemote.status', async () => ({
+      ...STATUS, rendezvousSettings: { source: 'official', hasKey: false }
+    }));
+    render(<MobileRemoteSettings active />);
+    await user.click(await screen.findByText('自托管信令'));
+    const address = screen.getByLabelText('公网信令地址');
+    const key = screen.getByLabelText('部署密钥');
+    await user.type(address, 'https://signal.example.test');
+    await user.type(key, 'a'.repeat(32));
+    const guide = screen.getByRole('link', { name: '查看自托管指南' });
+    const base = 'https://github.com/zhanghexie/muster-console/blob/main/apps/mobile-signaling/';
+    expect(guide.getAttribute('href')).toBe(base + 'SELF-HOSTING.zh-CN.md');
+    expect(guide.getAttribute('target')).toBe('_blank');
+    expect(guide.getAttribute('rel')).toContain('noreferrer');
+    await user.click(guide);
+    expect(screen.queryByText(/MUSTER_MOBILE_RENDEZVOUS_KEY/)).toBeNull();
+    try {
+      act(() => { applyLocaleSetting('en'); });
+      expect(screen.getByRole('link', { name: 'Self-hosting guide' }).getAttribute('href')).toBe(base + 'SELF-HOSTING.md');
+    } finally {
+      act(() => { applyLocaleSetting('zh-CN'); });
+    }
+    expect(address).toHaveProperty('value', 'https://signal.example.test');
+    expect(key).toHaveProperty('value', 'a'.repeat(32));
+    expect(api.mockOf('mobileRemote.saveRendezvous')).not.toHaveBeenCalled();
+    expect(api.mockOf('mobileRemote.createInvite')).not.toHaveBeenCalled();
   });
 
   it('creates an on-demand QR, copies the invite and revokes exactly the selected phone', async () => {
@@ -205,6 +237,7 @@ describe('Native mobile pairing in desktop settings', () => {
     }));
     render(<MobileRemoteSettings active />);
     expect(await screen.findByText('由桌面启动环境管理。')).toBeTruthy();
+    expect(screen.getByRole('link', { name: '查看自托管指南' }).getAttribute('href')).toMatch(/SELF-HOSTING\.zh-CN\.md$/);
     expect(screen.getByText('https://managed.example.test')).toBeTruthy();
     expect(screen.queryByLabelText('部署密钥')).toBeNull();
     expect(screen.queryByRole('button', { name: '移除公网配置' })).toBeNull();

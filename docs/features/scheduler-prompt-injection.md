@@ -60,7 +60,7 @@ pi driver（GUI Worker）: appendSystemPromptOverride: () => [input.systemPrompt
 pi 落地（边界事实）: agent-session.js:754 把数组 \n\n join 成【单条】system 消息
 ```
 
-交互调度的 catalog 段要求每条面向用户的答复结束前调用一次 `ui.suggestReplies`。每个实际可选方向给一条草稿，最多三条，同一方向的改写仍算一条。建议绑定当前活动 assistant，由用户编辑和发送。无头定时任务按轮级隐藏集移除该工具及其指导。[建议胶囊与回复补全](suggestion-capsules.md)
+交互调度的 catalog 段要求每条面向用户的答复结束前调用一次 `ui.suggestReplies`。提供一条用户最可能发送的回复草稿。建议绑定当前活动 assistant，由用户编辑和发送。无头定时任务按轮级隐藏集移除该工具及其指导。[单条回复建议](suggestion-capsules.md)
 
 ### Worker 选档与精确引用
 

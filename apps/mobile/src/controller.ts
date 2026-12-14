@@ -1,7 +1,7 @@
 import { Buffer } from 'buffer';
 import { sha256 } from '@noble/hashes/sha2.js';
 import {
-  MOBILE_DEFAULT_PUBLIC_STUN, MOBILE_SNAPSHOT_MAX_BYTES, MOBILE_SNAPSHOT_MAX_PAGES, MOBILE_SNAPSHOT_PAGE_BYTES,
+  MOBILE_CN_ORIGIN, MOBILE_CN_STUN, MOBILE_DEFAULT_PUBLIC_STUN, MOBILE_SNAPSHOT_MAX_BYTES, MOBILE_SNAPSHOT_MAX_PAGES, MOBILE_SNAPSHOT_PAGE_BYTES,
   type MobileAction, type MobileConversation, type MobileMessage, type MobileQuestionReply, type MobileSnapshot, type MobileTarget, type MobileThread
 } from '@muster/mobile-protocol';
 import {
@@ -86,6 +86,7 @@ interface DeviceSlot {
   connection?: MobileConnection;
   scan?: PendingRead;
   nextAttempt: number;
+  recovery?: ReturnType<typeof setTimeout>;
   failures: number;
   uncertain: Map<string, string>;
   mutations: Map<string, Promise<void>>;
@@ -433,7 +434,11 @@ export class MobileController {
     this.schedulePolling();
     if (this.detail) this.publish();
     if (!active) {
-      for (const slot of this.slots.values()) for (const draft of slot.textDrafts.values()) this.flushDraft(slot, draft);
+      for (const slot of this.slots.values()) {
+        clearTimeout(slot.recovery);
+        slot.recovery = undefined;
+        for (const draft of slot.textDrafts.values()) this.flushDraft(slot, draft);
+      }
       return;
     }
     for (const slot of this.slots.values()) {
@@ -624,12 +629,15 @@ export class MobileController {
     if (!code) throw new Error('这个配对码不是此版本支持的 Muster 配对短码。请从更新后的电脑重新生成。');
     const decode = (value: string) => Buffer.from(value.replace(/-/g, '+').replace(/_/g, '/'), 'base64');
     const ids = decode(code.pairingId).toString('hex');
+    const endpoints = [code.endpoint, ...(code.alternates ?? [])];
+    const regional = endpoints.some(endpoint => new URL(endpoint).origin === MOBILE_CN_ORIGIN);
     const invite = {
       host: { id: ids.slice(0, 32) },
       credentialId: ids.slice(32),
       secret: decode(code.exchangeToken).toString('hex'),
-      endpoints: [code.endpoint],
-      stunUrls: code.endpoint.startsWith('https://') ? [MOBILE_DEFAULT_PUBLIC_STUN] : []
+      endpoints,
+      stunUrls: regional ? [MOBILE_CN_STUN, MOBILE_DEFAULT_PUBLIC_STUN]
+        : endpoints.some(url => url.startsWith('https://')) ? [MOBILE_DEFAULT_PUBLIC_STUN] : []
     };
     const id = invite.host.id;
     if (this.pairing.has(id)) throw new Error('正在配对这台电脑，请稍等。');
@@ -724,6 +732,8 @@ export class MobileController {
   }
 
   private detach(slot: DeviceSlot): void {
+    clearTimeout(slot.recovery);
+    slot.recovery = undefined;
     if (this.backgroundImage?.slot === slot) this.backgroundImage.attempt.abort();
     this.cancelQueuedHandshake(slot);
     this.cancelQueuedScan(slot);
@@ -737,6 +747,8 @@ export class MobileController {
   }
 
   private attach(slot: DeviceSlot, connection: MobileConnection, snapshot?: MobileSnapshot, revision?: string): void {
+    clearTimeout(slot.recovery);
+    slot.recovery = undefined;
     slot.connection = connection;
     slot.failures = 0;
     slot.nextAttempt = 0;
@@ -752,7 +764,7 @@ export class MobileController {
       lost(new MobileConnectionError('电脑已断开，请重新连接。'));
       return;
     }
-    slot.view = { ...slot.view, ...slot.invite.host, state: 'online', error: undefined };
+    slot.view = { ...slot.view, ...slot.invite.host, state: 'online', error: undefined, diagnostics: connection.diagnostics };
     connection.onSignalRoutes = routes => {
       if (this.slots.get(slot.invite.host.id) === slot && slot.connection === connection && connection.online) {
         this.applySignalRoutes(slot, routes);
@@ -834,9 +846,22 @@ export class MobileController {
         this.detail.view = { ...this.detail.view, loading: false, data: undefined, draftDenied: true, draftSaveError: undefined, error: error.message };
       }
     }
-    slot.nextAttempt = revoked ? Infinity : Date.now() + Math.min(60_000, 2_000 * 2 ** Math.min(slot.failures, 5));
+    const backoff = this.active ? Math.min(12_000, 1_000 * 2 ** Math.min(slot.failures - 1, 4))
+      : Math.min(60_000, 2_000 * 2 ** Math.min(slot.failures, 5));
+    const delay = Math.round(backoff * (0.8 + Math.random() * 0.2));
+    slot.nextAttempt = revoked ? Infinity : Date.now() + delay;
+    clearTimeout(slot.recovery);
+    if (!revoked && this.active && this.networkRoute !== null && slot.failures <= 3) {
+      const epoch = this.networkEpoch;
+      slot.recovery = setTimeout(() => {
+        slot.recovery = undefined;
+        if (this.active && epoch === this.networkEpoch && this.slots.get(slot.invite.host.id) === slot &&
+            !slot.connection && !slot.handshake) void this.scan(slot, false);
+      }, delay);
+    }
     slot.view = {
       ...slot.view, state: revoked ? 'revoked' : 'offline',
+      diagnostics: revoked ? undefined : error instanceof MobileConnectionError ? error.diagnostics : undefined,
       error: messageFor(error, '电脑暂时无法连接。')
     };
     this.publish();
@@ -859,6 +884,8 @@ export class MobileController {
     }
     if (slot.attempt && this.pairing.has(slot.invite.host.id)) return Promise.resolve();
     if (!force && Date.now() < slot.nextAttempt) return Promise.resolve();
+    clearTimeout(slot.recovery);
+    slot.recovery = undefined;
     const attempt = new AbortController();
     let finish!: () => void;
     const work = new Promise<void>(resolve => { finish = resolve; });

@@ -24,7 +24,10 @@ function assertScanned(assert, result, link, state) {
   const pitch = Math.min(width, height) / (modules + 8);
   assert.ok(version >= 1 && version <= 8, `${state}: QR exceeds version 8`);
   assert.ok(Buffer.byteLength(payload) <= 190, `${state}: QR payload exceeds 190 bytes`);
-  assert.deepEqual([...new URL(payload).searchParams.keys()], ['address', 'pairingId', 'exchangeToken']);
+  const url = new URL(payload);
+  const key = state.includes('regional') ? 'routes' : 'address';
+  assert.deepEqual([...url.searchParams.keys()], [key, 'pairingId', 'exchangeToken']);
+  if (key === 'routes') assert.equal(url.searchParams.get(key), 'cf,cn,http://192.168.1.37:7950');
   console.log(JSON.stringify({ state, width, height, version, modules, pitch, payloadBytes: Buffer.byteLength(payload), payload }));
   return version;
 }
@@ -93,6 +96,28 @@ export default async function ({ page, theme, width, capture, assert }) {
   await expect(dialog).toBeHidden();
   await expect(trigger).toBeFocused();
   assert.equal(await page.evaluate(() => window.__uiFixture.createInviteCalls), 1);
+
+  await page.evaluate(src => {
+    window.__uiFixture.route = 'regional';
+    window.__uiFixture.qrDataUrl = src;
+  }, await renderMobilePairingQr(links.regional));
+  await page.getByRole('button', { name: '重新生成配对码' }).click();
+  await expect(page.getByRole('textbox', { name: '手机配对链接' })).toHaveValue(links.regional);
+  await page.mouse.move(0, 0);
+  if (width === 390) await capture('regional-inline');
+  const regionalBitmap = await inline.screenshot({ animations: 'disabled' });
+  const regional = await scan(sharp(regionalBitmap));
+  const label = theme + '/' + width + ' regional';
+  const regionalVersion = assertScanned(assert, regional, links.regional, label);
+  assertQuietZone(assert, regional, regionalVersion, label);
+  assertScanned(assert, await scan(sharp(regionalBitmap).resize(180, 180).blur(0.5)), links.regional, label + ' downsampled');
+  await trigger.click();
+  await expect(close).toBeFocused();
+  const regionalLarge = await scan(sharp(await dialog.getByRole('img', { name }).screenshot({ animations: 'disabled' })));
+  assert.equal(assertScanned(assert, regionalLarge, links.regional, label + ' enlarged'), regionalVersion);
+  assertQuietZone(assert, regionalLarge, regionalVersion, label + ' enlarged');
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
 
   // Exercise the displayed LAN code as well as the public signaling code.
   if (theme === 'light' && width === 780) {

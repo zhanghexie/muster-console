@@ -11,35 +11,11 @@ import { SchedulerSqliteStore, schedulerSqlitePath, type SchedulerSqliteSnapshot
 import type { SearchCursor } from '../chatHistorySearch';
 import { CHAT_HISTORY_PAGE_SIZE } from '../../shared/chatHistory';
 import type { SessionLogFactory } from './sessionManager';
+import type { SchedulerDisplayEdit } from './schedulerDisplayEdit';
 
 export type SchedulerSessionSnapshot = SchedulerSqliteSnapshot;
 
-export type SchedulerDisplayEdit = {
-  upsert?: Array<{ message: ChatMessage; index?: number }>;
-  removeIds?: string[];
-  moveToTail?: string[];
-};
-
-/** Structural commands carry changed messages/IDs, never historical bodies. */
-export function applySchedulerDisplayEdit(display: ChatMessage[], edit: SchedulerDisplayEdit): ChatMessage[] {
-  const removed = new Set(edit.removeIds ?? []);
-  const moved = new Set(edit.moveToTail ?? []);
-  let next = removed.size ? display.filter(message => !removed.has(message.id)) : [...display];
-  const indexes = new Map(next.map((message, index) => [message.id, index]));
-  for (const { message, index } of edit.upsert ?? []) {
-    const existing = indexes.get(message.id);
-    if (existing !== undefined) next[existing] = message;
-    else {
-      next.splice(index === undefined ? next.length : Math.max(0, Math.min(index, next.length)), 0, message);
-      indexes.clear(); next.forEach((item, slot) => indexes.set(item.id, slot));
-    }
-  }
-  if (moved.size) {
-    const byId = new Map(next.filter(message => moved.has(message.id)).map(message => [message.id, message]));
-    next = [...next.filter(message => !moved.has(message.id)), ...[...moved].flatMap(id => byId.has(id) ? [byId.get(id)!] : [])];
-  }
-  return next;
-}
+export { applySchedulerDisplayEdit, type SchedulerDisplayEdit } from './schedulerDisplayEdit';
 
 function messageMetaKey(message: ChatMessage): string {
   const { parts: _parts, ...meta } = message;
@@ -99,7 +75,12 @@ export function resolveSchedulerSessionId(rootDir: string, workspaceId: string):
 export class SchedulerSessionAdapter {
   readonly sessionId: string;
   private readonly store: SchedulerSqliteStore;
-  private state: SchedulerSessionSnapshot;
+  // The execution bucket owns the restored graph once handed off. Never keep
+  // a second history alongside it or use mutable bucket objects as write state.
+  private restored?: SchedulerSessionSnapshot;
+  private lastMessage?: ChatMessage;
+  private apiKey: string;
+  private piSessionFile?: string;
   private readonly loadedFromStore: boolean;
   private forkSourceRevisionValue: number;
 
@@ -112,7 +93,9 @@ export class SchedulerSessionAdapter {
         this.store.writeMessages(initial.display.map(schedulerConversationMessage), initial.api, initial.piSessionFile, initial.fork);
       }
       this.store.archiveExpired(Date.now() - STALE_TURN_MS);
-      this.state = this.store.snapshot();
+      this.restored = this.store.snapshot();
+      this.apiKey = JSON.stringify(this.restored.api);
+      this.piSessionFile = this.restored.piSessionFile;
       this.forkSourceRevisionValue = this.store.revision;
     } catch (error) {
       this.store.close();
@@ -123,19 +106,18 @@ export class SchedulerSessionAdapter {
   get revision(): number { return this.store.revision; }
   get forkSourceRevision(): number { return this.forkSourceRevisionValue; }
   get hasPersistedEvents(): boolean { return this.loadedFromStore; }
-  hasMessage(id: string): boolean { return this.state.display.some(message => message.id === id); }
+  hasMessage(id: string): boolean { return this.lastMessage?.id === id || this.store.hasMessage(id); }
+
+  private readMessage(id: string): ChatMessage | undefined {
+    return this.lastMessage?.id === id ? this.lastMessage : this.store.message(id);
+  }
 
   private archiveExpired(): void {
     const result = this.store.archiveExpired(Date.now() - STALE_TURN_MS);
-    if (result.ids.length) this.state = this.store.snapshot();
-  }
-
-  private replaceState(next: SchedulerSessionSnapshot, forkSource = true): void {
-    const normalized = structuredClone({ ...next, display: next.display.map(schedulerConversationMessage) });
-    this.store.writeMessages(normalized.display, normalized.api, normalized.piSessionFile, normalized.fork);
-    this.state = normalized;
-    if (forkSource) this.forkSourceRevisionValue = this.store.revision;
-    this.archiveExpired();
+    if (result.ids.length) {
+      this.restored = undefined;
+      if (this.lastMessage && result.ids.includes(this.lastMessage.id)) this.lastMessage = undefined;
+    }
   }
 
   async prepareFork(messages: Iterable<ChatMessage>, piSessionFile: string, uptoMessageId?: string): Promise<SchedulerSessionAdapter> {
@@ -151,6 +133,7 @@ export class SchedulerSessionAdapter {
         lastId = message.id;
         if (++count % 256 === 0) await child.flush('fork-batch');
       }
+      child.restored = undefined;
       child.store.writeFork({ parentSessionId: this.sessionId, atSeq: this.revision, uptoMessageId: uptoMessageId ?? lastId });
       child.persistMetadata([], piSessionFile);
       await child.flush('fork-ready');
@@ -175,9 +158,21 @@ export class SchedulerSessionAdapter {
     for (const candidate of [file, `${file}-wal`, `${file}-shm`]) fs.rmSync(candidate, { force: true });
   }
 
-  snapshot(): SchedulerSessionSnapshot { return structuredClone(this.state); }
+  snapshot(): SchedulerSessionSnapshot {
+    const saved = this.restored ?? this.store.snapshot();
+    this.restored = undefined;
+    return saved;
+  }
 
-  persist(next: SchedulerSessionSnapshot): void { this.replaceState(next); }
+  persist(next: SchedulerSessionSnapshot): void {
+    const display = next.display.map(schedulerConversationMessage);
+    const apiKey = JSON.stringify(next.api);
+    this.forkSourceRevisionValue = this.store.writeMessages(display, next.api, next.piSessionFile, next.fork);
+    this.restored = this.lastMessage = undefined;
+    this.apiKey = apiKey;
+    this.piSessionFile = next.piSessionFile;
+    this.archiveExpired();
+  }
 
   getHarnessCheckpoint(): SchedulerHarnessCheckpoint | undefined { return this.store.readHarnessCheckpoint(); }
 
@@ -186,51 +181,36 @@ export class SchedulerSessionAdapter {
   }
 
   persistMetadata(api: unknown[], piSessionFile?: string, discardHarnessCheckpoint = false): void {
-    if (!discardHarnessCheckpoint && JSON.stringify(api) === JSON.stringify(this.state.api) && piSessionFile === this.state.piSessionFile) return;
+    const apiKey = JSON.stringify(api);
+    if (!discardHarnessCheckpoint && apiKey === this.apiKey && piSessionFile === this.piSessionFile) return;
     this.store.writeMetadata(api, piSessionFile, discardHarnessCheckpoint);
-    this.state.api = structuredClone(api);
-    this.state.piSessionFile = piSessionFile;
+    this.restored = undefined;
+    this.apiKey = apiKey;
+    this.piSessionFile = piSessionFile;
   }
 
   recordEdit(edit: SchedulerDisplayEdit): void {
-    const update = edit.upsert?.length === 1 ? edit.upsert[0].message : undefined;
-    if (update?.role === 'user' && update.queued && !edit.removeIds?.length && !edit.moveToTail?.length) {
-      const index = this.state.display.findIndex(item => item.id === update.id && item.role === 'user' && item.queued);
-      if (index >= 0) {
-        // An existing queued row keeps its ordinal and cannot be a legacy
-        // mailbox wake. Leave all other rows (including archived tools) alone.
-        const message = structuredClone(update);
-        this.archiveExpired();
-        const revision = this.store.replaceParts(message);
-        this.state.display[index] = message;
-        this.forkSourceRevisionValue = revision;
-        return;
-      }
-    }
-    this.replaceState({ ...this.state, display: applySchedulerDisplayEdit(this.state.display, edit) });
+    this.archiveExpired();
+    this.forkSourceRevisionValue = this.store.writeEdit(edit);
+    this.restored = this.lastMessage = undefined;
   }
 
   recordMessage(message: ChatMessage, index?: number): void {
     const normalized = structuredClone(schedulerConversationMessage(message));
-    const at = this.state.display.findIndex(item => item.id === normalized.id);
-    const previous = at >= 0 ? this.state.display[at] : undefined;
-    const partsChanged = previous ? messagePartsChanged(previous, normalized) : false;
-    if (previous && !partsChanged && messageMetaKey(previous) === messageMetaKey(normalized)) return;
-    if (at < 0) {
-      const next = [...this.state.display];
-      next.splice(index === undefined ? next.length : Math.max(0, Math.min(index, next.length)), 0, normalized);
-      this.store.writeMessage(normalized, index);
-      this.state = { ...this.state, display: next };
-      this.forkSourceRevisionValue = this.store.revision;
+    const previous = this.readMessage(normalized.id);
+    if (!previous) {
+      this.forkSourceRevisionValue = this.store.writeMessage(normalized, index);
     } else {
-      if (partsChanged) this.store.replaceParts(normalized);
-      else this.store.patchMessage(normalized);
-      this.state.display[at] = normalized;
-      if (partsChanged || previous!.local !== normalized.local ||
-          JSON.stringify(previous!.displayItems) !== JSON.stringify(normalized.displayItems)) {
-        this.forkSourceRevisionValue = this.store.revision;
+      const partsChanged = messagePartsChanged(previous, normalized);
+      if (!partsChanged && messageMetaKey(previous) === messageMetaKey(normalized)) return;
+      const revision = partsChanged ? this.store.replaceParts(normalized) : this.store.patchMessage(normalized);
+      if (partsChanged || previous.local !== normalized.local ||
+          JSON.stringify(previous.displayItems) !== JSON.stringify(normalized.displayItems)) {
+        this.forkSourceRevisionValue = revision;
       }
     }
+    this.restored = undefined;
+    this.lastMessage = normalized;
     this.archiveExpired();
   }
 
@@ -245,19 +225,21 @@ export class SchedulerSessionAdapter {
       return;
     }
     if (channel === 'agent:token' && typeof raw.messageId === 'string' && typeof raw.token === 'string') {
-      const index = this.state.display.findIndex(message => message.id === raw.messageId);
-      if (index < 0) throw new Error(`Scheduler event targets unknown message: ${raw.messageId}`);
-      const message = this.state.display[index]!;
+      const message = this.readMessage(raw.messageId);
+      if (!message) throw new Error(`Scheduler event targets unknown message: ${raw.messageId}`);
       const token = raw.token;
-      const parts = message.parts ?? [];
+      // The SQLite writer materializes content-only messages as text part 0.
+      const parts = message.parts?.length ? message.parts
+        : message.content ? [{ kind: 'text' as const, text: message.content }] : [];
       const tail = parts.at(-1);
       const extend = tail?.kind === 'text' && (raw.partIndex === undefined || raw.partIndex === parts.length - 1);
-      this.store.writeDelta(message.id, token, extend);
+      this.forkSourceRevisionValue = this.store.writeDelta(message.id, token, extend);
+      this.restored = undefined;
+      this.lastMessage = message;
       if (extend) tail.text += token;
       else parts.push({ kind: 'text', text: token });
       message.parts = parts;
       message.content += token;
-      this.forkSourceRevisionValue = this.store.revision;
     }
   }
 
@@ -269,7 +251,10 @@ export class SchedulerSessionAdapter {
     this.archiveExpired();
   }
 
-  close(): void { this.store.close(); }
+  close(): void {
+    this.restored = this.lastMessage = undefined;
+    this.store.close();
+  }
 }
 
 export function sanitizeRestoredSchedulerMessages(messages: ChatMessage[]): ChatMessage[] {

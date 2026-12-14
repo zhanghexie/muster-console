@@ -12,7 +12,6 @@ import { getToolDef } from '../../capabilities/catalog';
 import { bindWorkerToolArgs } from '../../capabilities/workerBinding';
 import { expandRunToolCall } from '../../capabilities/runRouter';
 import { runToolDomainOf } from '../../capabilities/catalog/runTools';
-import { recordBrowserToolUse } from '../../browser/turnShotCapture';
 import { t } from '../../../shared/i18n';
 import type { GuiHostTool } from '../types';
 import { hostToolPermissionClass } from '../../../shared/hostTools';
@@ -44,7 +43,7 @@ export function catalogHostTool(ctx: AppContext, dotName: string): GuiHostTool {
     permissionClass: hostToolPermissionClass(dotName) ?? 'read',
     resultFormat: 'execute-result-json',
     async execute(args, exec) {
-      // R2 run 入口（browser.run…）：先展开真实目标，身份绑定/执行/证据/统计都按
+      // R2 run 入口（browser.run…）：先展开真实目标，身份绑定/执行/统计都按
       // 真实目标走（与直调同名工具完全同路径）。
       const route = runToolDomainOf(dotName)
         ? expandRunToolCall(dotName, args, { ctx, sessionId: exec.sessionId })
@@ -62,15 +61,6 @@ export function catalogHostTool(ctx: AppContext, dotName: string): GuiHostTool {
         // 会话作用域：asSubagent 等宿主自判场景据此取「父是谁」
         callingSessionId: exec.sessionId
       });
-      // 回合截图证据（任务 D）：browser.* 成功即记本回合实际用过的 tab（收口时采集）
-      recordBrowserToolUse(exec.sessionId, targetName, bound, result);
-      // 证据归集（T4.4）：browser 截图副本进调用方会话的证据链（默认关，开关在收集器内判）
-      if (targetName === 'browser.screenshot' && result.ok) {
-        const previewPath = (result.result as { previewPath?: unknown } | null)?.previewPath;
-        if (typeof previewPath === 'string' && previewPath) {
-          ctx.evidence?.recordBrowserShot(exec.sessionId, previewPath);
-        }
-      }
       return serializeModelToolResult(result, migrateHostToolName(dotName).name, args);
     }
   };

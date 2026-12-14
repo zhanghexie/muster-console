@@ -34,7 +34,7 @@ LifecycleScope等待动态逆序队列，退出中新增的资源也加入当前
 
 后台 PTY 在用户命令执行前完成受控 leader 握手及 Windows Job 归属。Unix 使用 leader 持有的进程组。父命令自然退出后仍回收受控后代，业务退出码与清理结果分开，失败保留 owner。POSIX 发送终止信号且 leader 退出后，状态查询遇到 `EPERM` 会在原定期限内继续等待，只以 `ESRCH` 确认进程组消失。主动脱离进程组的后代不在 POSIX 容器的保证内。手动模型目录发现等待其受控进程回收，成功后才提交快照。
 
-工作流Worker、memory curator、Channel 和手机连接器、事件路由/扫描器、evidence与prompt task均有自身停止准入和真实任务屏障；注册、执行与关闭的同步重入先登记owner。受控stdio进程复用held leader与Job/group，输入按64KiB分块并等待实际stdin写回执，关闭拒绝未完成输入；pending和cleanup失败进程保留到最终drain。普通交互PTY在用户shell启动前建立held leader所有权；Windows以系统PowerShell控制台bootstrap持有ConPTY，在私有握手和Job归属完成后才启动用户命令，避免Electron GUI可执行文件没有有效控制台而使shell输入提前结束；Unix以同SID内的受控guard固定各PGID后逐组回收，再关闭leader。异步spawn和停止按generation隔离，关闭等待原生PTY和输出线程真实退出；失败保留owner重试。全局stopAdmission及killAllAndWait接root scope，归档/重置等待释放后才清工作区。主动setsid和远程guest属于明确边界；最新整合验证仍以执行账本为准。
+工作流Worker、memory curator、Channel 和手机连接器、事件路由/扫描器与 prompt task均有自身停止准入和真实任务屏障；注册、执行与关闭的同步重入先登记owner。受控stdio进程复用held leader与Job/group，输入按64KiB分块并等待实际stdin写回执，关闭拒绝未完成输入；pending和cleanup失败进程保留到最终drain。普通交互PTY在用户shell启动前建立held leader所有权；Windows以系统PowerShell控制台bootstrap持有ConPTY，在私有握手和Job归属完成后才启动用户命令，避免Electron GUI可执行文件没有有效控制台而使shell输入提前结束；Unix以同SID内的受控guard固定各PGID后逐组回收，再关闭leader。异步spawn和停止按generation隔离，关闭等待原生PTY和输出线程真实退出；失败保留owner重试。全局stopAdmission及killAllAndWait接root scope，归档/重置等待释放后才清工作区。主动setsid和远程guest属于明确边界；最新整合验证仍以执行账本为准。
 
 IPC域在注册资源前建立accepted-call owner，停止时撤销所有同域通道并等待真实handler结束；资源取消先于调用drain，防搜索等任务互等。应用退出入口先stopIpcAdmission阻断桌面新调用，再按域依赖清理服务。启动期三个app引导通道仍为进程级同步控制/boot barrier，服务能力必须有域归属。
 
@@ -66,7 +66,7 @@ Node 在 Windows 通常已将两种磁盘满错误转换为 `ENOSPC`。分类器
 
 SessionEventLog 支持按 seq 批读、固定 seq 边界 fork、最终无换行有效 JSON 修复。带换行坏记录或 seq 间隙 fail-closed。偏移 sidecar 和有限近期 event ID 带完整性校验，坏加速索引从事实日志重建；不能把 sidecar 当事实源。
 
-调度message/delta/tool先受理事件再广播，常规persist只处理metadata与活动assistant收口，不再全历史diff/order。排队撤回/编辑/重排、计划卡、重试、recall、通知插入使用scheduler.edit，只保存改变的消息或ID，受理后更新执行期读模型。agent:history广播不再写入事实日志；完整替换仅限显式reset、原生会话导入及首次恢复消毒。旧chat-history JSON读写/迁移和saveChat已经删除。
+[调度会话](scheduler-session-storage.md)在 SQLite 提交消息和正文增量后广播，常规 persist 只处理元数据与活动助手的收口。执行桶接管首次恢复快照，适配器独立保存最近写入的一条消息。排队撤回、编辑、重排、计划卡、重试、召回和通知插入通过 `SchedulerSqliteStore.writeEdit` 在一个事务中更新变化的消息与顺序。提交后更新执行期读模型。`agent:history` 广播不触发持久化。完整替换用于显式重置、原生会话导入和恢复消毒。
 
 recall的计划控制器仅在结构编辑持久受理后更新，拒写不让执行状态与转写分离。
 
@@ -76,7 +76,7 @@ GUI Host 显式传递变更消息，正文/思考只记新增文本，工具输�
 
 正常浏览与实际执行分离：调度启动、切区、控制和观察不创建完整bucket；GUI open只登记视图身份，history/count/lastReply/observe走范围。实际发送等执行入口才恢复完整模型上下文。活动引擎的完整读模型是保留边界，不是浏览缓存。
 
-有效消息索引按UTF-8字节范围读取目标页，ID定位使用磁盘二分。首次索引缺失或损坏时，checkpoint 修复只扫描根级 `messages` 对象提取 ID 和字节跨度，再按请求页读取正文，不把整段消息物化为完整对象图；检查点只落后一个有界的追加事件尾缀时，scheduler 冷读先校验 checkpoint seq，再只读取尾缀并把 message/delta/tool 增量合并到请求页；遇到结构编辑、快照替换或尾缀超限才回到完整恢复。不能声称所有异常冷开都O(page)。显式审计/retention及handover全文导出仍可能完整读取；GUI完整历史API尚用于这些显式用途，不能把API存在误报为所有浏览入口都已删除。会话观察反向尾页、跨会话search按字符预算惰性正向读页。全文搜索按120条页扫描，最多返回2000个snippet并支持取消，时间复杂度仍O(total)，不常驻或传输完整正文。
+有效消息索引按UTF-8字节范围读取目标页，ID定位使用磁盘二分。首次索引缺失或损坏时，checkpoint 修复只扫描根级 `messages` 对象提取 ID 和字节跨度，再按请求页读取正文，不把整段消息物化为完整对象图；调度冷读独立走 SQLite 前台序号索引，热读统计前台总数后只投影请求页。不能声称所有异常冷开都O(page)。显式审计/retention及handover全文导出仍可能完整读取；GUI完整历史API尚用于这些显式用途，不能把API存在误报为所有浏览入口都已删除。会话观察反向尾页、跨会话search按字符预算惰性正向读页。全文搜索按120条页扫描，最多返回2000个snippet并支持取消，时间复杂度仍O(total)，不常驻或传输完整正文。
 
 GUI注入与压缩历史使用独立`.timeline`索引，普通消息页只携带对应时间的注入摘要和最多120条压缩记录，不再携带全部提示词与工具定义。详情按校验引用读取原检查点片段，独立时间线每次最多120条；有效索引中不存在的引用直接返回缺失，不触发全文恢复。活动执行仅在元数据改变时更新摘要索引，普通消息增量只保存usage；完整执行上下文和显式导出仍保留全部记录。流式分叉直接生成空元数据索引，首次浏览不为补索引重读完整正文。
 

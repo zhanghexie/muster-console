@@ -1,3 +1,5 @@
+import { installStyles } from '../../install-styles.js';
+
 export const SLACK_STYLE_ID = 'muster-channel-slack-settings';
 
 const CSS = String.raw`
@@ -22,13 +24,5 @@ const CSS = String.raw`
 `;
 
 export function installSlackStyles() {
-  if (typeof document === 'undefined') return () => {};
-  const existing = document.querySelector(`style[data-plugin-css="${SLACK_STYLE_ID}"]`);
-  if (existing) return () => {};
-  const style = document.createElement('style');
-  style.dataset.plugin = '@xmanrui/dsh-im';
-  style.dataset.pluginCss = SLACK_STYLE_ID;
-  style.textContent = CSS;
-  document.head.appendChild(style);
-  return () => style.remove();
+  return installStyles(SLACK_STYLE_ID, CSS);
 }

@@ -43,6 +43,8 @@ export interface Props {
     label: string;
     placeholder: string;
     submitLabel: string;
+    /** Keep submission in the editor while placing the button in the dialog footer. */
+    submitContainer?: HTMLElement | null;
     submitDisabled: boolean;
     allowEmpty: boolean;
     rootId?: string;
@@ -67,13 +69,9 @@ export interface Props {
   /** False when a kept-alive conversation cannot receive interaction. */
   interactionActive?: boolean;
   /** 当前回复关联的可选草稿，空输入框内预览，Tab 接受。 */
-  replySuggestions?: import('../../chatSurface/currentSuggestedReplies').ComposerReplySuggestions | null;
-  /** Keep missing suggestion-row space in transcript scroll padding, never in the input card. */
-  reserveReplySuggestions?: boolean;
-  /** 调度单题待答状态独立于建议，清除建议后仍可从输入框回答。 */
+  suggestedReply?: string | null;
+  /** 调度单题待答状态独立于建议。 */
   pendingQuestion?: boolean;
-  onClearReplySuggestions?: (snapshot: import('../../../../shared/replySuggestions').ComposerReplySuggestions) =>
-    Promise<import('../../../../shared/replySuggestions').ClearReplySuggestionsResult>;
   /** GUI 会话后台任务胶囊（子代理/后台终端/定时器）；传入即显示（无任务零高） */
   bgTasks?: { sessionId: string; cwd?: string; workspaceId?: string };
   /** 拖到头像/气泡后打开面板时注入的路径文本 */

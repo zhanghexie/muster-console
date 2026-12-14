@@ -46,8 +46,6 @@ import type { OrchestratorHost, PendingAsk, SchedulerSendOptions } from './orche
 import { createTurnGateWiring } from './orchestrator/turnGate';
 import { normalizeAgentMode, type WsAgentBucket } from './orchestrator/types';
 import { observeScheduler } from './orchestrator/observation';
-import type { ComposerReplySuggestions } from '../../shared/replySuggestions';
-import * as suggestions from './orchestrator/suggestions';
 import { schedulerIsClosing, shutdownScheduler, trackSchedulerWork } from './orchestrator/lifecycle';
 
 /**
@@ -442,11 +440,6 @@ export class Orchestrator implements OrchestratorHost {
       this.persistBucket(workspaceId);
       return true;
     };
-  }
-
-  /** Dismiss the displayed snapshot without responding to any pending question. */
-  clearSuggestedReplies(workspaceId: string, expected: ComposerReplySuggestions): boolean {
-    return suggestions.clearSuggestedReplies(this, workspaceId, expected);
   }
 
   /** 渲染层作答/取消（IPC chat:respondUserQuestion） */

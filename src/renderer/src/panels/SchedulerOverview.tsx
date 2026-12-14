@@ -383,6 +383,8 @@ export function SchedulerOverview({
   const active = open && presence.stage === 'in';
   const visibleIds = useSchedulerOverviewVisibility({ rootRef: scrollerRef, active, workspaces: orderedWorkspaces, shownIds: readableIds, replies, markRead });
   const reorderable = [...shownIds].filter(workspaceId => workspaceId !== stageFocusId);
+  // 只给显示的并排列或缩略图排入场顺序，台前主面板始终立即入场。
+  const staggerSteps = new Map(reorderable.map((id, index) => [id, Math.min(index, MAX_STAGGER_STEPS)]));
   const thumbnailCount = stageFocusId ? reorderable.length : 0;
   const thumbnailLayout = thumbnailCount && stageViewport ? schedulerStageThumbnails(thumbnailCount, stageViewport) : null;
   const thumbnailColumns = thumbnailLayout?.columns ?? 1;
@@ -505,15 +507,13 @@ export function SchedulerOverview({
     if (presence.stage !== 'enter' || !open) return;
     const slots = Array.from(scrollerRef.current?.querySelectorAll<HTMLElement>('[data-scheduler-workspace]') ?? []);
     // 槽位提供静止坐标。先取布局，再统一写飞出起点，反向时沿用原值。
-    const flights = slots.map(slot => {
+    const origins = slots.map(slot => {
       const bounds = slot.getBoundingClientRect();
       const anchor = getWorkspaceAnchor(slot.dataset.schedulerWorkspace!);
-      const distance = anchor ? Math.min(148, Math.max(52, (bounds.left - anchor.right) * 0.32)) : 52;
-      return { slot, originY: panelOriginY(bounds, anchor), distance };
+      return { slot, originY: panelOriginY(bounds, anchor) };
     });
-    for (const { slot, originY, distance } of flights) {
+    for (const { slot, originY } of origins) {
       slot.style.setProperty('--panel-origin-y', originY);
-      slot.style.setProperty('--scheduler-flight-x', `${-distance}px`);
     }
   }, [getWorkspaceAnchor, open, presence.stage]);
 
@@ -579,7 +579,7 @@ export function SchedulerOverview({
             } as React.CSSProperties : undefined}
             {...reorder}
             onFocusCapture={event => rememberSplitFocus(event.target)}>
-            {orderedWorkspaces.map((workspace, index) => {
+            {orderedWorkspaces.map(workspace => {
               const size = sizes.get(workspace.id);
               const shown = shownIds.has(workspace.id);
               const live = active && shown;
@@ -593,7 +593,7 @@ export function SchedulerOverview({
                 <div key={workspace.id} className="scheduler-overview-slot" data-scheduler-workspace={workspace.id}
                   data-stage-panel={stageFocusId ? (thumbnail ? 'thumbnail' : 'main') : undefined}
                   hidden={!shown} data-scheduler-dismiss="" style={{
-                    '--scheduler-stagger': Math.min(index, MAX_STAGGER_STEPS),
+                    '--scheduler-stagger': staggerSteps.get(workspace.id) ?? 0,
                     '--scheduler-panel-w': size?.w === undefined ? undefined : `${size.w}px`,
                     '--scheduler-panel-h': size?.h === undefined ? undefined : `${size.h}px`
                   } as React.CSSProperties}>

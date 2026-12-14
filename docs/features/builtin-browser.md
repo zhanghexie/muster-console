@@ -41,7 +41,7 @@
 - **后台自动化**：`browser.*` 使用显式 `tabId` 或可信调用身份的私有选择定位页面，观察沿用 Playwright `ariaSnapshot(ai)` 和 `[ref=eN]`（iframe 内或帧重建后为 `f{seq}e{N}` 帧前缀形式，定位时同样包成 `aria-ref=` 由选择器引擎跳帧解析）。支持 DOM 按钮和键盘事件、填写表单、滚动容器和 guest 内指针移动。
 - **前台选择独立**：AI 的 open/activate 不选择用户内容标签、切换工作面或请求原生输入焦点。用户通过内容标签、地址栏或浏览器 IPC 显式选择前台页。
 - `host.panel.open` 的浏览器面板桥接检查已分配且归属明确的标签；默认只返回已投影到当前工作区的现有标签。显式 `focus:true` 时，当前调用会话可以把自己拥有的 HTTP(S) 后台标签（包括扩展隐藏会话的标签）提升为工作区共享展示，再复用右侧工作面状态机露出。宿主和 Renderer 分别核对 workspace、session、browserId、URL 和唯一已有标签，不允许借此展示另一会话的隐藏页；`file:`、`muster-ext:` 仍默认脱敏。查询不触发恢复、默认页创建、guest 挂载或导航；工作区、标签归属或 URL 改变时拒绝或报告结果不确定。网页仅支持右侧，请求中栏会明确拒绝，也不实现关闭浏览器标签。网页中栏探索发现重建 webview 会丢失页面状态；将来可考虑固定父节点并用 CSS 锚定位置，但该方案尚未实施或验证。
-- **状态与证据**：`browser:agentState` 展示工具活动；可选回合截图按实际使用标签归集。读取类动作无需审批，操作类按权限档可能触发审批，非空上传还需直接人工范围确认；不靠自动切前台展示动作。
+- **工具活动**：`browser:agentState` 展示工具活动；读取类动作无需审批，操作类按权限档可能触发审批，非空上传还需直接人工范围确认；不靠自动切前台展示动作。
 
 ## 架构
 
@@ -171,7 +171,7 @@ Agent 专用 CDP 代理对 `Runtime.evaluate` 与 `Runtime.callFunctionOn` 强�
 - **JS 弹窗**：主文档的 webview preload 在网页脚本运行前替换 `alert/confirm/prompt`，经 `browser:js-dialog` 的同步 IPC 等待宿主答复。手动模式保持页面调用阻塞，`confirm` 接受返回 `true`、取消返回 `false`；`prompt` 接受返回输入字符串（包括空字符串），省略输入则用默认值，取消返回 `null`。120 秒超时或文档退出时清理弹窗。Electron 报告的子帧原生弹窗走 CDP 兜底，已由浏览器关闭的项从队列移除。
 - **文件选择与下载**：AI 可经受控 upload 向文件输入赋值；直接点击 file input 和脚本触发的原生文件选择仍由 picker guard 拦截并提示人工操作。人工系统选择框仍需专项验收。session `will-download` 自动落盘至隔离 userData 下的 browser-downloads，并保存来源标签和状态。
 - **元素备注**：⌖ 进入 DevTools 式拾取器，命中后打开宿主备注卡，保存为最近聚焦的 GUI 或 CLI Agent 输入框中的批注胶囊；二次编辑复用 NoteCardShell。拾取 tip/box 使用启动时宿主解析出的具体 overlay palette；取消和清理不改网页作者配色。生成式页面的宿主状态读写与版本更新仍保留。
-- **证据与持久化**：config.browser.tabs 保存 URL、activeIdx 与 owner，启动只恢复标签壳；实际页面在前台访问或工具请求时懒挂载。可选回合截图通过 turnShots/turnShotCapture 按会话实际使用 tab 归集，见 [evidence](evidence.md)。
+- **持久化**：config.browser.tabs 保存 URL、activeIdx 与 owner，启动只恢复标签壳；实际页面在前台访问或工具请求时懒挂载。
 
 ## 关键文件与通道
 
@@ -244,7 +244,7 @@ Agent 专用 CDP 代理对 `Runtime.evaluate` 与 `Runtime.callFunctionOn` 强�
 | `test/browser-crash-policy.mjs` / `test/browser-tab-lifecycle.mjs` | 退避策略和上限。用可控计时验证关闭、换代、显式导航取消以及耗尽后无自动重载 |
 | `test/unit/browser-crash-overlay.spec.tsx` / `test/e2e/browser-crash-recovery.spec.ts` | 错误卡与重试交互。真实 Electron 验证关闭销毁、崩溃后历史与连接恢复，以及宿主渲染进程重载后同一标签的错误卡和 Retry |
 | `test/browser-guest-registry.mjs` / `test/browser-viewport-policy.mjs` | 身份注册表与视口边界 |
-| `test/browser-recording-policy.mjs` / `test/browser-webm-muxer.mjs` / `test/browser-turn-shot-policy.mjs` | 录屏采集/封装与回合截图归属 |
+| `test/browser-recording-policy.mjs` / `test/browser-webm-muxer.mjs` | 录屏采集与封装 |
 | `test/unit/browser-picker-appearance.spec.tsx` | 拾取器 tip/box 外观和取消清理；不替代原生页面命中验收 |
 
 旧的浏览器工具全量冒烟已退役并移除：它假定后台原生按键、hover、拖拽、上传和任意 evaluate 可用。现行覆盖由上表中的隔离 Electron E2E 提供；不要沿用旧脚本“所有 browser 工具通过”的结论。

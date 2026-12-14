@@ -11,6 +11,7 @@
  * alwaysRun，宁可多跑。任何拿不准的情况都退化为「全跑」，不赌。
  */
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { testScopesForPath } from '../../scripts/ci-test-scope.mjs';
 
@@ -137,10 +138,22 @@ export function buildImpactGraph(root, testFiles) {
   return { deps, alwaysRun };
 }
 
-/**
- * 渲染层组件单测（Vitest）不在 run.mjs 管辖内，影响面也不同源：
- * 那些 spec 通过 mock 的 window.api 隔离了主进程，只吃 src/renderer 与 src/shared。
- */
+// Renderer specs normally mock window.api. node-main specs import main modules directly.
+function mainImportSpecs(root, changed) {
+  const targets = new Set(changed.filter(file => file.startsWith('src/main/')).map(file => path.resolve(root, file)));
+  const dir = path.join(root, 'test/unit/node-main');
+  if (!targets.size || !fs.existsSync(dir)) return [];
+  const ts = createRequire(import.meta.url)('typescript');
+  return listSpecs(dir).filter(spec => {
+    const source = fs.readFileSync(spec, 'utf8');
+    return ts.preProcessFile(source).importedFiles.some(({ fileName }) => {
+      if (!fileName.startsWith('.')) return false;
+      const resolved = resolveRelative(spec, fileName.replace(/\.[jt]sx?$/, ''));
+      return resolved && targets.has(resolved);
+    });
+  }).map(spec => path.relative(root, spec).split(path.sep).join('/'));
+}
+
 export function needsRendererSuite(changedFiles) {
   return changedFiles.some((f) => {
     const p = f.replaceAll('\\', '/');
@@ -163,9 +176,9 @@ const isUnitInfra = (f) => f === 'test/unit/setup.ts' || f.startsWith('test/unit
 export function selectUnitSpecs(root, changedFiles, reason) {
   if (reason === 'no-changes' || reason === 'docs-only' || reason === 'no-desktop-changes') return { mode: 'none' };
   if (reason.startsWith('all')) return { mode: 'full' };
-  const changed = changedFiles.map((f) => f.split(path.sep).join('/'));
+  const changed = changedFiles.map(f => f.replaceAll('\\', '/'));
   if (changed.some(isUnitInfra)) return { mode: 'full' };
-  const relevant = changed.filter((f) => needsRendererSuite([f]));
+  const relevant = [...changed.filter((f) => needsRendererSuite([f])), ...mainImportSpecs(root, changed)];
   if (relevant.length === 0) return { mode: 'none' };
 
   const files = new Set(relevant);
