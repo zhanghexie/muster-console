@@ -399,7 +399,10 @@ it('keeps Worker revalidation in the title while preventing a stale launch', asy
   typeTask();
   await waitFor(() => expect(submit()).toHaveProperty('disabled', false));
   const feedback = document.querySelector('.new-task-feedback')!;
-  const previousNotice = feedback.textContent;
+  // The model catalog resolves independently of Worker availability. Wait for both
+  // before checking that a Worker refresh leaves the catalog notice untouched.
+  const previousNotice = '没有已配置的模型，可使用默认模型';
+  await waitFor(() => expect(feedback.textContent).toBe(previousNotice));
   const draft = screen.getByRole('textbox', { name: '任务' });
   let done!: (value: unknown) => void;
   api.override('runtimes.availability', () => new Promise(resolve => { done = resolve; }));

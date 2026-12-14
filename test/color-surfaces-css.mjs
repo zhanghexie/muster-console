@@ -8,8 +8,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const domains = ['base', 'skel', 'side', 'files', 'git', 'browser', 'right-workspace', 'chrome', 'selection', 'markdown', 'dialogs', 'harness', 'settings', 'ext', 'tasks', 'board', 'evidence', 'usage', 'bgTasks', 'workflow', 'memory', 'responsive', 'mobile'];
+const domains = ['base', 'skel', 'side', 'files', 'git', 'browser', 'right-workspace', 'chrome', 'selection', 'markdown', 'dialogs', 'harness', 'settings', 'ext', 'tasks', 'board', 'mail-envelope', 'usage', 'bgTasks', 'workflow', 'memory', 'responsive', 'mobile'];
 const read = (file) => fs.readFileSync(path.join(root, file), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+const entry = read('src/renderer/src/styles.css');
+const imports = new Set([...entry.matchAll(/@import\s+['"]\.\/styles\/([\w-]+)\.css['"]/g)].map(match => match[1]));
+for (const name of domains) assert.ok(imports.has(name), `Surface test references a stylesheet outside the renderer: ${name}.css`);
 const styles = Object.fromEntries(domains.map((name) => [name, read(`src/renderer/src/styles/${name}.css`)]));
 styles.capability = read('src/renderer/src/components/settings/capability-management.css');
 
