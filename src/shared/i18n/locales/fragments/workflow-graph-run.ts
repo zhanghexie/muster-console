@@ -5,7 +5,7 @@ export const frag: Record<string, string> = {
   '已汇合 {{n}} 个上游步骤': 'Joined {{n}} upstream steps', '已执行 {{n}} 轮': 'Ran {{n}} iterations',
   '退出码 {{code}}': 'Exit code {{code}}', '退出码': 'Exit code', '标准输出': 'Standard output', '标准错误': 'Standard error',
   '摘要': 'Summary', '结论': 'Conclusion', '路径': 'Path', '阻塞项': 'Blockers', '展开更多字段': 'Show more fields',
-  '发现': 'Findings', '检查项': 'Check',
+  '证据': 'Evidence', '发现': 'Findings', '检查项': 'Check',
   '展开执行记录': 'Expand execution report', '还原执行记录': 'Restore execution report size',
   '适配整图': 'Fit entire graph', '返回节点视图': 'Back to node view', '全图概览': 'Full graph overview', '定位当前步骤': 'Locate current step',
   '满足': 'Matched', '不满足': 'Not matched', '已选路径，目标尚未开始': 'Selected path, destination has not started',

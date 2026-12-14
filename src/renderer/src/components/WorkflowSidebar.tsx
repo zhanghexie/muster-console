@@ -35,8 +35,14 @@ function runStatus(run: WorkflowNavigationRun): string {
   if (run.needsInput) return t('待你答复');
   if (run.graphStatus === 'blocked') return t('已阻塞');
   if (run.graphStatus === 'paused') return t('已暂停');
-  const labels = { running: '运行中', waiting: '等待中', completed: '已完成', failed: '失败', cancelled: '已取消', interrupted: '已中断' };
-  return t(labels[run.status]);
+  switch (run.status) {
+    case 'running': return t('运行中');
+    case 'waiting': return t('等待中');
+    case 'completed': return t('已完成');
+    case 'failed': return t('失败');
+    case 'cancelled': return t('已取消');
+    case 'interrupted': return t('已中断');
+  }
 }
 
 function WorkflowBranch({ definition, runs, active, selectedRunId, onSelect, onSelectRun, openMenu }: {

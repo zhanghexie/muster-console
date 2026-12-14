@@ -6,14 +6,32 @@ import { AnimatedDetails } from '../components/AnimatedDetails';
 import { MarkdownBody } from '../components/MarkdownBody';
 import './WorkflowOutput.css';
 
-const fieldLabels: Record<string, string> = {
-  matched: '条件满足', timedOut: '等待超时', approved: '已批准', code: '退出码', stdout: '标准输出', stderr: '标准错误',
-  summary: '摘要', verdict: '结论', conclusion: '结论', evidence: '证据', blockers: '阻塞项', result: '结果',
-  status: '状态', text: '正文', message: '消息', file: '文件', path: '路径', findings: '发现', check: '检查项', explanation: '说明'
+// Resolve only the displayed field, in the current locale, including after a language change.
+const fieldLabels: Record<string, () => string> = {
+  matched: () => t('条件满足'),
+  timedOut: () => t('等待超时'),
+  approved: () => t('已批准'),
+  code: () => t('退出码'),
+  stdout: () => t('标准输出'),
+  stderr: () => t('标准错误'),
+  summary: () => t('摘要'),
+  verdict: () => t('结论'),
+  conclusion: () => t('结论'),
+  evidence: () => t('证据'),
+  blockers: () => t('阻塞项'),
+  result: () => t('结果'),
+  status: () => t('状态'),
+  text: () => t('正文'),
+  message: () => t('消息'),
+  file: () => t('文件'),
+  path: () => t('路径'),
+  findings: () => t('发现'),
+  check: () => t('检查项'),
+  explanation: () => t('说明'),
 };
 
 function outputLabel(key: string): string {
-  return Object.hasOwn(fieldLabels, key) ? t(fieldLabels[key]) : key.replace(/([a-z\d])([A-Z])/g, '$1 $2').replace(/_/g, ' ');
+  return Object.hasOwn(fieldLabels, key) ? fieldLabels[key]() : key.replace(/([a-z\d])([A-Z])/g, '$1 $2').replace(/_/g, ' ');
 }
 
 function scalarOutput(value: unknown): string | undefined {

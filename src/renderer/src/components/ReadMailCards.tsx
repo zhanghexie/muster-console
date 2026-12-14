@@ -77,7 +77,7 @@ export function ReadMailCards({ pages }: { pages: ReadMailPresentation[] }) {
     // Only localize the built-in prefix of a composed Worker name. A bare name
     // can be a user's choice even when it matches a character in the catalog.
     let sender = name;
-    if (sessionId.startsWith('orchestrator:') && name === '调度') sender = t('调度');
+    if (sessionId.startsWith('orchestrator:') && name === t('调度', { lng: 'zh-CN' })) sender = t('调度');
     else if (character && name.startsWith(character.name + ' · ')) {
       sender = t(character.name) + name.slice(character.name.length);
     }

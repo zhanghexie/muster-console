@@ -1,6 +1,8 @@
 import React from 'react';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { applyLocaleSetting } from '../../src/shared/i18n';
+import { WorkflowOutput } from '../../src/renderer/src/agentChat/WorkflowOutput';
 import { WorkflowSidebar } from '../../src/renderer/src/components/WorkflowSidebar';
 import type { WorkflowNavigationDefinition, WorkflowNavigationRun } from '../../src/shared/workflow';
 import { currentApiMock } from './helpers/api-mock';
@@ -88,4 +90,24 @@ it('exposes cleanup from the sidebar and filters finished runs to one workflow',
   await user.click(within(screen.getByRole('dialog', { name: '清空历史' })).getByRole('button', { name: '确认' }));
   expect(currentApiMock().mockOf('workflow.clearRuns')).toHaveBeenCalledExactlyOnceWith('sidebar-cleanup', ['done']);
   expect(onSelect).toHaveBeenCalledWith(definition.workflowId);
+});
+
+it('translates result fields and run state at display time without changing the evidence', () => {
+  const value = { evidence: '会话产物', check: 'verify' };
+  const view = () => <>
+    <WorkflowSidebar workspaceId="localized-run" definitions={[definition]} runs={[runs[1]]}
+      activeWorkflowId={definition.workflowId} onSelect={noop} onSelectRun={noop} />
+    <WorkflowOutput type="condition" value={value} showRaw={false} />
+  </>;
+  const rendered = render(view());
+  try {
+    expect(screen.getByText('证据')).toBeTruthy();
+    expect(screen.getByText('已完成')).toBeTruthy();
+    act(() => { applyLocaleSetting('en'); });
+    rendered.rerender(view());
+    expect(screen.getByText('Evidence')).toBeTruthy();
+    expect(screen.getByText('Check')).toBeTruthy();
+    expect(screen.getByText('Completed')).toBeTruthy();
+    expect(screen.getByText('会话产物')).toBeTruthy();
+  } finally { act(() => { applyLocaleSetting('zh-CN'); }); }
 });
