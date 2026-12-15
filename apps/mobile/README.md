@@ -40,6 +40,8 @@ Android 端在配置 JDK 17 和 Android SDK 路径后，从手机目录执行 `n
 
 ## Android 直装更新
 
+GitHub 和自托管更新共用[增量下载](../../docs/features/muster-mobile-app.md#增量下载与续传)。新版本的签名清单内含块摘要。手机从已安装 APK 复制匹配内容，对缺失区间发送单段 `Range: bytes=start-end`，再校验完整 APK。首次升级到带此功能的客户端仍需完整下载。之后可以跳过中间版本，也无需额外发布补丁。自托管源站和 CDN 应允许首次分段请求不带 `If-Range`，准确返回 `206` 和 `Content-Range`。只返回完整 `200` 时仍可更新。设置页会标明完整包大小和增量下载进度。
+
 本机测试构建和应用商店构建默认关闭应用内 APK 安装。使用自托管静态更新源时，GitHub 仓库配置留空。直装渠道使用一份长期保管的非调试 RSA 签名证书和固定 HTTPS 更新地址。保存证书公钥文件供发布核验使用，密钥库和密码从 CI 或本机凭据管理提供。按目标地区和设备适用的 Android 开发者验证流程登记正式包名和签名证书。 [Android 开发者验证](https://developer.android.com/developer-verification/guides/faq#package-name-registration-and-signing-keys)
 
 | 变量 | 用途 |

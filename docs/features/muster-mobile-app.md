@@ -164,13 +164,28 @@ Android 14 及以上覆盖安装时，系统包替换通知可触发原锁屏连
 
 启用 GitHub 更新或两份固定清单的直装包在「最近对话 → 设置 → 应用更新」展示「正式版」和「Beta」。默认渠道随安装包版本选择，用户切换后保存在手机，点「检查更新」使用新渠道。切回正式版时等待版本码高于已安装包的正式版。检查、下载和系统安装期间禁止切换。只配置一份清单的旧直装包沿用单渠道。
 
-直装构建可以在设置中检查、下载和安装已签名的更新。首次读取原生更新状态失败时，设置页会在前台自动重试一次。仍未读取成功时，切回前台会再次读取。安装由 Android 确认。版本清单使用原安装包的证书签名，手机核对应用 ID、版本、长度、SHA-256 和 APK 签名。手机保存最近一次已验签的更新清单。下载期间可以离开设置，返回后仍能看到当前版本和已下载比例。完整校验通过后可安装，下载失败时提供错误提示和重试入口。原生模块在下载和校验期间提供同一进程的状态快照，下载结束后先提交已验证记录或失败状态，再通知设置页。下载按包大小分配 10–90 分钟的总时限，单次读取超时为 15 秒。带强 ETag 的更新包中断后可保留已下载部分，重开 App 后点「下载更新」时核对同一份已验签清单，再用 `Range` 和 `If-Range` 续传。如果续传遇到源站限流、暂时不可用或网关超时，手机保留之前下载的部分，下次重试从原位置续传。无强 ETag 或服务端返回完整文件时，从头下载。续传后仍读取整个 APK 核对摘要并验证签名。已校验的新版本可以替换尚未打开确认界面的旧安装流程，已经打开的系统确认继续由 Android 处理。设置只显示当前版本对应的安装状态。若系统返回开发者验证失败，设置会提示检查网络或联系发布方，已验证的安装包仍可用于重试。 [HTTP Range 语义](https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1.5) · [Android 安装结果](https://developer.android.com/reference/android/content/pm/PackageInstaller#EXTRA_DEVELOPER_VERIFICATION_FAILURE_REASON)
+首次读取原生更新状态失败时，设置页会在前台自动重试一次。仍未读取成功时，切回前台会再次读取。手机保存最近一次已验签的更新清单。下载期间可以离开设置，返回后仍能看到当前版本和下载进度。原生模块在下载和校验期间提供同一进程的状态快照，下载结束后先提交已验证记录或失败状态，再通知设置页。校验通过后需点「安装更新」并由 Android 确认，下载失败可重试。
+
+#### 增量下载与续传
+
+GitHub 和静态 HTTPS 直装包共用[发布脚本](../../apps/mobile/scripts/android-release.mjs)。它在读取最终签名 APK 计算 SHA-256 时生成可选的 `blockMapV1`，连同完整包信息一起用原证书签进格式 1 的清单。已有客户端忽略这个字段，仍能下载完整包。安装带新下载器的版本后，下一次更新就可以复用本机 APK，跨版本升级也适用。发布时无需保存旧 APK 或制作独立补丁。
+
+- **清单格式**：每页 16 KiB，一块最少 32 页，按 APK 大小向上取整使完整块不超过 384 个。`blockBytes` 是块字节数。每块按顺序拼接各页的 SHA-256，再计算 SHA-256 并取前 16 字节。各块摘要依次拼接后以无填充 Base64URL 写入 `hashes`。不足一块的尾部随网络下载。清单仍限 16 KiB。
+- **本地复用**：[更新器](../../apps/mobile/modules/android-updater/android/src/main/java/expo/modules/musterandroidupdater/MusterAndroidUpdaterModule.kt)读取当前应用的 `sourceDir`。[块匹配](../../apps/mobile/modules/android-updater/android/src/main/java/expo/modules/musterandroidupdater/ApkBlockMap.kt)以一页为步长滑动，原生库因前方文件变长而整体移动时仍可命中。合并相邻的缺失块，按目标顺序复制本机字节或请求 HTTPS 单段 `Range`，只写一份待验证的完整 APK。仍需为整包留出存储空间。[更新页](../../apps/mobile/src/ui/AndroidUpdatePanel.tsx)单列完整包大小，增量下载时按本次需传输的字节显示大小和百分比。
+- **回退**：缺少有效块表、无法读取旧包、需超过 24 个区间或预计节省不足剩余字节的 10% 时走普通下载或续传。[网络层](../../apps/mobile/modules/android-updater/android/src/main/java/expo/modules/musterandroidupdater/UpdateNetwork.kt)核对 206 的范围、总长、编码及已有强 ETag。服务器返回合法的完整 200 响应时直接用它替换临时包。范围不符、416 或重建的整包摘要不符时，在原时限内从头下载一次。所有路径都要校验整包长度、SHA-256、应用 ID、版本和证书后才可安装。
+- **中断恢复**：总时限按完整包大小分配 10–90 分钟，单次读取超时 15 秒。具备强 ETag 时，[临时缓存](../../apps/mobile/modules/android-updater/android/src/main/java/expo/modules/musterandroidupdater/PartialApkStore.kt)保留连续前缀，包括已复制的本机字节。重开后校验同一份已签名清单，按剩余内容重新匹配，使用 `Range` 和 `If-Range` 续传。中断或临时限流不会触发额外的整包请求。没有强 ETag 时下次重新开始。[HTTP Range 语义](https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1.5)
+
+已校验的新版本可以替换尚未打开确认界面的旧安装流程，已经打开的系统确认继续由 Android 处理。设置只显示当前版本对应的安装状态。若系统返回开发者验证失败，设置会提示检查网络或联系发布方，已验证的安装包仍可用于重试。 [Android 安装结果](https://developer.android.com/reference/android/content/pm/PackageInstaller#EXTRA_DEVELOPER_VERIFICATION_FAILURE_REASON)
+
+#### 直装包发布
 
 两个发布方式均使用原签名证书维护后续版本。静态源站的发布命令从签名清单推导下一版本码，在独立 Git 工作树构建指定提交，检查内置 JS 和四种 ABI 的运行库。还会分别检查 APK 内原生库的 16 KiB ZIP 对齐，以及 arm64-v8a 和 x86_64 库的 ELF 加载段对齐。 [Android 16 KiB 页大小指南](https://developer.android.com/guide/practices/page-sizes)
 
 静态 HTTPS 源站先暂存有内容地址的 APK。启用候选时，发布命令验证本地暂存包和普通 HTTPS GET 返回的完整 APK，两项通过后才保留签名版本并按当前清单条件原子切换 `latest.jws`。POSIX 源站以 `0644` 写入公开清单，以 `0600` 保存内部版本记录。脚本新建的分发目录允许 HTTPS 服务读取和遍历。重试相同审批时可原子修复公开清单的读权限。源站独立保留最高版本的签名清单，防止恢复旧公开清单后将同一版本号分给另一个 APK。启用后的线上校验覆盖普通 GET 和重新验证后的清单，也会完整下载普通请求拿到的 APK 并核对摘要。完整 HTTP 200 响应带有 Content-Range 或 multipart/byteranges 时，手机和发布脚本均拒绝该安装包。发布校验从同一 HTTPS 地址验证最多 64 KiB 的真实续传尾段，`resumeVerified` 记录探测结果。构建、校验和源站配置见[手机工程说明](../../apps/mobile/README.md)。发布状态与真机验收见[安卓发布验收](../plans/mobile-android-release-readiness.md)。
 
 ## 验证
+
+- [发版脚本测试](../../apps/mobile/scripts/android-release.test.mjs)和[下载器单测](../../apps/mobile/modules/android-updater/android/src/test/java/expo/modules/musterandroidupdater/UpdateNetworkTest.kt)共用一组已知摘要，覆盖块偏移、续传、损坏回退和旧清单兼容。验收时用两个连续发布版本，核对「增量下载」的传输量、下载失败后的重试和安装后的 APK 摘要。旧客户端首次升级到支持增量的版本仍下载完整包。
 
 - [语言词表测试](../../apps/mobile/src/__tests__/i18n.test.ts) 核对语言回退、占位符、复数和日期。[手机组件测试](../../apps/mobile/src/ui/__tests__/MobileRoot.test.tsx) 覆盖偏好保存与恢复、前台跟随系统、草稿保留、配对和问答。[更新设置测试](../../apps/mobile/src/ui/__tests__/AndroidSettings.test.tsx) 核对语言切换后 Android 更新状态不丢失。另需在两端真机上验证系统权限提示、窄屏大字号和系统切换语言。
 

@@ -178,9 +178,10 @@ class MusterAndroidUpdaterModule : Module() {
   private fun downloadVerified(installed: InstalledUpdateApp, signed: SignedUpdate, checkActive: () -> Unit) {
     val release = signed.release
     val url = installed.apkUrl(release)
-    networkFailure { downloadApk(url, cache.partial, release, checkActive, githubAsset = installed.github != null) { bytes ->
-      sendProgress(UpdateDownloadProgress(release.versionCode, bytes, release.sizeBytes))
-    } }
+    networkFailure {
+      downloadApk(url, cache.partial, release, checkActive, githubAsset = installed.github != null,
+        installedApk = context.applicationInfo.sourceDir?.let(::File), report = ::sendProgress)
+    }
     var retain = false
     try {
       checkActive()

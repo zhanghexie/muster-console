@@ -1,11 +1,11 @@
+import { createReadStream } from 'node:fs';
 import { lstat, readFile, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { hashFile } from '../../../scripts/release-file-hash.mjs';
 import { parseReleaseTag } from '../../../scripts/release-version.mjs';
 import { parseCertificate, readSignedRelease } from './android-direct-release.mjs';
 import {
-  inspectAndroidReleaseApk, maxVersionCode, signAndroidReleaseManifest, validApkPath,
+  hashAndroidApk, inspectAndroidReleaseApk, matchesAndroidDigests, maxVersionCode, signAndroidReleaseManifest, validApkPath,
 } from './android-release.mjs';
 
 const certificatePath = fileURLToPath(new URL('./android-release-certificate.pem', import.meta.url));
@@ -46,7 +46,7 @@ export async function verifyGitHubAndroidAssets({
   const release = readSignedRelease(await readFile(manifest), parseCertificate(cert));
   if (release.versionName !== version || release.versionCode !== versionCode || release.sizeBytes !== apkStat.size ||
       release.apkPath !== githubAndroidApkPath(repository, version) ||
-      release.sha256 !== await hashFile(apk, 'sha256', 'hex')) {
+      !matchesAndroidDigests(release, await hashAndroidApk(createReadStream(apk), release.sizeBytes))) {
     throw new Error('The signed Android manifest does not match the planned GitHub Release and APK bytes.');
   }
   return [apk, manifest];

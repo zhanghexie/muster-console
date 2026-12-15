@@ -275,6 +275,24 @@ test('reopened settings can retry a checked release after an interrupted downloa
   expect(requestAndroidUpdateInstall).not.toHaveBeenCalled();
 });
 
+test('shows the planned delta transfer separately from APK size and switches back on full fallback', async () => {
+  const available = { ...release, hasBlockMap: true, sizeBytes: 149 * 1_048_576 };
+  const delta = { versionCode: available.versionCode, sizeBytes: 18 * 1_048_576, receivedBytes: 9 * 1_048_576 };
+  jest.mocked(getAndroidUpdateStatus).mockResolvedValueOnce({ ...installed, available })
+    .mockResolvedValueOnce({ ...installed, available, downloading: delta });
+  const first = render(<AndroidUpdatePanel />);
+  expect(await screen.findByText('新版本 0.1.2 · 完整包 149 MB')).toBeTruthy();
+  expect(screen.getByText('优先增量下载，无法增量更新时会下载完整包。')).toBeTruthy();
+  first.unmount();
+  render(<AndroidUpdatePanel />);
+  expect(await screen.findByText('增量下载 50% · 共 18 MB')).toBeTruthy();
+  const [progress] = jest.mocked(addAndroidUpdateProgressListener).mock.calls.at(-1)!;
+  act(() => progress({ versionCode: available.versionCode, sizeBytes: available.sizeBytes, receivedBytes: available.sizeBytes / 4 }));
+  expect(screen.getByText('正在下载完整包 25%')).toBeTruthy();
+  expect(screen.queryByText(/增量下载/)).toBeNull();
+  expect(screen.getByRole('button', { name: '下载更新' })).toBeDisabled();
+});
+
 test('reopened settings follows active native progress and reconciles completion only once', async () => {
   const nativeProgress = (fraction: number) => ({
     versionCode: release.versionCode, sizeBytes: release.sizeBytes, receivedBytes: Math.round(release.sizeBytes * fraction),

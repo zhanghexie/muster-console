@@ -26,6 +26,16 @@ const channels = [
   { id: 'beta', label: 'Beta' },
 ] as const satisfies readonly { id: AndroidUpdateChannel; label: string }[];
 
+function downloadProgressText(release?: AndroidUpdateRelease | null, progress?: AndroidUpdateProgress) {
+  if (!release || !progress || progress.versionCode !== release.versionCode || progress.sizeBytes <= 0) return;
+  const percent = Math.min(100, Math.max(0, Math.floor(progress.receivedBytes * 100 / progress.sizeBytes)));
+  if (progress.sizeBytes < release.sizeBytes) {
+    return t('增量下载 {{percent}}% · 共 {{size}} MB', { percent, size: Math.ceil(progress.sizeBytes / 1_048_576) });
+  }
+  if (release.hasBlockMap && progress.receivedBytes > 0) return t('正在下载完整包 {{percent}}%', { percent });
+  return t('正在下载 {{percent}}%', { percent });
+}
+
 export function AndroidUpdatePanel() {
   useMobileLocale();
   const { colors } = useMobileTheme();
@@ -258,8 +268,7 @@ export function AndroidUpdatePanel() {
   const completedDownload = matchingDownload?.state === 'completed' && downloaded ? t('下载和签名校验已完成。') : undefined;
   const feedback = error || (currentNotice && t(currentNotice.text)) || (failedDownload && androidMessage(failedDownload)) ||
     completedDownload || (message && t(message));
-  const percentage = progress && progress.versionCode === release?.versionCode && progress.sizeBytes > 0
-    ? Math.min(100, Math.max(0, Math.floor(progress.receivedBytes * 100 / progress.sizeBytes))) : undefined;
+  const progressText = downloadProgressText(release, progress);
   return (
     <View style={[styles.section, { borderColor: colors.line }]}>
       <Text style={[styles.title, { color: colors.text }]}>{t('应用更新')}</Text>
@@ -280,9 +289,14 @@ export function AndroidUpdatePanel() {
         <Text style={[styles.detail, { color: colors.secondary }]}>{t('只会安装比当前版本更新的版本。')}</Text>
       </> : null}
       {release ? <Text style={[styles.detail, { color: colors.secondary }]}>
-        {t('新版本 {{version}}', { version: release.versionName })} · {Math.ceil(release.sizeBytes / 1_048_576)} MB
+        {t('新版本 {{version}}', { version: release.versionName })} · {release.hasBlockMap
+          ? t('完整包 {{size}} MB', { size: Math.ceil(release.sizeBytes / 1_048_576) })
+          : `${Math.ceil(release.sizeBytes / 1_048_576)} MB`}
       </Text> : null}
-      {percentage !== undefined ? <Notice text={t('正在下载 {{percent}}%', { percent: percentage })} colors={colors} /> : null}
+      {release?.hasBlockMap && !downloaded && !downloading ? <Text style={[styles.detail, { color: colors.secondary }]}>
+        {t('优先增量下载，无法增量更新时会下载完整包。')}
+      </Text> : null}
+      {progressText ? <Notice text={progressText} colors={colors} /> : null}
       {feedback ? <Notice text={feedback} colors={colors} error={!!error || currentNotice?.error || !!failedDownload} /> : null}
       <View style={styles.actions}>
         <Button colors={colors} kind="secondary" label={t('检查更新')} disabled={busy} busy={action === 'check'} onPress={() => void run('check')} />

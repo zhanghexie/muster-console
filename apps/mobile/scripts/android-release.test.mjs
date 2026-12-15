@@ -9,7 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { activateDirectRelease, buildDirectRelease, directBuildCommands, directBuildEnvironment, planDirectRelease, readSignedRelease, verifyDirectRelease } from './android-direct-release.mjs';
 import { androidReleaseHttpsFixture } from './android-release-https-fixture.mjs';
-import { manifestHeader, parseReleaseOptions, readApkUpdateChannel, readVerifiedApkInfo, verifyApkElfAlignment, verifyApkRuntime, verifyApkGitHubRepository, verifyApkUpdateChannels } from './android-release.mjs';
+import { hashAndroidApk, manifestHeader, matchesAndroidDigests, parseReleaseOptions, readApkUpdateChannel, readVerifiedApkInfo, verifyApkElfAlignment, verifyApkRuntime, verifyApkGitHubRepository, verifyApkUpdateChannels } from './android-release.mjs';
 import { stageAndroidOriginAsset } from './android-release-origin.mjs';
 
 const fingerprint = 'ab'.repeat(32);
@@ -120,6 +120,37 @@ function signedManifest(release, privateKey = signer.privateKey) {
   const input = manifestHeader + '.' + Buffer.from(JSON.stringify(release)).toString('base64url');
   return Buffer.from(input + '.' + sign('RSA-SHA256', Buffer.from(input), privateKey).toString('base64url') + '\n');
 }
+
+test('signed block map matches the Android vector across unaligned stream reads and covers the tail with the APK digest', async () => {
+  const apk = Buffer.alloc(1_048_576 + 131);
+  for (let i = 0; i < apk.length; i++) apk[i] = (i % 251 + Math.floor(i / 16384)) % 256;
+  const chunks = [apk.subarray(0, 13), apk.subarray(13, 524292), apk.subarray(524292)];
+  const computed = await hashAndroidApk(chunks, apk.length);
+  assert.deepEqual(computed, {
+    sha256: digest(apk),
+    blockMapV1: { blockBytes: 524288, hashes: 'k9sjRs46bM8e7MdKYrE149QdHZo27DmvZ9uogbpXQBg' },
+  });
+  const release = readSignedRelease(signedManifest({ ...version, sizeBytes: apk.length, ...computed }), trust);
+  assert.ok(matchesAndroidDigests(release, computed));
+  assert.ok(matchesAndroidDigests({ ...release, blockMapV1: undefined }, computed));
+  assert.equal(matchesAndroidDigests({ ...release, blockMapV1: { ...release.blockMapV1, hashes: 'corrupt' } }, computed), false);
+  apk[apk.length - 1] ^= 1;
+  const changed = await hashAndroidApk([apk], apk.length);
+  assert.deepEqual(changed.blockMapV1, computed.blockMapV1);
+  assert.equal(matchesAndroidDigests(release, changed), false);
+  await assert.rejects(hashAndroidApk([apk], apk.length + 1), /changed during verification/);
+  await assert.rejects(hashAndroidApk([apk], apk.length - 1), /changed during verification/);
+});
+
+test('the largest block map fits the existing signed manifest limit', async () => {
+  const block = Buffer.alloc(524288, 123);
+  const sizeBytes = block.length * 384;
+  const computed = await hashAndroidApk(Array(384).fill(block), sizeBytes);
+  assert.equal(Buffer.from(computed.blockMapV1.hashes, 'base64url').length, 384 * 16);
+  const manifest = signedManifest({ ...version, sizeBytes, ...computed });
+  assert.ok(manifest.length < 16_384);
+  assert.ok(matchesAndroidDigests(readSignedRelease(manifest, trust), computed));
+});
 
 test('release planning derives the next version only from the authenticated prior manifest', async () => {
   const previousManifest = signedManifest(version);

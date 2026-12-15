@@ -13,6 +13,7 @@ import java.io.InputStream
 import java.net.URI
 import java.nio.file.Files
 import java.security.cert.Certificate
+import java.util.Base64
 import java.util.concurrent.CancellationException
 import javax.net.ssl.HttpsURLConnection
 
@@ -32,7 +33,7 @@ class UpdateNetworkTest {
     val reopened = PartialApkStore(directory)
     val response = suffix(731)
     val progress = mutableListOf<Long>()
-    downloadApk(url, reopened, release, {}, { response }, report = progress::add)
+    downloadApk(url, reopened, release, {}, { response }) { progress.add(it.receivedBytes) }
 
     assertEquals("bytes=731-", response.getRequestProperty("Range"))
     assertEquals(originalTag, response.getRequestProperty("If-Range"))
@@ -102,7 +103,7 @@ class UpdateNetworkTest {
     assertNull(store.begin(identity))
     seed(store, 873, originalTag)
     assertThrows(UpdateRejected::class.java) {
-      downloadApk(url, store, release, {}, { suffix(873) }) { received -> if (received == 873L) store.file.delete() }
+      downloadApk(url, store, release, {}, { suffix(873) }) { if (it.receivedBytes == 873L) store.file.delete() }
     }
     assertNull(store.begin(identity))
   }
@@ -247,6 +248,135 @@ class UpdateNetworkTest {
     var requests = 0
     assertThrows(UpdateRejected::class.java) { downloadApk(url, store, release, {}, { requests++; legacyRedirect }) {} }
     assertEquals(1, requests)
+  }
+
+  // Same vector as android-release.test.mjs. Block two moved to an offset
+  // that is page-aligned, but not block-aligned, in the installed APK.
+  private val block = 524288
+  private val candidate by lazy { ByteArray(2 * block + 131) { (it % 251 + it / 16384).toByte() } }
+  private val mapped by lazy {
+    val hashes = Base64.getUrlDecoder().decode("k9sjRs46bM8e7MdKYrE149QdHZo27DmvZ9uogbpXQBg")
+    release.copy(sizeBytes = candidate.size.toLong(), sha256 = sha256(candidate),
+      blockMap = parseApkBlockMap(candidate.size.toLong(), block.toLong(), hashes))
+  }
+
+  private fun shiftedSource(directory: File) = File(directory, "installed.apk").apply {
+    writeBytes(ByteArray(16384) + candidate.copyOfRange(block, 2 * block))
+  }
+
+  private fun range(start: Int, end: Int, tag: String = originalTag,
+    body: ByteArray = candidate.copyOfRange(start, end)) = DownloadResponse(206,
+    mapOf("ETag" to listOf(tag), "Content-Length" to listOf((end - start).toString()),
+      "Content-Range" to listOf("bytes $start-${end - 1}/${candidate.size}")), body)
+
+  @Test fun reconstructsFromShiftedBlocksAndReportsOnlyNetworkBytesAcrossGithubRedirects() = fixture { dir, store ->
+    val github = URI("https://github.com/owner/repo/releases/download/v0.1.8/Muster-Android-0.1.8.apk")
+    val first = range(0, block)
+    val tail = range(2 * block, candidate.size)
+    val redirect = DownloadResponse(302, mapOf("Location" to listOf("https://release-assets.githubusercontent.com/file")), ByteArray(0))
+    val responses = listOf(redirect, first, redirect, tail).iterator()
+    val progress = mutableListOf<UpdateDownloadProgress>()
+    downloadApk(github, store, mapped, {}, { responses.next() }, githubAsset = true,
+      installedApk = shiftedSource(dir), report = progress::add)
+    assertFalse(responses.hasNext())
+    assertEquals("bytes=0-524287", first.getRequestProperty("Range"))
+    assertNull(first.getRequestProperty("If-Range"))
+    assertEquals("bytes=1048576-1048706", tail.getRequestProperty("Range"))
+    assertEquals(originalTag, tail.getRequestProperty("If-Range"))
+    assertEquals(tail.getRequestProperty("Range"), redirect.getRequestProperty("Range"))
+    val size = block + 131L
+    assertEquals(UpdateDownloadProgress(8, size, size), progress.last())
+    assertEquals(listOf(size), progress.map { it.sizeBytes }.distinct())
+    assertEquals(progress.map { it.receivedBytes }.sorted(), progress.map { it.receivedBytes })
+    assertArrayEquals(candidate, store.file.readBytes())
+  }
+
+  @Test fun resumesAnInterruptedDeltaThenReusesLocalBlocksAfterRestart() = fixture { dir, store ->
+    val installed = shiftedSource(dir)
+    val identity = ApkDownloadIdentity(mapped, url)
+    val short = range(0, block, body = candidate.copyOf(731))
+    assertThrows(UpdateRejected::class.java) {
+      downloadApk(url, store, mapped, {}, { short }, installedApk = installed) {}
+    }
+    assertEquals(ApkResume(731, originalTag), store.begin(identity))
+    val rest = range(731, block)
+    val unavailable = DownloadResponse(503, emptyMap(), ByteArray(0))
+    val attempts = listOf(rest, unavailable).iterator()
+    assertThrows(UpdateRejected::class.java) {
+      downloadApk(url, PartialApkStore(dir), mapped, {}, { attempts.next() }, installedApk = installed) {}
+    }
+    assertEquals("bytes=731-524287", rest.getRequestProperty("Range"))
+    assertEquals(originalTag, rest.getRequestProperty("If-Range"))
+    assertEquals(0, unavailable.bodyReads)
+    assertEquals(ApkResume(2L * block, originalTag), store.begin(identity))
+    val tail = range(2 * block, candidate.size)
+    downloadApk(url, PartialApkStore(dir), mapped, {}, { tail }, installedApk = installed) {}
+    assertEquals("bytes=1048576-", tail.getRequestProperty("Range"))
+    assertArrayEquals(candidate, store.file.readBytes())
+  }
+
+  @Test fun localPrefixSurvivesTheFirstValidatorButAnUntaggedNetworkPrefixCannotBeResumed() = fixture { dir, store ->
+    val installed = File(dir, "prefix.apk").apply { writeBytes(candidate.copyOf(block)) }
+    val interrupted = range(block, candidate.size, body = candidate.copyOfRange(block, block + 731))
+    assertThrows(UpdateRejected::class.java) {
+      downloadApk(url, store, mapped, {}, { interrupted }, installedApk = installed) {}
+    }
+    assertEquals("bytes=524288-1048706", interrupted.getRequestProperty("Range"))
+    assertEquals(ApkResume(block + 731L, originalTag), store.begin(ApkDownloadIdentity(mapped, url)))
+    assertArrayEquals(candidate.copyOf(block + 731), store.file.readBytes())
+    store.discard()
+
+    val untagged = range(0, block, "W/$originalTag")
+    val short = range(2 * block, candidate.size, body = ByteArray(23))
+    val attempts = listOf(untagged, short).iterator()
+    assertThrows(UpdateRejected::class.java) {
+      downloadApk(url, store, mapped, {}, { attempts.next() }, installedApk = shiftedSource(dir)) {}
+    }
+    assertNull(short.getRequestProperty("If-Range"))
+    assertFalse(store.file.exists())
+  }
+
+  @Test fun deltaHandlesIgnoredRangesChangedValidatorsAndCorruptBytesWithOneFullDownload() = fixture { dir, store ->
+    val installed = shiftedSource(dir)
+    val tail = range(2 * block, candidate.size, nextTag)
+    val bad = range(0, block, body = ByteArray(block))
+    for (attempt in listOf(emptyList(), listOf(range(0, block), tail),
+      listOf(bad, range(2 * block, candidate.size)), listOf(range(1, block)))) {
+      store.discard()
+      val full = DownloadResponse(200, emptyMap(), candidate)
+      val responses = (attempt + full).iterator()
+      val progress = mutableListOf<UpdateDownloadProgress>()
+      downloadApk(url, store, mapped, {}, { responses.next() }, installedApk = installed, report = progress::add)
+      assertFalse(responses.hasNext())
+      assertEquals(1, full.bodyReads)
+      if (attempt.isEmpty()) assertEquals("bytes=0-524287", full.getRequestProperty("Range"))
+      else assertNull(full.getRequestProperty("Range"))
+      assertEquals(mapped.sizeBytes, progress.last().sizeBytes)
+      assertArrayEquals(candidate, store.file.readBytes())
+    }
+    assertEquals(0, tail.bodyReads)
+    assertEquals(1, bad.bodyReads)
+    val broken = listOf(range(0, block, body = ByteArray(block)), range(2 * block, candidate.size),
+      DownloadResponse(200, emptyMap(), ByteArray(candidate.size))).iterator()
+    assertThrows(UpdateRejected::class.java) {
+      downloadApk(url, store, mapped, {}, { broken.next() }, installedApk = installed) {}
+    }
+    assertFalse(store.file.exists())
+  }
+
+  @Test fun missingBaseNoMatchAndCancellationDoNotTriggerExtraRequests() = fixture { dir, store ->
+    val installed = File(dir, "base.apk")
+    for (data in listOf(null, ByteArray(block))) {
+      if (data != null) installed.writeBytes(data)
+      val full = DownloadResponse(200, emptyMap(), candidate)
+      downloadApk(url, store, mapped, {}, { full }, installedApk = installed) {}
+      assertNull(full.getRequestProperty("Range"))
+      assertEquals(1, full.bodyReads)
+    }
+    assertThrows(CancellationException::class.java) {
+      downloadApk(url, store, mapped, { throw CancellationException() }, { error("Should not fetch") },
+        installedApk = shiftedSource(dir)) {}
+    }
   }
 
   private fun seed(store: PartialApkStore, offset: Int, tag: String, bytes: ByteArray = apk.copyOf(offset)) {
