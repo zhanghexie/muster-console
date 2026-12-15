@@ -7,9 +7,6 @@ export function features(t, action, base) {
   const movie = (name, alt, poster=name+'.png', wide=false) =>
     `<figure class="clip${wide?' wide':''}">
       <video controls muted loop playsinline preload="none" poster="media/${poster}" aria-label="${alt}" src="media/${name}.mp4"></video>
-      <figcaption>
-        <a href="media/${poster}">${t('查看原图','Full screenshot')}</a>
-      </figcaption>
     </figure>`;
   const shortcut = key => `<span class="keys"><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>${key}</kbd></span>`;
   function tour(id, label, title, items, extra='', reverse=false) {

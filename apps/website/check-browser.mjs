@@ -82,7 +82,7 @@ try {
     assert.equal(still.incoming,1);
     assert.equal(still.outgoing,1);
     assert.equal(still.distance,0);
-    assert.equal(await page.locator('.clip figcaption button').count(),0);
+    assert.equal(await page.locator('.clip :is(a,button,figcaption)').count(),0);
     const allClips = page.locator('.clip video');
     assert.equal(await allClips.count(),13);
     assert.ok(await allClips.evaluateAll(list=>list.every(v=>v.paused && v.controls && !v.loop)),

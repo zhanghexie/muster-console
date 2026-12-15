@@ -56,7 +56,10 @@ for (const file of ['index.html', 'en/index.html', 'hosting.html', 'en/hosting.h
     assert.doesNotMatch(text,/音乐节|演出表|三个工作区|三个项目|六个会话|festival|three (?:projects|workspaces)|six sessions/i);
     assert.ok(doc.querySelector('a[href="hosting.html"]'),file+' missing local guide');
     assert.equal(doc.querySelectorAll('.clip video[muted][loop][playsinline][preload="none"]').length,13);
-    assert.equal(doc.querySelectorAll('.clip figcaption button, .clip-toggle').length,0);
+    assert.doesNotMatch(text,/查看原图|Full screenshot/i);
+    assert.equal(doc.querySelectorAll('.clip :is(a,button,figcaption)').length,0);
+    assert.deepEqual([...doc.querySelectorAll('#demo-note a')].map(link=>link.getAttribute('href')),
+      ['media/demo.mp4','media/demo.vtt'],file+' film downloads');
     assert.equal(doc.querySelectorAll('.screen video[controls]:not([autoplay]):not([loop])').length,1);
     tourIds.push([...doc.querySelectorAll('[data-tour] .tabs a')].map(a=>a.hash));
   }
