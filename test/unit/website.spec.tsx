@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
+// @ts-expect-error The static site renders both languages from this plain JS module.
+import { features } from '../../apps/website/features.mjs';
 
 const website = path.resolve(process.cwd(), 'apps/website');
 const source = (file: string) => fs.readFileSync(path.join(website, file), 'utf8');
@@ -170,6 +172,14 @@ test('the displayed chapter follows scrubbing and clears at the end of the film'
   Object.defineProperty(film,'ended',{value:true});
   film.dispatchEvent(new Event('ended'));
   expect(selected()).toBeUndefined();
+});
+
+test.each(['zh','en'])('feature clips keep their posters without a caption or screenshot link (%s)', lang=>{
+  const translate = (zh:string, en:string)=>lang==='zh' ? zh : en;
+  const markup = features(translate, ()=>'', lang==='zh' ? '' : '../');
+  const page = new DOMParser().parseFromString(markup,'text/html');
+  expect(page.querySelectorAll('.clip > video[poster][aria-label]')).toHaveLength(13);
+  expect(page.querySelector('.clip :is(a,button,figcaption)')).toBeNull();
 });
 
 function featureLoops() {
