@@ -82,7 +82,11 @@ try {
     assert.equal(still.incoming,1);
     assert.equal(still.outgoing,1);
     assert.equal(still.distance,0);
-    let clips = 0;
+    assert.equal(await page.locator('.clip figcaption button').count(),0);
+    const allClips = page.locator('.clip video');
+    assert.equal(await allClips.count(),13);
+    assert.ok(await allClips.evaluateAll(list=>list.every(v=>v.paused && v.controls && !v.loop)),
+      'Reduced motion keeps manual playback available on every clip');
     for (const group of await page.locator('[data-tour]').all()) {
       await group.evaluate(el=>el.scrollIntoView({behavior:'instant'}));
       const initialHeight = (await group.boundingBox()).height;
@@ -94,59 +98,53 @@ try {
         assert.ok(Math.abs((await group.boundingBox()).height - initialHeight) < 1,'Layout moved for '+id);
         assert.equal(await group.evaluate(el=>el.getAnimations({subtree:true}).length),0,'Reduced motion for '+id);
         assert.ok(await group.locator('[inert] video').evaluateAll(list=>list.every(v=>v.paused)));
-        const toggle = visible.locator('.clip-toggle');
-        if (await toggle.count()) {
-          assert.ok(await visible.locator('video').evaluate(v=>v.paused),'Reduced motion must prevent autoplay');
-          await toggle.click();
-          await page.waitForFunction(id=>{
-            const video = document.getElementById(id).querySelector('video');
-            return video.currentTime > 0 && !video.paused && !video.loop;
-          },id);
-          clips++;
-        }
       }
     }
     const standalone = ['experts','browser','agent-browser'];
-    for (const id of standalone) {
-      const clip = page.locator('#'+id+' video');
-      await clip.evaluate(v=>v.scrollIntoView({behavior:'instant',block:'center'}));
-      assert.ok(await clip.evaluate(v=>v.paused),id+' ignores reduced motion');
-      await page.locator('#'+id+' .clip-toggle').click();
-      await page.waitForFunction(id=>{
-        const v = document.getElementById(id).querySelector('video');
-        return v.currentTime > 0 && !v.paused && !v.loop;
-      },id);
-      clips++;
-    }
-    assert.equal(clips,13);
     await page.evaluate(()=>scrollTo({top:0,behavior:'instant'}));
     await page.emulateMedia({reducedMotion:'no-preference'});
-    for (const group of await page.locator('[data-tour]').all()) {
-      for (const tab of await group.locator('[role=tab]').all()) {
-        const id = await tab.getAttribute('aria-controls');
-        await tab.click();
-        const clip = group.locator('.scene.is-shown video');
-        if (!await clip.count()) continue;
-        await clip.evaluate(v=>v.scrollIntoView({behavior:'instant',block:'center'}));
-        await page.waitForFunction(id=>{
-          const v=document.getElementById(id).querySelector('video');
-          return v.currentTime > 0 && !v.paused && v.muted && v.loop;
-        },id);
-        assert.equal(await page.locator('video').evaluateAll(videos=>videos.filter(v=>!v.paused).length),1);
-        await page.evaluate(()=>window.scrollTo({top:0,behavior:'instant'}));
-        await page.waitForFunction(()=>[...document.querySelectorAll('video')].every(v=>v.paused));
-      }
-    }
-    // These clips are consecutive sections, with no tab click to start playback.
-    for (const id of standalone) {
+    await page.waitForFunction(()=>[...document.querySelectorAll('.clip video')].every(v=>v.loop && !v.controls));
+    const played = new Set();
+    async function checkLoop(id) {
       const clip = page.locator('#'+id+' video');
       await clip.evaluate(v=>v.scrollIntoView({behavior:'instant',block:'center'}));
       await page.waitForFunction(id=>{
         const v = document.getElementById(id).querySelector('video');
-        return v.currentTime > 0 && !v.paused && v.muted && v.loop;
+        return v.currentTime > 0 && !v.paused && v.muted && v.loop && v.playsInline && !v.controls;
       },id);
-      assert.equal(await page.locator('video').evaluateAll(list=>list.filter(v=>!v.paused).length),1);
+      played.add(id);
+      assert.ok(await page.locator('[inert] video').evaluateAll(list=>list.every(v=>v.paused)));
+      await page.evaluate(()=>window.scrollTo({top:0,behavior:'instant'}));
+      await page.waitForFunction(()=>[...document.querySelectorAll('video')].every(v=>v.paused));
     }
+    for (const group of await page.locator('[data-tour]').all()) {
+      for (const tab of await group.locator('[role=tab]').all()) {
+        await tab.click();
+        if (await group.locator('.scene.is-shown video').count()) {
+          await checkLoop(await tab.getAttribute('aria-controls'));
+        }
+      }
+    }
+    for (const id of standalone) await checkLoop(id);
+    assert.equal(played.size,13);
+    assert.ok(await page.locator('.screen video').evaluate(v=>v.hidden && v.paused && v.controls));
+    assert.ok(!requests.some(url=>url.endsWith('/demo.mp4')),'Scrolling must not load the film');
+
+    // Show two neighboring clips at once, then follow one across its loop boundary.
+    await page.evaluate(()=>{
+      const end = document.querySelector('#browser video').getBoundingClientRect().bottom;
+      const start = document.querySelector('#agent-browser video').getBoundingClientRect().top;
+      scrollBy({top:(start+end-innerHeight)/2,behavior:'instant'});
+    });
+    await page.waitForFunction(()=>['browser','agent-browser'].every(id=>{
+      const v = document.getElementById(id).querySelector('video');
+      return !v.paused && v.readyState >= 2;
+    }));
+    await page.locator('#browser video').evaluate(v=>{v.currentTime=v.duration-.25;});
+    await page.waitForFunction(()=>{
+      const v = document.querySelector('#browser video');
+      return v.currentTime > 0 && v.currentTime < 1 && !v.paused;
+    });
     await page.locator('.links [href="#workbench"]').click();
     await page.waitForFunction(()=>document.querySelector("#workbench").getBoundingClientRect().top < innerHeight * .28);
     await stage.click();

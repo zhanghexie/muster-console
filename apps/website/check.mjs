@@ -55,7 +55,9 @@ for (const file of ['index.html', 'en/index.html', 'hosting.html', 'en/hosting.h
     const text = doc.querySelector('main').textContent;
     assert.doesNotMatch(text,/音乐节|演出表|三个工作区|三个项目|六个会话|festival|three (?:projects|workspaces)|six sessions/i);
     assert.ok(doc.querySelector('a[href="hosting.html"]'),file+' missing local guide');
-    assert.equal(doc.querySelectorAll('video[muted][playsinline][preload="none"]').length,13);
+    assert.equal(doc.querySelectorAll('.clip video[muted][loop][playsinline][preload="none"]').length,13);
+    assert.equal(doc.querySelectorAll('.clip figcaption button, .clip-toggle').length,0);
+    assert.equal(doc.querySelectorAll('.screen video[controls]:not([autoplay]):not([loop])').length,1);
     tourIds.push([...doc.querySelectorAll('[data-tour] .tabs a')].map(a=>a.hash));
   }
   for (const el of doc.querySelectorAll('[href], [src], [poster]')) {

@@ -6,9 +6,8 @@ export function features(t, action, base) {
     `<a class="still" href="media/${name}"><img loading="lazy" src="media/${name}" alt="${alt}" width="${width}" height="${height}"></a>`;
   const movie = (name, alt, poster=name+'.png', wide=false) =>
     `<figure class="clip${wide?' wide':''}">
-      <video controls muted playsinline preload="none" poster="media/${poster}" aria-label="${alt}" src="media/${name}.mp4"></video>
+      <video controls muted loop playsinline preload="none" poster="media/${poster}" aria-label="${alt}" src="media/${name}.mp4"></video>
       <figcaption>
-        <button type="button" class="clip-toggle" hidden data-play="${t('播放','Play')}" data-pause="${t('暂停','Pause')}"></button>
         <a href="media/${poster}">${t('查看原图','Full screenshot')}</a>
       </figcaption>
     </figure>`;

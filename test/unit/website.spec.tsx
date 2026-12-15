@@ -173,14 +173,15 @@ test('the displayed chapter follows scrubbing and clears at the end of the film'
 });
 
 function featureLoops() {
-  document.body.innerHTML = ['a','b'].map((id,i) =>
-    `<section id="${id}" ${i?'inert':''}><figure class="clip"><video controls></video>
-      <button class="clip-toggle" hidden data-play="Play" data-pause="Pause"></button></figure></section>`
-  ).join('');
-  const videos = [...document.querySelectorAll('video')];
-  const buttons = [...document.querySelectorAll('button')];
+  const doc = document.implementation.createHTMLDocument();
+  Object.defineProperty(doc, 'hidden', {value:false, writable:true});
+  doc.body.innerHTML = '<figure class="screen"><video controls></video></figure>' +
+    ['a','b'].map((id,i) =>
+      `<section id="${id}" ${i?'inert':''}><figure class="clip"><video controls muted playsinline loop></video></figure></section>`
+    ).join('');
+  const [film,...videos] = [...doc.querySelectorAll('video')];
   const state = new Set<HTMLVideoElement>();
-  for (const video of videos) {
+  for (const video of [film,...videos]) {
     vi.spyOn(video,'canPlayType').mockReturnValue('maybe');
     vi.spyOn(video,'paused','get').mockImplementation(()=>!state.has(video));
     vi.spyOn(video,'play').mockImplementation(async ()=>{
@@ -202,59 +203,62 @@ function featureLoops() {
       observe() {}
     },
   };
-  Function('document','window',source('player.js'))(document,viewport);
+  Function('document','window',source('player.js'))(doc,viewport);
   const scroll = (first:number, second=first)=>emit(videos.map((target,index)=>{
     const height = index ? second : first;
     return {target, isIntersecting:height>0, boundingClientRect:{height:100}, intersectionRect:{height}};
   }));
-  return {videos,buttons,scroll,state,motion,connection};
+  return {doc,film,videos,scroll,state,motion,connection};
 }
 
-test('bookmark navigation and agent browsing hand playback back and forth on scroll alone', ()=>{
-  const {videos:[home,agent],scroll,state} = featureLoops();
+test('each visible clip loops from first intersection without interrupting the film or its neighbor', async ()=>{
+  const {film,videos:[home,agent],scroll,state} = featureLoops();
   agent.closest('section')!.removeAttribute('inert');
-  scroll(95,0);
+  scroll(1,0);
   expect([...state]).toEqual([home]);
-  scroll(10,90);
-  expect([...state]).toEqual([agent]);
-  scroll(60,12);
-  expect([...state]).toEqual([home]);
+  expect(film.play).not.toHaveBeenCalled();
+  await film.play();
+  scroll(10,1);
+  expect([...state]).toEqual([home,film,agent]);
+  expect(home.play).toHaveBeenCalledOnce();
+  expect(agent.muted && agent.loop && !agent.controls).toBe(true);
+  scroll(0,1);
+  expect([...state]).toEqual([film,agent]);
   scroll(0,0);
-  expect(state.size).toBe(0);
+  expect([...state]).toEqual([film]);
+  expect(film.controls && !film.loop).toBe(true);
 });
 
-test('scrolling plays only the visible selected loop, including a tab swap with identical bounds', ()=>{
-  const {videos:[a,b],buttons,scroll,state} = featureLoops();
+test('only the selected tab plays at identical bounds and resumes on returning to the page', ()=>{
+  const {doc,videos:[a,b],scroll,state} = featureLoops();
   scroll(5);
-  expect(state.size).toBe(0);
-  scroll(60);
   expect([...state]).toEqual([a]);
-  expect(a.muted && a.loop && !a.controls).toBe(true);
-  expect(buttons[0].textContent).toBe('Pause');
   a.closest('section')!.setAttribute('inert','');
   b.closest('section')!.removeAttribute('inert');
-  document.dispatchEvent(new Event('scenechange'));
+  doc.dispatchEvent(new Event('scenechange'));
   expect([...state]).toEqual([b]);
+  b.currentTime = 1.5;
+  Object.assign(doc,{hidden:true});
+  doc.dispatchEvent(new Event('visibilitychange'));
+  expect(state.size).toBe(0);
+  Object.assign(doc,{hidden:false});
+  doc.dispatchEvent(new Event('visibilitychange'));
+  expect([...state]).toEqual([b]);
+  expect(b.currentTime).toBe(1.5);
   scroll(0);
   expect(state.size).toBe(0);
-  scroll(95);
-  expect([...state]).toEqual([b]);
-  buttons[1].click();
-  scroll(0);
-  scroll(95);
-  expect(state.size).toBe(0);
-  expect(buttons[1].textContent).toBe('Play');
-  buttons[1].click();
+  scroll(1);
   expect([...state]).toEqual([b]);
 });
 
-test('reduced motion and data saver stop autoplay but allow a deliberate play', ()=>{
-  const {videos:[a],buttons,scroll,state,motion,connection} = featureLoops();
+test('reduced motion and data saver allow manual playback via native controls', async ()=>{
+  const {videos:[a],scroll,state,motion,connection} = featureLoops();
   scroll(60);
   motion.matches = true;
   motion.dispatchEvent(new Event('change'));
   expect(state.size).toBe(0);
-  buttons[0].click();
+  expect(a.controls).toBe(true);
+  await a.play();
   expect(state.has(a)).toBe(true);
   expect(a.loop).toBe(false);
   scroll(0);
@@ -263,21 +267,35 @@ test('reduced motion and data saver stop autoplay but allow a deliberate play', 
   motion.dispatchEvent(new Event('change'));
   scroll(80);
   expect(state.size).toBe(0);
+  expect(a.controls).toBe(true);
   connection.saveData=false;
   connection.dispatchEvent(new Event('change'));
   expect(state.has(a)).toBe(true);
+  expect(a.loop && !a.controls).toBe(true);
 });
 
-test('a blocked loop waits for a gesture and falls back to native controls', async()=>{
-  const {videos:[a],buttons,scroll} = featureLoops();
-  vi.mocked(a.play).mockRejectedValue(new DOMException('blocked','NotAllowedError'));
+test('a blocked loop falls back to native controls without repeated attempts', async()=>{
+  const {videos:[a],scroll} = featureLoops();
+  vi.mocked(a.play).mockRejectedValueOnce(new DOMException('blocked','NotAllowedError'));
   scroll(70);
   await Promise.resolve();
+  expect(a.controls).toBe(true);
+  scroll(0);
   scroll(80);
   expect(a.play).toHaveBeenCalledOnce();
-  buttons[0].click();
+  await a.play();
+  expect(a.paused).toBe(false);
+});
+
+test('interrupting a pending play on scroll does not disable the next autoplay', async()=>{
+  const {videos:[a],scroll} = featureLoops();
+  vi.mocked(a.play).mockRejectedValueOnce(new DOMException('interrupted','AbortError'));
+  scroll(5);
+  scroll(0);
   await Promise.resolve();
-  expect(a.controls).toBe(true);
+  scroll(1);
+  expect(a.play).toHaveBeenCalledTimes(2);
+  expect(a.controls || a.paused).toBe(false);
 });
 
 test('scrolling between sections is reversible, coalesced and cleared on reduced motion', () => {
