@@ -228,7 +228,7 @@ html{scroll-padding-top:74px}
 .clip video,.still img{width:100%;border-radius:14px;outline:1px solid #ffffff20;box-shadow:0 20px 52px #0005}
 .clip video{aspect-ratio:8/5;object-fit:contain;background:#101115}
 .clip.wide video{aspect-ratio:9/5}
-.clip figcaption{margin:9px 0 0;display:flex;gap:20px;align-items:center;justify-content:flex-end;min-height:36px}
+.clip figcaption{margin:9px 0 0;display:flex;align-items:center;justify-content:flex-end;min-height:36px}
 .clip figcaption a{color:var(--muted)}
 .still{display:block}
 .scene h3,.feature h2,.source h3{font-size:clamp(1.38rem,2vw,1.85rem);letter-spacing:-.03em;font-weight:550;line-height:1.33;margin:0;text-wrap:balance}
@@ -312,11 +312,6 @@ kbd{color:#d4d8e3;background:#ffffff09;border:1px solid #ffffff20;font:12px ui-m
   .scene.xfade,.scene.xfade>*,.tabs[role]::before,.links a::after{transition:none}
   .scene.xfade>*{transform:none}
 }
-.clip-toggle{display:inline-flex;align-items:center;gap:7px;min-height:36px;border:0;background:none;
-  font:inherit;color:var(--muted);cursor:pointer;padding:0 5px}
-.clip-toggle::before{content:"";border:5px solid transparent;border-left:8px solid currentColor;border-right:none}
-.clip-toggle[data-playing]::before{width:3px;height:10px;border:solid currentColor;border-width:0 3px;box-sizing:content-box}
-.clip-toggle:is(:hover,:focus-visible){color:var(--accent)}
 .feature :is(.still,.clip){margin-top:28px}
 
 /* Each chapter has its own composition. Keep the visual changes out of the app media. */
