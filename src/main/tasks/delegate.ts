@@ -15,7 +15,7 @@ import { effectiveCliLaunchOptions } from '../../shared/cliLaunchOptions';
 import { buildWorkerTaskMessage } from '../../shared/workerBrief';
 import { workerTaskMessageId } from '../../shared/workerDelivery';
 import { validateCliModelReasoning } from '../agentSession/cliModelReasoning';
-import { initialGuiWorkerMode } from '../agentSession/host/internal';
+import { hasConfiguredPermissions, initialGuiWorkerMode } from '../agentSession/host/internal';
 import type { AppContext } from '../context';
 import { currentAgentSessionId, isSchedulerInvocation } from '../agent/agentScope';
 import {
@@ -493,22 +493,25 @@ async function delegateTaskWithSource(ctx: AppContext, input: DelegateTaskInput)
           (config.runtimeId !== 'acp' || permissionOwner.piModeId === config.acpPresetId);
         let assertCallerPermissions: (() => void) | undefined;
         if (permissionOwner && !sameHarness) {
-          if (!parent || input.routingCallerSessionId !== parent.id || !('targetRef' in plan.requested)) {
-            throw new WorkerOptionError('Cross-Harness Worker creation requires a subagent with an exact target reference.');
+          if (!parent || input.routingCallerSessionId !== parent.id) {
+            throw new WorkerOptionError('Cross-Harness Worker creation requires asSubagent=true from the calling Worker.');
           }
           if (input.configurePermissions !== undefined || input.guiMode !== undefined || input.nativeConfig !== undefined) {
             throw new WorkerOptionError('Cross-Harness subagents use the selected Harness’s launch permissions.');
           }
-          // Only Core Full access is a verified broad host policy. Native auto-approval
-          // can still run under an engine sandbox, so it cannot authorize another Harness.
           assertCallerPermissions = () => {
             const caller = ctx.sessions.get(parent.id);
             const callerSource = caller && legacySessionSourceRoot(ctx.config.get(), caller);
+            if (!caller || caller.archived || !caller.runtime || caller.workspaceId !== workspaceId ||
+                callerSource?.rootId !== target.sourceRoot.rootId || callerSource.cwd !== target.sourceRoot.cwd) {
+              throw new WorkerOptionError('Cross-Harness subagents require an active parent in the current workspace and source folder.');
+            }
+            // Automatic permissions authorize a new child on any Harness. The target
+            // uses its own defaults, so the parent's native settings need no translation.
+            if (!hasConfiguredPermissions(caller)) return;
             const livePolicy = ctx.agentSessions?.getPolicyState(parent.id);
-            if (!caller || caller.archived || caller.runtime !== 'pi' || caller.workspaceId !== workspaceId ||
-                callerSource?.rootId !== target.sourceRoot.rootId || callerSource.cwd !== target.sourceRoot.cwd ||
-                initialGuiWorkerMode(caller) !== 'auto' || (livePolicy && (livePolicy.mode !== 'auto' || livePolicy.planExecuting))) {
-              throw new WorkerOptionError('Cross-Harness subagents require a Muster Core parent with Full access in the current source folder.');
+            if (initialGuiWorkerMode(caller) !== 'auto' || (livePolicy && (livePolicy.mode !== 'auto' || livePolicy.planExecuting))) {
+              throw new WorkerOptionError('The parent has configured permissions. Use inherit=true for the same Harness or a parent with automatic permissions or Full access.');
             }
           };
           assertCallerPermissions();

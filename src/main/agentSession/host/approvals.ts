@@ -1,4 +1,4 @@
-import { initialGuiWorkerMode, isOpen } from './internal';
+import { hasConfiguredPermissions, initialGuiWorkerMode, isOpen } from './internal';
 /**
  * AgentSessionHost 工具执行人机门：审批卡（含后台子代理审批冒泡）与用户提问卡。
  * 主进程是审批/消息状态的唯一 writer；卡面渲染与应答经渲染层 IPC 回流。
@@ -295,8 +295,7 @@ export function takePlanApprovedFeedback(entry: SessionEntry): string {
 
 function usesAutomaticPermissions(host: HostCore, entry: SessionEntry): boolean {
   const session = host.ctx.sessions.get(entry.sessionId);
-  return !!session && !session.archived && session.configurePermissions !== true &&
-    !session.workerRouting?.attempts.at(-1)?.crossHarness;
+  return !!session && !session.archived && !hasConfiguredPermissions(session);
 }
 
 export function resolveAutomaticApprovals(host: HostCore, entry: SessionEntry): void {

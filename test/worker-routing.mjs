@@ -492,7 +492,9 @@ try {
   const codexModel = { providerId: 'codex-gui', modelId: 'gpt-6.2-sol' };
   codexCatalog = { ok: true, source: 'app-server', defaultModelId: codexModel.modelId,
     items: [{ id: codexModel.modelId, displayName: 'GPT-6.2-Sol', parameters: [reasoning] }] };
-  ctx.agentSessions.describeModelParameters = async ({ runtimeId, providerId, modelId }) => ({ runtimeId, providerId, modelId, parameters: [reasoning] });
+  const describeCoreParameters = ctx.agentSessions.describeModelParameters;
+  ctx.agentSessions.describeModelParameters = async request => request.runtimeId === 'codex-gui'
+    ? { ...request, parameters: [reasoning] } : describeCoreParameters(request);
   ctx.git = { resolveMainRepoFor: async cwd => cwd };
   const parent = { id: 'core-parent', name: 'Parent', runtime: 'pi', workspaceId: 'ws', sourceRoot: source.sourceRoot,
     cwd: source.cwd, configurePermissions: false, guiMode: 'ask' };
@@ -537,12 +539,62 @@ try {
   const coreInput = { ...childInput, target: { targetRef: coreRef.targetRef } };
   await launchChild(coreInput);
   assert.equal(starts.at(-1).inheritMeta.guiMode, 'standard', 'same-Harness children retain the caller policy');
+  const flashModel = { providerId: 'deepseek', modelId: 'deepseek-flash' };
+  const llm = config.get().llm;
+  config.update({ llm: { ...llm, providers: [...llm.providers, {
+    ...provider(flashModel.providerId, 'fixture-c'), models: [{ id: flashModel.modelId, name: 'DeepSeek Flash' }]
+  }] } });
   parent.runtime = 'codex-gui';
   parent.configurePermissions = false;
-  liveMode = 'auto';
-  await assert.rejects(launchChild(coreInput), /Full access/, 'native automatic approvals are not proof of full access');
+  liveMode = 'default';
+  const flashOptions = await runAsAgentSession(parent.id, () => workerOptionsHost['workers.options'](ctx, {
+    mode: 'models', harnessId: 'muster-core', surface: 'gui', ...flashModel
+  }));
+  const flashInput = { ...childInput, target: { targetRef: flashOptions.models[0].targetRef },
+    task: 'Delegate to DeepSeek Flash', isolation: 'shared' };
+  const getPolicyState = ctx.agentSessions.getPolicyState;
+  ctx.agentSessions.getPolicyState = () => assert.fail('automatic delegation must not consult the parent GUI mode');
+  ctx.agentSessions.getNativeConfig = () => assert.fail('automatic delegation must not probe native permissions');
+  const flashChild = await launchChild(flashInput);
+  assert.equal(flashChild.session.parentSessionId, parent.id);
+  assert.equal(flashChild.session.runtime, 'pi');
+  assert.deepEqual(flashChild.routing.resolved.config.model, flashModel);
+  assert.deepEqual(starts.at(-1).inheritMeta, { modelOverride: flashModel });
+  assert.equal(flashChild.session.workerRouting.crossHarnessRestricted, true);
+  assert.deepEqual(submittedTasks.at(-1), { sessionId: flashChild.session.id, text: delegationBlock + '\n\n' + flashInput.task });
+
+  delete parent.configurePermissions;
+  for (const runtime of ['claude', 'acp', 'codex']) {
+    parent.runtime = runtime;
+    const delegated = await launchChild(flashInput);
+    assert.equal(delegated.session.parentSessionId, parent.id, runtime);
+    assert.deepEqual(delegated.routing.resolved.config.model, flashModel, runtime);
+  }
+  parent.runtime = 'codex-gui';
+  const tierChild = await launchChild({ ...flashInput, target: { tierId: 'original-medium' } });
+  assert.equal(tierChild.session.parentSessionId, parent.id);
+  assert.equal(tierChild.session.runtime, 'pi');
+  ctx.agentSessions.getPolicyState = getPolicyState;
+
+  const committed = starts.length;
+  const sent = submittedTasks.length;
+  duringPreflight = () => { parent.configurePermissions = true; };
+  await assert.rejects(launchChild(flashInput), /permission/i);
+  duringPreflight = () => {};
+  await assert.rejects(launchChild(flashInput), /permission/i);
+  parent.configurePermissions = false;
+  duringPreflight = () => { parent.sourceRoot = { ...source.sourceRoot, cwd: nested }; };
+  await assert.rejects(launchChild(flashInput), /source folder/i);
+  parent.sourceRoot = source.sourceRoot;
+  duringPreflight = () => { parent.archived = true; };
+  await assert.rejects(launchChild(flashInput), /parent/i);
+  delete parent.archived;
+  duringPreflight = () => {};
+  assert.equal(starts.length, committed);
+  assert.equal(submittedTasks.length, sent);
 
   parent.runtime = 'pi';
+  liveMode = 'auto';
   parent.sourceRoot = undefined;
   parent.cwd = nested;
   const legacyChoice = await runAsAgentSession(parent.id, () => workerOptionsHost['workers.options'](ctx, {
@@ -554,6 +606,7 @@ try {
   console.log('worker-routing: exact cache identity, alias canonicalization, CAS/reload, tier classification and legacy preservation, bridge schemas, cooldown, and startup failover verified');
   console.log('worker-routing: global inheritance, empty override, durable generations, per-source launch/cooldown, consent isolation and atomic receipts verified');
   console.log('worker-routing: an exact Codex child preserves model, reasoning, parent, isolation and assignment; restricted launches fail before commit');
+  console.log('worker-routing: Codex GUI/CLI, Claude and ACP delegate to DeepSeek Flash without permission probes; parent changes stop launch');
 } finally {
   closeMailbox();
   Module._load = originalLoad;

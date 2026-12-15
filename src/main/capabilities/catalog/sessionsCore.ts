@@ -35,7 +35,7 @@ export const SESSIONS_CORE_TOOL_DEFS: ToolDef[] = [
     parameters: { type: 'object', required: ['isolationGroups'], properties: { ...sessionIdProp, isolationGroups: worktreeSelectionProperty, apply: { type: 'boolean' } } } },
   {
     name: 'sessions.create',
-    description: 'Create a Worker. Pass target from host.workers.options. A child of the calling Worker sets asSubagent with targetRef or inherit. Isolated defaults to the cwd repo. Creation runs preflight. Queued or stored means pending. Parameters: ~/.muster/skills/sessions/SKILL.md.',
+    description: 'Create a Worker. Pass target from host.workers.options. A child of the calling Worker sets asSubagent with target or inherit. Isolated defaults to the cwd repo. Creation runs preflight. Queued or stored means pending. Parameters: ~/.muster/skills/sessions/SKILL.md.',
     dangerous: false,
     parameters: {
       type: 'object',
@@ -66,7 +66,7 @@ export const SESSIONS_CORE_TOOL_DEFS: ToolDef[] = [
         asSubagent: {
           type: 'boolean',
           description:
-            'Bind the caller as parent. Use inherit for the parent setup, or targetRef to pick Harness/model. Report to the parent with sessions.message.'
+            'Bind the caller as parent. Use inherit for the parent setup, targetRef for a specific Harness/model, or tierId for routing. Report to the parent with sessions.message.'
         },
         select: {
           type: 'boolean',

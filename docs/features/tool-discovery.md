@@ -103,7 +103,7 @@ GUI、调度和 PTY 的合并更新共用 `projectedSessionTarget.ts` 固定目�
 
 空会话与带任务创建共用 `resolveLaunchConfiguration`。IPC 直传时显式 runtime 优先，省略时使用父或配置的 GUI runtime，缺省使用 `pi`。CLI 需要明确指定。选中 GUI 不可用时返回错误，恢复会话沿用原 runtime。同 runtime 继承模型，同 runtime 和模型可继承 `modelParameters` 或 `thinking`。`modelParameters={}` 清除继承的覆盖，`thinking` 与显式 `modelParameters` 互斥。Pi persona 单独选择。创建前校验源目录身份、版本、运行时选择及适配器支持的模型、参数和权限设置。
 
-Worker 用 `asSubagent:true` 绑定父会话，可选 `inherit:true` 复用兼容的启动设置。选择不同 Harness 的子代理时传精确 `targetRef`，宿主复核 Muster Core 父会话处于「完全访问」，目标采用其常规启动权限。同源同 Harness 的外部 GUI 使用父会话最新已确认且可传递的原生设置，CLI 使用自身原生配置。创建复用跨平台宿主服务，见 [Worker 自动派活](worker-routing.md)。
+Worker 用 `asSubagent:true` 绑定父会话，可选 `inherit:true` 复用兼容的启动设置。默认关闭「配置权限」时，任何接入该工具的 Worker 都可用 `target:{targetRef}` 或 `target:{tierId}` 跨 Harness 创建子代理，目标采用自身的自动权限。同源同 Harness 的外部 GUI 使用父会话最新已确认且可传递的原生设置，CLI 使用自身原生配置。创建复用跨平台宿主服务，见 [Worker 自动派活](worker-routing.md)。
 
 ## 权限与人工确认执行门
 

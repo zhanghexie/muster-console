@@ -52,6 +52,11 @@ export function migrateMode(session: SessionMeta, fallback: GuiWorkerMode): GuiW
   }
 }
 
+/** A running handoff has its own explicitly authorized policy, even on legacy sessions. */
+export function hasConfiguredPermissions(session: SessionMeta | undefined): boolean {
+  return session?.configurePermissions === true || !!session?.workerRouting?.attempts.at(-1)?.crossHarness;
+}
+
 /** The Cursor ACP menu omits full access, so its implicit mode must be visible. */
 export function initialGuiWorkerMode(session: SessionMeta): GuiWorkerMode {
   if (session.runtime !== 'pi') return 'default';

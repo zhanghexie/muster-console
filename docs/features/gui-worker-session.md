@@ -417,7 +417,7 @@ Muster Core connect 用工作台 `resolveLlmConfigWithReload` 解析服务商和
 
 调度直接或经父 Worker 派活时，调度有权调整范围、验收口径及实现细节。任务疑问通过 `host.mail.send` 发给调度或父会话。隔离树交付就绪后调用 `requestIntegrate`，由工作区调度决定是否合入。推送、发布、凭据修改、数据删除和对外发送仍需明确授权。详情见 [Worker 创建与任务投递](worker-inject.md#调度权威与不可逆动作边界)。
 
-已注册 `host.sessions.create` 时，首条宿主说明提示 Worker 可把独立子任务交给子代理，传 `asSubagent: true`、`task` 和显式 `isolation`。可用 `inherit: true` 沿用父会话启动设置，也可传 `target: {targetRef}` 选择具体 Harness 和模型。「完全访问」的 Muster Core 父会话可在当前来源使用精确引用启动跨 Harness 子代理。完整创建用法见 [Worker 创建与任务投递](worker-inject.md)。
+已注册 `host.sessions.create` 时，首条宿主说明提示 Worker 可把独立子任务交给子代理，传 `asSubagent: true`、`task` 和显式 `isolation`。可用 `inherit: true` 沿用父会话启动设置，也可传 `target: {targetRef}` 选择具体 Harness 和模型。按档位创建时传 `target: {tierId}`。默认关闭「配置权限」时，任何接入该工具的父会话均可在当前来源直接启动跨 Harness 子代理。完整创建用法见 [Worker 创建与任务投递](worker-inject.md)。
 
 宿主说明按实际注册的工具提供状态上报、邮件、隔离交付和记忆等调用提示。项目指令由各 Harness 自己加载，工具参数随注册定义提供。模式 persona 和扩展提示、记忆与模式钩子按各自入口运行。目录快照通过 `cwd` 和源根 ID 引用已列出的路径，可读写范围、额外只读范围及隔离映射各自列出。全局行为规约从设置读取并原样附加。任务气泡显示正文，省略宿主标记的派活前缀。开启 [Harness 透明](trajectory-view.md) 后，预览省略成对的 automatic 宿主块。完整文本仍由发送记录保留，图片继续使用附件视图。
 

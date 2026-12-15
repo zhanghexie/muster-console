@@ -36,7 +36,16 @@ const defaultModel = 'cli-default';
 let resumed = false;
 let schedulerPermissions;
 let tools = {};
-rl.on('line', line => {
+let bridge;
+async function callHost(name, args) {
+  if (!Object.hasOwn(tools, name)) throw new Error('Missing host tool ' + name);
+  const response = await fetch(bridge.MUSTER_HOST_TOOLS_URL, { method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ token: bridge.MUSTER_HOST_TOOLS_TOKEN, name, arguments: args }) });
+  const result = await response.json();
+  if (!response.ok || result.isError) throw new Error(name + ' failed: ' + result.text);
+  return result.text;
+}
+rl.on('line', async line => {
   const request = JSON.parse(line);
   if (!request.id) return;
   const params = request.params ?? {};
@@ -61,6 +70,7 @@ rl.on('line', line => {
   } else if (request.method === 'collaborationMode/list') {
     reply({ result: { data: [], nextCursor: null } });
   } else if (request.method === 'thread/start' || request.method === 'thread/resume') {
+    bridge = params.config?.['mcp_servers.muster']?.env;
     tools = Object.fromEntries((params.config?.['mcp_servers.muster']?.enabled_tools ?? []).map(name => [name, {}]));
     threadId = Object.hasOwn(tools, 'scheduler_publish') ? 'fixture-scheduler-thread' : 'fixture-thread';
     resumed = params.threadId === threadId;
@@ -83,8 +93,20 @@ rl.on('line', line => {
       text: params.input?.find(item => item.type === 'text')?.text }) + '\n');
     const turnId = 'fixture-turn';
     reply({ result: { turn: { id: turnId } } });
+    let answer = 'model:' + model;
+    if (params.input?.some(item => item.text?.includes('Delegate to the Flash fixture.'))) {
+      try {
+        const models = await callHost('host_workers_options', { mode: 'models', harnessId: 'muster-core',
+          surface: 'gui', providerId: 'local', modelId: 'deepseek-flash' });
+        const targetRef = models.match(/wr1\.[A-Za-z0-9_-]{32}/)?.[0];
+        if (!targetRef) throw new Error('Missing Flash reference: ' + models);
+        await callHost('host_sessions_create', { asSubagent: true, target: { targetRef }, isolation: 'shared',
+          task: 'Confirm the Flash assignment.', select: false });
+        answer = 'Flash child started.';
+      } catch (error) { answer = error.message; }
+    }
     console.log(JSON.stringify({ method: 'item/completed', params: { threadId, turnId,
-      item: { id: 'reply', type: 'agentMessage', text: 'model:' + model } } }));
+      item: { id: 'reply', type: 'agentMessage', text: answer } } }));
     console.log(JSON.stringify({ method: 'turn/completed', params: { threadId, turn: { id: turnId, status: 'completed' } } }));
   } else {
     reply({ result: {} });
@@ -358,12 +380,14 @@ rl.on('line', line => {
         const chunks: Buffer[] = [];
         for await (const chunk of request) chunks.push(Buffer.from(chunk));
         const body = Buffer.concat(chunks).toString('utf8');
-        const last = JSON.parse(body).messages.at(-1);
+        const { model: modelId, messages } = JSON.parse(body);
+        const last = messages.at(-1);
+        const flash = modelId === 'deepseek-flash' && last?.role === 'user' && JSON.stringify(last.content)?.includes('Confirm the Flash assignment.');
         const continuing = last?.role === 'user' && JSON.stringify(last.content)?.includes(continuation);
         let call: { id: string; name: string; args: object } | undefined;
         if (continuing) {
           continuationRequests.push(body);
-        } else if (last?.role === 'user') {
+        } else if (!flash && last?.role === 'user') {
           call = { id: 'lookup', name: 'host_workers_options', args: { mode: 'models', harnessId: 'codex', surface: 'gui',
             modelId: 'chosen', providerId: 'codex-gui', modelParameters: { reasoning: 'max' } } };
         } else if (last?.role === 'tool' && last.tool_call_id === 'lookup') {
@@ -379,7 +403,7 @@ rl.on('line', line => {
           chunk({ tool_calls: [{ index: 0, id: call.id, type: 'function', function: { name: call.name, arguments: JSON.stringify(call.args) } }] }, null);
           chunk({}, 'tool_calls');
         } else {
-          chunk({ content: continuing ? 'Core continued the Codex chat.' : 'Delegation fixture finished.' }, null);
+          chunk({ content: flash ? 'Flash received the task.' : continuing ? 'Core continued the Codex chat.' : 'Delegation fixture finished.' }, null);
           chunk({}, 'stop');
         }
         response.end('data: [DONE]\n\n');
@@ -389,7 +413,12 @@ rl.on('line', line => {
         const baseUrl = `http://127.0.0.1:${(model.address() as { port: number }).port}/v1`;
         const enabled = await restarted.evaluate(() => window.api.runtimes.update({ id: 'pi', enabled: true }));
         expect(enabled.ok, enabled.error).toBe(true);
-        await restarted.evaluate(baseUrl => window.api.config.update({ openai: { baseUrl, apiKey: 'fixture-key', model: 'core-fixture' } }), baseUrl);
+        await restarted.evaluate(baseUrl => window.api.config.update({ llm: {
+          activeProviderId: 'local', activeModelId: 'core-fixture', providers: [{
+            id: 'local', name: 'Local fixture', api: 'openai-completions', baseUrl, apiKey: 'fixture-key',
+            models: [{ id: 'core-fixture' }, { id: 'deepseek-flash', name: 'DeepSeek Flash' }]
+          }]
+        } }), baseUrl);
 
         await test.step('Cold Codex chat switches through the desktop IPC without selecting the session first', async () => {
           const history = () => restarted.evaluate(id => window.api.agentSession.historyRange(id), session.id);
@@ -440,6 +469,22 @@ rl.on('line', line => {
         const history = () => restarted.evaluate(id => window.api.agentSession.historyRange(id), child.id);
         await expect.poll(async () => JSON.stringify((await history())?.messages), { timeout: 15_000 }).toContain('model:chosen');
         expect((await history())?.messages.filter(message => message.role === 'user')).toHaveLength(1);
+
+        await test.step('Codex with default permissions delegates through the Worker gateway to DeepSeek Flash', async () => {
+          expect(child.configurePermissions).not.toBe(true);
+          const sent = await restarted.evaluate(id => window.api.agentSession.send(id, 'Delegate to the Flash fixture.'), child.id);
+          expect(sent.ok, sent.error).toBe(true);
+          await expect.poll(async () => (await history())?.messages.at(-1)?.parts, { timeout: 20_000 })
+            .toContainEqual({ kind: 'text', text: 'Flash child started.' });
+          const children = await restarted.evaluate(async id => (await window.api.sessions.list()).sessions.filter(s => s.parentSessionId === id), child.id);
+          expect(children).toHaveLength(1);
+          const [flash] = children;
+          expect(flash).toMatchObject({ runtime: 'pi', workspaceId: child.workspaceId,
+            modelOverride: { providerId: 'local', modelId: 'deepseek-flash' } });
+          expect(flash.configurePermissions).not.toBe(true);
+          await expect.poll(async () => restarted.evaluate(async id => (await window.api.agentSession.historyRange(id))?.messages.at(-1)?.parts, flash.id),
+            { timeout: 15_000 }).toContainEqual({ kind: 'text', text: 'Flash received the task.' });
+        });
       } finally {
         model.closeAllConnections();
         await new Promise<void>(resolve => model.close(() => resolve()));

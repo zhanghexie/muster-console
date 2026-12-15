@@ -22,7 +22,7 @@ import type { ChatRuntimeId } from '../../../shared/agentRuntimeCapabilities';
 import { renderWorkerDirectoryScope } from '../../../shared/workspaceExecutionContext';
 import { captureWorkspaceExecutionContext } from '../../workspaceExecutionContext';
 import { controlRootFor } from '../../workspacePaths';
-import type { HostCore, SessionEntry } from './internal';
+import { hasConfiguredPermissions, type HostCore, type SessionEntry } from './internal';
 import { getDriver, log } from './base';
 import { currentTurnUserTs, prepareHostIntro, recordInjectionSnapshot } from './injection';
 import { handleApprovalRequest, handleUserQuestionRequest } from './approvals';
@@ -144,7 +144,7 @@ async function prepareConnection(host: HostCore, entry: SessionEntry, requiredRe
   const contextKey = JSON.stringify([workspaceContext ?? null, expertPrompt]);
   const resolved = resolveConnectionModel({ runtimeId: entry.runtimeId, session, llmNow, resolvedMode });
   const driver = getDriver(host, entry.runtimeId);
-  const configurePermissions = session?.configurePermissions === true || !!session?.workerRouting?.attempts.at(-1)?.crossHarness;
+  const configurePermissions = hasConfiguredPermissions(session);
   const originalIdentity = JSON.stringify([session?.configurePermissions, session?.runtime, session?.cwd, session?.piModeId, session?.modelOverride, driver?.connectionVersion]);
   const modeModel = entry.runtimeId === 'pi' ? resolvedMode?.connectExtras.modelOverride as SessionMeta['modelOverride'] : undefined;
   const explicit = session?.modelOverride ?? (modeModel ? resolved.effModel : undefined);
