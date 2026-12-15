@@ -211,7 +211,7 @@ for (const lang of ['zh', 'en']) {
           <track kind="captions" src="media/demo.vtt" srclang="${t('zh-CN','en')}" label="${t('简体中文','English')}">
         </video>
       </div>
-      <figcaption id="demo-note">${t('桌面与 Android 模拟器实录，使用演示项目、预设回复、本地 CLI 测试程序和示例工作流。','Desktop and Android emulator footage with sample projects, scripted replies, a local CLI test program and sample workflows.')} <a href="media/workspaces.png">${t('查看原图','Full screenshot')}</a> · <a href="media/demo.mp4" download>${t('下载影片','Download film')}</a> · <a href="media/demo.vtt" download>${t('中文字幕','English captions')}</a></figcaption>
+      <figcaption id="demo-note">${t('桌面与 Android 模拟器实录，使用演示项目、预设回复、本地 CLI 测试程序和示例工作流。','Desktop and Android emulator footage with sample projects, scripted replies, a local CLI test program and sample workflows.')} <a href="media/demo.mp4" download>${t('下载影片','Download film')}</a> · <a href="media/demo.vtt" download>${t('中文字幕','English captions')}</a></figcaption>
     </figure>
     <div class="chapters" role="group" aria-label="${t('影片章节','Film chapters')}">${chapterLinks}</div>
   </section>
