@@ -177,6 +177,13 @@ try {
     resolveExecutable: async () => ({ ok: true, executable, packaged: false })
   });
 
+  await check('SDK 升级后原生配置缓存使用当前版本', async () => {
+    const { nativeExecutableVersion } = await import(pathToFileURL(compile('main/agentSession/drivers/nativeExecutableVersion.ts')));
+    const { resolveUserClaudeExecutable } = await import(pathToFileURL(compile('main/agentSession/drivers/claude/claudeSdk.ts')));
+    const sdkVersion = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).dependencies['@anthropic-ai/claude-agent-sdk'];
+    assert.equal(driver.nativeConfigVersion(), nativeExecutableVersion(resolveUserClaudeExecutable(), `claude-agent-sdk-${sdkVersion}:${driver.connectionVersion}`));
+  });
+
   // ============ A. connect options ============
   await check('multi-root options：额外可写目录进 SDK，隔离源仓不进', async () => {
     const extra = path.join(tmp, 'second-root');
@@ -302,12 +309,23 @@ try {
     handle.emit({ type: 'system', subtype: 'init', permissionMode: 'dontAsk' });
     await waitFor(() => conn.getNativeConfig().options[0].currentValue === 'dontAsk', 'native init');
     const requested = [];
-    handle.setPermissionMode = async mode => requested.push(mode);
+    handle.setPermissionMode = async mode => { requested.push(mode); };
     await conn.setNativeConfig('permissionMode', 'auto');
     assert.deepEqual(requested, ['auto']);
     assert.equal(conn.getNativeConfig().options[0].currentValue, 'dontAsk');
     handle.emit({ type: 'system', subtype: 'status', permissionMode: 'auto' });
     await waitFor(() => conn.getNativeConfig().options[0].currentValue === 'auto', 'native status');
+    handle.setPermissionMode = async () => ({ mode: 'plan' });
+    await conn.setNativeConfig('permissionMode', 'acceptEdits');
+    assert.equal(conn.getNativeConfig().options[0].currentValue, 'plan', 'record the SDK-confirmed mode');
+    const pending = Promise.withResolvers();
+    handle.setPermissionMode = () => pending.promise;
+    const late = conn.setNativeConfig('permissionMode', 'auto');
+    handle.emit({ type: 'system', subtype: 'status', permissionMode: 'default' });
+    await waitFor(() => conn.getNativeConfig().options[0].currentValue === 'default', 'newer status');
+    pending.resolve({ mode: 'auto' });
+    await late;
+    assert.equal(conn.getNativeConfig().options[0].currentValue, 'default', 'late reply cannot overwrite newer status');
     await assert.rejects(() => conn.setNativeConfig('permissionMode', 'bypassPermissions'), /startup|launch/i);
     await conn.close();
   });

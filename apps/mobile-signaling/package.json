@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "engines": {
-    "node": ">=22.12.0"
+    "node": ">=22.19.0"
   },
   "scripts": {
     "dev": "wrangler dev",
@@ -14,11 +14,11 @@
     "deploy": "wrangler deploy"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "5.20261129.1",
+    "@cloudflare/workers-types": "5.20261216.1",
     "esbuild": "0.28.2",
-    "miniflare": "5.20261129.0-beta",
+    "miniflare": "5.20261216.0",
     "typescript": "5.9.3",
-    "wrangler": "4.170.0",
-    "ws": "8.21.1"
+    "wrangler": "4.176.0",
+    "ws": "8.23.4"
   }
 }

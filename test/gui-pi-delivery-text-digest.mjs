@@ -5,7 +5,8 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { Agent } from '@earendil-works/pi-agent-core';
-import { AssistantMessageEventStream, Type } from '@earendil-works/pi-ai';
+import { AssistantMessageEventStream } from '@earendil-works/pi-ai';
+import { Type } from 'typebox';
 import { createSharedCompiler } from './helpers/shared-compile.mjs';
 import { removeWorkspaceFixture } from './helpers/workspace-fixture.mjs';
 

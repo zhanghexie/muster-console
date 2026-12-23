@@ -137,8 +137,9 @@ test('native browser webview: human input, live overlays, viewport, download and
     keyboardScope: 'Native keyboard and Unicode commit automated; OS IME candidate-window interaction requires manual verification.'
   };
   try {
+    // The fixture compares exact sRGB pixels. Keep the monitor's color profile out of the capture.
     app = await _electron.launch({ executablePath: nodeRequire('electron') as unknown as string,
-      args: [repoRoot, '--disable-gpu', '--in-process-gpu'], cwd, env, timeout: 60_000 });
+      args: [repoRoot, '--disable-gpu', '--in-process-gpu', '--force-color-profile=srgb'], cwd, env, timeout: 60_000 });
     win = await app.firstWindow(); win.setDefaultTimeout(8000);
     win.on('pageerror', error => errors.push(error.message));
     await win.locator('.app-shell').waitFor({ timeout: 30_000 });

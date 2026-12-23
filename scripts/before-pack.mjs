@@ -1,10 +1,9 @@
 /**
  * electron-builder beforePack 钩子：依赖收集前剔除非目标平台的 @esbuild 预编译二进制。
  *
- * 为什么有这么多平台二进制：`esbuild` 是 `@earendil-works/chord`（pi-coding-agent 闭包内）的真实
- * 运行时依赖，不能整包排除；它把 26 个平台包全列进 optionalDependencies，而 pi-coding-agent 自带
- * npm-shrinkwrap.json 会把它们全装进嵌套 node_modules（绕过了 npm 的 os/cpu 过滤），traversal
- * 收集器再把嵌套包提升到顶层，于是 android / darwin / linux / aix / sunos …… 全套都进了安装包。
+ * 旧版 Pi 通过 `@earendil-works/chord` 在运行时依赖 esbuild，shrinkwrap 曾将全平台二进制
+ * 装进嵌套 node_modules，traversal 收集器又将它们提升到顶层。Pi 1.10.0 已移除这条依赖，
+ * esbuild 由本项目的构建脚本直接使用。仍按目标平台裁剪，防止生产依赖再次带入全平台包。
  * 0.1.22 实测：非 win32-x64 的 25 个包共 271MB，占解包树 36%。
  *
  * 为什么不用 electron-builder 的 files 排除：按包名排除只能写成平台专属的

@@ -220,15 +220,14 @@ type PiApi = {
   }) => void;
 };
 
-async function registerToolsFactory(
+function registerToolsFactory(
   ctx: AppContext,
   wsId: string | undefined,
   /** A4 轮级工具可见性：本会话隐藏面（prompt-task 轮非空；交互会话为空集全量） */
   hidden: TurnHiddenTools,
   opts: { workspaceContext: WorkspaceExecutionContext; callerId: string; delivery: SchedulerPiDelivery;
     supportsCaptureImages(): boolean }
-): Promise<(api: PiApi) => void> {
-  const { Type } = await import('@earendil-works/pi-ai');
+): (api: PiApi) => void {
   const projected = schedulerProjectedCatalog(hidden);
   const projectedNames = new Set(projected.map(entry => entry.name));
   const abortKey = turnAbortKey(wsId);
@@ -236,12 +235,8 @@ async function registerToolsFactory(
   const registerOneIn = (targetApi: PiApi) => (def: RegisteredTool): void => {
     if (!projectedNames.has(def.name) && !isSchedulerRegisterableTool(def.name)) return;
     const apiName = toApiName(def.name);
-    // A7：有命名参数的工具直接注册目录里的真实参数 JSON Schema（catalog 的 parameters
-    // 本就含 properties/required/中文参数说明；pi 校验层 validateToolArguments 对裸
-    // JSON Schema 有显式分支，非 TypeBox 形态走 coercion，亲验 130 工具全过）。模型
-    // 因此能看到参数结构，不再靠 description 文字猜。无 properties 的工具（无参
-    // list/status 类，静态 11 个）保持 arguments_json 泛型兜底。dangerous 工具经
-    // getToolDef 合入 confirmNote 参数（reason 只保留执行兼容）（与 getCatalogInfo 目录视图同源）。
+    // Pi 直接校验 JSON Schema。无命名参数的入口仍接受旧会话的 arguments_json。
+    // dangerous 工具经 getToolDef 合入 confirmNote，与目录视图同源。
     const registered = getToolDef(def.name) ?? def;
     targetApi.registerTool({
       name: apiName,
@@ -252,13 +247,15 @@ async function registerToolsFactory(
       promptSnippet: catalogSnippetFor(def),
       parameters: hasNamedParameters(registered)
         ? registered.parameters
-        : Type.Object({
-            arguments_json: Type.Optional(
-              Type.String({
+        : {
+            type: 'object',
+            properties: {
+              arguments_json: {
+                type: 'string',
                 description: 'JSON object string of the tool arguments; may be omitted or {} when there are none'
-              })
-            )
-          }),
+              }
+            }
+          },
       async execute(
         _id: string,
         params: { arguments_json?: string } & Record<string, unknown>,
@@ -589,7 +586,7 @@ async function createPiSession(
   let session: PiSessionHandle | undefined;
   let stopRequestCapture: (() => void) | undefined;
   let modeTools: ModeToolBinding | undefined;
-  const registerTools = await registerToolsFactory(
+  const registerTools = registerToolsFactory(
     ctx,
     args.headless?.abortKey ?? args.wsId,
     turnHidden,
@@ -627,9 +624,11 @@ async function createPiSession(
   try {
     extensionFactories.push(createSchedulerWorkerRoutingExtension(workspaceContext.workspaceId,
       () => summarizeWorkerRoutingTiers(ctx.config.get(), workspaceContext.workspaceId)));
+    const settingsManager = pi.SettingsManager.create(args.cwd, agentDir);
     const resourceLoader = createSkillSourceLoader(pi, {
       cwd: args.cwd,
       agentDir,
+      settingsManager,
       additionalSkillPaths: skillPaths,
       appendSystemPrompt: appendSegments,
       extensionFactories
@@ -639,6 +638,10 @@ async function createPiSession(
     await resourceLoader.reload({
       resolveProjectTrust: async () => true
     });
+    // reload 会重读设置。只覆盖缺省值，不写入用户或项目的 settings.json。
+    if (settingsManager.getSettings().steeringMode === undefined) {
+      settingsManager.applyOverrides({ steeringMode: 'all' });
+    }
     assertLlmCurrent();
     assertWorkspaceExecutionContextCurrent(ctx.config.get(), workspaceContext);
 
@@ -683,6 +686,7 @@ async function createPiSession(
       model,
       modelRuntime,
       resourceLoader,
+      settingsManager,
       sessionManager,
       tools: toolNames,
       // A4 轮级工具可见性：prompt-task 轮排除被裁工具（pi「Applies after tools」，下一回合/

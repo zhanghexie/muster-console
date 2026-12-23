@@ -149,7 +149,7 @@ Agent 专用 CDP 代理对 `Runtime.evaluate` 与 `Runtime.callFunctionOn` 强�
 | 视口 | setViewport（reset:true 重置）；Emulation override，尺寸按既有 320–3840×320–2160 范围处理；只清本工具的 override，guest 换代重应用 |
 | 弹窗 | dialog list/accept/dismiss/policy；由 preload 同步桥处理 Electron JS 弹窗 |
 | 存储 | cookies get/set/clear 与 localStorage/sessionStorage get/set/remove/clear；仍受共享登录态语义约束（set 时宿主归一化 playwright addCookies 契约：url 优先剔除多余 domain/path，domain 定位缺省 path=/） |
-| 录屏 | recording start/stop/status/cancel；只对已可见网页启动，隐藏页返回 `capability_unsupported`，不自动显页；CDP JPEG 采集 → WebCodecs VP8 → WebM，关页/换代清理 |
+| 录屏 | recording start/stop/status/cancel；只对已可见网页启动，隐藏页返回 `capability_unsupported`，不自动显页；CDP JPEG 采集 → WebCodecs VP8 → WebM。缩放显示器返回的小数宽高按画布规则向下取整，编码、容器和文件回执使用相同尺寸。关页或换代时清理 |
 | 用法文档 | 公开面使用 `host.browser.run` 单入口；参数细节在 `~/.muster/skills/browser/SKILL.md`，`browserHelp.ts` 保留作参考数据 |
 
 工具仍由调度 executor、GUI Worker Catalog tools、CLI Shell API 三条既有通路开放。观测类沿用 read 档，动作类沿用 browser 档；非空文件赋值另走直接人工范围确认。GUI Worker 使用当前宿主回合范围，CLI Worker 使用其进程启动时冻结的目录租约，不用 GUI 备用路径重算；进程换代、退出或 GUI 回合换代时旧操作失效。权限不足或调用身份不明时拒绝上传。
@@ -239,7 +239,7 @@ Agent 专用 CDP 代理对 `Runtime.evaluate` 与 `Runtime.callFunctionOn` 强�
 | `test/unit/browser-webview-stack.spec.tsx` | 稳定 guest 栈、后台挂载不切选择、显隐与 detach、人工工作面滚轮 |
 | `test/unit/browser-background-owner.spec.tsx` | 同会话/跨会话后台开页不改变当前内容、草稿与焦点 |
 | `test/e2e/browser-background-parallel.spec.ts` | 真实 Worker token、冷挂载、AB 后台 DOM 动作与宿主/前景 C 原生键入、网站同步/延迟 focus、先人工激活后切走、同页 FIFO、跨页进展、失败恢复、maUi 状态与人工手势门 |
-| `test/e2e/browser-execution-preview.spec.ts` | 文件名沿用历史；当前测真实 webview 像素和用户原生输入/Unicode 提交/Tab/拖拽/双轴滚轮、实际重叠浮层、防穿透、视口、下载与可播放录屏 |
+| `test/e2e/browser-execution-preview.spec.ts` | 文件名沿用历史；固定 sRGB 色彩配置，测真实 webview 像素和用户原生输入/Unicode 提交/Tab/拖拽/双轴滚轮、实际重叠浮层、防穿透、视口、下载与可播放录屏 |
 | `test/e2e/browser-webview-regression.spec.ts` | 冷启动观察、原生工作面/露条、跨工作区 guest 与草稿/页面内存保留、明确能力拒绝 |
 | `test/browser-crash-policy.mjs` / `test/browser-tab-lifecycle.mjs` | 退避策略和上限。用可控计时验证关闭、换代、显式导航取消以及耗尽后无自动重载 |
 | `test/unit/browser-crash-overlay.spec.tsx` / `test/e2e/browser-crash-recovery.spec.ts` | 错误卡与重试交互。真实 Electron 验证关闭销毁、崩溃后历史与连接恢复，以及宿主渲染进程重载后同一标签的错误卡和 Retry |

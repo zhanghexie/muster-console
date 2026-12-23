@@ -5,11 +5,13 @@
 
 ## 总览
 
+桌面开发建议使用 Node.js 24 LTS 的 24.15.0 或更新补丁。jsdom 30 要求 `^22.22.2 || ^24.15.0 || >=26`，旧版 Node.js 可能在安装时提示 `EBADENGINE`。Vitest 4 在 `vmThreads` 池中通过 `maxWorkers` 限制并发，测试回调按实际签名声明，避免把可构造的 mock 当作普通函数传入。
+
 | 层 | 命令 | 框架 | 位置 | 跑什么 |
 |----|------|------|------|--------|
 | 离线自测 | `npm test`；显式专项见下文 | 自造 runner（`test/run.mjs`，默认并发 2） | `test/*.mjs`（平铺） | 日常纯函数/主进程回归子集 + audit 静态守卫按改动闭包并入；真实 Git、视觉走专项。EXCLUDE 白名单里的脚本需要活的应用/本机配置，不进离线套件 |
-| 组件单测 | `npm run test:unit` | Vitest 3 + jsdom + Testing Library | `test/unit/**/*.spec.{ts,tsx}` | 渲染层组件/Hook/store 行为；`window.api` 由 Proxy mock 提供 |
-| Electron E2E | `npm run test:e2e` | Playwright 1.63（`_electron`） | `test/e2e/**/*.spec.ts` | 真 app（out/ 构建产物）+ dev-sandbox 隔离 + mock-llm：启动冒烟、沙箱 fixture、Agent 管线与危险操作确认门 |
+| 组件单测 | `npm run test:unit` | Vitest 4 + jsdom + Testing Library | `test/unit/**/*.spec.{ts,tsx}` | 渲染层组件/Hook/store 行为；`window.api` 由 Proxy mock 提供 |
+| Electron E2E | `npm run test:e2e` | Playwright 1.66（`_electron`） | `test/e2e/**/*.spec.ts` | 真 app（out/ 构建产物）+ dev-sandbox 隔离 + mock-llm：启动冒烟、沙箱 fixture、Agent 管线与危险操作确认门 |
 
 开发沙箱通过 `src/main/devSandboxGit.ts` 初始化演示仓库；Git 初始化失败会中止，后续每次写操作前核验本地 `.git` 与实际仓库根目录，避免误操作父仓库。Windows 启动 Git 时从短路径通过 `-C` 指定目标并启用 `core.longpaths`；系统或 Git 仍可能拒绝过长路径，报错时将测试目录或项目路径缩短。`test/dev-sandbox-git.mjs` 覆盖初始化失败、仓库身份及真实 Git 长路径场景。
 
@@ -254,7 +256,7 @@ npm run hooks:uninstall           # 仅卸载指向 scripts/githooks 的本地�
 
 ## 组件单测（test/unit/）
 
-- `vitest.config.ts`：jsdom 环境、`globals: true`、只扫 `test/unit/`；渲染层无路径别名（相对导入），无需 alias 配置。`pool: 'vmThreads'`：每个 spec 仍是独立 vm 上下文，但 jsdom 等模块跨文件复用，默认最多 2 个 Worker；保持每文件隔离，不用 `--no-isolate`。
+- `vitest.config.ts`：jsdom 环境、`globals: true`、只扫 `test/unit/`；渲染层无路径别名（相对导入），无需 alias 配置。`pool: 'vmThreads'`：每个 spec 仍是独立 vm 上下文，但 jsdom 等模块跨文件复用，默认最多 2 个 Worker；保持每文件隔离，不用 `--no-isolate`。部件测试夹具从公共的 `jsdom.virtualConsole` 取得构造器，为每个窗口单独收集脚本错误。
 - `test/unit/setup.ts` 每用例重装 `window.api` mock + 挂 renderer 的 i18n 实例 + RTL cleanup。
 - **api-mock**（`test/unit/helpers/api-mock.ts`）：Proxy 生成任意 `api.a.b.c()` 的 `vi.fn`，默认 resolve `DEFAULTS` 里 store 启动即解构的形状（sessions.list / workspaces.list / config.get / runtimes.list / notify.list）；`api.on(channel, cb)` 返回真卸载函数，`currentApiMock().emit(channel, payload)` 模拟主进程推送（IPC_EVENT_CHANNELS）；`mockOf('sessions.list')` 断言调用；`override()` 覆盖默认返回。真实契约以 `src/preload/index.ts` 的 `WorkbenchApi` 为准（type-only import，不执行 preload）。 检查全局轻提示的组件用例通过 `helpers/app-tips.tsx` 挂载实际的 `AppTipHost`，历史错误先点击「查看详情」。每例卸载后清除轻提示和计时器。
 - 现有样板：`panel-history.spec.tsx`（返回/前进双栈 + 回放抑制窗）、`motion-presence.spec.tsx`（usePresence 进出场契约，MOTION 与 base.css `--dur-*` 对齐的 JS 侧守卫）、`confirm-dialog.spec.tsx`（ui:confirm 事件 → 弹窗 → respondConfirm 回传 → 退场卸载，全链路样板）。

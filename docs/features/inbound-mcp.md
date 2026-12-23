@@ -55,9 +55,11 @@ Kimi 等 ACP GUI 使用 `drivers/acp/driver.ts` 的 `session/new.mcpServers` 投
 
 `test/integration/builtin-mcp-native.mjs` 用隔离 HOME/配置、真实官方 CLI、本地模型协议夹具、生产配置写入器、生产 stdioEntry/宿主 HTTP 网关执行只读 `sessions.readMessages` 夹具。通过要求：宿主处理器收到精确 nonce、生成唯一 proof、proof 出现在引擎下一次模型请求中且引擎正常退出。只有模型响应和只读数据源为夹具，MCP 客户端与传输是真实实现；不等同于真实云模型选择工具能力、真实用户账号或 Electron UI 验收。
 
+macOS 上的 Pi 1.10.0 已通过 `node test/integration/builtin-mcp-native.mjs pi pi-gui`。CLI 扩展与 GUI 桥接源各完成一次宿主工具调用，第二次本地模型请求均带回结果。测试从实际安装包读取入口和版本，未验证 Windows 或 Linux 上的 1.10.0。
+
 Windows 通过：Kimi 2.4.1、Grok 1.0.70、Command Code 1.88.2、Cline 3.0.74、Kilo 7.8.18、Copilot 1.0.105、Hermes 0.19.0、Pi 1.4.0、OMP 18.14.2、Muse 1.4.14-R7309.1、ZCode CLI 0.17.1（官方 Desktop 3.17.1 资源）、MiMo 0.1.16。Pi/OMP GUI 的原有桥接源也在真实引擎中通过同样 proof 回传验证，未启动 Electron GUI。
 
-Devin 3000.11.234 官方 Windows 二进制已通过原生 `mcp list` 识别生成的 muster 配置；隔离账号未登录，打印模式进入登录选择，`auth status` 确认 Not logged in，因此没有完成 tools/call，不能宣称真实调用通过。Windows 原生目录查询要求隔离 USERPROFILE 下存在标准 AppData 子目录，测试已补齐，并关闭其它工具配置的默认导入；旧版布局仍仅离线测试。macOS/Linux 均仅参数化路径/错误分支代码测试，未真机验证。其他既有引擎未在本次重新进行真实调用验收。
+Devin 3000.11.234 官方 Windows 二进制已通过原生 `mcp list` 识别生成的 muster 配置；隔离账号未登录，打印模式进入登录选择，`auth status` 确认 Not logged in，因此没有完成 tools/call，不能宣称真实调用通过。Windows 原生目录查询要求隔离 USERPROFILE 下存在标准 AppData 子目录，测试已补齐，并关闭其它工具配置的默认导入；旧版布局仍仅离线测试。Devin 在 macOS/Linux 仅做了路径与错误分支的参数化测试，未真机验证。其他既有引擎未在本次重新进行真实调用验收。
 
 ---
 

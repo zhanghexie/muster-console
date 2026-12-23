@@ -101,7 +101,7 @@ pi 落地（边界事实）: agent-session.js:754 把数组 \n\n join 成【单�
 
 目录事实注册为 A3 `scheduler.system.workspace-context`，按第三段 `workspace-context` 独立计量。`chat:context` 和设置页 `capabilities:get` 共用装配器：忙时展示当前操作快照，空闲展示下一轮目录范围，保留历史 cwd；不可用来源显示错误段，执行则拒绝。设置页 MCP 信息也按目标工作区解析。目录事实不把宿主协议正文复制进提示词。
 
-调度模型配置、资源加载器及 `createAgentSession.agentDir` 与 GUI Core 共用 `userData/muster-core`。技能目录经 `skillSources.ts` 共用快照内路径、物理去重和 SDK 同名恢复，原生目录使用限定名，详见 [skills.md](skills.md)。
+调度模型配置、资源加载器及 `createAgentSession.agentDir` 与 GUI Core 共用 `userData/muster-core`。调度的资源加载器和会话共用同一个 `SettingsManager`。加载设置后，若项目与全局均未指定 `steeringMode`，仅在内存中设为 `all`，让[连续插话](send-queue-panel.md)随下一次模型请求一起投递。技能目录经 `skillSources.ts` 共用快照内路径、物理去重和 SDK 同名恢复，原生目录使用限定名，详见 [skills.md](skills.md)。
 
 分叉同样在加载 SDK 前捕获原会话来源并登记全根占用，不覆盖交互调度预览。`forkSessionFile.ts` 在内存中用 SDK 解析、验证原档案，不改写原文件；新档案的 header、metadata 和种子均由 SDK 生成，以独占创建方式立即写入 JSONL。即使截点只有用户消息，也能在下一次模型回合前冷启动重开，不依赖 Pi 等待助手消息的延迟写盘。新 header 的 parentSession 指向原档案，缺失、变更或失效的来源明确拒绝。
 
@@ -117,7 +117,7 @@ catalogAppendixText 只讲常驻直调流程（run 入口动作词表与技能�
 
 发现层（tools.search/tools.call）已随 R5 退役：没有按需发现轮次，未注册能力即不可达。run 入口（browser.run 等）在 executor 内按 action 展开真实目标并经 runFactory 预检参数（可纠正英文错误），透传可信身份和取消；仅 Worker 可用的入口不对调度注册。旧目录、帮助、状态、直投、专用问答/汇报等重复模型入口及 handler 已删除；UI IPC 和扩展 SDK 原生接口保持独立。详见 [tool-discovery.md](tool-discovery.md)。
 
-有命名参数的常驻入口注册真实 schema，无参数入口保留 arguments_json 兼容；resolveToolCallArgs 统一解析旧字符串或命名字段。run 入口的 params 经 runFactory per-action 预检；危险确认参数、模式/路径、deny/ask/rewrite、动态工具信任门继续由原权限层在真实目标上执行，注册不构成授权。
+调度工具直接注册 JSON Schema，由 Pi 校验。有命名参数的入口使用目录中的参数定义，无命名参数的入口接受空对象或可选的 `arguments_json` 字符串。`resolveToolCallArgs` 统一解析旧字符串或命名字段。run 入口的 params 经 runFactory per-action 预检；危险确认参数、模式/路径、deny/ask/rewrite、动态工具信任门继续由原权限层在真实目标上执行，注册不构成授权。
 
 buildCatalogAppendix 的短指引用于调度提示词和设置页只读预览；hiddenTools 限制注册面。静态定义总数不等于向模型恒注入的 schema 数量。
 
@@ -184,7 +184,7 @@ buildCatalogAppendix 的短指引用于调度提示词和设置页只读预览�
 
 调度器使用 `src/main/agent/piMicrocompact.ts` 优先从 `sessionManager.buildSessionProjection()` 读取模型仍可见的轮询文本来估算节省量，旧 SDK 句柄回退到可用的条目接口。触发后执行 **`compactSession(wsId, 定向摘要指令)`**。`buildMicroCompactInstructions` 经 `safeCompactSession` 传入 Pi 的全会话压缩，要求旧轮询各留一行结论、每类最近 `micro.keepRecent` 条完整保留（缺省 5）、任务决策逐字保留。实际保留情况取决于摘要模型。
 
-2026-09-23 的 spike 确立了当时采用定向摘要的实现。现装 Pi 1.4.0 仍采用追加式转录，并已支持通过回合边界草案追加 `context_edit`，按原条目 ID 改变当前分支的模型可见内容。调度 Pi 已接入同源的局部摘录与跨代折叠，轮询候选按最新投影估算。[Core 上下文压缩](core-context-compression.md)。SDK 1.4.0 投影、重开与分叉实验
+2026-09-23 的 spike 确立了当时采用定向摘要的实现。内置 Pi 1.10.0 采用追加式转录，并已支持通过回合边界草案追加 `context_edit`，按原条目 ID 改变当前分支的模型可见内容。调度 Pi 已接入同源的局部摘录与跨代折叠，轮询候选按最新投影估算。[Core 上下文压缩](core-context-compression.md)。SDK 1.4.0 投影、重开与分叉实验
 
 ### 白名单（读类轮询，逐个评估）
 

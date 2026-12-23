@@ -38,11 +38,12 @@ const PATCHES = [
                 resolve(ok);`,
   },
   {
-    label: 'WSClient handshake-timeout listener cleanup',
-    before: `                    this.logger.error('[ws]', \`handshake timeout after \${this.handshakeTimeoutMs}ms\`);
-                    wsInstance.removeAllListeners();`,
-    after: `                    this.logger.error('[ws]', \`handshake timeout after \${this.handshakeTimeoutMs}ms\`);
-                    wsInstance.removeAllListeners('open');`,
+    label: 'WSClient detached socket cleanup',
+    before: `    detachSocket(socket) {
+        socket.removeAllListeners();`,
+    after: `    detachSocket(socket) {
+        socket.removeAllListeners();
+        socket.once('close', () => this.musterOpenSockets.delete(socket));`,
   },
   {
     label: 'WSClient reconnect generation fences',
@@ -59,16 +60,16 @@ const PATCHES = [
             });`,
     after: `            const tryConnect = () => __awaiter(this, void 0, void 0, function* () {
                 if (currentGeneration !== this.reconnectGeneration)
-                    return { ok: false, retryable: false, cancelled: true };
+                    return { ok: false, retryable: false };
                 this.reconnectInfo.lastConnectTime = Date.now();
                 const pullResult = yield this.pullConnectConfig();
                 if (currentGeneration !== this.reconnectGeneration)
-                    return { ok: false, retryable: false, cancelled: true };
+                    return { ok: false, retryable: false };
                 if (!pullResult.ok)
                     return pullResult;
                 const connected = yield this.connect();
                 if (currentGeneration !== this.reconnectGeneration)
-                    return { ok: false, retryable: false, cancelled: true };
+                    return { ok: false, retryable: false };
                 if (!connected)
                     return { ok: false, retryable: true };
                 this.communicate();
@@ -83,7 +84,7 @@ const PATCHES = [
                 finally {
                     this.isConnecting = false;
                 }
-                if (result.ok) {`,
+                if (this.closed) {`,
     after: `                try {
                     result = yield tryConnect();
                 }
@@ -92,10 +93,7 @@ const PATCHES = [
                         this.isConnecting = false;
                     }
                 }
-                if (currentGeneration !== this.reconnectGeneration || result.cancelled) {
-                    return;
-                }
-                if (result.ok) {`,
+                if (this.closed) {`,
   },
   {
     label: 'WSClient pending-socket close',
@@ -199,15 +197,13 @@ function replaceExactlyOnce(source, patch, sourcePath) {
 }
 
 /**
- * Patch @larksuiteoapi/node-sdk 1.73.0's WSClient lifecycle.
+ * Patch @larksuiteoapi/node-sdk 1.78.0's WSClient lifecycle.
  *
- * The vendor client cannot normally close a socket until its WebSocket
- * handshake has opened. Its timeout also removes the socket's `error`
- * listener before terminating it, and the initial connection path can resume
- * after close() and start a zombie reconnect loop. Track and safely terminate
- * the pending socket, retain its error listener, and fence every async initial
- * connection stage with the reconnect generation already maintained by the
- * SDK. Monitor close events before releasing a shared account lease. Every
+ * The SDK now handles discarded socket errors and checks the generation
+ * after tryConnect. Keep its cleanup, track handshakes before open, and
+ * fence the intermediate awaits so an obsolete attempt cannot open a new
+ * socket or mark a newer attempt idle. Reinstall close tracking when the
+ * SDK detaches its listeners before terminating a socket. Every
  * reviewed source fragment must match exactly once so an SDK source
  * change fails the build instead of silently losing the compatibility fix.
  */

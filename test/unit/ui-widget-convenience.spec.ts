@@ -10,8 +10,8 @@ type WidgetApi = {
   expression: { compile(text: string): { evaluate(read: (key: string) => unknown): unknown } };
 };
 type FixtureConsole = { on(event: string, listener: (error: Error) => void): void };
-type FixtureWindow = Window & typeof globalThis & { maUi: WidgetApi; _virtualConsole: FixtureConsole };
-type FixtureDom = { window: FixtureWindow };
+type FixtureWindow = Window & typeof globalThis & { maUi: WidgetApi };
+type FixtureDom = { window: FixtureWindow; virtualConsole: FixtureConsole };
 type FixtureOptions = { url: string; runScripts: string; pretendToBeVisual: boolean; virtualConsole: FixtureConsole; beforeParse(window: FixtureWindow): void };
 type DomConstructor = new (html: string, options: FixtureOptions) => FixtureDom;
 
@@ -19,7 +19,7 @@ const scripts = ['bridge', 'expressions', 'components', 'data-components'].map(n
 // Reuse constructors already loaded by Vitest's environment, outside its VM module transformer.
 const environment = (globalThis as unknown as { jsdom: FixtureDom }).jsdom;
 const JSDOM = environment.constructor as DomConstructor;
-const VirtualConsole = environment.window._virtualConsole.constructor as new () => FixtureConsole;
+const VirtualConsole = environment.virtualConsole.constructor as new () => FixtureConsole;
 const windows: FixtureDom[] = [];
 async function fixture(html: string) {
   const errors: string[] = [], console = new VirtualConsole();

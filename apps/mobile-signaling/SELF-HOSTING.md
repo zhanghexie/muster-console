@@ -14,7 +14,7 @@ Host your own service if you want to manage pairing or if either device has trou
 
 ## 2. Get the source and create a key
 
-On your computer for A or your server for B, install [Node.js](https://nodejs.org/) 22.12 or later with npm. Download and extract the [Muster source](https://github.com/zhanghexie/muster-console) via Code → Download ZIP. Keep the full tree, including `packages/mobile-protocol`. Open a terminal in the folder containing `apps` and `scripts`. On Windows, use Command Prompt.
+On your computer for A or your server for B, install [Node.js](https://nodejs.org/) 22.19 or later with npm. Download and extract the [Muster source](https://github.com/zhanghexie/muster-console) via Code → Download ZIP. Keep the full tree, including `packages/mobile-protocol`. Open a terminal in the folder containing `apps` and `scripts`. On Windows, use Command Prompt.
 
 **A**. Install the signaling project's dependencies. You can skip building the desktop app.
 
