@@ -168,7 +168,7 @@ export function createMemoryCuratorPiFactory(options: CuratorPiOptions): Curator
       scopedModels: [{ model, thinkingLevel: 'off' }], sessionManager: manager,
       settingsManager: pi.SettingsManager.inMemory({
         compaction: { enabled: false }, retry: { enabled: false, maxRetries: 0, provider: { maxRetries: 0, maxRetryDelayMs: 0 } },
-        hideThinkingBlock: true, enableSkillCommands: false, enableAnalytics: false, enableInstallTelemetry: false,
+        hideThinkingBlock: true, enableSkillCommands: false, enableAnalytics: false,
         packages: [], extensions: [], skills: [], prompts: [], defaultTools: [], images: { blockImages: true }
       }),
       resourceLoader: createCuratorResourceLoader(pi), noTools: 'builtin', tools: names,

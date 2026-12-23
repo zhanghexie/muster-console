@@ -21,7 +21,7 @@ function makeTab(id: string, title: string, pinned = false): RightTab {
   };
 }
 
-function renderToolbar(tabs: RightTab[], handlers: { onSelect?: ReturnType<typeof vi.fn>; onClose?: ReturnType<typeof vi.fn> }): void {
+function renderToolbar(tabs: RightTab[], handlers: { onSelect?: (id: string) => void; onClose?: (ids: string[]) => void }): void {
   render(
     <RightWorkspaceToolbar
       tabs={tabs}

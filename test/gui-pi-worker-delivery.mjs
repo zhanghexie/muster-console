@@ -5,7 +5,7 @@ import path from 'node:path';
 import http from 'node:http';
 import { createRequire } from 'node:module';
 import { build } from 'esbuild';
-import { Type } from '@earendil-works/pi-ai';
+import { Type } from 'typebox';
 import { removeWorkspaceFixture } from './helpers/workspace-fixture.mjs';
 
 const root = process.cwd(), prefix = 'gui-pi-worker-delivery-';
@@ -45,12 +45,21 @@ setSkillsManagementService({ additionalSkillPaths: () => [], prepareRuntimeSkill
 
 let requests = 0;
 let providerFailure;
+let lastUserInputs;
+let holdNext;
 const server = http.createServer((req, res) => {
   let body = ''; req.on('data', chunk => { body += chunk; });
-  req.on('end', () => {
+  req.on('end', async () => {
     const request = JSON.parse(body), first = !request.messages.some(message => message.role === 'tool');
     assert.ok(request.tools.some(tool => tool.function?.name === 'core_context'));
     requests++;
+    lastUserInputs = request.messages.filter(m => m.role === 'user').map(m => m.content);
+    if (holdNext) {
+      const gate = holdNext;
+      holdNext = undefined;
+      gate.arrived.resolve();
+      await gate.release.promise;
+    }
     if (providerFailure) {
       res.writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': '1' });
       res.end(JSON.stringify({ error: providerFailure }));
@@ -152,6 +161,26 @@ try {
     if (reason === 'quota') assert.equal(terminal.workerFailure.scope, 'account');
   }
   assert.equal(requests, 5, 'managed Core sends one provider request for each new turn and does not retry hard quota or rate limit');
+  const gate = { arrived: Promise.withResolvers(), release: Promise.withResolvers() };
+  holdNext = gate;
+  const corrections = ['worker-steer-first', 'worker-steer-second'];
+  try {
+    await connection.send('Wait for two corrections.');
+    await gate.arrived.promise;
+    for (const text of corrections) {
+      assert.deepEqual(await connection.receiveMessage({ intent: 'interrupt', messageId: text, text }),
+        { status: 'accepted', method: 'steered' });
+    }
+    assert.equal(requests, 6, 'steering keeps the in-flight generation alive');
+  } finally {
+    gate.release.resolve();
+  }
+  for await (const event of connection.events) {
+    assert.notEqual(event.type, 'error', JSON.stringify(event));
+    if (event.type === 'turn-complete') break;
+  }
+  assert.equal(requests, 7, 'two pending steers share one subsequent model request');
+  assert.deepEqual(lastUserInputs.slice(-2), corrections.map(text => [{ type: 'text', text }]));
   console.log('gui-pi-worker-delivery: real supervisor, bundled worker, Pi and SQLite receipt passed');
 } finally {
   active = false;

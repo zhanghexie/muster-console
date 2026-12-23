@@ -14,7 +14,7 @@
 
 ## 2. 准备源码和密钥
 
-在 A 的电脑或 B 的服务器上安装 [Node.js](https://nodejs.org/) 22.12 或更高版本（含 npm）。下载 [Muster 源码](https://github.com/zhanghexie/muster-console)（Code → Download ZIP）并完整解压，保留同级的 `packages/mobile-protocol` 目录。打开终端，进入能看到 `apps` 和 `scripts` 的目录。Windows 可用命令提示符。
+在 A 的电脑或 B 的服务器上安装 [Node.js](https://nodejs.org/) 22.19 或更高版本（含 npm）。下载 [Muster 源码](https://github.com/zhanghexie/muster-console)（Code → Download ZIP）并完整解压，保留同级的 `packages/mobile-protocol` 目录。打开终端，进入能看到 `apps` 和 `scripts` 的目录。Windows 可用命令提示符。
 
 **A** 在终端运行以下命令，安装信令项目依赖。无需构建桌面应用。
 

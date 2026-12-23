@@ -126,7 +126,7 @@ function makeFakePi() {
   };
   const fakePi = {
     ModelRuntime: { create: async () => modelRuntime },
-    SettingsManager: { inMemory: () => ({}) },
+    SettingsManager: { inMemory: settings => ({ ...settings }) },
     DefaultResourceLoader: class {
       constructor(opts) {
         state.loaderOpts = opts;
@@ -165,11 +165,11 @@ function makeDriverCtx() {
   };
 }
 
-async function makeConnection(fakePi, ctx = makeDriverCtx()) {
+async function makeConnection(fakePi, ctx = makeDriverCtx(), settings = {}) {
   const driver = new PiWorkerEngine({
     userDataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'pi-driver-replay-')),
     resolved: { provider: { id: 'p1' }, model: { id: 'm1' } },
-    shellEnv: { settings: {}, bashAvailable: true },
+    shellEnv: { settings, bashAvailable: true },
     memorySnapshot: () => undefined,
     refreshSkills: async () => {},
     verifySkills: async () => {}
@@ -289,6 +289,14 @@ const flush = () => sleep(20);
 }
 
 // ---------- 4. Built-in Pi accepts user steering through the native SDK path ----------
+{
+  const { fakePi, state } = makeFakePi();
+  __setPiSdkForTests(fakePi);
+  const settings = { steeringMode: 'one-at-a-time', followUpMode: 'one-at-a-time' };
+  const conn = await makeConnection(fakePi, makeDriverCtx(), settings);
+  assert.deepEqual(state.createSessionOpts.settingsManager, settings, 'explicit mode settings override host defaults');
+  await conn.close();
+}
 {
   const { fakePi, state, fakeSession } = makeFakePi();
   __setPiSdkForTests(fakePi);

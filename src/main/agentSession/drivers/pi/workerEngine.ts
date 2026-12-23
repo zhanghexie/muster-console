@@ -190,7 +190,7 @@ export class PiWorkerEngine {
       );
     }
     const settingsManager = pi.SettingsManager.inMemory(
-      shellEnv.settings,
+      { steeringMode: 'all', ...shellEnv.settings },
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       { projectTrusted: true } as any
     );
@@ -767,11 +767,9 @@ export class PiWorkerEngine {
           if (message.intent !== 'interrupt' || typeof session.steer !== 'function') {
             return { status: 'unsupported', reason: '当前 Pi 会话没有原生插话通道' };
           }
-          // Pi's SDK steer() is the same turn-scoped path used by the native
-          // TUI: it queues the user input after the current tool call and
-          // before the next model call. Treat extension-handled input as
-          // unsupported so the renderer can choose its explicit fallback;
-          // only a queued disposition proves that Pi accepted the text.
+          // Pi reads pending steers after the active response and its tool batch.
+          // Keep each message distinct even when they share the next model call.
+          // Extension-handled input still needs the renderer's explicit fallback.
           const disposition = await session.steer(message.text);
           if (disposition === 'handled') {
             return { status: 'unsupported', reason: 'Pi 扩展已接管该插话，未交给模型' };

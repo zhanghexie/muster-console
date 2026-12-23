@@ -75,6 +75,7 @@ AI Office 单列为独立任务连接器。邮箱支持普通收发，远程输�
 - iMessage 仅 macOS，使用信息 App、消息数据库及 AppleScript，需要完整磁盘访问和自动化权限。发送带 `🤖 Muster` 标记，接收同时过滤新标记与此前发送的 `🤖 DSH`，避免自聊回声。Windows 和 Linux 显示平台限制。
 - QQ 手动 AppID/Secret 使用正式 SDK。扫码组件 `@tencent-connect/qqbot-connector@1.2.0` 的元数据为 UNLICENSED，不随产品分发；缺失时显示自行安装官方组件的指引。
 - WhatsApp 使用上游 Baileys 的 linked-device 接入。Matrix E2EE 保留上游实验边界，Olm WASM 随运行依赖加载。邮箱按上游条件使用 IMAP/SMTP 或外部 Agently。普通 `From` 和 `Authentication-Results` 头不能用于授权远程输入。
+- 飞书 Node SDK 1.78.0 的 `detachSocket` 负责接收废弃连接的错误。构建时 `lark-sdk-handshake-patch.mjs` 为它补回关闭监听，追踪握手中的 socket，在获取配置与连接完成后核查连接代次。旧请求不能覆盖新连接，`closeAndWait` 确认关闭后才释放账号。补丁在 CommonJS 与 ESM 两份源码上都逐项校验，升级时执行 `test/messaging-logical-delivery.mjs` 和 `test/messaging-bundle.mjs`。
 - 独立 `FeishuBridge` 已删除，飞书遥控统一使用 Channel 授权和 `WorkbenchMessagingHost`。旧手机飞书或邮箱连接可作为 Channel 来源，由原消费者继续收取。原手机飞书的远程输入限已验证的普通聊天，线程继续走原收件路径。飞书 CLI 与 SDK 按实际 AppID 仲裁收件，标准 IMAP 按主机、端口、登录名和文件夹仲裁，确认原连接退出后释放所有权。IMAP 判定仅规范化主机大小写、末尾点和 `INBOX` 大小写，登录名与其他文件夹逐字比较。邮箱别名、域名别名及其他平台账户无跨连接身份合并。
 - 在全局设置新接入的平台账号由主进程持有，独立于工作区。旧手机来源在全局目录中仍指向原工作区的连接器、凭据、游标和历史。原工作区未打开时，桌面来源会提示重开原工作区，或连接新账号后替换来源。可在「设置 → Channels → 连接账号 → 已有连接」检查原连接。访问原历史仍依赖原工作区。
 - 未接入生产的原生 `ConversationRouter`、SQLite 受理账本和连接管理合同实现已清除。当前渠道桥使用自己的状态与队列；不能据此认定所有渠道已有 SQLite inbox/outbox、消费游标事务或跨重启恰好一次。

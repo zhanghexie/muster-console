@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import type { Plugin } from 'vite';
-import { defineConfig, externalizeDepsPlugin } from 'electron-vite';
+import { defineConfig } from 'electron-vite';
 import react from '@vitejs/plugin-react';
 import { buildDesktopStopAssets } from './src/main/desktop/buildStopAssets';
 
@@ -282,16 +282,16 @@ export default defineConfig({
       __MUSTER_GITHUB_APP_CLIENT_ID__: JSON.stringify(process.env.MUSTER_GITHUB_APP_CLIENT_ID ?? ''),
       __MUSTER_GITHUB_APP_SLUG__: JSON.stringify(process.env.MUSTER_GITHUB_APP_SLUG ?? '')
     },
-    build: { rollupOptions: { input: {
-      index: path.join(__dirname, 'src/main/launch.ts'),
-      workbench: path.join(__dirname, 'src/main/index.ts'),
-      demo: path.join(__dirname, 'src/main/demo/boot.ts')
-    } } },
+    build: {
+      // 把 yaml 打进主进程，缺包时在构建期失败。原生 canvas 仍需从磁盘加载。
+      externalizeDeps: { exclude: ['yaml'], include: ['@napi-rs/canvas'] },
+      rollupOptions: { input: {
+        index: path.join(__dirname, 'src/main/launch.ts'),
+        workbench: path.join(__dirname, 'src/main/index.ts'),
+        demo: path.join(__dirname, 'src/main/demo/boot.ts')
+      } }
+    },
     plugins: [
-      // yaml 由 composition 静态 import。外置成 require("yaml") 时，打包机若没
-      // npm install 到该包，asar 里就没有它，安装包启动即 Cannot find module 'yaml'。
-      // exclude 后打进 bundle，构建期缺包会失败，不会产出一开就崩的安装包。
-      externalizeDepsPlugin({ exclude: ['yaml'], include: ['@napi-rs/canvas'] }),
       copyRuntimeBuiltins(),
       copyExtensionSdk(),
       buildExtensionRuntimeWorker(),
@@ -310,7 +310,6 @@ export default defineConfig({
     ]
   },
   preload: {
-    plugins: [externalizeDepsPlugin()],
     build: { rollupOptions: { input: {
       index: path.join(__dirname, 'src/preload/index.ts'),
       demoReplay: path.join(__dirname, 'src/preload/demoReplay.ts'),

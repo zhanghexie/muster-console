@@ -125,7 +125,7 @@ publish:
 #   （out/renderer 的 vendor-* chunk），node_modules 里再发一份是纯死重（2026-09-06 曾因此
 #   多发 mermaid 全家桶 ~160MB，asar 288→126MB 修复）。典型：react 系、@codemirror/*、
 #   @xterm/*、mermaid、xlsx、docx-preview。
-# - 被 main/preload/shared 引用（externalizeDepsPlugin 外置、运行时从 node_modules 解析），
+# - 被 main/preload/shared 引用（build.externalizeDeps 外置、运行时从 node_modules 解析），
 #   或被 createRequire/子进程按包名解析（qrcode、i18next、@vscode/ripgrep、@larksuite/cli、
 #   node-pty、yaml 等）→ 必须留在 dependencies。
 win:

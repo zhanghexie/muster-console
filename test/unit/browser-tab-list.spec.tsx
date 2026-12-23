@@ -12,7 +12,7 @@ function makeTab(id: string): BrowserTabInfo {
   return { id, title: `Page ${id}`, url: `https://${id}`, favicon: null, loading: false, canGoBack: false, canGoForward: false };
 }
 
-function renderList(tabs: BrowserTabInfo[], handlers: { onActivate?: ReturnType<typeof vi.fn>; onCloseMany?: ReturnType<typeof vi.fn> }): HTMLElement {
+function renderList(tabs: BrowserTabInfo[], handlers: { onActivate?: (id: string) => void; onCloseMany?: (ids: string[]) => void }): HTMLElement {
   const { container } = render(
     <BrowserTabList
       tabs={tabs}

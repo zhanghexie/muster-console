@@ -43,6 +43,10 @@ try {
   const official = [{ providerId: dashscope.id, baseUrl: dashscope.baseUrl, protocol: dashscope.api,
     modelId: dashscope.models[0].id, contextWindow: 65536, input: ['text'], sources: ['https://official.example/models'] }];
   const document = buildModelReasoningCatalog(source, '2026-11-19.1', undefined, official);
+  const piVersion = JSON.parse(await fs.readFile(new URL('../package-lock.json', import.meta.url), 'utf8'))
+    .packages['node_modules/@earendil-works/pi-ai'].version;
+  assert.ok(document.sources.includes(`https://github.com/earendil-works/pi/blob/v${piVersion}/LICENSE`));
+  assert.ok(document.capabilities.some(row => row.sources.includes(`https://github.com/earendil-works/pi/tree/v${piVersion}/packages/ai`)));
   const expanded = parseExpandedReasoningCatalog(document);
   assert.equal(expanded.models.length, 5);
   const spec = expanded.capabilities.find(row => row.providerId === dashscope.id && row.modelId === 'qwen-plus');

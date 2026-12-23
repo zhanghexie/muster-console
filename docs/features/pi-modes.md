@@ -36,7 +36,7 @@
 | `themes` | 自定义主题路径（TUI 主题；宿主 GUI 下基本无效果，为完整性开放） | 不加载 |
 | `scopedModels` | 可切换模型集 `{providerId, modelId, thinkingLevel?}[]`（模型循环；缺失条目跳过并告警） | 不限制 |
 | `tools.exclude` | 任意工具名黑名单（`excludeTools`，含扩展/自定义工具，最后应用） | 不排除 |
-| `piSettings` | **pi 原生 settings 透传**（`SettingsManager.inMemory` 首参）——模式级覆盖 pi 全部设置面：`compaction{enabled,reserveTokens,keepRecentTokens}`、`retry{enabled,maxRetries,baseDelayMs,…}`、`shellPath/shellCommandPrefix`、`steeringMode/followUpMode`、`images.autoResize`、`thinkingBudgets`、`enabledModels` 等。键值不校验语义，pi 自行忽略未知键。当前 GUI 适配不向进行中的回合提交原生 steer/follow-up，相关设置不能让工作台消息绕过队列 | pi 默认 |
+| `piSettings` | **pi 原生 settings 透传**（`SettingsManager.inMemory` 首参）——模式级覆盖 pi 全部设置面：`compaction{enabled,reserveTokens,keepRecentTokens}`、`retry{enabled,maxRetries,baseDelayMs,…}`、`shellPath/shellCommandPrefix`、`steeringMode/followUpMode`、`images.autoResize`、`thinkingBudgets`、`enabledModels` 等。键值不校验语义，pi 自行忽略未知键。内置 Pi GUI 默认使用 `steeringMode: "all"`，连续插话在下一次模型请求中按顺序一起投递。模式显式指定 `"one-at-a-time"` 可逐条投递。普通发送仍由工作台排队，详见[统一排队面板](send-queue-panel.md) | 插话默认合并，其余沿用 Pi 默认值 |
 
 **归属宿主、不做成模式字段的**（2026-08-31 决策：代码级扩展口子重开，此前排除的 PTC/任意扩展/主题/模型循环已全部纳入）：会话树导航/switchSession/会话生命周期（宿主自管）、TUI 交互组件（宿主有自己的 GUI）、registerProvider 直配（经 `extensions` 扩展代码即可实现）、compaction 自定义摘要（经扩展钩子实现）、基础政策层与行为规约（persona 只追加不删改）。
 

@@ -96,7 +96,7 @@ const tick = (ms = 0): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
 /** 读取 uiSlice 并在其上安装 flashTip spy（memoized slice 同一对象；deps 经 ref
  *  每次渲染刷新，后续 flashTip 调用都会命中 spy） */
-function FlashProbe({ spyRef }: { spyRef: { current: ReturnType<typeof vi.fn> | null } }): null {
+function FlashProbe({ spyRef }: { spyRef: { current: ((text: string) => void) | null } }): null {
   const ui = useUiStore();
   React.useLayoutEffect(() => {
     spyRef.current = vi.fn();
@@ -146,7 +146,7 @@ describe('GUI 会话 store：模式切换乱序回滚（U2）', () => {
 
   it('两次失败：回滚到最后确认值（初始 auto），错误提示保留', async () => {
     const q = mockSetModeQueue();
-    const spyRef: { current: ReturnType<typeof vi.fn> | null } = { current: null };
+    const spyRef: { current: ((text: string) => void) | null } = { current: null };
     const surfaceRef: { current: ChatSurface | null } = { current: null };
     const { unmount } = render(
       <StoreProvider>
@@ -255,7 +255,7 @@ describe('GUI 会话 store：模式切换乱序回滚（U2）', () => {
 
   it('切会话（dispose）后旧回调失效：不改状态、不提示', async () => {
     const q = mockSetModeQueue();
-    const spyRef: { current: ReturnType<typeof vi.fn> | null } = { current: null };
+    const spyRef: { current: ((text: string) => void) | null } = { current: null };
     const surfaceRef: { current: ChatSurface | null } = { current: null };
     const { unmount } = render(
       <StoreProvider>

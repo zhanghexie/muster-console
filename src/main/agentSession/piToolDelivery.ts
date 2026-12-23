@@ -28,7 +28,7 @@ function record(value: unknown): MessageRecord | undefined {
 /**
  * Receipt for the host-owned Pi agent-core, not a generic event adapter.
  *
- * In Pi 1.4.0, tool_execution_end precedes the toolResult message. turn_end is
+ * In Pi, tool_execution_end precedes the toolResult message. turn_end is
  * emitted after that message was appended to the engine context; agent-core
  * first updates its state and awaits direct subscribers. We require the exact
  * result object in that state and the same turn's assistant call. This proves

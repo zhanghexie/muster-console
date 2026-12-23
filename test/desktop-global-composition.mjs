@@ -6,7 +6,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { Agent } from '@earendil-works/pi-agent-core';
-import { AssistantMessageEventStream, Type } from '@earendil-works/pi-ai';
+import { AssistantMessageEventStream } from '@earendil-works/pi-ai';
+import { Type } from 'typebox';
 import { createSharedCompiler } from './helpers/shared-compile.mjs';
 import { removeWorkspaceFixture } from './helpers/workspace-fixture.mjs';
 

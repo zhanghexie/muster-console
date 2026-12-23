@@ -5,7 +5,7 @@ import path from 'node:path';
 import http from 'node:http';
 import { createRequire } from 'node:module';
 import { build } from 'esbuild';
-import { Type } from '@earendil-works/pi-ai';
+import { Type } from 'typebox';
 import { removeWorkspaceFixture } from './helpers/workspace-fixture.mjs';
 
 const root = process.cwd(), prefix = 'gui-pi-capture-worker-';
