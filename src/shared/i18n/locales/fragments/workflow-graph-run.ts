@@ -1,6 +1,6 @@
 export const frag: Record<string, string> = {
   '保存全部': 'Save all', '未生效': 'Inactive', '数字': 'Number', '文本': 'Text', '上游依赖': 'Dependencies',
-  '判断条件': 'Condition', '汇合规则': 'Join rule', '全部成功': 'All succeeded', '全部结束': 'All settled',
+  '判断条件': 'Condition', '汇合规则': 'Join rule', '全部结束': 'All settled',
   '首个成功': 'First success', '至少 {{n}} 项成功': 'At least {{n}} successes',
   '默认参数 {{n}} 项': '{{n}} parameters', '移除默认值': 'Remove default', '查找参数': 'Find a parameter',
   '没有匹配的参数': 'No matching parameters', '布尔值': 'Boolean', '手动触发': 'Manual', '触发已停用': 'Triggers disabled',
