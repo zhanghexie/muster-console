@@ -36,6 +36,7 @@ interface PiWorkerHostOptions {
   userDataDir: string;
   providerId: string;
   modelId: string;
+  credential: import('../../../agent/piRuntimeCredentials').RuntimeCredential;
   providerDefaultOutput?: import('../../../agent/piConfigSync').PiSyncResult['providerDefaultOutput'];
   shellEnv: PiShellEnv;
   secrets: string[];
@@ -611,6 +612,7 @@ export async function createPiWorkerConnection(input: GuiDriverConnectInput, opt
     const create: PiWorkerCreate = {
       dto: serializableInput(input), userDataDir: options.userDataDir,
       providerId: options.providerId, modelId: options.modelId, shellEnv: options.shellEnv,
+      credential: options.credential,
       providerDefaultOutput: options.providerDefaultOutput,
       tools: input.hostTools.map(({ id, label, description, argsHint, parameters, permissionClass }) => ({ id, label, description, argsHint, parameters, permissionClass })),
       supportsQuestions: !!input.requestUserQuestion,

@@ -183,6 +183,7 @@ async function create(input: PiWorkerCreate): Promise<unknown> {
   const engine = new PiWorkerEngine({
     userDataDir: input.userDataDir,
     resolved: { provider: { id: input.providerId }, model: { id: input.modelId } },
+    credential: input.credential,
     providerDefaultOutput: input.providerDefaultOutput,
     shellEnv: input.shellEnv,
     memorySnapshot: () => memory,

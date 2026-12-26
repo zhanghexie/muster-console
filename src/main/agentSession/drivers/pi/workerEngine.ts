@@ -3,6 +3,7 @@ import {readForkContextSpool} from '../../forkContextSpool';
 import {writePiSeedArchive} from '../../piSeedArchive';
 /** Pi SDK connection hosted inside the dedicated worker process. */
 import fs from 'node:fs';
+import { runtimeCredentials } from '../../../agent/piRuntimeCredentials';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { t } from '../../../../shared/i18n';
@@ -131,6 +132,7 @@ function toolResultText(result: unknown): string {
   try { return JSON.stringify(result); } catch { return String(result); }
 }
 export interface PiWorkerEngineOptions {
+  credential: import('../../../agent/piRuntimeCredentials').RuntimeCredential;
   providerDefaultOutput?: import('../../../agent/piConfigSync').PiSyncResult['providerDefaultOutput'];
   userDataDir: string;
   resolved: { provider: { id: string }; model: { id: string } };
@@ -161,9 +163,10 @@ export class PiWorkerEngine {
 
     // The parent has resolved and synchronized its trusted model configuration before spawning.
     const resolved = this.options.resolved;
+    const modelsPath = path.join(agentDir, 'models.json');
     const modelRuntime = await pi.ModelRuntime.create({
-      authPath: path.join(agentDir, 'auth.json'),
-      modelsPath: path.join(agentDir, 'models.json'),
+      credentials: runtimeCredentials(resolved.provider.id, this.options.credential, modelsPath),
+      modelsPath,
       allowModelNetwork: false
     });
     useProviderOutputDefaults(modelRuntime, this.options.providerDefaultOutput);

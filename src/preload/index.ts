@@ -708,6 +708,10 @@ const api = {
     status: noArgs<import('../shared/inboundMcp').InboundMcpSetupStatus>('inboundMcp:status'),
     install: noArgs<import('../shared/inboundMcp').InboundMcpSetupStatus>('inboundMcp:install')
   },
+  accountSync: {
+    run: forward<[action: import('../shared/accountSync').AccountAction], import('../shared/accountSync').AccountResult>('accountSync:run', 1),
+    editing: forward<[active: boolean], { ok: true } | { ok: false; error: string }>('accountSync:editing', 1)
+  },
   mobileRemote: {
     status: noArgs<MobileRemoteStatus>('mobileRemote:status'),
     saveRendezvous: forward<[change: MobileRendezvousChange | null], MobileRemoteResult<{ status: MobileRemoteStatus }>>('mobileRemote:saveRendezvous', 1),

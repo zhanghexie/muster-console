@@ -66,6 +66,18 @@ it('explains why a saved channel credential is needed before probing the Keychai
   expect(mock.dialog.showMessageBoxSync).toHaveBeenCalledTimes(1);
 });
 
+it('explains account and model key access before a packaged Mac decrypts a saved profile', async () => {
+  const { credentialCipher } = await import('../../../src/main/credentialStorage');
+  const cipher = credentialCipher('account-sync', () => null);
+  expect(cipher.decryptString(Buffer.from('encrypted-profile'))).toBe('fixture-credential');
+  expect(mock.dialog.showMessageBoxSync).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    detail: expect.stringMatching(/账号凭据.*模型密钥.*Muster Console Safe Storage/s)
+  }));
+  expect(mock.dialog.showMessageBoxSync).toHaveBeenCalledBefore(mock.safeStorage.decryptString);
+  cipher.isEncryptionAvailable();
+  expect(mock.dialog.showMessageBoxSync).toHaveBeenCalledTimes(1);
+});
+
 it('keeps denial from Electron visible to the calling feature', async () => {
   const { credentialCipher } = await import('../../../src/main/credentialStorage');
   mock.safeStorage.isEncryptionAvailable.mockReturnValue(false);
@@ -96,6 +108,7 @@ it.each(['win32', 'linux', 'unpackaged'])('uses the original cipher for %s', asy
   else usePlatform(target);
   const { credentialCipher } = await import('../../../src/main/credentialStorage');
   expect(credentialCipher('github', () => null)).toBe(mock.safeStorage);
+  expect(credentialCipher('account-sync', () => null)).toBe(mock.safeStorage);
   expect(mock.dialog.showMessageBoxSync).not.toHaveBeenCalled();
   expect(mock.app.getPath).not.toHaveBeenCalled();
 });

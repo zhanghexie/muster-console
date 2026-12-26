@@ -293,8 +293,7 @@ export class PiRuntimeDriver implements GuiRuntimeDriver {
     const sessionDir = userDataStorage(this.opts.userDataDir).resolve('app', 'pi-native-sessions');
     fs.mkdirSync(agentDir, { recursive: true });
     fs.mkdirSync(sessionDir, { recursive: true });
-    // Keep model configuration and credentials on the host side. The worker reads
-    // credentials from private Core files. Send only the selected model’s request options.
+    // Only the chosen provider's credential enters the authenticated, per-connection IPC channel.
     const requested = input.modelSelectionIntent === undefined ? input.modelOverride ?? null : input.modelSelectionIntent;
     const { resolved } = this.resolveModelConfig(input.modelOverride, requested);
     const llmIdentity = llmConnectionIdentity(resolved);
@@ -304,6 +303,8 @@ export class PiRuntimeDriver implements GuiRuntimeDriver {
       throw new Error(t('模型连接配置在准备期间变化，请重试'));
     }
     const synced = syncPiConfigFromApp(current.fullConfig, agentDir);
+    const providerDigest = synced.providerDigests?.[resolved.provider.id];
+    if (!providerDigest) throw new Error(t('无法更新 Core 模型文件，请检查文件权限和 JSON 格式。'));
     const shellEnv = resolvePiShellEnv({ piSettings: input.piSettings, agentDir, detect: () => detectGitBashPath() });
     const secrets = [resolved.provider.apiKey, ...Object.values(input.providerHeaders ?? {})]
       .filter((value): value is string => typeof value === 'string' && value.length > 0);
@@ -314,6 +315,7 @@ export class PiRuntimeDriver implements GuiRuntimeDriver {
     return createPiWorkerConnection({ ...input, coreReasoning, requestFields: resolved.model.requestFields }, {
       ctx: this.ctx, userDataDir: this.opts.userDataDir,
       providerId: resolved.provider.id, modelId: resolved.model.id, shellEnv, secrets,
+      credential: { key: resolved.provider.apiKey, providerDigest },
       providerDefaultOutput: synced.providerDefaultOutput,
       ...(globalDelivery ? { globalDelivery } : {})
     });

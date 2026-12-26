@@ -1,3 +1,7 @@
+import { useExternalEvent } from '../../hooks/useExternalEvent';
+import { useIpcEvent } from '../../hooks/useIpcEvent';
+import { isWebGateway } from '../../webGatewayEnvironment';
+import { AccountSyncPane } from './AccountSyncPane';
 import { useAsyncQuery } from '../../hooks/useAsyncQuery';
 import { useSettingsItemFocus } from '../../hooks/useSettingsItemFocus';
 import { useScheduledTimeout } from '../../hooks/useScheduledTimeout';
@@ -40,6 +44,7 @@ import {
   IconPhone,
   IconPuzzle,
   IconSearch,
+  IconShield,
   IconSliders,
   IconSparkle,
   IconTerminal,
@@ -58,6 +63,18 @@ import {
 
 export type SettingsTab = SettingsTabId;
 
+// Keep background imports out of the form, including retained drafts in a hidden settings page.
+function holdSettingsForEditing(report: (message: string) => void): () => void {
+  if (isWebGateway() || !('accountSync' in window.api)) return () => {};
+  const editing = (active: boolean) => {
+    void window.api.accountSync.editing(active).then(result => {
+      if (!result.ok) report(result.error);
+    }).catch(() => report(''));
+  };
+  editing(true);
+  return () => editing(false);
+}
+
 const TAB_ICONS: Record<SettingsTabId, (p: { size?: number }) => React.JSX.Element> = {
   general: IconSliders,
   appearance: IconPalette,
@@ -68,6 +85,7 @@ const TAB_ICONS: Record<SettingsTabId, (p: { size?: number }) => React.JSX.Eleme
   memory: IconLayers,
   textTools: IconWrench,
   notify: IconBell,
+  accountSync: IconShield,
   remoteAccess: IconPhone,
   channels: IconPhone,
   keybindings: IconKeyboard,
@@ -292,6 +310,13 @@ export function SettingsModal({
   }, [cfg, baseline, prompt, promptBase]);
   const changeCount = configChangeCount + (routingDraft?.count ?? 0);
   const dirty = changeCount > 0;
+  useExternalEvent(active || dirty ? holdSettingsForEditing : null, message =>
+    showTip(message || t('无法连接账号服务，请重试。'), { tone: 'error' }));
+  useIpcEvent('accountSync:applied', () => {
+    if (dirty || saving) return;
+    setFormEpoch(v => v + 1);
+    setLoadEpoch(v => v + 1);
+  });
   // Publish the committed draft state before paint so an immediately following
   // host command cannot observe the prior clean state.
   useLayoutEffect(() => { onDirtyChange?.(dirty); }, [onDirtyChange, dirty]);
@@ -495,6 +520,9 @@ export function SettingsModal({
         return <TextToolsPane key={formEpoch} cfg={cfg} set={set} />;
       case 'notify':
         return <NotifyPane key={formEpoch} cfg={cfg} set={set} />;
+      case 'accountSync':
+        return active && stage !== 'out' && tab === id
+          ? <AccountSyncPane key={dirty ? 'draft' : 'saved'} dirty={dirty || saving} /> : null;
       case 'remoteAccess':
         return <RemoteAccessSettings active={active && stage !== 'out' && tab === 'remoteAccess'} onOpenChannels={() => setTab('channels')} />;
       case 'channels':

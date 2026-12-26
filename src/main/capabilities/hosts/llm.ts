@@ -354,7 +354,12 @@ export const llmHost = {
       if (!provider) throw new Error(t('服务商不存在') + `: ${providerId}`);
       stored = provider;
       baseUrl = baseUrl || provider.baseUrl;
-      if (!apiKey || apiKey === LLM_API_KEY_MASK) apiKey = provider.apiKey;
+      if (!apiKey || apiKey === LLM_API_KEY_MASK) {
+        if (ctx.config.modelKeysProtected && baseUrl !== provider.baseUrl) {
+          throw new Error(t('密钥或服务商地址已更改，请刷新设置或重新填写 API Key。'));
+        }
+        apiKey = provider.apiKey;
+      }
       api = api || provider.api || (/^google(?:_\d+)?$/.test(provider.id) && /^https:\/\/generativelanguage\.googleapis\.com\/v1beta\/?$/.test(baseUrl)
         ? 'google-generative-ai' : 'openai-completions');
       model ??= configuredLlmModel(provider, llm?.activeProviderId === providerId ? llm.activeModelId : undefined)?.id;

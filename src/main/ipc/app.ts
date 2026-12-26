@@ -1,6 +1,5 @@
 import { app, dialog, type IpcMainInvokeEvent } from 'electron';
-import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { isWorkbenchFrame } from './workbenchFrame';
 import { sendSystemShortcut } from '../systemShortcuts';
 import { importWallpaper, pruneWallpapers, WALLPAPER_EXTS } from '../frameBackdropFiles';
 import { referencedWallpapers } from '../../shared/frameBackdrop';
@@ -50,16 +49,7 @@ function mobileRemoteStatus(ctx: AppContext): MobileRemoteStatus {
 }
 
 function assertMobilePairingFrame(ctx: AppContext, event: IpcMainInvokeEvent): void {
-  const expectedMainFrame = ctx.getWindow()?.webContents.mainFrame;
-  const frame = event?.senderFrame;
-  if (!frame || frame !== expectedMainFrame || event.sender !== ctx.getWindow()?.webContents) {
-    throw new Error(t('请在桌面工作台中管理手机配对。'));
-  }
-  const expected = new URL(process.env.ELECTRON_RENDERER_URL || pathToFileURL(path.resolve(__dirname, '../renderer/index.html')).href);
-  const actual = new URL(frame.url);
-  expected.hash = ''; expected.search = '';
-  actual.hash = ''; actual.search = '';
-  if (actual.href !== expected.href) throw new Error(t('请在桌面工作台中管理手机配对。'));
+  if (!isWorkbenchFrame(ctx, event)) throw new Error(t('请在桌面工作台中管理手机配对。'));
 }
 
 export function registerAppIpc(ctx: AppContext): void {

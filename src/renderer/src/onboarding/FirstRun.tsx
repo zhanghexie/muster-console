@@ -56,12 +56,13 @@ function ToolScan({ next }: { next: () => void }): React.JSX.Element {
   </>;
 }
 
-export function FirstRun({ step, onAdvanceTools, onBack, onSkipModel, onOpenModelSettings, notice, modelReady = false }: {
+export function FirstRun({ step, onAdvanceTools, onBack, onSkipModel, onOpenModelSettings, onRestoreFromAccount, notice, modelReady = false }: {
   step: 'tools' | 'model';
   onAdvanceTools: () => void;
   onBack: () => void;
   onSkipModel: () => void;
   onOpenModelSettings: () => void;
+  onRestoreFromAccount?: () => void;
   notice?: string;
   modelReady?: boolean;
 }): React.JSX.Element {
@@ -113,6 +114,10 @@ export function FirstRun({ step, onAdvanceTools, onBack, onSkipModel, onOpenMode
           <div className="setup-card setup-row"><HarnessIcon harnessId="muster-core" size={32} />
             <div className="setup-row-text"><strong>{t('模型与输入')}</strong><span>{modelReady ? t('已配置模型，可随时继续调整。') : t('选择供应商 → 填写 API Key → 添加模型 → 设为默认并保存')}</span></div>
           </div>
+          {onRestoreFromAccount && <div className="setup-card setup-row">
+            <div className="setup-row-text"><strong>{t('换了新电脑？')}</strong><span>{t('登录后可恢复已同步的设置、模型和 API Key。')}</span></div>
+            <button type="button" className="btn" onClick={() => leave(onRestoreFromAccount)}>{t('从账号恢复')}</button>
+          </div>}
           <SetupActions back={onBack}>
             <button type="button" className="btn ghost" onClick={onSkipModel}>{modelReady ? t('继续') : t('稍后配置')}</button>
             <button type="button" className="btn primary" onClick={() => leave(onOpenModelSettings)}>{t('去模型设置')}</button>

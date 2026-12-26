@@ -15,6 +15,7 @@ import { registerFsIpc } from './ipc/fs';
 import { registerGitIpc } from './ipc/git';
 import { registerPrIpc } from './ipc/pr';
 import { registerWorkspaceIpc } from './ipc/workspaces';
+import { registerAccountSyncIpc } from './ipc/accountSync';
 import { registerAppIpc } from './ipc/app';
 import { registerDesktopSetupIpc } from './ipc/desktopSetup';
 import { registerExtensionsExtensionIpc } from './ipc/extensions';
@@ -87,6 +88,7 @@ export function registerIpc(
     ['registerGitIpc', () => registerGitIpc(ctx, syncGitWatches)],
     ['registerPrIpc', () => registerPrIpc(ctx)],
     ['registerAppIpc', () => registerAppIpc(ctx)],
+    ['registerAccountSyncIpc', () => registerAccountSyncIpc(ctx)],
     ['registerDesktopSetupIpc', () => registerDesktopSetupIpc(ctx)],
     ['registerExtensionsExtensionIpc', () => { if (!ctx.extensionSystem) throw new Error('Extension system is not ready'); registerExtensionsExtensionIpc(ctx, ctx.extensionSystem); }],
     ['registerAgentAppsIpc', () => registerAgentAppsIpc(ctx)],

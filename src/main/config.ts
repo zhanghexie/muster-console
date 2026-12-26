@@ -7,6 +7,9 @@ export { DEFAULT_WORKSPACE_FOLDER, RECOMMENDED_WORKSPACE_NAME } from './defaultW
 export { defaultWorkspaceRoot };
 import { userDataStorage } from './runtimeKernel/storageRootResolver';
 import { app } from 'electron';
+import { AccountNotice } from './accountSync/notice';
+import { LocalProtection, ModelKeyProtection } from './accountSync/protection';
+import { isModelKeyRef } from '../shared/accountSync';
 import { normalizeAttachmentPolicy, normalizeAttachmentTools, normalizeAttachmentProcessing } from '../shared/attachmentPolicy';
 import { isUpdateChannel, type UpdateChannel } from '../shared/updater';
 import { t } from '../shared/i18n';
@@ -841,6 +844,7 @@ function normalizeShell(
 type WorkerRoutingConfigPatch = Pick<AppConfig, 'workerRoutingDefault' | 'workerRoutingByWorkspace' | 'workerRoutingWorkspaceRevisions'>;
 
 export class ConfigManager {
+  private readonly protectedKeys = new ModelKeyProtection();
   private configPath: string;
   private config: AppConfig;
   private readonly changeListeners = new Set<() => void>();
@@ -866,9 +870,10 @@ export class ConfigManager {
     try {
       // PowerShell Set-Content 等可能写入 UTF-8 BOM，导致 JSON.parse 失败并回退空 Key
       const raw = fs.readFileSync(this.configPath, 'utf-8').replace(/^\uFEFF/, '');
-      const parsed = JSON.parse(raw) as Partial<AppConfig>;
-      return this.withHydratedAvatar(normalizeConfig(parsed));
+      const { protectedModelKeys, ...parsed } = JSON.parse(raw) as Partial<AppConfig> & { protectedModelKeys?: unknown };
+      return this.protectedKeys.read(this.withHydratedAvatar(normalizeConfig(parsed)), protectedModelKeys);
     } catch (e) {
+      if (this.protectedKeys.active && this.config) throw new AccountNotice(t('模型配置读取失败，已保留原有设置。'));
       const err = e as Error & { code?: string };
       // 真实损坏（非首启缺文件）必须保留现场：.bad 副本 + 显式诊断。否则后续 save() 会把
       // 默认空 Key 全量落盘固化，机密永久丢失且无从恢复（审计 X3-F01）。
@@ -876,13 +881,35 @@ export class ConfigManager {
         try {
           const backup = `${this.configPath}.${new Date().toISOString().replace(/[:.]/g, '-')}.bad`;
           fs.copyFileSync(this.configPath, backup);
-          console.error(`[config] 配置文件损坏，已保留现场副本 ${backup}；找回 API Key 请先从该副本人工恢复再改设置。原始错误：${err.message}`);
+          console.error(`[config] 配置文件损坏，已保留现场副本 ${backup}；找回 API Key 请先从该副本人工恢复再改设置。错误类型 ${err.code ?? err.name}`);
         } catch (copyErr) {
-          console.error('[config] 配置文件损坏且现场副本保留失败，请立即停止修改设置并检查磁盘。原始错误：', err.message, copyErr);
+          console.error('[config] 配置文件损坏且现场副本保留失败，请立即停止修改设置并检查磁盘。错误类型', err.code ?? err.name, (copyErr as NodeJS.ErrnoException).code);
         }
       }
       return structuredClone(DEFAULT_CONFIG);
     }
+  }
+
+  get modelKeysProtected(): boolean { return this.protectedKeys.active; }
+  get modelKeysLocked(): boolean { return this.protectedKeys.locked; }
+
+  attachModelProtection(protection: LocalProtection): void {
+    this.protectedKeys.attach(protection);
+    if (this.modelKeysProtected) {
+      this.reloadFromDisk();
+      if (this.protectedKeys.locked) throw new AccountNotice(t('已保护的模型密钥无法读取，请解锁系统凭据库并重启。原配置已保留。'));
+    }
+  }
+
+  /** Called only on explicit opt-in. Never re-enable plaintext storage after logout. */
+  protectModelKeys(): void {
+    if (this.modelKeysProtected && !this.protectedKeys.locked) return;
+    this.protectedKeys.begin();
+    try {
+      const synced = syncPiConfigFromApp(this.config, userDataStorage(app.getPath('userData')).resolve('app', 'muster-core'));
+      if (!synced.providerDigests) throw new AccountNotice(t('无法更新 Core 模型文件，请检查文件权限和 JSON 格式。'));
+      this.save();
+    } catch (error) { this.protectedKeys.cancelBegin(); throw error; }
   }
 
   /** 从磁盘重新加载（修复外部改 config 或启动时 BOM 回退后的空 Key） */
@@ -933,6 +960,16 @@ export class ConfigManager {
   }
 
   update(patch: Partial<AppConfig>): AppConfig {
+    return this.applyPatch(patch, []);
+  }
+
+  /** Main-process only. A confirmed encrypted connection or undo snapshot supplies its
+   * own key for the exact URL. Ordinary settings edits can never reuse this approval. */
+  applyAccountSettings(patch: Partial<AppConfig>, confirmed: readonly LlmProviderConfig[]): AppConfig {
+    return this.applyPatch(patch, confirmed);
+  }
+
+  private applyPatch(patch: Partial<AppConfig>, confirmed: readonly LlmProviderConfig[]): AppConfig {
     if (patch.modelParameterProfiles !== undefined) parseModelParameterProfiles(patch.modelParameterProfiles);
     if (patch.worktreeStorageRoot?.trim() && !path.isAbsolute(patch.worktreeStorageRoot.trim())) {
       throw new Error(t('worktree 存储目录必须是绝对路径'));
@@ -996,6 +1033,17 @@ export class ConfigManager {
       const revision = prev.rootsRevision ?? 0;
       return { ...next, rootsRevision: revision + (signature(prev) === signature(next) ? 0 : 1) };
     });
+    if (this.modelKeysProtected && (patch.llm || patch.openai)) {
+      if (this.modelKeysLocked) throw new AccountNotice(t('已保护的模型密钥无法读取，请解锁系统凭据库并重启。原配置已保留。'));
+      for (const next of normalized.llm?.providers ?? []) {
+        const prev = this.config.llm?.providers.find(p => p.id === next.id);
+        const moved = next.apiKey && prev?.apiKey === next.apiKey && prev.baseUrl !== next.baseUrl;
+        if (isModelKeyRef(next.apiKey) || moved && !confirmed.some(p =>
+          p.id === next.id && p.baseUrl === next.baseUrl && p.apiKey === next.apiKey)) {
+          throw new AccountNotice(t('密钥或服务商地址已更改，请刷新设置或重新填写 API Key。'));
+        }
+      }
+    }
     const previous = this.config;
     this.config = normalized;
     try { this.save(); }
@@ -1084,7 +1132,7 @@ export class ConfigManager {
       showWaitingTips: this.config.showWaitingTips,
       tasksKeepAwake: this.config.tasksKeepAwake
     };
-    writeJsonAtomicSync(this.configPath, payload);
+    writeJsonAtomicSync(this.configPath, this.protectedKeys.serialize(payload));
   }
 
   get filePath(): string {

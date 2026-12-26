@@ -21,6 +21,10 @@
 
 `src/preload/index.ts` 逐项声明允许调用的通道。无参方法用 `noArgs`，原样转发位置参数的方法用 `forward`。参数元组限定槽位数，调用时省略的可选参数仍传 `undefined`，多余参数会被忽略。需要组装对象或订阅事件的方法单独处理。
 
+### 桌面账号
+
+`accountSync:run`、`accountSync:editing` 只接受主工作台窗口的实际主帧，校验页面地址和参数。`accountSync:applied`、`accountSync:attention` 只推送刷新信号和处理原因。注册、密码登录、改密及重置分别使用 `register`、`passwordLogin`、`setPassword`、`resetPassword`。重置要求 `discardCloud: true`。密码与验证码只在请求中短时使用，状态、事件与日志不含密码。旧版迁移、设备授权与模型凭据的边界见[账号与同步](account-sync.md)。
+
 ### GUI 会话操作的请求编码
 
 桌面 preload 和 Web 的 `ARG_PACKERS` 共用 `src/shared/agentSessionIpc.ts` 中的编码函数。`sessionPayloads` 负责模式、原生配置、模型参数、思考档、排队消息操作、会话分叉和 Codex 模型查询。中断、召回和计划操作另有独立函数，桌面用 `Parameters` 取得调用签名，主进程用 `ReturnType` 接收载荷。普通中断保留字符串会话 ID，保留队列时发送单个对象。召回传会话及可选消息 ID。计划操作保留原卡片 ID 和修订意见。发送端类型无法替代主进程对会话归属、计划版本和动作的运行时检查。回归见 `test/unit/agent-session-transport.spec.ts` 及 `test/unit/node-main/gui-cold-browse.spec.ts`。

@@ -1,3 +1,4 @@
+import { isModelKeyRef } from '../../../../shared/accountSync';
 import { useAsyncQuery } from '../../hooks/useAsyncQuery';
 import { useIpcEvent } from '../../hooks/useIpcEvent';
 import { useScopedState } from '../../hooks/useScopedState';
@@ -1056,8 +1057,9 @@ export function ModelProviderPane({
                           type={isShowKey ? 'text' : 'password'}
                           aria-label="API Key"
                           className="s-input llm-password-input"
-                          value={currentProvider.apiKey}
-                          placeholder="sk-…"
+                          value={isModelKeyRef(currentProvider.apiKey) ? '' : currentProvider.apiKey}
+                          autoComplete="off"
+                          placeholder={isModelKeyRef(currentProvider.apiKey) ? t('已安全保存，输入新 Key 可替换') : 'sk-…'}
                           onChange={(e) => {
                             const val = e.target.value;
                             updateLlm((llm) => {
@@ -1067,7 +1069,13 @@ export function ModelProviderPane({
                             });
                           }}
                         />
-                        <button
+                        {isModelKeyRef(currentProvider.apiKey) ? (
+                          <button type="button" className="btn tiny" onClick={() => updateLlm(llm => {
+                            const target = llm.providers.find(p => p.id === currentProvider.id);
+                            if (target) target.apiKey = '';
+                            return llm;
+                          })}>{t('清除 Key')}</button>
+                        ) : <button
                           type="button"
                           className="btn tiny"
                           title={isShowKey ? t('隐藏明文') : t('显示明文')}
@@ -1079,7 +1087,7 @@ export function ModelProviderPane({
                           }
                         >
                           {isShowKey ? t('隐藏') : t('显示')}
-                        </button>
+                        </button>}
                       <button
                         type="button"
                         className="btn tiny"

@@ -7,6 +7,7 @@ import { StoreProvider } from './store';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { BootFailure } from './components/BootFailure';
 import { BootReady, finishBoot } from './components/BootReady';
+import { showTip } from './tips';
 import { AppTipHost } from './components/AppTip';
 import { BOOT_WAIT_TIMEOUT_MS, markBootDegraded, settleBoot } from './bootStatus';
 import { applyTheme, getStoredTheme, initTheme } from './theme';
@@ -46,6 +47,15 @@ initUiFont();
 initInteractionPreferences();
 initThinkingDisplayPreference();
 initWaitingTipsPreference();
+window.api.on('accountSync:attention', ({ reason }) => {
+  showTip(reason === 'session' ? t('登录已过期或这台设备已被移除，请重新登录。') :
+    reason === 'credentials' ? t('无法读取账号凭据，请用原系统账户解锁凭据库后重试。') :
+      t('同步有变更需要确认，请打开设置中的「账号与同步」。'));
+});
+window.api.on('accountSync:applied', () => {
+  initUiFont();
+  initWaitingTipsPreference();
+});
 // P1-3：>1s 长任务观测入环形缓冲（连续/累计 >2s 走 reportRendererError 落盘）
 initLongtaskDiag();
 

@@ -6,6 +6,7 @@ import type { DeliveryDeltaTurn } from '../orchestrator/deliveryDelta';
 import { hostNotificationDelivery } from '../../messages/hostNotifications';
 import { sendHostNotification } from './hostNotification';
 import { app } from 'electron';
+import { runtimeCredentials } from '../piRuntimeCredentials';
 import { installAttachmentPayload } from '../../attachments/piExtension';
 import { captureModelRequests } from '../../agentSession/drivers/pi/modelRequestCapture';
 import { traceRequestCompression } from '../../agentSession/drivers/pi/requestCompression';
@@ -535,8 +536,12 @@ async function createPiSession(
   const providerId = provider.id;
   const modelId = resolvedModel.id;
 
+  const modelsPath = pathJoin(agentDir, 'models.json');
+  const providerDigest = synced.providerDigests?.[providerId];
+  if (!providerDigest) throw new Error(t('无法更新 Core 模型文件，请检查文件权限和 JSON 格式。'));
   const modelRuntime = await pi.ModelRuntime.create({
-    authPath: pathJoin(agentDir, 'auth.json'), modelsPath: pathJoin(agentDir, 'models.json'), allowModelNetwork: false
+    credentials: runtimeCredentials(providerId, { key: provider.apiKey, providerDigest }, modelsPath),
+    modelsPath, allowModelNetwork: false
   });
   useProviderOutputDefaults(modelRuntime, synced.providerDefaultOutput);
   const registeredModel = modelRuntime.getModel(providerId, modelId);

@@ -1,4 +1,5 @@
 /** Production workerHost + bundled Pi worker, local mock model, real gateway/Cua/SQLite. */
+import { workerCredential } from './helpers/pi-worker-credential.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -48,6 +49,7 @@ let providerFailure;
 let lastUserInputs;
 let holdNext;
 const server = http.createServer((req, res) => {
+  assert.equal(req.headers.authorization, 'Bearer offline-fixture');
   let body = ''; req.on('data', chunk => { body += chunk; });
   req.on('end', async () => {
     const request = JSON.parse(body), first = !request.messages.some(message => message.role === 'tool');
@@ -81,11 +83,10 @@ await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const userData = path.join(tmp, 'userdata'), home = path.join(userData, 'muster-core');
 fs.mkdirSync(home, { recursive: true });
 const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
-fs.writeFileSync(path.join(home, 'models.json'), JSON.stringify({ providers: { fixture: {
-  baseUrl: `http://127.0.0.1:${server.address().port}/v1`, api: 'openai-completions', apiKey: 'offline-fixture',
+const credential = workerCredential(home, 'fixture', {
+  baseUrl: `http://127.0.0.1:${server.address().port}/v1`, api: 'openai-completions',
   models: [{ id: 'fixture', name: 'Fixture', reasoning: false, input: ['text'], contextWindow: 16000, maxTokens: 512, cost }]
-} } }));
-fs.writeFileSync(path.join(home, 'auth.json'), JSON.stringify({ fixture: { type: 'api_key', key: 'offline-fixture' } }));
+});
 const owner = 'fixture', desktopTurn = 'desktop-turn', taskId = 'task';
 const durable = createVisibleActionRuntime(path.join(tmp, 'outbox.sqlite'), path.join(tmp, 'locks'));
 const receipts = new DesktopActionIdempotency(path.join(tmp, 'receipts'));
@@ -130,7 +131,7 @@ try {
     getTurnId: () => active ? 'host-turn' : undefined, getDesktopTurnId: () => active ? desktopTurn : undefined,
     getPolicyState: () => ({ mode: 'auto', planExecuting: false }), requestApproval: async () => ({ approved: true }),
     log: (level, message) => diagnostics.push(`${level}: ${message}`) },
-  { ctx: { usage: { recordModelCall() {} } }, userDataDir: userData, providerId: 'fixture', modelId: 'fixture',
+  { ctx: { usage: { recordModelCall() {} } }, userDataDir: userData, providerId: 'fixture', modelId: 'fixture', credential,
     shellEnv: { settings: { retry: { enabled: false }, compaction: { enabled: false } }, bashAvailable: true }, secrets: [] });
   await connection.send('Run the offline fixture.');
   const events = [];

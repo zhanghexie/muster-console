@@ -1,4 +1,5 @@
 /** Real workerHost and Pi worker with local SSE; screenshot data is an offline fixture. */
+import { workerCredential } from './helpers/pi-worker-credential.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -40,6 +41,7 @@ const { createPiWorkerConnection, setSkillsManagementService, desktopCaptureImag
 setSkillsManagementService({ additionalSkillPaths: () => [], prepareRuntimeSkillFilter: async () => skills => skills });
 let requests = [];
 const server = http.createServer((req, res) => {
+  assert.equal(req.headers.authorization, 'Bearer offline-fixture');
   let body = ''; req.on('data', chunk => { body += chunk; });
   req.on('end', () => {
     const request = JSON.parse(body); requests.push(request);
@@ -63,12 +65,11 @@ async function exercise(mode) {
   requests = [];
   const dir = path.join(tmp, mode), userData = path.join(dir, 'userdata'), home = path.join(userData, 'muster-core');
   fs.mkdirSync(home, { recursive: true });
-  fs.writeFileSync(path.join(home, 'models.json'), JSON.stringify({ providers: { fixture: {
-    baseUrl: `http://127.0.0.1:${server.address().port}/v1`, api: 'openai-completions', apiKey: 'offline-fixture',
+  const credential = workerCredential(home, 'fixture', {
+    baseUrl: `http://127.0.0.1:${server.address().port}/v1`, api: 'openai-completions',
     models: [{ id: 'fixture', name: 'Fixture', reasoning: false, input: mode === 'text' ? ['text'] : ['text', 'image'],
       contextWindow: 16000, maxTokens: 512, cost }]
-  } } }));
-  fs.writeFileSync(path.join(home, 'auth.json'), JSON.stringify({ fixture: { type: 'api_key', key: 'offline-fixture' } }));
+  });
   const extension = path.join(dir, 'rewrite.mjs');
   if (mode === 'rewrite') fs.writeFileSync(extension, `export default api => api.on('message_end', event => {
     if (event.message.role !== 'toolResult' || event.message.toolName !== 'host_desktop_look') return;
@@ -107,7 +108,7 @@ async function exercise(mode) {
       getTurnId: () => current ? 'host-turn' : undefined, getDesktopTurnId: () => current ? desktopTurn : undefined,
       getPolicyState: () => ({ mode: 'auto', planExecuting: false }), requestApproval: async () => ({ approved: true }),
       log: (level, message) => diagnostics.push(`${level}: ${message}`) },
-    { ctx: { usage: { recordModelCall() {} } }, userDataDir: userData, providerId: 'fixture', modelId: 'fixture',
+    { ctx: { usage: { recordModelCall() {} } }, userDataDir: userData, providerId: 'fixture', modelId: 'fixture', credential,
       shellEnv: { settings: { images: { autoResize: true }, retry: { enabled: false }, compaction: { enabled: false } }, bashAvailable: true }, secrets: [] });
     await connection.send('Run the screenshot fixture.'); await readTurn();
     assert.equal(requests.length, 2);

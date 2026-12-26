@@ -20,7 +20,10 @@ Module._load = function(request, parent, isMain) {
     if (request === '../../../agent/piConfigSync') return {
       ...previousLoad.call(this, request, parent, isMain),
       primePiCatalogSnapshot: () => new Promise(resolve => { releaseCatalog = resolve; catalogEntered(); }),
-      syncPiConfigFromApp: config => synced.push(structuredClone(config))
+      syncPiConfigFromApp: config => {
+        synced.push(structuredClone(config));
+        return { providerDigests: Object.fromEntries(config.llm.providers.map(p => [p.id, 'local-' + p.id])) };
+      }
     };
     if (request === './workerHost') return { createPiWorkerConnection: async (input, options) => {
       workers.push({ input, options }); return { close: async () => {} };
@@ -83,6 +86,9 @@ try {
   cfg = structuredClone(cfg); cfg.llm.providers[1].apiKey = 'updated-other-key';
   releaseCatalog(); await unrelated.pending;
   assert.equal(workers.length, 1, 'other-provider changes do not reject the selected connection');
+  assert.equal(JSON.stringify(workers[0].input).includes('fixture-secret'), false);
+  assert.equal(JSON.stringify(workers[0].options).includes('updated-other-key'), false);
+  assert.deepEqual(workers[0].options.credential, { key: 'fixture-secret', providerDigest: 'local-selected' });
   assert.equal(synced.at(-1).llm.providers[1].apiKey, 'updated-other-key', 'sync preserves newer unrelated settings');
   assert.equal(synced.at(-1).llm.providers[0].compat.supportsDeveloperRole, true);
 

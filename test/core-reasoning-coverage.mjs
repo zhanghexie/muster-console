@@ -179,7 +179,7 @@ try {
     const before = payloads.length;
     const reasoning = control.setLevel(value);
     const context = { messages: [{ role: 'user', content: 'fixture', timestamp: Date.now() }] };
-    const result = await runtime.completeSimple(control.model, context, { maxRetries: 0, timeoutMs: 3000,
+    const result = await runtime.completeSimple(control.model, context, { apiKey: 'fixture-key', maxRetries: 0, timeoutMs: 3000,
       ...(reasoning === 'off' ? {} : { reasoning }) });
     assert.equal(payloads.length, before + 1, result.errorMessage);
     return payloads.at(-1);

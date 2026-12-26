@@ -51,12 +51,16 @@
 UI updateLlm（本地草稿）
   → 保存 → IPC config:update（ipc/workspaces.ts）
   → ConfigManager.update → normalizeConfig（normalizeProvider 白名单重建，thinking 在列）
-  → llm 变化时 syncPiConfigFromApp → userData/muster-core/models.json + auth.json
+  → llm 变化时 syncPiConfigFromApp → userData/muster-core/models.json（无托管 Key）+ 清理 auth.json 中对应的旧 Key
     + settings.json（shellPath；请求级重试预算 syncPiRetrySettings：
       enabled/maxRetries=6/baseDelayMs=2000 ≈ 累计 126s，用户手工配过 retry.maxRetries 则尊重）
   → 当前回合继续；下一轮按实际连接配置摘要判断是否重建
 消费方：resolveLlmConfig（调度/GUI 会话/headless/文本工具等）
 ```
+
+[账号同步](account-sync.md)的「模型配置」包含内置与自定义服务商、HTTPS Base URL 和中转路径、服务商与模型的显示名称。API Key 按服务商单独勾选。同一实例的两端地址不一致时，保留现状或在预览中成组选定地址和对应的 Key。本机地址、含登录信息或查询参数的 URL、OAuth 凭据和请求补丁留在本机。
+
+首次选择[同步模型 Key](account-sync.md)并确认，或在新电脑通过邮箱和密码自动导入已同步的 Key 时，`ConfigManager.protectModelKeys` 将本机模型凭据交给系统凭据库保护。此后桌面设置取得绑定端点的临时引用，模型表单支持原值保留、替换和清空。配置保存、拉取目录和连接测试在主进程解析引用。Core 运行时由 `agent/piRuntimeCredentials.ts` 为每个连接提供只读凭据，读取前检查 `models.json` 的服务商摘要。`piConfigSync.ts` 保留无关手工配置。
 
 **注意（2026-09-05 修复的回归）**：`normalizeProvider` 曾按白名单重建 provider 而
 `thinking` 不在名单里——load/update 都过 normalize，导致思考配置在保存/重启后静默丢失。

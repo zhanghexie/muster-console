@@ -66,10 +66,13 @@ try {
   assert.equal(llmConnectionIdentity(read(relay.id)), relayBefore, 'a same-name relay does not inherit an official route');
 
   const agentDir = path.join(root, 'agent');
-  syncPiConfigFromApp(cfg, agentDir);
+  const { runtimeCredentials } = await load('main/agent/piRuntimeCredentials.ts');
+  const { providerDigests } = syncPiConfigFromApp(cfg, agentDir);
   const synced = JSON.parse(await fs.readFile(path.join(agentDir, 'models.json'), 'utf8'));
   assert.equal(synced.providers.openai.models.find(model => model.id === existingId).api, 'openai-responses');
-  const runtime = await ModelRuntime.create({ authPath: path.join(agentDir, 'auth.json'),
+  const credentials = runtimeCredentials(provider.id, { key: provider.apiKey, providerDigest: providerDigests[provider.id] }, path.join(agentDir, 'models.json'));
+  assert.equal(await credentials.read(relay.id), undefined);
+  const runtime = await ModelRuntime.create({ credentials,
     modelsPath: path.join(agentDir, 'models.json'), modelsStorePath: path.join(root, 'model-store'),
     allowModelNetwork: false, refreshOnCreate: false });
   const active = runtime.getModel('openai', modelId);

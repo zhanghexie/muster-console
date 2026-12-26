@@ -28,6 +28,8 @@
 
 `StorageManifest` 集中登记 userData 下的 purpose、根文件和 workspace scoped 资产，驱动路径解析、inventory、清理与恢复诊断。新增直接拼接 `userData` 的入口必须先登记 manifest。邮箱使用 `agent-messages/<safeScopedKey>.sqlite` 和同 purpose 下的不可变正文文件，SQLite v1 以 WAL、`synchronous=FULL`、事务和进程级写链保存状态，读取损坏时保留原文件并返回明确错误。
 
+[账号与同步](account-sync.md)将本机设备密钥、会话与同步基线加密后保存在 `account-sync.json`。账号密码与派生登录凭据不落盘。首次确认同步或自动恢复任意模型 Key 后，本机模型凭据以密文保存在 `config.json` 的 `protectedModelKeys` 中。退出账号时保留这些本机凭据。两处密文都依赖当前系统账户，换机请使用账号恢复流程，复制文件无法代替授权。
+
 声明信任账本使用 `declaration-trust` purpose，工作区身份通过 `safeScopedKey` 生成文件名，包含大小写、Unicode 或路径分隔符的身份不会互相覆盖。
 
 资产的持久化强度由调用方标记为 best-effort、process-crash safe、power-loss durable 或 audit durable。SQLite 资产记录 WAL、checkpoint、恢复来源和损坏提示；JSON 资产只保留 canonical 字段，不以 sidecar 或兼容双写补偿并发。

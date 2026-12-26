@@ -96,6 +96,16 @@ describe('首次设置弹窗', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it('从连接模型进入账号恢复，等待引导退场后只交接一次', async () => {
+    const restore = vi.fn(), manual = vi.fn();
+    render(<FirstRun step="model" onAdvanceTools={vi.fn()} onSkipModel={vi.fn()} onBack={vi.fn()}
+      onOpenModelSettings={manual} onRestoreFromAccount={restore} />);
+    fireEvent.click(screen.getByRole('button', { name: '从账号恢复' }));
+    await waitFor(() => expect(restore).toHaveBeenCalledOnce());
+    expect(manual).not.toHaveBeenCalled();
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
   it('模型可以稍后配置，也可直接交接实际设置', async () => {
     const { props } = start('model');
     expect(screen.queryByLabelText('API Key')).toBeNull();

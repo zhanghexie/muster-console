@@ -47,6 +47,8 @@ HTTP+WebSocket 网关：浏览器打开网页后拿到与桌面壳等价的 `win
 
 ## 数据流 / 通道
 
+`accessPolicy.ts` 禁止网页调用 `accountSync:*`。邮箱验证、设备批准、恢复码和[账号同步](account-sync.md)仅在桌面主工作台可用，网页访问凭据不能获得同步授权。
+
 ```
 浏览器 ──HTTP──▶ WebAccessServer（主进程内，默认端口 7950）
   GET /             → 入口页（要求 token：未授权 401——dev fallback 页内嵌 token 明文）+ 静态服务 out/renderer（./assets 相对路径任意挂载点可用）

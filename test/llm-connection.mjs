@@ -203,6 +203,12 @@ try {
     ]
   } };
   const context = { config: { get: () => localConfig, update: patch => Object.assign(localConfig, patch) } };
+  const protectedContext = { config: { ...context.config, modelKeysProtected: true } };
+  count = requests.length;
+  await assert.rejects(llmHost['llm.testConnection'](protectedContext, {
+    providerId: 'checked', baseUrl: origin + '/other'
+  }), /服务商地址已更改/);
+  assert.equal(requests.length, count, '不允许用受保护凭据探测其他地址');
   await llmHost['llm.testConnection'](context, { providerId: 'checked' });
   assert.equal(requests.at(-1).body.model, 'fixture-chat', '探针使用这家供应商的模型，即使另一家是全局默认');
   const added = llmHost['llm.upsertProvider'](context, { id: 'draft', baseUrl: origin });

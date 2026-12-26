@@ -35,9 +35,11 @@ try {
   const load = file => import(pathToFileURL(compile(file)).href);
   const { llmConnectionIdentity } = await load('main/agent/llmConnectionIdentity.ts');
   const { resolveThinkingLevel, GUI_THINKING_LEVELS } = await load('shared/thinkingLevels.ts');
-  const { getConfiguredCoreReasoning } = await load('main/agent/piConfigSync.ts');
+  const { getConfiguredCoreReasoning, syncPiConfigFromApp } = await load('main/agent/piConfigSync.ts');
+  const { runtimeCredentials } = await load('main/agent/piRuntimeCredentials.ts');
   const { configurePiDefaultReasoning, configurePiReasoning } = await load('main/agent/piReasoning.ts');
   const { safeCompactSession, safeSetThinkingLevel } = await load('shared/piEvents.ts');
+  const { remoteDeliveryDeltaExtension, withRemoteDeliveryDelta } = await load('main/agent/providers/remoteDeliveryDelta.ts');
   const { SCHEDULER_PUBLISH_TOOL, schedulerPublicationExtension, withSchedulerPublication } =
     await load('main/agent/providers/schedulerPublication.ts');
   const t = key => key;
@@ -104,7 +106,8 @@ try {
       assertWorkspaceExecutionContextCurrent() {}, getSchedulerConnectionContext: value => contexts.get(value),
       rememberSchedulerConnectionContext: (value, context) => contexts.set(value, context),
       primePiCatalogSnapshot: async () => { await hooks.catalog?.(); },
-      syncPiConfigFromApp: value => { synced = structuredClone(value); return {}; },
+      runtimeCredentials,
+      syncPiConfigFromApp: (value, dir) => { synced = structuredClone(value); return syncPiConfigFromApp(value, dir); },
       useProviderOutputDefaults() {},
       captureModelRequests: () => () => {},
       schedulerModelRequestId: id => `scheduler:${id}`,
@@ -117,7 +120,7 @@ try {
       }, desktopEngineDeliveryFromContext: () => undefined,
       registerToolsFactory: () => () => {}, createModeExtensionFactory: () => () => {}, ensureModeController: () => ({}),
       createCoreContextExtension: () => () => {}, CORE_CONTEXT_TOOL: 'core_context',
-      SCHEDULER_PUBLISH_TOOL, schedulerPublicationExtension, withSchedulerPublication,
+      SCHEDULER_PUBLISH_TOOL, schedulerPublicationExtension, withSchedulerPublication, remoteDeliveryDeltaExtension, withRemoteDeliveryDelta,
       createSchedulerDirectoryExtension: () => () => {}, createSchedulerWorkerRoutingExtension: () => () => {},
       summarizeWorkerRoutingTiers: () => [],
       createSkillSourceLoader: () => ({ getSkills: () => ({ skills: [] }), getAgentsFiles: () => ({ agentsFiles: [] }),

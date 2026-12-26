@@ -28,7 +28,7 @@
 - **内置浏览器**：[原生 webview 与后台 DOM 工具](features/builtin-browser.md)（多 AI 分页并行、同页工具修改排队；用户直接使用原生网页）
 - **扩展与记忆**：[代码动画扩展](features/code-animation.md) · [扩展工作台](features/extensions.md) · [扩展中心与工作区激活](features/extension-center.md) · [扩展内置图标](features/extension-icons.md) · [扩展创作接口](features/extension-authoring.md) · [扩展 Agent 资源](features/extension-agent-resources.md) · [扩展模型与媒体](features/extension-model-media.md) · [媒体创作台](features/dsh-media-desk.md) · [歸藏设计](features/guizang-design.md) · [中国象棋](features/xiangqi.md) · [五子棋](features/gomoku.md) · [魔方练习室](features/rubiks-cube.md) · [书房阅读器](features/library-reader.md) · [动态工具 ext.*（已退役）](features/dynamic-tools.md) · [Skills](features/skills.md) · [记忆系统](features/memory-system.md) · [记忆中心面板](features/memory-panel.md)
 - **远程与互联**：[Muster 手机 App](features/muster-mobile-app.md) · [外部 Agent CLI](features/cli.md) · [网页访问网关](features/web-access.md) · [手机表面](features/mobile-surface.md) · [多渠道消息接入](features/multi-channel-messaging.md) · [飞书桥退役与 Channel 接入](features/feishu-remote-bridge.md) · [clientMode 契约与租约](features/client-mode-lease.md)
-- **模型与设置**：[能力管理](features/capability-management.md) · [模型服务商](features/model-providers.md) · [通用模型参数](features/model-parameters.md) · [Worker 自动派活与候选池](features/worker-routing.md) · [MCP 设置](features/mcp-settings.md) · [CLI 入站 MCP](features/inbound-mcp.md) · [文本工具](features/text-tools.md) · [使用统计](features/usage-stats.md) · [设置页](features/settings.md) · [本机存储](features/local-storage.md) · [表面悬浮层级](features/surface-elevation.md) · [主题系统](features/theme-system.md) · [窗口背景](features/frame-backdrop.md) · [多语言中/英](features/i18n.md)
+- **模型与设置**：[账号与跨设备同步](features/account-sync.md) · [能力管理](features/capability-management.md) · [模型服务商](features/model-providers.md) · [通用模型参数](features/model-parameters.md) · [Worker 自动派活与候选池](features/worker-routing.md) · [MCP 设置](features/mcp-settings.md) · [CLI 入站 MCP](features/inbound-mcp.md) · [文本工具](features/text-tools.md) · [使用统计](features/usage-stats.md) · [设置页](features/settings.md) · [本机存储](features/local-storage.md) · [表面悬浮层级](features/surface-elevation.md) · [主题系统](features/theme-system.md) · [窗口背景](features/frame-backdrop.md) · [多语言中/英](features/i18n.md)
 - **工程基建**：[动画系统](features/animation-system.md) · [产品身份与命名](features/product-identity.md)（身份名纯 ASCII、中文名只做界面展示的硬规矩） · [性能架构](features/performance.md) · [崩溃观测](features/crash-observability.md) · [测试体系](features/testing.md) · [本机产物生命周期](features/tmp-lifecycle.md) · [UI 截图采集](features/ui-capture.md) · [打包](features/packaging.md) · [发版手册](features/release-process.md) · [自动更新](features/auto-update.md) · [IPC 通道与返回值合同](features/ipc-contract.md)
 
 > 新功能落地时：写 `features/<名>.md` 并**在能力地图加一个链接**（规则见文末约定）。
@@ -160,6 +160,7 @@
 | [features/multi-channel-messaging.md](features/multi-channel-messaging.md) | **多渠道消息接入**：工作区 Channels、共享平台来源、手机收发、独立工作台远程授权及 Office 任务；真账号证据分列 |
 | [features/feishu-remote-bridge.md](features/feishu-remote-bridge.md) | **旧飞书桥退役**：已移除独立桥、IPC、绑定与推送；飞书统一走 Channel，保留旧手机来源适配及重新接入说明 |
 | [features/client-mode-lease.md](features/client-mode-lease.md) | **clientMode 契约与 task-run 租约**：hello 强校验（`desktop-continuous\|web-remote-replayable` × deliveryProfile 严格配对，六类拒绝码）；owner/lease 词表（acquire/release、stream_mirror_gap/owner_lost）与互斥纯函数（他主未过期拒绝、过期 reclaim）；先立契约不实现全链路 relay |
+| [features/account-sync.md](features/account-sync.md) | **账号与跨设备同步** · 邮箱密码登录、换机自动恢复、自定义服务商与模型名称、模型 Key 保护、改密与旧版迁移 |
 | [features/model-providers.md](features/model-providers.md) | **模型服务商配置**：多服务商、Core 官方端点思考档位自动更新、目录未覆盖时的思考映射与方言、调度 Agent `llm.*` 受控读写 |
 | [features/model-parameters.md](features/model-parameters.md) | **通用模型参数**：运行时/模型声明任意档位；显示名称、顺序、合法映射与范围默认配置；会话独立覆盖、忙时冻结、next-turn/reconnect、Pi/Cursor/Codex 与注册 worker 同合同 |
 | [features/worker-routing.md](features/worker-routing.md) | **Worker 自动派活与候选池**：全局默认与工作区覆盖、低／中／高／极高与特殊功能、候选顺序、冷却和受控交接、`@Harness` 配置胶囊 |
@@ -189,6 +190,7 @@
 
 ## 方案与计划（plans/）
 
+- [Muster 账号与跨设备设置同步](plans/account-sync.md) · 换机恢复、模型 Key 同步与阿里云试点验收
 - [全局看板按下一步分组](plans/implemented/board-status-redesign.md) · [同类产品调研](research/agent-board-status-2026-12-26.md) · [两种分组交互对照](prototypes/board-status/index.html)
 - 调度改造 · [P0 交付版本、验收与重启恢复](plans/scheduler-delivery-and-recovery.md) · [P1 用户要求、验收条件与调度差量](plans/scheduler-requirements-and-deltas.md) · [MiniMax Bunny 对照调研](research/minimax-bunny-scheduling-2026-12-26.md)
 - [官网、README 与宣传片制作计划](plans/product-launch-media.md) · [录制与双语同步技能](../.agents/skills/muster-promo/SKILL.md) · [官网本地预览](../apps/website/README.md)

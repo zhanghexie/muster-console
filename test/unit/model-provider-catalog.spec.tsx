@@ -18,6 +18,19 @@ import type { PiCatalogView } from '../../src/shared/piCatalog';
 
 beforeEach(() => dismissTip());
 
+it('keeps stored key handles out of the form and supports explicit replace and clear', async () => {
+  const { cfg, patches } = makeCfg();
+  cfg.llm!.providers[0].apiKey = 'muster-key:v1:fixture';
+  renderPane(cfg, patches);
+  const input = await screen.findByPlaceholderText('已安全保存，输入新 Key 可替换') as HTMLInputElement;
+  expect(input.value).toBe('');
+  expect(document.body.innerHTML).not.toContain('muster-key:v1:fixture');
+  fireEvent.change(input, { target: { value: 'new-test-key' } });
+  expect(patches.at(-1)?.llm?.providers[0].apiKey).toBe('new-test-key');
+  fireEvent.click(screen.getByRole('button', { name: '清除 Key' }));
+  expect(patches.at(-1)?.llm?.providers[0].apiKey).toBe('');
+});
+
 it('validates JSON before applying it to the settings draft and restores focus on cancel', async () => {
   const { cfg, patches } = makeCfg();
   renderPane(cfg, patches);

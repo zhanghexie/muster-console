@@ -1,5 +1,6 @@
 import { app, BrowserWindow, Menu, crashReporter, powerMonitor, powerSaveBlocker, shell, dialog, nativeTheme, screen, desktopCapturer, nativeImage, webContents, net } from 'electron';
 import { credentialCipher } from './credentialStorage';
+import { LocalProtection } from './accountSync/protection';
 import fs from 'node:fs';
 import path from 'node:path';
 import { controlRootFor } from '../shared/workspaceRoots';
@@ -562,6 +563,11 @@ app.whenReady().then(async () => {
   // 主进程自身可见文案（窗口标题/通知/对话框/错误串）随 config.locale；
   // 渲染层由 renderer/src/i18n.ts 独立接线（缓存先刷 + config 校正），不经此处
   applyLocaleSetting(config.get().locale, app.getLocale());
+  try {
+    config.attachModelProtection(new LocalProtection(credentialCipher('account-sync', getWindow)));
+  } catch {
+    dialog.showErrorBox(t('账号与同步'), t('已保护的模型密钥无法读取，请解锁系统凭据库并重启。原配置已保留。'));
+  }
 
   // ── 启动两段化：窗口先出（渲染层先显示内联骨架），重初始化后台串行 ──
   // 渲染层水合前 await app:boot:wait，保证所有 ipcMain.handle 已注册。

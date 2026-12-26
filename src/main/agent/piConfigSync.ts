@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { piProviderDigest } from './piRuntimeCredentials';
 import path from 'node:path';
 import { googleApiBaseUrl, googleThinkingModelId } from '../../shared/googleThinking';
 import { GUI_THINKING_LEVELS, type GuiThinkingLevel } from '../../shared/thinkingLevels';
@@ -160,6 +161,7 @@ export interface PiSyncResult {
   modelId: string;
   agentDir: string;
   providers: string[];
+  providerDigests?: Record<string, string>;
   providerDefaultOutput?: Array<{ provider: string; id: string }>;
 }
 
@@ -483,7 +485,7 @@ export function getConfiguredPiThinkingLevels(
 }
 
 /**
- * 把工作台 LLM 服务商与模型同步到 Muster Core 的 models.json 和 auth.json，供 Pi SDK 使用。
+ * 同步 Core 模型元数据并清除旧版托管凭据。SDK 凭据按连接在内存中提供。
  * 支持多 Provider 与多 Model 同时注册，支持 Pi SDK 无缝按 ID 调用任一模型。
  */
 export function syncPiConfigFromApp(
@@ -509,9 +511,13 @@ export function syncPiConfigFromApp(
     };
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
-      console.error('[piConfigSync] models.json 读取/解析失败，跳过本次同步以保护外部手工配置:', (err as Error).message);
+      console.error('[piConfigSync] models.json 读取/解析失败，跳过本次同步以保护外部手工配置。');
       return { providerId: activeProviderId, modelId: activeModelId, agentDir: dir, providers: [] };
     }
+  }
+  if (!existingModels || typeof existingModels !== 'object' || Array.isArray(existingModels) ||
+      existingModels.providers !== undefined && (!existingModels.providers || typeof existingModels.providers !== 'object' || Array.isArray(existingModels.providers))) {
+    return { providerId: activeProviderId, modelId: activeModelId, agentDir: dir, providers: [] };
   }
   const mergedProviders: Record<string, unknown> = { ...(existingModels.providers || {}) };
 
@@ -521,18 +527,25 @@ export function syncPiConfigFromApp(
     auth = JSON.parse(fs.readFileSync(authPath, 'utf-8')) as Record<string, unknown>;
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
-      console.error('[piConfigSync] auth.json 读取/解析失败，跳过本次同步以保护外部手工配置:', (err as Error).message);
+      console.error('[piConfigSync] auth.json 读取/解析失败，跳过本次同步以保护外部手工配置。');
       return { providerId: activeProviderId, modelId: activeModelId, agentDir: dir, providers: [] };
     }
   }
 
+  if (!auth || typeof auth !== 'object' || Array.isArray(auth)) {
+    return { providerId: activeProviderId, modelId: activeModelId, agentDir: dir, providers: [] };
+  }
   for (const p of providers) {
-    if (p.enabled === false || !p.models?.length || !p.baseUrl?.trim()) continue;
     const provId = p.id.trim() || PROVIDER_ID;
+    if (Object.hasOwn(Object.prototype, provId)) continue;
+    // Include disabled and currently empty providers when retiring legacy Key copies.
+    const old = mergedProviders[provId];
+    if (old && typeof old === 'object') delete (old as Record<string, unknown>).apiKey;
+    if ((auth[provId] as { type?: string } | undefined)?.type === 'api_key') delete auth[provId];
+    if (p.enabled === false || !p.models?.length || !p.baseUrl?.trim()) continue;
     const apiProtocol = p.api || 'openai-completions';
     // Native protocols keep their own path (for example Gemini's /v1beta).
     const baseUrl = configuredApiBase(p.baseUrl, apiProtocol);
-    const apiKey = p.apiKey?.trim() ?? '';
     syncedProviderIds.push(provId);
 
     const isXiaomi =
@@ -624,7 +637,6 @@ export function syncPiConfigFromApp(
         // Preserve per-model endpoints (one provider can mix native protocols).
         ...(accountEndpoint && catalogMeta?.id !== 'cloudflare-ai-gateway' ? { baseUrl: accountEndpoint } :
           !verifiedCatalogEndpoint || !piNative.get(provId)?.size ? { baseUrl } : {}),
-        apiKey: apiKey || 'missing',
         authHeader: true,
         ...(Object.keys(userCompat).length ? { compat: userCompat } : {}),
         ...(offCatalog.length ? { models: offCatalog } : {}),
@@ -650,15 +662,10 @@ export function syncPiConfigFromApp(
       mergedProviders[provId] = {
         baseUrl,
         api: apiProtocol,
-        apiKey: apiKey || 'missing',
         authHeader: true,
         ...(Object.keys(compat).length ? { compat } : {}),
         models: modelsList
       };
-    }
-
-    if (apiKey) {
-      auth[provId] = { type: 'api_key', key: apiKey };
     }
   }
 
@@ -674,6 +681,7 @@ export function syncPiConfigFromApp(
     modelId: activeModelId,
     agentDir: dir,
     ...(providerDefaultOutput.length ? { providerDefaultOutput } : {}),
+    providerDigests: Object.fromEntries(syncedProviderIds.map(id => [id, piProviderDigest(mergedProviders[id])])),
     providers: syncedProviderIds
   };
 }

@@ -12,6 +12,7 @@
  * 新增迁移区域 = 新建 fragments/<area>.ts 并在下方接入。
  */
 import { frag as agentchatFrag } from './fragments/agentchat';
+import { frag as accountSyncFrag } from './fragments/account-sync';
 import { frag as workflowGraphRunFrag } from './fragments/workflow-graph-run';
 import { frag as workflowRunErrorsFrag } from './fragments/workflow-run-errors';
 import { frag as workflowPanelRedesignFrag } from './fragments/workflow-panel-redesign';
@@ -1685,6 +1686,7 @@ export const en: Record<string, string> = {
   '回退后继续': 'Undo and continue',
   // ── 全量迁移批次片段（按区域，fragments/*.ts）──
   ...agentchatFrag,
+  ...accountSyncFrag,
   ...workflowGraphRunFrag,
   ...workflowRunErrorsFrag,
   ...workflowPanelRedesignFrag,

@@ -152,8 +152,8 @@ assert.equal(modelsJson.providers.deepseek.models.length, 2);
 assert.equal(modelsJson.providers.deepseek.models[1].reasoning, true);
 
 const authJson = JSON.parse(fs.readFileSync(path.join(syncRes.agentDir, 'auth.json'), 'utf8'));
-assert.equal(authJson.deepseek?.key, 'sk-deepseek-test');
-assert.equal(authJson.openai?.key, 'sk-openai-test');
+assert.equal(authJson.deepseek, undefined);
+assert.equal(authJson.openai, undefined);
 console.log('✔ syncPiConfigFromApp multi-provider passed');
 
 // 测试 2.5: syncPiRetrySettings —— 无 retry 键时下发应用预算并保留其余键；用户手工值尊重

@@ -217,7 +217,7 @@ try {
   const send = async (control, value, mode, target = runtime) => {
     const previous = bodies.length;
     const reasoning = control.setLevel(value, mode);
-    const result = await target.completeSimple(control.model, context, { maxRetries: 0, timeoutMs: 3000,
+    const result = await target.completeSimple(control.model, context, { apiKey: 'fixture-key', maxRetries: 0, timeoutMs: 3000,
       ...(reasoning === 'off' ? {} : { reasoning }), onPayload: body => ({ ...body, user: 'fixture-hook' }) });
     assert.equal(bodies.length, previous + 1, result.errorMessage);
     assert.equal(bodies.at(-1).user, 'fixture-hook', 'SDK payload hooks are preserved');

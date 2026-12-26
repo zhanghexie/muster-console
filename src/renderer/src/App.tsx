@@ -2386,6 +2386,7 @@ export function App({ onWorkspaceClosePendingChange, setup, onRestartSetup }: {
           onAdvanceTools={setup.onToolsChecked}
           onBack={() => setup.move('tools')}
           onSkipModel={() => setup.move('workspace', { step: 'model', skipped: !setup.configuredModel })}
+          onRestoreFromAccount={() => { setSetupSettings('model'); openSettings('accountSync'); }}
           onOpenModelSettings={() => openSetupSettings('model')} />
       )}
       {!settingsCoverGuide && setup && guideStep && (!globalBoardOpen || guideStep === 'board') && <WorkbenchSetupGuide key={guideStep} setup={setup} step={guideStep}
