@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react';
-import { Alert, Animated, FlatList, I18nManager, Modal, Pressable, RefreshControl, ScrollView, SectionList, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from 'react';
+import { Alert, Animated, FlatList, I18nManager, Modal, Pressable, RefreshControl, ScrollView, SectionList, StyleSheet, Text, View, useWindowDimensions, type GestureResponderEvent } from 'react-native';
 import { boardGroupText, boardStateText, boardTone, compareBoardItems, mobileBoardItem,
   type BoardGroup, type BoardSummary, type MobileConversation } from '@muster/mobile-protocol';
 import { getMobileLocale, t, type MobileLocale } from '../i18n';
@@ -7,7 +7,8 @@ import type { MobileDevice, MobileModel, MobileThreadRef } from '../model';
 import { BoardScopeButton, BoardScopeDialog, boardScopeOptions, boardWorkspaceKey, emptyBoardScope, reconcileBoardScope } from './BoardScopeFilter';
 import { useMarkdownPreview } from './NativeMarkdown';
 import { FrostedSurface } from './FrostedSurface';
-import { useMobilePresence, useMotionReveal } from './motion';
+import { useTemporaryNotice } from './useTemporaryNotice';
+import { MotionPanel, useMobileReducedMotion, useMobilePresence, useMotionReveal } from './motion';
 import { Button, EmptyState, Glyph, IconButton, PageHeading, Pill, connectionPresentation, errorText, platforms, toneColors, type IconName } from './Primitives';
 import { WorkspaceIdentity } from './RemoteImages';
 import { layout, type MobileColors } from './theme';
@@ -139,6 +140,24 @@ export function TabBar({ selected, select, position, attention, colors }: {
   );
 }
 
+// A short horizontal swipe can finish before the native pager takes ownership.
+function useRowPress(open: () => void) {
+  const start = useRef<number | undefined>(undefined);
+  const moved = useRef(false);
+  function track(event: GestureResponderEvent) {
+    if (start.current !== undefined && Math.abs(event.nativeEvent.pageX - start.current) > 12) moved.current = true;
+  }
+  return {
+    onTouchStart: (event: GestureResponderEvent) => { start.current = event.nativeEvent.pageX; moved.current = false; },
+    onTouchMove: track,
+    onPress: (event?: GestureResponderEvent) => {
+      if (event?.nativeEvent) track(event);
+      if (!event?.nativeEvent || !moved.current) open();
+      start.current = undefined;
+    },
+  };
+}
+
 function ConversationRow({ item, colors, variant, open, loadAvatar, actions, pinned, unread, stackMetadata = false }: {
   item: OwnedConversation; colors: MobileColors; variant: 'recent' | 'contact'; open: () => void;
   loadAvatar?: MobileModel['loadWorkspaceAvatar']; actions?: () => void; pinned?: boolean; unread?: boolean; stackMetadata?: boolean;
@@ -148,13 +167,16 @@ function ConversationRow({ item, colors, variant, open, loadAvatar, actions, pin
   const preview = oneLinePreview(conversation);
   const title = conversation.title || conversation.workspaceName;
   const deviceStatus = device.state === 'online' ? '' : t(connectionPresentation[device.state].label);
+  const rowPress = useRowPress(open);
+  const board = mobileBoardItem(conversation);
+  const action = board.desktopOnly ? t('回电脑') : board.group === 'needsYou' ? t(boardStateText[board.state]) : '';
   const metadata = stackMetadata ? [time, deviceStatus].filter(Boolean).join(' · ') : time;
   return (
-    <Pressable accessibilityRole="button" accessibilityLabel={[title, device.name, deviceStatus, pinned && t('已置顶'), unread && t('未读')]
+    <Pressable accessibilityRole="button" accessibilityLabel={[title, device.name, deviceStatus, pinned && t('已置顶'), unread && t('未读'), action]
       .filter(Boolean).join(t('，'))}
       accessibilityActions={actions ? [{ name: 'longpress', label: t('会话操作') }] : undefined}
       onAccessibilityAction={actions ? event => { if (event.nativeEvent.actionName === 'longpress') actions(); } : undefined}
-      testID={`${variant}-${device.id}-${conversation.target.id}`} onPress={open} onLongPress={actions}
+      testID={`${variant}-${device.id}-${conversation.target.id}`} {...rowPress} onLongPress={actions}
       style={({ pressed }) => [styles.conversation, variant === 'contact' ? styles.contactRow : layout.hairline,
         { backgroundColor: pressed ? colors.pressed : colors.page, borderColor: colors.line }]}
     >
@@ -173,16 +195,17 @@ function ConversationRow({ item, colors, variant, open, loadAvatar, actions, pin
           </View>
           {variant === 'recent' && metadata ? <Text numberOfLines={stackMetadata ? 2 : 1}
             style={[styles.meta, { color: colors.muted }]}>{metadata}</Text> : null}
-          {variant === 'contact' ? <Glyph name="chevron-forward" color={colors.muted} size={17} /> : null}
         </View>
         <Text style={[styles.rowDetail, { color: colors.muted }]} numberOfLines={1} ellipsizeMode="tail">
-          {variant === 'recent'
-            ? preview || (conversation.phase === 'working' ? t('调度 Agent 正在处理') : t('打开对话'))
-            : conversation.workspaceName !== title ? conversation.workspaceName : t('调度 Agent')}
+          {variant === 'contact' && conversation.workspaceName !== title ? conversation.workspaceName
+            : preview || (conversation.phase === 'working' ? t('调度 Agent 正在处理') : t('打开对话'))}
         </Text>
-        {variant === 'recent' ? <Text numberOfLines={1} ellipsizeMode="middle" style={[styles.deviceMeta, { color: colors.muted }]}>{device.name}{!stackMetadata && deviceStatus ? ` · ${deviceStatus}` : ''}</Text> : null}
+        {variant === 'recent' || action ? <View style={[styles.rowTitleLine, stackMetadata && styles.stackedTitle]}>
+          {variant === 'recent' ? <Text numberOfLines={1} ellipsizeMode="middle" style={[styles.deviceMeta, { flexShrink: 1, color: colors.muted }]}>{device.name}{!stackMetadata && deviceStatus ? ` · ${deviceStatus}` : ''}</Text> : null}
+          {action ? <Text style={[styles.actionText, { color: colors.accent }]}>{action}</Text> : null}
+        </View> : null}
       </View>
-      {mobileBoardItem(conversation).group === 'needsYou' ? <View style={[styles.attentionDot, { backgroundColor: colors.accent }]} /> : null}
+      {variant === 'contact' ? <Glyph name="chevron-forward" color={colors.muted} size={17} /> : null}
     </Pressable>
   );
 }
@@ -208,18 +231,22 @@ function RecentActions({ open, item, pinned, togglePin, requestClose, dismiss, c
           </Text>
           {togglePin ? <Button colors={colors} testID="recent-pin" kind="secondary" icon={pinned ? 'pin' : 'pin-outline'}
             label={pinned ? t('取消置顶') : t('置顶')} onPress={togglePin} /> : null}
-          <Button colors={colors} testID="recent-close" kind="secondary" icon="close-outline" label={t('关闭')} onPress={requestClose} />
+          <Button colors={colors} testID="recent-close" kind="secondary" icon="close-outline" label={t('从最近对话移除')} onPress={requestClose} />
         </Animated.View>
       </Animated.View>
     </Modal>
   );
 }
 
-export function Recent({ model, colors, open, pair, contacts, settings, active = true, bottomClearance = 0 }: {
+export function Recent({ backToTop, model, colors, open, pair, contacts, settings, active = true, bottomClearance = 0 }: {
   model: MobileModel; colors: MobileColors; open: (ref: MobileThreadRef) => void; pair: () => void; contacts: () => void; settings: () => void;
-  active?: boolean; bottomClearance?: number;
+  backToTop?: Ref<() => void>; active?: boolean; bottomClearance?: number;
 }) {
   const { width, fontScale } = useWindowDimensions();
+  const list = useRef<FlatList<OwnedConversation>>(null);
+  const reduced = useMobileReducedMotion();
+  useImperativeHandle(backToTop, () => () => list.current?.scrollToOffset({ offset: 0, animated: !reduced }), [reduced]);
+  const [removed, setRemoved] = useTemporaryNotice<{ undo: () => Promise<void> }>(6500);
   const stackMetadata = width <= 420 && fontScale >= 1.4;
   const [menu, setMenu] = useState<{ open: boolean; item: OwnedConversation }>();
   if (!active && menu?.open) setMenu({ ...menu, open: false });
@@ -239,7 +266,8 @@ export function Recent({ model, colors, open, pair, contacts, settings, active =
   }, [model.devices, model.recent]);
   const onlineCount = model.devices.filter((device) => device.state === 'online').length;
   const menuPinned = !!menu && pinned.has(rowKey(menu.item));
-  const menuOpen = active && !!menu?.open && recent.some(item => rowKey(item) === rowKey(menu.item));
+  const menuOpen = active && !!menu?.open && recent.some(item => rowKey(item) === rowKey(menu.item) &&
+    item.device.mediaVersion === menu.item.device.mediaVersion);
 
   function dismissMenu() {
     setMenu(current => current ? { ...current, open: false } : current);
@@ -247,7 +275,9 @@ export function Recent({ model, colors, open, pair, contacts, settings, active =
 
   function removeFromRecents(item: OwnedConversation) {
     dismissMenu();
-    void model.removeRecent(openTarget(item)).catch((error: unknown) => {
+    void model.removeRecent(openTarget(item)).then(undo => {
+      if (undo) setRemoved({ undo });
+    }).catch((error: unknown) => {
       Alert.alert(t('无法从最近对话移除'), errorText(error, t('请稍后重试。')));
     });
   }
@@ -255,6 +285,7 @@ export function Recent({ model, colors, open, pair, contacts, settings, active =
   return (
     <View style={layout.fill}>
       <FlatList
+      ref={list}
       key="recent"
       testID="recent-feed"
       overScrollMode="never"
@@ -278,6 +309,15 @@ export function Recent({ model, colors, open, pair, contacts, settings, active =
         pinned={pinned.has(rowKey(item))} unread={unread.has(rowKey(item))} stackMetadata={stackMetadata} />}
       ItemSeparatorComponent={ListGap}
       />
+      <MotionPanel open={!!removed} style={[styles.undoPosition, { bottom: bottomClearance + 8 }]}>
+        <View style={[styles.undoBar, layout.floating, layout.hairline, { backgroundColor: colors.page, borderColor: colors.line }]}>
+          <Text accessibilityLiveRegion="polite" style={[styles.rowDetail, styles.flexText, { color: colors.text }]}>{t('已移除，记录仍保留')}</Text>
+          <Button colors={colors} kind="secondary" label={t('撤销')} testID="recent-undo" onPress={() => {
+            setRemoved(undefined);
+            void removed?.undo().catch(error => Alert.alert(t('无法恢复最近对话'), errorText(error, t('请稍后重试。'))));
+          }} />
+        </View>
+      </MotionPanel>
       <RecentActions open={menuOpen} item={menu?.item} pinned={menuPinned} colors={colors} dismiss={dismissMenu}
         requestClose={() => { if (menu) removeFromRecents(menu.item); }}
         togglePin={menu && model.setRecentPinned ? () => {
@@ -292,15 +332,20 @@ export function Recent({ model, colors, open, pair, contacts, settings, active =
 
 function ListGap() { return <View style={styles.gap} />; }
 
-export function Contacts({ model, colors, pair, open, deviceDetails, lockScreen, bottomClearance = 0 }: {
+export function Contacts({ backToTop, model, colors, pair, open, deviceDetails, lockScreen, bottomClearance = 0 }: {
   model: MobileModel; colors: MobileColors; pair: () => void; open: (ref: MobileThreadRef) => void; deviceDetails: (id: string) => void;
   lockScreen?: { running: boolean; open: () => void };
-  bottomClearance?: number;
+  backToTop?: Ref<() => void>; bottomClearance?: number;
 }) {
+  const list = useRef<FlatList<MobileDevice>>(null);
+  const reduced = useMobileReducedMotion();
+  useImperativeHandle(backToTop, () => () => list.current?.scrollToOffset({ offset: 0, animated: !reduced }), [reduced]);
+  const [collapsed, setCollapsed] = useState<string[]>([]);
   const agentCount = model.devices.reduce((total, device) => total + device.agents.length, 0);
   const lockScreenStatus = lockScreen?.running ? t('已开启') : t('未开启');
   return (
     <FlatList
+      ref={list}
       key="contacts"
       testID="contacts-feed"
       overScrollMode="never"
@@ -340,7 +385,14 @@ export function Contacts({ model, colors, pair, open, deviceDetails, lockScreen,
               <Pill colors={colors} label={t(status.label)} tone={status.tone} />
               <Glyph name="chevron-forward" color={colors.muted} size={16} />
             </Pressable>
-            {device.agents.length ? device.agents.map((conversation) => (
+            {device.agents.length > 1 ? <Pressable testID={`toggle-workspaces-${device.id}`} accessibilityRole="button"
+              accessibilityState={{ expanded: !collapsed.includes(device.id) }} accessibilityLabel={t('{{name}} 的工作区', { name: device.name })}
+              onPress={() => setCollapsed(ids => ids.includes(device.id) ? ids.filter(id => id !== device.id) : [...ids, device.id])}
+              style={({ pressed }) => [styles.workspaceToggle, pressed && { backgroundColor: colors.pressed }]}>
+              <Text style={[styles.rowDetail, { color: colors.secondary }]}>{t('{{n}} 位调度 Agent', { n: device.agents.length })}</Text>
+              <Glyph name={collapsed.includes(device.id) ? 'chevron-down' : 'chevron-up'} color={colors.secondary} size={17} />
+            </Pressable> : null}
+            {device.agents.length > 1 && collapsed.includes(device.id) ? null : device.agents.length ? device.agents.map((conversation) => (
               <ConversationRow key={`${device.id}/${conversation.target.id}`} item={{ device, conversation }} colors={colors} variant="contact" open={() => open(openTarget({ device, conversation }))} loadAvatar={model.loadWorkspaceAvatar} />
             )) : (
               <Text style={[styles.emptyDevice, { color: colors.muted }]}>{device.state === 'online' ? t('这台设备还没有调度 Agent。') : t('设备连接后显示调度 Agent。')}</Text>
@@ -358,6 +410,9 @@ function DeviceGap() { return <View style={styles.deviceGap} />; }
 function BoardCard({ item, colors, open }: { item: OwnedConversation; colors: MobileColors; open: () => void }) {
   const { conversation, device } = item;
   const board = mobileBoardItem(conversation);
+  const rowPress = useRowPress(open);
+  const { fontScale, width } = useWindowDimensions();
+  const stack = width / fontScale < 300;
   const tone = boardTone(board);
   const label = t(boardStateText[board.state]);
   const time = formatConversationTime(board.since);
@@ -366,27 +421,75 @@ function BoardCard({ item, colors, open }: { item: OwnedConversation; colors: Mo
   const offline = device.state === 'online' ? '' : device.syncedAt
     ? t('上次同步 {{time}}', { time: formatConversationTime(device.syncedAt) }) : t(connectionPresentation[device.state].label);
   return (
-    <Pressable testID={(conversation.target.kind === 'agent' ? 'board-agent-' : 'worker-') + device.id + '-' + conversation.target.id} accessibilityRole="button" onPress={open}
+    <Pressable testID={(conversation.target.kind === 'agent' ? 'board-agent-' : 'worker-') + device.id + '-' + conversation.target.id} accessibilityRole="button" {...rowPress}
       accessibilityLabel={[title.label, label, device.name, preview.label, offline].filter(Boolean).join(t('，'))}
       style={({ pressed }) => [styles.boardCard, layout.hairline, { backgroundColor: pressed ? colors.pressed : colors.page, borderColor: colors.line }]}>
-      <View style={styles.boardCardHeader}>
+      <View style={[styles.boardCardHeader, stack && { flexDirection: 'column', alignItems: 'flex-start' }]}>
         <Text style={[styles.rowTitle, { color: colors.text }]} numberOfLines={2}>{title.content}</Text>
         <Pill label={label} colors={colors} tone={tone === 'waiting' || tone === 'error' ? 'attention' : tone === 'active' || tone === 'done' ? 'active' : 'plain'} />
       </View>
       {preview.label ? <Text style={[styles.boardPreview, { color: colors.secondary }]} numberOfLines={1} ellipsizeMode="tail">{preview.content}</Text> : null}
       <View style={styles.boardMeta}>
         <Glyph name="desktop-outline" color={colors.muted} size={14} />
-        <Text style={[styles.rowDetail, styles.flexText, { color: colors.muted }]} ellipsizeMode="middle" numberOfLines={1}>{device.name} · {conversation.workspaceName}{offline ? ` · ${offline}` : ''}</Text>
+        <Text style={[styles.rowDetail, styles.flexText, { color: colors.muted }]} ellipsizeMode="middle" numberOfLines={1}>{[device.name, title.label !== conversation.workspaceName && conversation.workspaceName, offline].filter(Boolean).join(' · ')}</Text>
         {time ? <Text style={[styles.meta, { color: colors.muted }]} numberOfLines={1}>{time}</Text> : null}
       </View>
     </Pressable>
   );
 }
 
-export function Board({ model, colors, open, pair, filter, selectFilter, active = true, bottomClearance = 0 }: {
-  model: MobileModel; colors: MobileColors; open: (ref: MobileThreadRef) => void; pair: () => void;
-  filter: BoardFilter; selectFilter: (phase: BoardFilter) => void; active?: boolean; bottomClearance?: number;
+function BoardFilters({ colors, filter, selectFilter, countOf, overviewCount }: {
+  colors: MobileColors; filter: BoardFilter; selectFilter: (group: BoardFilter) => void;
+  countOf: (group: BoardGroup) => number; overviewCount: number;
 }) {
+  const bar = useRef<ScrollView>(null);
+  const viewport = useRef(0);
+  const positions = useRef(new Map<BoardFilter, { x: number; width: number }>());
+  function reveal() {
+    const box = positions.current.get(filter);
+    if (box && viewport.current > 0) {
+      bar.current?.scrollTo({ x: Math.max(0, box.x - (viewport.current - box.width) / 2), animated: false });
+    }
+  }
+  useLayoutEffect(reveal, [filter]);
+  return <ScrollView horizontal ref={bar} testID="board-filters"
+    onLayout={event => { viewport.current = event.nativeEvent.layout.width; reveal(); }}
+    nestedScrollEnabled overScrollMode="never" bounces={false} showsHorizontalScrollIndicator={false}
+    contentContainerStyle={styles.filters}>
+    {filters.filter(group => group === 'all' || overview.has(group) || group === filter || countOf(group)).map((group) => {
+      const active = group === filter;
+      const name = group === 'all' ? t('工作概览') : t(boardGroupText[group]);
+      const count = group === 'all' ? overviewCount : countOf(group);
+      return (
+        <Pressable key={group} testID={`board-filter-${group === 'needsYou' ? 'needs_you' : group}`} onLayout={({ nativeEvent }) => {
+          positions.current.set(group, nativeEvent.layout);
+          if (active) reveal();
+        }} onPress={() => selectFilter(group)} accessibilityRole="button"
+          accessibilityState={{ selected: active }} accessibilityLabel={[name, t('{{n}} 个会话', { n: count })].join(t('，'))}
+          style={({ pressed }) => [styles.filter, { borderColor: active ? colors.accent : 'transparent', backgroundColor: active ? colors.tint : pressed ? colors.pressed : colors.raised }]}
+        >
+          <Text style={[styles.filterText, { color: active ? colors.accent : colors.secondary }]}>{name} {count}</Text>
+        </Pressable>
+      );
+    })}
+  </ScrollView>;
+}
+
+export function Board({ backToTop, model, colors, open, pair, filter, selectFilter, active = true, bottomClearance = 0 }: {
+  model: MobileModel; colors: MobileColors; open: (ref: MobileThreadRef) => void; pair: () => void;
+  backToTop?: Ref<() => void>; filter: BoardFilter; selectFilter: (phase: BoardFilter) => void; active?: boolean; bottomClearance?: number;
+}) {
+  const list = useRef<SectionList<OwnedConversation, { group: BoardGroup }>>(null);
+  const reduced = useMobileReducedMotion();
+  const [showAllResults, setShowAllResults] = useState(false);
+  const [compact, setCompact] = useState(false);
+  const headingHeight = useRef(0);
+  const anchorY = useRef(0);
+  function scrollToTop(animated: boolean) {
+    list.current?.getScrollResponder()?.scrollTo({ y: 0, animated });
+    setCompact(false);
+  }
+  useImperativeHandle(backToTop, () => () => scrollToTop(!reduced), [reduced]);
   const [scopeOpen, setScopeOpen] = useState(false);
   const [selection, setSelection] = useState(emptyBoardScope);
   const locale = getMobileLocale();
@@ -433,14 +536,28 @@ export function Board({ model, colors, open, pair, filter, selectFilter, active 
   const overviewCount = countOf('needsYou') + countOf('working') + countOf('done') + countOf('attention');
   const sections = boardGroups.flatMap((group) => {
     const rows = byGroup.get(group) ?? [];
-    const data = filter === 'all' && group === 'done' ? rows.slice(0, 5) : rows;
+    const data = filter === 'all' && group === 'done' && !showAllResults ? rows.slice(0, 5) : rows;
     return countOf(group) && (filter === 'all' ? overview.has(group) : filter === group) ? [{ group, key: group, data }] : [];
   });
   const exception = byGroup.get('attention')?.[0];
+  function changeFilter(group: BoardFilter) {
+    scrollToTop(false);
+    selectFilter(group);
+  }
+  const filterBar = all.length || inQueue ? <BoardFilters colors={colors} filter={filter} selectFilter={changeFilter}
+    countOf={countOf} overviewCount={overviewCount} /> : null;
   return (
     <View style={layout.fill}>
       <SectionList
+        ref={list}
         key="board"
+        scrollEventThrottle={64}
+        onScroll={({ nativeEvent }) => {
+          const y = nativeEvent.contentOffset.y;
+          if (y <= headingHeight.current || y > anchorY.current + 12) setCompact(false);
+          else if (y < anchorY.current - 12) setCompact(true);
+          if (Math.abs(y - anchorY.current) > 12) anchorY.current = y;
+        }}
         testID="board-feed"
         overScrollMode="never"
         style={layout.fill}
@@ -451,27 +568,15 @@ export function Board({ model, colors, open, pair, filter, selectFilter, active 
         stickySectionHeadersEnabled={false}
         refreshControl={refreshControl(model, colors)}
         ListHeaderComponent={
-          <View>
+          <View onLayout={event => { headingHeight.current = event.nativeEvent.layout.height; }}>
             <PageHeading colors={colors} title={t('全局看板')} detail={model.devices.length
               ? [t('{{n}} 个会话', { n: scoped.length }), t('{{n}} 台设备', { n: deviceCount })].join(' · ') : t('汇总配对设备的会话')}
               action={options.devices.length ? <BoardScopeButton colors={colors} count={scopeCount} open={() => setScopeOpen(true)} /> : undefined} />
-            {all.length || inQueue ? <ScrollView horizontal nestedScrollEnabled overScrollMode="never" bounces={false} showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filters}>
-              {filters.filter(group => group === 'all' || overview.has(group) || group === filter || countOf(group)).map((group) => {
-                const active = group === filter;
-                const name = group === 'all' ? t('工作概览') : t(boardGroupText[group]);
-                const count = group === 'all' ? overviewCount : countOf(group);
-                return (
-                  <Pressable key={group} testID={`board-filter-${group === 'needsYou' ? 'needs_you' : group}`} onPress={() => selectFilter(group)} accessibilityRole="button"
-                    accessibilityState={{ selected: active }} accessibilityLabel={[name, t('{{n}} 个会话', { n: count })].join(t('，'))}
-                    style={({ pressed }) => [styles.filter, { backgroundColor: active ? colors.tint : pressed ? colors.pressed : colors.raised }]}
-                  >
-                    <Text style={[styles.filterText, { color: active ? colors.accent : colors.secondary }]}>{name} {count}</Text>
-                  </Pressable>
-                );
-              })}
-            </ScrollView> : null}
+            <View accessibilityElementsHidden={compact} importantForAccessibility={compact ? 'no-hide-descendants' : 'auto'}>
+              {filterBar}
+            </View>
             {filter === 'all' && exception && <Pressable accessibilityRole="button" testID="board-attention"
-              style={styles.sectionHeading} onPress={() => selectFilter('attention')}>
+              style={styles.sectionHeading} onPress={() => changeFilter('attention')}>
               <Glyph name="warning-outline" size={17} color={colors.accent} />
               <Text style={[styles.rowDetail, styles.flexText, { color: colors.text }]} numberOfLines={1}>
                 {t('{{n}} 项需核对', { n: countOf('attention') })} · {t(boardStateText[mobileBoardItem(exception.conversation).state])} · {exception.conversation.title}
@@ -509,7 +614,7 @@ export function Board({ model, colors, open, pair, filter, selectFilter, active 
           );
         }}
         renderSectionFooter={({ section: { group, data } }) => group === 'done' && data.length < countOf('done')
-          ? <Pressable accessibilityRole="button" style={styles.sectionHeading} onPress={() => selectFilter('done')}>
+          ? <Pressable accessibilityRole="button" testID="board-expand-results" style={styles.sectionHeading} onPress={() => setShowAllResults(true)}>
             <Text style={[styles.rowDetail, { color: colors.accent }]}>{t('查看全部 {{n}} 项结果', { n: countOf('done') })}</Text>
           </Pressable> : null}
         renderItem={({ item }) => <Animated.View style={filterMotion}>
@@ -517,8 +622,15 @@ export function Board({ model, colors, open, pair, filter, selectFilter, active 
         </Animated.View>}
         ItemSeparatorComponent={ListGap}
       />
+      <MotionPanel open={compact && !!filterBar} style={[styles.compactBar, { backgroundColor: colors.surface }]}>
+        {filterBar}
+      </MotionPanel>
       <BoardScopeDialog open={active && scopeOpen} dismiss={() => setScopeOpen(false)} options={options}
-        scope={scope} choose={next => setSelection(reconcileBoardScope(next, options))} colors={colors} />
+        scope={scope} choose={next => {
+          scrollToTop(false);
+          setShowAllResults(false);
+          setSelection(reconcileBoardScope(next, options));
+        }} colors={colors} />
     </View>
   );
 }
@@ -543,7 +655,10 @@ const styles = StyleSheet.create({
   deviceMeta: { fontSize: 12, lineHeight: 16 },
   meta: { fontSize: 12, lineHeight: 16, fontVariant: ['tabular-nums'], flexShrink: 0 },
   flexText: { flex: 1, minWidth: 0 },
-  attentionDot: { width: 7, height: 7, borderRadius: 4 },
+  actionText: { fontSize: 13, lineHeight: 18, fontWeight: '700' },
+  workspaceToggle: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 13 },
+  undoPosition: { position: 'absolute', left: 18, right: 18 },
+  undoBar: { paddingHorizontal: 14, paddingVertical: 6, gap: 8, borderRadius: 16, flexDirection: 'row', alignItems: 'center' },
   deviceCard: { borderRadius: 22, overflow: 'hidden' },
   deviceHeading: { flexDirection: 'row', minHeight: 67, alignItems: 'center', gap: 9, paddingHorizontal: 13, paddingVertical: 10 },
   lockScreenShortcut: { flexDirection: 'row', minHeight: 52, alignItems: 'center', gap: 9, paddingHorizontal: 13,
@@ -557,9 +672,10 @@ const styles = StyleSheet.create({
   tabDot: { position: 'absolute', width: 9, height: 9, borderRadius: 5, borderWidth: 1, right: -4, top: -2 },
   tabText: { fontSize: 11, lineHeight: 15, fontWeight: '600', textAlign: 'center' },
   filters: { gap: 7, paddingBottom: 8 },
-  filter: { minHeight: 44, paddingVertical: 8, paddingHorizontal: 14, borderRadius: 15, justifyContent: 'center' },
+  compactBar: { position: 'absolute', top: 0, left: 0, right: 0, paddingTop: 6, paddingHorizontal: 20 },
+  filter: { borderWidth: 1, minHeight: 44, paddingVertical: 8, paddingHorizontal: 14, borderRadius: 15, justifyContent: 'center' },
   filterText: { fontSize: 13, lineHeight: 18, fontWeight: '600' },
-  sectionHeading: { flexDirection: 'row', alignItems: 'center', paddingTop: 14, paddingBottom: 9, gap: 8 },
+  sectionHeading: { minHeight: 44, flexDirection: 'row', alignItems: 'center', paddingTop: 14, paddingBottom: 9, gap: 8 },
   sectionIcon: { width: 28, height: 28, borderRadius: 9, alignItems: 'center', justifyContent: 'center' },
   sectionTitle: { fontSize: 16, lineHeight: 21, fontWeight: '700' },
   sectionCount: { fontSize: 13, lineHeight: 18, fontVariant: ['tabular-nums'] },

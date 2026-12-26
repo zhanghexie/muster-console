@@ -5,7 +5,7 @@ import { attachmentIssue, pickAttachments, type AttachmentSource } from '../atta
 import { MOBILE_DRAFT_TEXT_LIMIT, type MobileModel, type MobileOpenThread } from '../model';
 import { AttachmentTray, ComposerAction, DraftAttachments, ModelChooser } from './ComposerTools';
 import { FrostedBackdrop, FrostedSurface } from './FrostedSurface';
-import { MobileKeyboardArea } from './MobileKeyboardArea';
+import { MobileKeyboardArea, useMobileKeyboardVisible } from './MobileKeyboardArea';
 import { Glyph, Notice, errorText } from './Primitives';
 import { inputColors, layout, type MobileColors } from './theme';
 
@@ -15,7 +15,7 @@ const composerRadius = 22;
 const initialComposerHeight = 65;
 
 export function ThreadComposer({ children, colors, model, thread, available, connecting, initialDraft, rememberDraft, dismissOverlay,
-  error, setError, onSent, requests }: {
+  error, setError, onSent, requests, answering }: {
   children: (bottomClearance: number) => ReactNode;
   colors: MobileColors;
   model: MobileModel;
@@ -28,7 +28,8 @@ export function ThreadComposer({ children, colors, model, thread, available, con
   error: string;
   setError: (value: string) => void;
   onSent: () => void;
-  requests?: (availableHeight: number) => ReactNode;
+  answering?: boolean;
+  requests?: (availableHeight: number, composing: boolean, resume: () => void) => ReactNode;
 }) {
   const [editedDraft, setDraft] = useState<string>();
   const draftReady = thread.attachmentDraftReady !== false;
@@ -39,6 +40,10 @@ export function ThreadComposer({ children, colors, model, thread, available, con
   const [changingModel, setChangingModel] = useState<string>();
   const [modelError, setModelError] = useState('');
   const [bottomClearance, setBottomClearance] = useState(initialComposerHeight);
+  const keyboardVisible = useMobileKeyboardVisible();
+  const [composing, setComposing] = useState(false);
+  const hideMessage = answering && keyboardVisible && !composing;
+  const [shellHeight, setShellHeight] = useState(initialComposerHeight);
   const [availableHeight, setAvailableHeight] = useState(0);
   const backdrop = useRef<View>(null);
   const holdDraft = useRef<{ text: string } | undefined>(undefined);
@@ -93,7 +98,7 @@ export function ThreadComposer({ children, colors, model, thread, available, con
   }
 
   function toggleTray() {
-    if (!trayOpen) Keyboard.dismiss();
+    if (!trayOpen) { Keyboard.dismiss(); setComposing(true); }
     setMenu(trayOpen ? undefined : 'attachments');
   }
 
@@ -197,9 +202,17 @@ export function ThreadComposer({ children, colors, model, thread, available, con
           <View testID="composer-dock" pointerEvents="box-none" style={styles.area}
             onLayout={event => setBottomClearance(Math.ceil(event.nativeEvent.layout.height))}>
             {composerError ? <Notice colors={colors} text={composerError} error /> : null}
-            {requests?.(availableHeight)}
+            {requests?.(availableHeight ? Math.max(1, availableHeight - shellHeight) : 0, composing, () => {
+              Keyboard.dismiss();
+              setMenu(undefined);
+              setComposing(false);
+            })}
             <View testID="composer-shell" pointerEvents="box-none"
-              style={[styles.shell, layout.hairline, layout.navigation, { borderColor: colors.line }]}>
+              onLayout={({ nativeEvent }) => {
+                // Keep the last measured clearance for the feed while answering.
+                if (nativeEvent.layout.height > 0) setShellHeight(Math.ceil(nativeEvent.layout.height));
+              }}
+              style={[styles.shell, layout.hairline, layout.navigation, { borderColor: colors.line }, hideMessage && styles.hidden]}>
               <FrostedSurface backdrop={backdrop} colors={colors} radius={composerRadius} />
               <DraftAttachments colors={colors} attachments={attachments} disabled={sending || picking} remove={id => { void removeAttachment(id); }} />
               <View style={styles.inputRow}>
@@ -208,10 +221,10 @@ export function ThreadComposer({ children, colors, model, thread, available, con
                 <TextInput testID="composer-input" accessibilityLabel={t('消息')} value={draft} onChangeText={updateDraft} maxLength={MOBILE_DRAFT_TEXT_LIMIT}
                   {...inputColors(colors)}
                   underlineColorAndroid="transparent"
-                  onFocus={() => { if (trayOpen) setMenu(undefined); }}
+                  onFocus={() => { setComposing(true); if (trayOpen) setMenu(undefined); }}
                   placeholder={available ? (thread.data && !canSend ? t('只读会话') : t('输入消息')) : t('连接设备后发送')} placeholderTextColor={colors.secondary}
                   multiline scrollEnabled editable={canSend && draftReady} autoCorrect={false} autoCapitalize="sentences"
-                  style={[styles.input, { color: colors.text }]} />
+                  style={[styles.input, { color: colors.text }, availableHeight > 0 && { maxHeight: Math.max(52, Math.min(134, availableHeight * 0.24)) }]} />
                 {hasAttachments ? <ComposerAction colors={colors} label={trayOpen ? t('关闭附件') : t('添加附件')} icon={trayOpen ? 'close' : 'add'}
                   testID="composer-add-attachment" onPress={toggleTray} expanded={trayOpen}
                   disabled={!trayOpen && (!draftReady || toolsDisabled || !canAddFiles)}
@@ -238,6 +251,7 @@ export function ThreadComposer({ children, colors, model, thread, available, con
 
 const styles = StyleSheet.create({
   area: { position: 'absolute', bottom: 0, left: 0, right: 0, paddingHorizontal: 11, paddingVertical: 5, gap: 6 },
+  hidden: { display: 'none' },
   shell: { borderRadius: composerRadius, padding: 5, gap: 3 },
   inputRow: { flexDirection: 'row', alignItems: 'flex-end', gap: 2 },
   input: { flex: 1, minWidth: 0, minHeight: 44, maxHeight: 134, paddingHorizontal: 8, paddingVertical: 10, fontSize: 16, lineHeight: 23, textAlignVertical: 'top' },

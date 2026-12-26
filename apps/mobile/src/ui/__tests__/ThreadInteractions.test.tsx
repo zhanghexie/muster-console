@@ -147,6 +147,9 @@ test('long-press offers copy and explicit native text selection while ordinary p
   expect(copy).not.toHaveBeenCalled();
   fireEvent.press(screen.getByRole('menuitem', { name: '复制' }));
   expect(copy).toHaveBeenCalledWith(text);
+  expect(screen.getByText('已复制', { includeHiddenElements: true })).toBeOnTheScreen();
+  act(() => jest.advanceTimersByTime(2000));
+  expect(screen.queryByText('已复制', { includeHiddenElements: true })).toBeNull();
 
   fireEvent(prose, 'longPress');
   fireEvent.press(screen.getByRole('menuitem', { name: '选择文本' }));
@@ -287,4 +290,50 @@ test('prepending older history or receiving a reply while reading does not force
   scrollFeed(1550, 1250);
   expect(screen.queryByTestId('thread-jump-latest')).toBeNull();
   readEarlier(1550);
+});
+
+test('double tap, pinch and buttons preserve the inspected region and reset at fit', async () => {
+  const transform = () => Object.assign({}, ...StyleSheet.flatten(screen.getByTestId('image-transform').props.style).transform);
+  render(<Preview message={{ id: 'photo', role: 'assistant', text: '', createdAt: 1, images: [{ id: 'one' }] }} />);
+  const card = screen.getByTestId('message-image-one');
+  await waitFor(() => expect(within(card).UNSAFE_getByType(Image).props.source).toEqual({ uri }));
+  fireEvent.press(card);
+  const viewport = screen.getByTestId('image-viewport');
+  fireEvent(viewport, 'layout', { nativeEvent: { layout: { width: 300, height: 400 } } });
+  const touch = (event: string, timestamp: number, ...xs: number[]) => fireEvent(viewport, event, {
+    nativeEvent: { timestamp, touches: xs.map(locationX => ({ locationX, locationY: 200 })) },
+  });
+  touch('responderStart', 10, 200);
+  touch('responderRelease', 60);
+  touch('responderStart', 200, 200);
+  touch('responderRelease', 260);
+  expect(screen.getByText('200%')).toBeOnTheScreen();
+  expect(transform()).toEqual({ translateX: -50, translateY: 0, scale: 2 });
+  fireEvent.press(screen.getByRole('button', { name: '放大' }));
+  expect(transform()).toEqual({ translateX: -75, translateY: 0, scale: 3 });
+  touch('responderStart', 500, 100, 200);
+  touch('responderMove', 510, 50, 250);
+  expect(screen.getByText('400%')).toBeOnTheScreen();
+  expect(transform()).toEqual({ translateX: -100, translateY: 0, scale: 4 });
+  touch('responderEnd', 520, 50);
+  touch('responderMove', 530, 85);
+  expect(transform()).toEqual({ translateX: -65, translateY: 0, scale: 4 });
+  touch('responderRelease', 540);
+  touch('responderStart', 800, 200);
+  touch('responderRelease', 860);
+  touch('responderStart', 970, 200);
+  touch('responderRelease', 990);
+  expect(screen.getByText('100%')).toBeOnTheScreen();
+  expect(transform()).toEqual({ translateX: 0, translateY: 0, scale: 1 });
+});
+
+test('paragraph copy offers plain text once per line, preserving the native selection action', () => {
+  const copy = jest.spyOn(Clipboard, 'setString').mockImplementation(() => {});
+  render(<Preview message={{ id: 'message', role: 'assistant', text: '**第一段**\n\n第二段', createdAt: 1 }} />);
+  fireEvent(screen.getByText('第一段'), 'longPress');
+  expect(screen.getByRole('menuitem', { name: '选择文本' })).toBeOnTheScreen();
+  fireEvent.press(screen.getByRole('menuitem', { name: '按段复制' }));
+  fireEvent.press(screen.getByRole('button', { name: '复制段落，第一段' }));
+  expect(copy).toHaveBeenCalledWith('第一段');
+  expect(screen.queryByRole('button', { name: '复制段落，第二段' })).toBeNull();
 });

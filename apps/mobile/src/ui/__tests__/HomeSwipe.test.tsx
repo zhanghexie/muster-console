@@ -182,3 +182,22 @@ test('holding a conversation row opens its action menu on the selected page', as
   expect(screen.getByTestId('recent-close')).toBeOnTheScreen();
   expect(screen.getByTestId('nav-recent')).toBeSelected();
 });
+
+test('a short fast flick advances, a flick back cancels, and a repeated tab press returns to the top', async () => {
+  render(<MobileRoot model={model} />);
+  await act(async () => {});
+  measureHome();
+  scrollEvent('scrollBeginDrag', 0);
+  scrollEvent('scrollEndDrag', 64, 1.1);
+  expect(screen.getByTestId('nav-contacts')).toBeSelected();
+  scrollEvent('scrollBeginDrag', width);
+  scrollEvent('scrollEndDrag', width + 98, -0.7);
+  expect(screen.getByTestId('nav-contacts')).toBeSelected();
+  const list = screen.UNSAFE_getAllByType(ScrollView).find(view => view.props.testID === 'contacts-feed')!;
+  const scrollTo = jest.spyOn(list.instance, 'scrollTo');
+  fireEvent.press(screen.getByTestId('nav-recent'));
+  fireEvent.press(screen.getByTestId('nav-contacts'));
+  expect(scrollTo).not.toHaveBeenCalledWith(expect.objectContaining({ y: 0 }));
+  fireEvent.press(screen.getByTestId('nav-contacts'));
+  expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ y: 0 }));
+});

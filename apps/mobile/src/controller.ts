@@ -1449,13 +1449,22 @@ export class MobileController {
     }
   }
 
-  private async removeRecent(ref: MobileThreadRef): Promise<void> {
+  private async removeRecent(ref: MobileThreadRef) {
     const slot = this.slots.get(ref.hostId);
     const items = ref.kind === 'agent' ? slot?.view.agents : slot?.view.conversations;
     const item = items?.find(conversation => conversation.target.id === ref.id);
     if (!slot || !item) return;
     const key = targetKey(ref);
     await this.updateRecent(slot, state => dismissRecentAt(state, key, item.updatedAt));
+    if (slot.recent.dismissed.get(key) !== item.updatedAt) return;
+    // updateRecent also checks the pairing before writing. Never restore an old
+    // snapshot of the whole list over newer messages, pins or read receipts.
+    return () => this.updateRecent(slot, state => {
+      if (state.dismissed.get(key) !== item.updatedAt) return state;
+      const dismissed = new Map(state.dismissed);
+      dismissed.delete(key);
+      return { ...state, dismissed };
+    });
   }
 
   private async setRecentPinned(ref: MobileThreadRef, pinned: boolean): Promise<void> {

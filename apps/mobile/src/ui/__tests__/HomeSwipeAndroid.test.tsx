@@ -254,3 +254,15 @@ test('reduced motion jumps on a tap and still leaves the following drag native',
   expect(mockScrollToPage).toHaveBeenCalledTimes(1);
   expect(mockAnimateScrollToPage).not.toHaveBeenCalled();
 });
+
+test('Android retap returns to the top only after the native pager has settled', async () => {
+  await renderHome();
+  const list = screen.UNSAFE_getAllByType(ScrollView).find(view => view.props.testID === 'recent-feed')!;
+  const scroll = jest.spyOn(list.instance, 'scrollTo').mockClear();
+  fireEvent.press(screen.getByTestId('nav-contacts'));
+  fireEvent.press(screen.getByTestId('nav-recent'));
+  expect(scroll).not.toHaveBeenCalledWith(expect.objectContaining({ y: 0 }));
+  settle(0);
+  fireEvent.press(screen.getByTestId('nav-recent'));
+  expect(scroll).toHaveBeenCalledWith(expect.objectContaining({ y: 0 }));
+});

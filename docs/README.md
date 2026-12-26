@@ -205,6 +205,7 @@
 
 ## 内部审查（audits/）
 
+- [原生手机 App 基础体验走查](audits/mobile-interaction-2026-12-26.md)（点按、滑动、键盘避让、看板定位与大字号布局）
 - [项目改进优先级与 Worker 交付可信度](audits/project-priorities-2026-12-26.md)（同轮更正回执、跨端核验状态、派发前检查与注册表成本）
 - [桌面端、手机端与信令服务依赖升级](audits/dependency-upgrades-2026-12-19.md)（版本选择、兼容性验证与剩余告警）
 - [Harness 接入与跨会话通信审查](audits/harness-communication-2026-12-12.md)（驱动能力、投递回执、故障复现与邮箱性能）

@@ -34,7 +34,7 @@ const Pager = Animated.createAnimatedComponent(NativePager);
 const fill = [fillMaxSize()];
 const lastIndex = tabOrder.length - 1;
 
-export function HomeTabStage({ selected, enabled, select, pages, renderNavigation }: HomeTabStageProps) {
+export function HomeTabStage({ selected, enabled, select, reselect, pages, renderNavigation }: HomeTabStageProps) {
   const rtl = I18nManager.isRTL;
   const index = tabOrder.indexOf(selected);
   const reduced = useMobileReducedMotion();
@@ -110,7 +110,9 @@ export function HomeTabStage({ selected, enabled, select, pages, renderNavigatio
   }
 
   function choose(tab: MobileTab) {
-    if (enabled) goTo(tabOrder.indexOf(tab), !reduced);
+    if (!enabled) return;
+    if (tab === selected && !nativePage.current.scrolling && !requestedPage.current) reselect?.(tab);
+    goTo(tabOrder.indexOf(tab), !reduced);
   }
 
   return <View style={styles.fill} testID="home-tab-stage">

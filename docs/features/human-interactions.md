@@ -32,6 +32,6 @@
 | `src/main/agentSession/ptyHostQuestions.ts` | 将 Shell API 提问绑定到实际终端会话，经 `pty:hostQuestions` 同步、`pty:answerHostQuestion` 应答。终端记录入口显示最近 32 条结算和所有待办 |
 | `src/renderer/src/chatSurface/ComposerInteractions.tsx` | 待处理卡、计时、翻页与折叠 |
 | `src/renderer/src/chatSurface/guiMessageView.tsx`、`src/shared/humanInteraction.ts` | 在原消息锚点呈现问答及 GUI Worker 审批结果，调度转写过滤已结算的审批，包括 `interactionHistory` 中同一轮的旧卡片 |
-| `src/main/mobileRemote/operations.ts`、`apps/mobile/src/ui/Thread.tsx` | 原生 App 复用宿主结果与截止时间。正文和输入区根据状态更新 |
+| `src/main/mobileRemote/operations.ts`、`apps/mobile/src/ui/Thread.tsx` | 原生 App 复用宿主结果与截止时间。正文和输入区根据状态更新。待处理卡固定操作行，未提交的选择和文字按配对及问题隔离，见[手机回答草稿](muster-mobile-app.md) |
 
 回归覆盖期限上限、迟到作答、实际答案、多条待办以及原生手机键盘。宿主边界由 `test/unit/node-main/human-response-deadline.spec.ts` 验证，桌面组件与 Electron 操作分别见 `test/unit/dispatch-ask-question.spec.tsx`、`test/e2e/question-supersede.spec.ts` 和 `test/e2e/mobile-approval.spec.ts`。`test/composer-overlay-visual.mjs` 检查展开卡片的两侧底部圆角与窄布局中的独立滚动。

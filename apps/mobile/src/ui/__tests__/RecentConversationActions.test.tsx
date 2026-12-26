@@ -91,3 +91,37 @@ test('an immediate removal failure is shown after the long-press menu closes', a
   expect(screen.queryByTestId('recent-actions')).toBeNull();
   expect(screen.getByTestId('recent-other-shared')).toBeOnTheScreen();
 });
+
+test('unread, actionable and desktop-only states are independent in the row and accessibility label', () => {
+  const model = makeModel();
+  const devices = model.devices.map((device, index) => ({
+    ...device, agents: [{ ...conversation, board: { state: 'question' as const, group: 'needsYou' as const,
+      since: 1, desktopOnly: index ? undefined : true as const } }],
+  }));
+  render(<Scenario model={{ ...model, devices }} />);
+  expect(screen.getByLabelText('同名会话，工作电脑，已置顶，回电脑')).toBeOnTheScreen();
+  expect(screen.getByLabelText('同名会话，家里电脑，未读，待答复')).toBeOnTheScreen();
+  expect(screen.getByText('待答复')).toBeOnTheScreen();
+  expect(screen.getByText('回电脑')).toBeOnTheScreen();
+});
+
+test('removal offers one temporary undo after success and reports failed restoration', async () => {
+  jest.useFakeTimers();
+  try {
+    const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+    const undo = jest.fn(async () => { throw new Error('恢复写入失败'); });
+    render(<Scenario model={{ ...makeModel(), removeRecent: async () => undo }} />);
+    const remove = async () => {
+      fireEvent(screen.getByTestId('recent-desk-shared'), 'longPress');
+      await act(async () => fireEvent.press(screen.getByRole('button', { name: '从最近对话移除' })));
+    };
+    await remove();
+    expect(screen.getByTestId('recent-undo')).toBeOnTheScreen();
+    act(() => jest.advanceTimersByTime(7000));
+    expect(screen.queryByTestId('recent-undo')).toBeNull();
+    await remove();
+    await act(async () => fireEvent.press(screen.getByTestId('recent-undo')));
+    expect(undo).toHaveBeenCalledTimes(1);
+    expect(alert).toHaveBeenCalledWith('无法恢复最近对话', '恢复写入失败');
+  } finally { jest.useRealTimers(); }
+});

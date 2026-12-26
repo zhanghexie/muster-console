@@ -512,6 +512,23 @@ test('dismisses only the selected host, restores removal on restart, and restore
   expect(afterMessage.getSnapshot().recent.map(item => item.hostId)).toEqual([host, otherHost]);
 });
 
+test('undo recent removal restores the paired row and preserves pin changes and other hosts', async () => {
+  mockReadHosts.mockResolvedValue([invite(host), invite(otherHost)]);
+  const client = new MobileController();
+  await client.start();
+  const undo = await client.getSnapshot().removeRecent(ref);
+  expect(undo).toEqual(expect.any(Function));
+  await client.getSnapshot().setRecentPinned!(ref, true);
+  if (undo) await undo();
+  expect(client.getSnapshot().recent).toEqual([ref, { ...ref, hostId: otherHost }]);
+  expect(client.getSnapshot().pinnedRecent).toContainEqual(ref);
+  const removedAgain = await client.getSnapshot().removeRecent(ref);
+  await client.getSnapshot().removeHost(host);
+  const writes = mockSaveRecentState.mock.calls.length;
+  if (removedAgain) await removedAgain();
+  expect(mockSaveRecentState).toHaveBeenCalledTimes(writes);
+});
+
 test('retains recent items when dismissal cannot be saved', async () => {
   mockSaveRecentState.mockRejectedValue(new Error('存储不足'));
   const client = new MobileController();

@@ -1,6 +1,14 @@
 // Each key is the original app text. A pair holds the singular and plural English forms.
 export const english = {
   // Home and workspaces
+  '回电脑': 'On computer',
+  '从最近对话移除': 'Remove from Recents',
+  '已移除，记录仍保留': 'Removed. History kept.',
+  '撤销': 'Undo',
+  '无法恢复最近对话': 'Could not restore conversation',
+  '{{name}} 的工作区': 'Workspaces on {{name}}',
+  '按段复制': 'Copy a paragraph',
+  '复制段落，{{text}}': 'Copy paragraph, {{text}}',
   '等你处理': 'Needs your input',
   '最近结果': 'Recent results',
   '其他会话': 'Other sessions',
