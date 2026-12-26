@@ -36,7 +36,7 @@ export const LLM_GIT_WEB_TOOL_DEFS: ToolDef[] = [
   {
     name: 'llm.upsertProvider',
     description:
-      'Add or update a model provider config. An existing id updates, unspecified fields keep their values; an empty or masked apiKey keeps the old key. Does not change the default provider (switch with llm.setDefault). Verify thinking-parameter spellings first via llm.testConnection with thinkingProbe differential tests before persisting; a thinking model must be marked reasoning:true for thinking parameters to be sent (persist warnings will remind you)',
+      'Add or update a model provider config. An existing id updates, unspecified fields keep their values; an empty or masked apiKey keeps the old key. Does not change the default provider (switch with llm.setDefault). Verify thinking-parameter spellings first via llm.testConnection with thinkingProbe differential tests before persisting; mark uncatalogued thinking models reasoning:true',
     dangerous: true,
     confirmAction: '保存',
     confirmSummary: (args) => llmUpsertProviderConfirmSummary(args),
@@ -62,7 +62,11 @@ export const LLM_GIT_WEB_TOOL_DEFS: ToolDef[] = [
             properties: {
               id: { type: 'string' },
               name: { type: 'string' },
-              reasoning: { type: 'boolean', description: 'Whether it is a reasoning (thinking) model — the master switch for sending thinking parameters; must be true for thinking models' },
+              reasoning: { type: 'boolean', description: 'Whether an uncatalogued model supports reasoning' },
+              requestFields: { type: ['object', 'null'], additionalProperties: true, description: 'JSON merge patch for inference parameters. null clears it.' },
+              thinkingFields: { type: ['object', 'null'], additionalProperties: { type: 'object', additionalProperties: true },
+                description: 'Map thinking level IDs to request body patches. Replaces automatic choices. null restores detection.' },
+              googleThinkingModel: { type: ['string', 'null'], description: 'Gemini model ID for the thinking controls of a Google gateway alias. null restores detection.' },
               multimodal: { type: 'boolean', description: 'Whether image input is supported' },
               attachments: {
                 type: 'object', additionalProperties: false,
@@ -126,7 +130,7 @@ export const LLM_GIT_WEB_TOOL_DEFS: ToolDef[] = [
   {
     name: 'llm.testConnection',
     description:
-      'Test model-provider connectivity (sends one tiny request). Test a stored config (pass providerId; the key resolves internally and is never returned) or a draft config (pass baseUrl/apiKey/api/model) before deciding to upsertProvider. With thinkingProbe:{effort,thinking} the thinking parameters are attached per protocol and reasoningTokens returned — to judge whether a level or spelling is truly honored server-side, call once each with effort=low and max and compare (a magnitude gap in reasoningTokens = genuinely effective); docs may be outdated, probe results are the final verdict',
+      'Test model-provider connectivity (sends one tiny request). Test a stored config (pass providerId; the key resolves internally and is never returned) or a draft config (pass baseUrl/apiKey/api/model) before deciding to upsertProvider. With thinkingProbe, use supported model levels and compare reasoningTokens if returned. See the llm skill for Google levels and budget controls.',
     dangerous: false,
     parameters: {
       type: 'object',

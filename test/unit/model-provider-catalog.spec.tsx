@@ -162,6 +162,19 @@ describe('模型服务商 · 连通性探测', () => {
     expect((await screen.findByRole('status')).textContent).toContain('模型列表可访问');
   });
 
+  it.each([true, false])('uses the Google API for an existing preset with or without a selected model (%s)', async configured => {
+    const provider = { id: 'google', name: 'Google', baseUrl: 'https://generativelanguage.googleapis.com/v1beta', apiKey: 'fixture',
+      models: configured ? [{ id: 'gemini-helium' }] : [] };
+    const api = 'google-generative-ai';
+    const { cfg, patches } = makeCfg({ providers: [provider], activeProviderId: provider.id, activeModelId: provider.models[0]?.id ?? '' });
+    currentApiMock().override('config.piCatalog', async () => ({ providers: [{ ...provider, api, authMethods: ['apiKey'], models: [{ id: 'gemini-helium', api }] }] }));
+    currentApiMock().override('config.testLlm', async () => ({ ok: true, durationMs: 12 }));
+    renderPane(cfg, patches);
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Google' }).hasAttribute('data-catalog')).toBe(true));
+    await userEvent.click(screen.getByRole('button', { name: '测试连通性' }));
+    expect(currentApiMock().mockOf('config.testLlm').mock.calls[0]?.[0]).toMatchObject({ api, model: provider.models[0]?.id });
+  });
+
   it('uses Responses for a selected Responses model at its catalog endpoint', async () => {
     const model = { id: 'responses-model', api: 'openai-responses' };
     const provider = {
@@ -887,4 +900,96 @@ it('removes the final configured model without inventing a default model ID', as
   expect(next.llm!.activeProviderId).toBe('deepseek');
   expect(next.llm!.activeModelId).toBe('');
   expect(next.openai!.model).toBe('');
+});
+
+it('binds a Google relay alias to a model-specific thinking template and restores automatic detection', async () => {
+  const api = 'google-generative-ai' as const;
+  currentApiMock().override('config.piCatalog', async () => ({ providers: [
+    { id: 'google', name: 'Google', baseUrl: 'https://generativelanguage.googleapis.com/v1beta', authMethods: ['apiKey'],
+      api, models: [{ id: 'gemini-helium', api, reasoning: true }, { id: 'gemini-other', api, reasoning: false }] }
+  ] }));
+  const { cfg, patches } = makeCfg({ activeProviderId: 'relay', activeModelId: 'deployment', providers: [
+    { id: 'relay', name: 'Relay', apiKey: 'fixture', baseUrl: 'https://example.invalid/v1beta', api,
+      models: [{ id: 'deployment' }, { id: 'second' }] }
+  ] });
+  function Fixture() {
+    const [value, setValue] = React.useState(cfg);
+    return <KeybindingProvider><ModelProviderPane cfg={value} set={patch => {
+      patches.push(patch); setValue(previous => ({ ...previous, ...patch }));
+    }} /></KeybindingProvider>;
+  }
+  render(<Fixture />);
+  const user = userEvent.setup();
+  expect(screen.queryByText('高级 · 思考强度映射')).toBeNull();
+  for (const [index, label] of ['gemini-helium', '按模型 ID 自动识别'].entries()) {
+    await user.click(screen.getAllByTitle('编辑模型配置')[0]);
+    const dialog = within(document.querySelector('.llm-model-dialog') as HTMLElement);
+    if (!index) await user.click(dialog.getByRole('button', { name: /高级$/ }));
+    const select = dialog.getByRole('button', { name: 'Google 思考规格' });
+    expect(select.textContent).toContain(index ? 'gemini-helium' : '按模型 ID 自动识别');
+    const levels = dialog.getByLabelText('按思考档位发送（JSON）');
+    fireEvent.change(levels, { target: { value: '{"ultra":{"vendor":true}}' } });
+    expect(dialog.getByText(/正在使用自定义档位/)).toBeTruthy();
+    fireEvent.change(levels, { target: { value: '' } });
+    await user.click(select);
+    expect(screen.queryByRole('option', { name: 'gemini-other' })).toBeNull();
+    await user.click(screen.getByRole('option', { name: label }));
+    expect(patches).toHaveLength(index);
+    await user.click(dialog.getByRole('button', { name: '保存' }));
+    const models = patches.at(-1)!.llm!.providers[0].models;
+    expect(models[0].id).toBe('deployment');
+    expect(models[0].googleThinkingModel).toBe(index ? undefined : 'gemini-helium');
+    expect(models[1].googleThinkingModel).toBeUndefined();
+    await waitFor(() => expect(document.querySelector('.llm-model-dialog')).toBeNull());
+  }
+});
+
+it('validates per-model request JSON on save, replaces the thinking choices and supports clearing both fields', async () => {
+  currentApiMock().override('config.piCatalog', async () => CATALOG);
+  const { cfg, patches } = makeCfg({ activeProviderId: 'relay', activeModelId: 'deployment', providers: [
+    { id: 'relay', name: 'Relay', apiKey: 'fixture', baseUrl: 'https://example.invalid/v1', api: 'openai-responses',
+      models: [{ id: 'deployment' }, { id: 'sibling' }] }
+  ] });
+  function Fixture() {
+    const [value, setValue] = React.useState(cfg);
+    return <KeybindingProvider><ModelProviderPane cfg={value} set={patch => {
+      patches.push(patch); setValue(previous => ({ ...previous, ...patch }));
+    }} /></KeybindingProvider>;
+  }
+  render(<Fixture />);
+  const user = userEvent.setup();
+  const open = () => user.click(screen.getAllByTitle('编辑模型配置')[0]);
+  const fixed = () => screen.getByLabelText('固定请求字段（JSON）') as HTMLTextAreaElement;
+  const levels = () => screen.getByLabelText('按思考档位发送（JSON）') as HTMLTextAreaElement;
+  const save = () => user.click(within(document.querySelector('.llm-model-dialog') as HTMLElement).getByRole('button', { name: '保存' }));
+  const set = (field: HTMLTextAreaElement, value: string) => fireEvent.change(field, { target: { value } });
+  await open();
+  await user.click(screen.getByRole('button', { name: /高级$/ }));
+  set(fixed(), '{');
+  expect(screen.queryByRole('alert')).toBeNull();
+  await save();
+  expect(document.activeElement).toBe(fixed());
+  expect(fixed().getAttribute('aria-describedby')).toContain(screen.getByRole('alert').id);
+  set(fixed(), '{"input":"overwritten"}');
+  await save();
+  expect(screen.getByRole('alert').textContent).toContain('保留字段');
+  const requestFields = { temperature: 0.3, vendor: { cache: true } };
+  const thinkingFields = { ultra: { reasoning: { effort: 'max' } }, fast: { reasoning: null } };
+  set(fixed(), JSON.stringify(requestFields));
+  set(levels(), '{"bad level":3}');
+  await save();
+  expect(document.activeElement).toBe(levels());
+  expect(patches).toHaveLength(0);
+  set(levels(), JSON.stringify(thinkingFields));
+  await save();
+  expect(patches.at(-1)!.llm!.providers[0].models[0]).toMatchObject({ requestFields, thinkingFields });
+  expect(patches.at(-1)!.llm!.providers[0].models[1]).toEqual({ id: 'sibling' });
+  await open();
+  expect(JSON.parse(fixed().value)).toEqual(requestFields);
+  expect(JSON.parse(levels().value)).toEqual(thinkingFields);
+  set(fixed(), '');
+  set(levels(), '');
+  await save();
+  expect(patches.at(-1)!.llm!.providers[0].models[0].requestFields).toBeUndefined();
+  expect(patches.at(-1)!.llm!.providers[0].models[0].thinkingFields).toBeUndefined();
 });

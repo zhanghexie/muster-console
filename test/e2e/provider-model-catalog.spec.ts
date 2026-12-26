@@ -103,3 +103,78 @@ test('an unlisted model uses the automatic input defaults in settings and Core',
     }
   }
 });
+
+for (const custom of [false, true]) {
+  test(`a Google gateway deployment keeps its alias and sends ${custom ? 'custom JSON fields' : 'the selected native thinking level'}`, async ({ appCtx }, info) => {
+    const { win } = appCtx;
+    const requests: Array<{ url?: string; config: unknown; relay: unknown; temperature: number }> = [];
+    const server = http.createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const body = JSON.parse(Buffer.concat(chunks).toString());
+      requests.push({ url: req.url, config: body.generationConfig?.thinkingConfig,
+        relay: body.relay, temperature: body.generationConfig?.temperature });
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.end('data: ' + JSON.stringify({ candidates: [{ content: { role: 'model', parts: [{ text: 'Confirmed.' }] }, finishReason: 'STOP' }] }) + '\n\n');
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const baseUrl = `http://127.0.0.1:${(server.address() as import('node:net').AddressInfo).port}/relay/v1beta`;
+      const llm = { activeProviderId: 'google-relay', activeModelId: 'deployment',
+        providers: [{ id: 'google-relay', name: 'Google Relay', api: 'google-generative-ai' as const, baseUrl, apiKey: 'fixture-key',
+          models: [{ id: 'deployment', name: 'Deployment' }] }] };
+      await win.evaluate(async llm => { await window.api.config.update({ llm, locale: 'zh-CN', themeId: 'dark' }); }, llm);
+      await win.reload();
+      await win.locator('.app-shell').waitFor();
+      await win.getByRole('button', { name: '设置', exact: true }).first().click();
+      await win.getByRole('navigation', { name: '设置分组' }).getByRole('button', { name: '模型与输入', exact: true }).click();
+      await win.getByTitle('编辑模型配置').click();
+      const dialog = win.locator('.llm-model-dialog');
+      await dialog.getByRole('button', { name: /高级$/ }).click();
+      const select = dialog.getByLabel('Google 思考规格');
+      await expect(select).toHaveValue('');
+      await select.selectOption('gemini-helium');
+      await expect(select).toHaveValue('gemini-helium');
+      const fixed = { relay: { enabled: true, mode: 'auto' }, generationConfig: { temperature: 0.4 } };
+      await dialog.getByLabel('固定请求字段（JSON）').fill(JSON.stringify(fixed));
+      if (custom) {
+        await dialog.getByLabel('按思考档位发送（JSON）').fill(JSON.stringify({
+          fast: { relay: { mode: 'quick' } }, ultra: { relay: { mode: 'deep' }, generationConfig: { thinkingConfig: { thinkingBudget: 12345 } } }
+        }));
+      }
+      await expect(select).toBeEnabled({ enabled: !custom });
+      await dialog.getByLabel('固定请求字段（JSON）').evaluate(el => el.scrollIntoView({ block: 'center' }));
+      expect(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+      await dialog.screenshot({ path: info.outputPath('google-relay-dark.png'), animations: 'disabled' });
+      await dialog.getByRole('button', { name: '保存', exact: true }).click();
+      await win.locator('.settings-savebar').getByRole('button', { name: /^保存/ }).click();
+      await expect.poll(() => win.evaluate(async () => (await window.api.config.get()).llm?.providers[0].models[0].googleThinkingModel)).toBe('gemini-helium');
+      await win.reload();
+      await win.locator('.app-shell').waitFor();
+      await win.locator('.agent-ws-stack-item.is-active .agent-notify-chat').click();
+      await win.locator('.agent-float-panel').getByRole('button', { name: '模型与参数' }).click();
+      const picker = win.getByRole('dialog', { name: '模型与参数' });
+      const levels = picker.getByRole('radiogroup', { name: '思考强度' });
+      await expect(levels.getByRole('radio')).toHaveText(custom ? ['跟随默认', 'fast', 'ultra'] : ['跟随默认', 'minimal', 'low', 'medium', 'high', 'xhigh']);
+      await levels.getByRole('radio', { name: custom ? 'ultra' : 'xhigh', exact: true }).click();
+      await picker.getByRole('button', { name: '确认配置' }).click();
+      await expect(picker).toHaveCount(0);
+      expect(requests).toHaveLength(0);
+      expect(await win.evaluate(() => window.api.chat.send('Check the Google effort.'))).toMatchObject({ accepted: true });
+      await expect.poll(() => requests[0]).toMatchObject({ url: expect.stringContaining('/relay/v1beta/models/deployment:streamGenerateContent'),
+        relay: { enabled: true, mode: custom ? 'deep' : 'auto' }, temperature: 0.4 });
+      expect(requests[0].config).toEqual(custom ? { thinkingBudget: 12345 } : { thinkingLevel: 'XHIGH', includeThoughts: true });
+      await expect.poll(() => win.evaluate(async () => (await window.api.chat.state()).busy)).toBe(false);
+      await win.locator('.agent-float-panel').getByRole('button', { name: '模型与参数' }).click();
+      await levels.getByRole('radio', { name: '跟随默认' }).click();
+      await picker.getByRole('button', { name: '确认配置' }).click();
+      await expect(picker).toHaveCount(0);
+      expect(await win.evaluate(() => window.api.chat.send('Use the service default.'))).toMatchObject({ accepted: true });
+      await expect.poll(() => requests[1]?.relay).toEqual(fixed.relay);
+      expect(requests[1].config).toEqual(custom ? undefined : { includeThoughts: true });
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  });
+}

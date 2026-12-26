@@ -234,6 +234,8 @@ export interface GuiDriverConnectInput {
   nativePermissions?: boolean;
   /** Canonical parameter snapshot for this connection. No native SDK fields cross the host. */
   modelParameters?: import('../../shared/modelParameters').ModelParameterValues;
+  /** Non-secret parameter overrides for this Core model only. */
+  requestFields?: import('../../shared/modelRequestFields').RequestFields;
   /** The selected Core endpoint's catalog capability, frozen with the turn. */
   coreReasoning?: import('../agent/coreReasoningCatalog').CoreReasoningBinding | null;
   sessionId: string;

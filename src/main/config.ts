@@ -1,3 +1,5 @@
+import { googleThinkingModelId } from '../shared/googleThinking';
+import { isRequestFields, isThinkingFields } from '../shared/modelRequestFields';
 import { defaultWorkspaceRoot } from './defaultWorkspaceRoot';
 // 推荐根常量与纯路径计算独立在 defaultWorkspaceRoot.ts；此处保留再导出，
 // 让既有启动链与配置回归测试继续从 config.ts 取同一份真源。
@@ -397,7 +399,11 @@ function normalizeModel(raw: unknown): LlmModelConfig | null {
   const reasoning = typeof m.reasoning === 'boolean' ? m.reasoning : undefined;
   const multimodal = typeof m.multimodal === 'boolean' ? m.multimodal : undefined;
   const modalities = Array.isArray(m.modalities) ? [...new Set(m.modalities.filter(value => ['text', 'image', 'video', 'asr', 'tts'].includes(String(value))) as LlmModality[])] : undefined;
+  const googleThinkingModel = googleThinkingModelId(m.googleThinkingModel);
   return { id, name, contextWindow, maxTokens, reasoning, multimodal,
+    ...(googleThinkingModel ? { googleThinkingModel } : {}),
+    ...(isRequestFields(m.requestFields) ? { requestFields: m.requestFields } : {}),
+    ...(isThinkingFields(m.thinkingFields) ? { thinkingFields: m.thinkingFields } : {}),
     ...(multimodal !== undefined && m.multimodalExplicit === true ? { multimodalExplicit: true } : {}),
     ...(modalities?.length ? { modalities } : {}), attachments: normalizeAttachmentPolicy(m.attachments) };
 }

@@ -848,6 +848,12 @@ export interface OpenAIConfig {
 }
 
 export interface LlmModelConfig {
+  /** Gemini model whose native thinking controls apply to this deployment. */
+  googleThinkingModel?: string;
+  /** JSON Merge Patch applied to the outgoing inference body. */
+  requestFields?: import('./modelRequestFields').RequestFields;
+  /** Explicit thinking choices and their per-turn request patches. */
+  thinkingFields?: import('./modelRequestFields').ThinkingFields;
   attachments?: import('./attachmentPolicy').AttachmentPolicy;
   id: string;
   name?: string;

@@ -29,6 +29,12 @@ const server = http.createServer((req, res) => {
   req.on('end', () => {
     const payload = body ? JSON.parse(body) : undefined;
     requests.push({ url: req.url, method: req.method, headers: req.headers, body: payload });
+    if (req.url.startsWith('/relay/v1beta/models')) {
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(payload
+        ? { usageMetadata: { thoughtsTokenCount: 63, candidatesTokenCount: 15 } }
+        : { models: [{ name: 'models/gemini-helium' }] }));
+      return;
+    }
     if (req.url === '/error/v1/messages') {
       res.writeHead(401, { 'Content-Type': 'text/plain' });
       res.end('Invalid API key');
@@ -218,6 +224,52 @@ try {
     body.max_tokens, body.max_completion_tokens, body.reasoning_effort
   ]), [[1024, undefined, 'low'], [undefined, 1024, 'low']]);
 
+  const { primePiCatalogSnapshot } = await import(pathToFileURL(compile('main/agent/piConfigSync.ts')).href);
+  await primePiCatalogSnapshot(await import('@earendil-works/pi-ai/providers/all'));
+  const google = { id: 'google-fixture', baseUrl: origin + '/relay/v1beta', api: 'google-generative-ai', apiKey: 'fixture-google' };
+  assert.equal((await testLlmConnection(google)).modelList, true);
+  assert.equal(requests.at(-1).url, '/relay/v1beta/models');
+  assert.equal((await testLlmConnection({ ...google, model: 'gemini-helium' })).ok, true);
+  assert.equal(requests.at(-1).url, '/relay/v1beta/models/gemini-helium:generateContent');
+  assert.equal(requests.at(-1).headers.authorization, undefined);
+  assert.equal(requests.at(-1).headers['x-goog-api-key'], google.apiKey);
+  assert.deepEqual(requests.at(-1).body.contents, [{ role: 'user', parts: [{ text: 'hi' }] }]);
+  assert.equal(requests.at(-1).body.generationConfig.thinkingConfig, undefined);
+  const alias = { id: 'deployment', googleThinkingModel: 'gemini-2.5-flash-lite' };
+  const upsert = models => llmHost['llm.upsertProvider'](context, { ...google, models });
+  assert.equal(upsert([alias]).provider.models[0].googleThinkingModel, alias.googleThinkingModel);
+  assert.equal(upsert([{ id: alias.id }]).provider.models[0].googleThinkingModel, alias.googleThinkingModel);
+  const googleProbe = (model, effort) => llmHost['llm.testConnection'](context,
+    { providerId: google.id, model, thinkingProbe: { effort } });
+  assert.deepEqual(await googleProbe(alias.id, 'minimal'), { ok: true, status: 200, reasoningTokens: 63, outputTokens: 15 });
+  assert.equal(requests.at(-1).url, '/relay/v1beta/models/deployment:generateContent');
+  assert.deepEqual(requests.at(-1).body.generationConfig.thinkingConfig, { thinkingBudget: 512 });
+  await googleProbe('gemini-helium', 'xhigh');
+  assert.deepEqual(requests.at(-1).body.generationConfig.thinkingConfig, { thinkingLevel: 'XHIGH' });
+  const beforeInvalid = requests.length;
+  await assert.rejects(googleProbe('gemini-2.5-pro', 'off'), /思考档/);
+  await assert.rejects(googleProbe('gemini-3.1-pro-preview', 'minimal'), /思考档/);
+  assert.equal(requests.length, beforeInvalid);
+  assert.equal(upsert([{ id: alias.id, googleThinkingModel: null }]).provider.models[0].googleThinkingModel, undefined);
+  assert.throws(() => upsert([{ id: alias.id, googleThinkingModel: 'invalid' }]), /googleThinkingModel/);
+
+  const requestFields = { vendor: { fallback: false, effort: 'default' }, generationConfig: { temperature: 0.2 } };
+  const thinkingFields = { custom: { vendor: { effort: 'HEAVY' }, generationConfig: { thinkingConfig: { vendorBudget: 42 } } } };
+  upsert([{ id: alias.id, requestFields, thinkingFields }]);
+  assert.deepEqual(upsert([{ id: alias.id }]).provider.models[0].thinkingFields, thinkingFields);
+  await llmHost['llm.testConnection'](context, { providerId: google.id, model: alias.id });
+  assert.deepEqual(requests.at(-1).body.vendor, requestFields.vendor);
+  assert.equal(requests.at(-1).body.generationConfig.temperature, 0.2);
+  await googleProbe(alias.id, 'custom');
+  assert.deepEqual(requests.at(-1).body.vendor, { fallback: false, effort: 'HEAVY' });
+  assert.deepEqual(requests.at(-1).body.generationConfig.thinkingConfig, { vendorBudget: 42 });
+  await assert.rejects(googleProbe(alias.id, 'low'), /思考档/);
+  assert.throws(() => upsert([{ id: alias.id, requestFields: { stream: false } }]), /Invalid requestFields/);
+  assert.throws(() => upsert([{ id: alias.id, thinkingFields: { ultra: { messages: [] } } }]), /Invalid thinkingFields/);
+  const cleared = upsert([{ id: alias.id, requestFields: null, thinkingFields: null }]).provider.models[0];
+  assert.equal(cleared.requestFields, undefined);
+  assert.equal(cleared.thinkingFields, undefined);
+
   // Exact official paths and payloads without any external provider traffic.
   const localhostFetch = globalThis.fetch;
   const officialUrls = [];
@@ -240,7 +292,9 @@ try {
   }
 
   assert.ok(requests.filter(request => request.method === 'POST').every(
-    request => typeof request.body?.model === 'string' && !/^(?:default|undefined)?$/i.test(request.body.model.trim())
+    request => request.url.endsWith(':generateContent')
+      ? /\/models\/(?!default:|undefined:)[^/]+:generateContent$/.test(request.url)
+      : typeof request.body?.model === 'string' && !/^(?:default|undefined)?$/i.test(request.body.model.trim())
   ), '所有推理探针都携带有效模型 ID');
 } finally {
   server.closeAllConnections();

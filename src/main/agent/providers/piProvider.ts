@@ -88,7 +88,7 @@ const sessionDeliveries = new WeakMap<object, SchedulerPiDelivery>();
 const sessionRequestCaptures = new WeakMap<object, () => void>();
 const sessionModeTools = new WeakMap<object, () => void>();
 const sessionLlmIdentities = new WeakMap<object, string>();
-const sessionReasoning = new WeakMap<object, { key: string; control: ReturnType<typeof configurePiReasoning> }>();
+const sessionReasoning = new WeakMap<object, { key: string; control: NonNullable<ReturnType<typeof configurePiReasoning>> }>();
 const reasoningKey = (binding?: CoreReasoningBinding | null) => binding ? JSON.stringify(binding) : undefined;
 /** 各工作区当前回合的 AbortController：手动停止时取消生成与在途 capability 工具 */
 const activeTurnAborts = new Map<string, AbortController>();
@@ -543,7 +543,7 @@ async function createPiSession(
   }
   const binding = args.coreReasoning === undefined
     ? getConfiguredCoreReasoning(ctx.coreReasoningCatalog?.snapshot, provider, resolvedModel) : args.coreReasoning;
-  const reasoning = binding ? configurePiReasoning(modelRuntime, registeredModel, binding) : undefined;
+  const reasoning = configurePiReasoning(modelRuntime, registeredModel, binding ?? undefined, resolvedModel.requestFields);
   const model = reasoning?.model ?? registeredModel;
   if (!reasoning) configurePiDefaultReasoning(modelRuntime, model);
   if (args.handoverSeeds?.length) {

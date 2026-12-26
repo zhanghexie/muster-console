@@ -72,7 +72,10 @@ try {
     for (const model of piCatalog.getBuiltinModels(providerId)) {
       if (!model.baseUrl || model.baseUrl.includes('{')) continue; // requires an account-specific endpoint
       const configured = providerFor({ providerId, baseUrl: model.baseUrl, protocol: model.api, modelId: model.id });
-      const expected = getSupportedThinkingLevels(model);
+      // Google 2.5 has a dynamic budget and only Flash supports turning it off.
+      const expected = model.api === 'google-generative-ai' && /^gemini-2\.5-(pro|flash|flash-lite)$/.test(model.id)
+        ? [...(model.id.endsWith('-pro') ? [] : ['off']), 'dynamic', 'minimal', 'low', 'medium', 'high']
+        : getSupportedThinkingLevels(model);
       const native = bindingFor(configured, { ...seed, models: [] });
       assert.deepEqual(native ? optionsFor(native) : [], expected.some(level => level !== 'off') ? expected : [],
         `${providerId}/${model.id}`);

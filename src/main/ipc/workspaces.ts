@@ -169,7 +169,7 @@ export function registerWorkspaceIpc(
   });
   handle(
     'config:testLlm',
-    (_e, provider: { baseUrl: string; apiKey: string; model?: string; api?: import('../../shared/types').LlmApiProtocol; }) =>
+    (_e, provider: Parameters<typeof testLlmConnection>[0]) =>
       testLlmConnection(provider)
   );
   // pi-ai 内置目录（添加供应商/模型徽章数据源）；首开设置页时 prime，目录模块不可用返回 null（UI 回落静态 preset）

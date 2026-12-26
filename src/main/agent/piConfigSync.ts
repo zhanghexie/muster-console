@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { googleApiBaseUrl, googleThinkingModelId } from '../../shared/googleThinking';
 import { GUI_THINKING_LEVELS, type GuiThinkingLevel } from '../../shared/thinkingLevels';
 import type { AppConfig, LlmConfig, LlmModelConfig, LlmProviderConfig, OpenAIConfig } from '../../shared/types';
 import { LLM_API_PROTOCOLS } from '../../shared/types';
@@ -7,7 +8,7 @@ import { detectGitBashPath } from '../shell/profiles';
 import { writeTextAtomicSync } from '../atomicJson';
 import { coreReasoningMatchesEndpoint, findCoreReasoning, findProviderReasoning, findPublishedReasoning, localOllamaUrl,
   providerReasoningBaseUrl, type CoreReasoningBinding, type CoreReasoningCatalog, type ProviderReasoningTarget } from './coreReasoningCatalog';
-import { piDefaultThinkingLevel, piThinkingLevels, projectPiReasoningModel, type PiReasoningModel, type PiReasoningShard } from './piReasoningCatalog';
+import { googleThinkingControls, piDefaultThinkingLevel, piThinkingLevels, projectPiReasoningModel, type PiReasoningModel, type PiReasoningShard } from './piReasoningCatalog';
 
 export const PROVIDER_ID = 'muster';
 
@@ -354,6 +355,7 @@ export async function piReasoningSources(getConfig: () => AppConfig) {
   const local: Array<{ providerId: string; baseUrl: string; modelId: string }> = [];
   for (const provider of extractLlmProviders(getConfig()).providers) {
     if (provider.enabled === false) continue;
+    if (provider.api === 'google-generative-ai' && piNative.has('google')) ids.add('google');
     if (piProviderPresetId(provider.id) === 'ollama' && (!provider.api || provider.api === 'openai-completions') && localOllamaUrl(provider.baseUrl.trim())) {
       for (const model of provider.models) local.push({ providerId: provider.id, baseUrl: provider.baseUrl, modelId: model.id });
     }
@@ -366,14 +368,30 @@ export async function piReasoningSources(getConfig: () => AppConfig) {
   return { providers: [...ids], generatedAt: piGeneratedAt, local };
 }
 
+function configuredApiBase(input: string, api: string) {
+  const base = input.trim().replace(/\/+$/, '');
+  if (['openai-completions', 'openai-responses', 'azure-openai-responses'].includes(api)) return normalizePiBaseUrl(base);
+  if (api === 'google-generative-ai') return googleApiBaseUrl(base);
+  if (api === 'anthropic-messages') return normalizeAnthropicBaseUrl(base);
+  return base;
+}
+
 export function getConfiguredCoreReasoning(catalog: CoreReasoningCatalog | undefined,
   provider: LlmProviderConfig, model: LlmModelConfig): CoreReasoningBinding | undefined {
   const route = configuredPiModelRoute(provider, model.id);
   const protocol = route?.api ?? provider.api ?? 'openai-completions';
-  const baseUrl = route?.baseUrl ?? provider.baseUrl;
+  const baseUrl = route?.baseUrl ?? (protocol === 'google-generative-ai' ? googleApiBaseUrl(provider.baseUrl) : provider.baseUrl);
+  if (model.thinkingFields) {
+    return { providerId: provider.id, baseUrl: route?.baseUrl ?? configuredApiBase(provider.baseUrl, protocol), protocol, modelId: model.id,
+      reasoning: { effort: Object.keys(model.thinkingFields), canDisable: false },
+      native: { thinkingFields: model.thinkingFields } };
+  }
   const published = findCoreReasoning(catalog, { id: provider.id, baseUrl }, protocol, model.id);
   if (published) return published;
-  if (userPiThinkingMap(provider)) return; // Existing explicitly configured mappings retain their semantics.
+  const google = protocol === 'google-generative-ai' || protocol === 'google-vertex';
+  const template = protocol === 'google-generative-ai' && !route ? googleThinkingModelId(model.googleThinkingModel) : undefined;
+  const manual = userPiThinkingMap(provider);
+  if (manual && !google) return; // Existing explicitly configured mappings retain their semantics.
   const local = catalog?.local?.find(entry => entry.providerId === provider.id && coreReasoningMatchesEndpoint(entry, baseUrl, protocol, model.id));
   if (local) return local;
   const extra = findPublishedReasoning(catalog?.extra, { id: provider.id, baseUrl }, protocol, model.id);
@@ -402,6 +420,20 @@ export function getConfiguredCoreReasoning(catalog: CoreReasoningCatalog | undef
       return entry ? [entry] : [];
     });
     if (aliases.length === 1) [exact] = aliases;
+  }
+  if (google) {
+    // A relay inherits only the Google wire controls. Keep its model ID, URL, auth and all other capabilities.
+    const id = template ?? model.id.replace(/^(?:models|google)\//, '');
+    const bundled = piNative.get('google')?.get(id);
+    if (protocol === 'google-generative-ai' && googleThinkingModelId(id) && (template || !exact)) {
+      const source = [catalog?.pi?.google?.[id], bundled, catalog?.publishedPi?.google?.[id]].find(row =>
+        row?.api === protocol && row.reasoning && googleApiBaseUrl(row.baseUrl) === 'https://generativelanguage.googleapis.com/v1beta');
+      if (!source && template) return;
+      exact = source;
+    }
+    const controls = googleThinkingControls(id, exact, bundled, template ? null : manual);
+    if (controls) return { providerId: provider.id, baseUrl, protocol, modelId: model.id, ...controls };
+    if (manual) return;
   }
   if (!exact?.reasoning) return;
   const levels = piThinkingLevels(exact);
@@ -441,6 +473,8 @@ export function getConfiguredPiThinkingLevels(
   provider: LlmProviderConfig,
   model: LlmModelConfig
 ): GuiThinkingLevel[] | null {
+  // Google manual mappings are filtered against the model's wire format above.
+  if (provider.api === 'google-generative-ai') return null;
   const catalog = getPiCatalogModel(provider.id, model.id);
   const explicitModel = provider.models.find((item) => item.id === model.id);
   if (!(explicitModel?.reasoning ?? catalog?.reasoning ?? model.reasoning)) return [];
@@ -497,9 +531,7 @@ export function syncPiConfigFromApp(
     const provId = p.id.trim() || PROVIDER_ID;
     const apiProtocol = p.api || 'openai-completions';
     // Native protocols keep their own path (for example Gemini's /v1beta).
-    let baseUrl = p.baseUrl.trim().replace(/\/+$/, '');
-    if (['openai-completions', 'openai-responses', 'azure-openai-responses'].includes(apiProtocol)) baseUrl = normalizePiBaseUrl(baseUrl);
-    if (apiProtocol === 'anthropic-messages') baseUrl = normalizeAnthropicBaseUrl(baseUrl);
+    const baseUrl = configuredApiBase(p.baseUrl, apiProtocol);
     const apiKey = p.apiKey?.trim() ?? '';
     syncedProviderIds.push(provId);
 

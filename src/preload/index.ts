@@ -693,6 +693,7 @@ const api = {
       apiKey: string;
       model?: string;
       api?: LlmApiProtocol;
+      requestFields?: import('../shared/modelRequestFields').RequestFields;
     }], LlmTestResult>('config:testLlm', 1),
     /** pi-ai 内置目录（添加供应商/模型徽章数据源）；null = 目录不可用，UI 回落静态 preset */
     piCatalog: noArgs<import('../shared/piCatalog').PiCatalogView | null>('config:piCatalog'),

@@ -173,7 +173,7 @@ export class PiWorkerEngine {
         `Pi 找不到模型 ${resolved.provider.id}/${resolved.model.id}（隔离配置已写入 ${agentDir}），请检查设置里的 Base URL / 模型名`
       );
     }
-    const reasoning = input.coreReasoning ? configurePiReasoning(modelRuntime, registeredModel, input.coreReasoning) : undefined;
+    const reasoning = configurePiReasoning(modelRuntime, registeredModel, input.coreReasoning ?? undefined, input.requestFields);
     const model = reasoning?.model ?? registeredModel;
     const setDefaultReasoning = reasoning ? undefined : configurePiDefaultReasoning(modelRuntime, model);
     const authOk = await modelRuntime.checkAuth(resolved.provider.id);

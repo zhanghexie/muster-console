@@ -294,7 +294,7 @@ export class PiRuntimeDriver implements GuiRuntimeDriver {
     fs.mkdirSync(agentDir, { recursive: true });
     fs.mkdirSync(sessionDir, { recursive: true });
     // Keep model configuration and credentials on the host side. The worker reads
-    // the private Muster Core files and receives only provider/model IDs.
+    // credentials from private Core files. Send only the selected model’s request options.
     const requested = input.modelSelectionIntent === undefined ? input.modelOverride ?? null : input.modelSelectionIntent;
     const { resolved } = this.resolveModelConfig(input.modelOverride, requested);
     const llmIdentity = llmConnectionIdentity(resolved);
@@ -311,7 +311,7 @@ export class PiRuntimeDriver implements GuiRuntimeDriver {
     const coreReasoning = input.coreReasoning === undefined
       ? getConfiguredCoreReasoning(this.ctx.coreReasoningCatalog?.snapshot, current.resolved.provider, current.resolved.model)
       : input.coreReasoning;
-    return createPiWorkerConnection({ ...input, coreReasoning }, {
+    return createPiWorkerConnection({ ...input, coreReasoning, requestFields: resolved.model.requestFields }, {
       ctx: this.ctx, userDataDir: this.opts.userDataDir,
       providerId: resolved.provider.id, modelId: resolved.model.id, shellEnv, secrets,
       providerDefaultOutput: synced.providerDefaultOutput,

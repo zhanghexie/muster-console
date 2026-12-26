@@ -845,6 +845,20 @@ export const en: Record<string, string> = {
   '高级': 'Advanced',
   '最大输出 Token': 'Max output tokens',
   '例如 131072 或 8192': 'e.g. 131072 or 8192',
+  '正在使用自定义档位。清空档位 JSON 可恢复此规格。': 'Custom levels are active. Clear the level JSON to restore this setting.',
+  '固定请求字段（JSON）': 'Fixed request fields (JSON)',
+  '按思考档位发送（JSON）': 'Fields by thinking level (JSON)',
+  '每次合并到请求体。嵌套对象逐层合并，null 删除字段。请勿填写密钥。': 'Merged into every request body. Nested objects merge recursively. Use null to remove a field. Keep secrets out.',
+  '档名将替代自动档位。选中后覆盖固定字段，跟随默认时只发固定字段。': 'These levels replace automatic choices. A selected level overrides fixed fields. Default uses only the fixed fields.',
+  '请填写 1 至 32 个档位，每档对应一个 JSON 对象。档名用小写字母开头，可含数字、下划线和短横线。': 'Enter 1–32 levels, each with a JSON object. Start names with a lowercase letter and use lowercase letters, digits, underscores or hyphens.',
+  '请移除保留字段。模型、对话、工具、流式开关和凭证由应用管理。': 'Remove reserved fields. The app manages the model, conversation, tools, streaming and credentials.',
+  '请将 JSON 缩短到 32,768 个字符以内。': 'Shorten the JSON to 32,768 characters or less.',
+  '请填写有效的 JSON 对象，或留空以恢复默认。': 'Enter a valid JSON object or leave blank to restore defaults.',
+  '当前协议不支持自定义请求字段': 'This protocol does not support custom request fields',
+  'Google 思考规格': 'Google thinking settings',
+  '按模型 ID 自动识别': 'Detect from model ID',
+  '动态预算': 'Dynamic budget',
+  '中转站使用别名时，选择对应的 Gemini 模型。': 'If the gateway uses an alias, select the corresponding Gemini model.',
   '深度思考模型 (Reasoning)': 'Deep-thinking model (Reasoning)',
 
   // ── 设置：文本工具页 ──
@@ -1508,8 +1522,7 @@ export const en: Record<string, string> = {
     'disableAtOff only works for DeepSeek-family over openai-completions; it has no effect for this provider/protocol',
   '非 completions 协议：thinkingFormat/reasoningEffortField/disableAtOff 不生效；off 档建议留空':
     'Non-completions protocol: thinkingFormat/reasoningEffortField/disableAtOff have no effect; leave the off level blank',
-  '思考探针仅支持 openai-completions / openai-responses 协议':
-    'Thinking probe only supports openai-completions / openai-responses protocols',
+  '当前协议不支持思考探针': 'This protocol does not support thinking probes',
   '探测超时': 'Probe timed out',
   'off 档真正关闭思考（DeepSeek 系专属；GLM-5.3/OpenAI 协议层禁止关闭思考）':
     'The off level truly disables thinking (DeepSeek-family only; GLM-5.3/OpenAI forbid disabling at the protocol level)',

@@ -1,3 +1,5 @@
+import { googleThinkingModelId } from './googleThinking';
+import { isRequestFields, isThinkingFields, type RequestFields, type ThinkingFields } from './modelRequestFields';
 import { z } from 'zod';
 import { t } from './i18n';
 import { usableLlmModelId } from './llmModelSelection';
@@ -22,6 +24,9 @@ const model = z.strictObject({
   contextWindow: z.number().positive().optional(),
   maxTokens: z.number().positive().optional(),
   reasoning: z.boolean().optional(),
+  requestFields: z.custom<RequestFields>(isRequestFields).optional(),
+  thinkingFields: z.custom<ThinkingFields>(isThinkingFields).optional(),
+  googleThinkingModel: z.string().refine(value => !!googleThinkingModelId(value)).optional(),
   multimodal: z.boolean().optional(),
   multimodalExplicit: z.literal(true).optional(),
   modalities: z.array(modality).optional(),
