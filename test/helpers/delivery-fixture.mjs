@@ -51,7 +51,7 @@ export function deliveryFixture() {
     dimGateLastRunAt: new Map(), deliveryGatePending: () => gate,
     persister: new SessionPersister(store, () => sessions.sessions),
     onLifecycle: listener, onPhaseFlip: listener, broadcast() {}, broadcastMessagesChanged() {}, persist() {}, emitRuntimeFacts() {},
-    notify: { push() {} }, archiveExecutionIds: () => [], isChatRuntime: runtime => runtime === 'pi',
+    notify: { push() {} }, notifyBus: { report() {} }, archiveExecutionIds: () => [], isChatRuntime: runtime => runtime === 'pi',
     setPhase(id, phase) { sessions.peek(id).phase = { ...phase, ts: Date.now() }; },
     clearDimensionGates(id) { delete sessions.peek(id).dimensionGates; },
     transitionArchiveRows(rows) { for (const row of rows) sessions.setArchived(row.id, true); },

@@ -10,6 +10,7 @@ import { AndroidWindowStyle } from '../androidWindowStyle';
 import type { MobileModel, MobileThreadRef } from '../model';
 import { AndroidRemoteSettings } from './AndroidRemoteSettings';
 import { DeviceScreen, PairScreen } from './Devices';
+import { mobileBoardItem } from '@muster/mobile-protocol';
 import { Board, Contacts, Recent, TabBar, type BoardFilter, type MobileTab } from './Home';
 import { HomeTabStage } from './HomeTabStage';
 import { MobileMotionProvider, settlePredictiveDetail, useDetailLoadingIndicator, useMobilePresence, useMobileReducedMotion, useMotionReveal } from './motion';
@@ -148,7 +149,7 @@ function MobileNavigation({ model: source, incomingInvite, androidConnection, ad
   const selectedDevice = route?.type === 'device' ? model.devices.find((device) => device.id === route.id) : undefined;
   const paired = model.devices.some(device => device.state !== 'revoked');
   const attention = model.devices.reduce((count, device) =>
-    count + [...device.agents, ...device.conversations].filter(item => !item.archived && item.phase === 'needs_you').length, 0);
+    count + [...device.agents, ...device.conversations].filter(item => !item.archived && mobileBoardItem(item).group === 'needsYou').length, 0);
 
   useEffect(() => {
     if (!incomingInvite) return;

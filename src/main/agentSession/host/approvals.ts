@@ -48,8 +48,12 @@ function settleApprovalView(message: GuiChatMessage | null | undefined, id: stri
 }
 
 function restoreActivity(host: HostCore, entry: SessionEntry, source: string): void {
-  if (entry.closed || entry.activeApproval || entry.activeUserQuestion ||
-      [...host.subagentApprovals.values()].some(approval => approval.sessionId === entry.sessionId)) return;
+  if (entry.closed) return;
+  if (entry.activeApproval || entry.activeUserQuestion ||
+      [...host.subagentApprovals.values()].some(approval => approval.sessionId === entry.sessionId)) {
+    host.ctx.sessions.broadcast?.();
+    return;
+  }
   applySignal(host, entry, entry.busy ? 'active' : 'idle', source);
 }
 
@@ -144,7 +148,7 @@ function requestSubagentHumanApproval(
     const cancel = () => finishSubagentApproval(host, entry, approvalId, signal?.reason === HUMAN_RESPONSE_TIMEOUT_MESSAGE
       ? timedOutApproval : { approved: false, reason: t('审批请求已取消') }, true);
     const stopTimer = scheduleHumanResponseDeadline(deadlineAt, () => finishSubagentApproval(host, entry, approvalId, timedOutApproval));
-    host.subagentApprovals.set(approvalId, { cardId: card.id, sessionId: parentSessionId, deadlineAt, nativeChoices: req.nativeChoices, isCurrent,
+    host.subagentApprovals.set(approvalId, { requestedAt: card.ts, cardId: card.id, sessionId: parentSessionId, deadlineAt, nativeChoices: req.nativeChoices, isCurrent,
       resolve: decision => { stopTimer(); signal?.removeEventListener('abort', cancel); resolve(decision); } });
     signal?.addEventListener('abort', cancel, { once: true });
     applySignal(host, entry, 'blocked', 'gui-subagent-approval');
@@ -425,7 +429,7 @@ function requestHumanApproval(host: HostCore, entry: SessionEntry, req: GuiAppro
       }, true);
     }
     const message = interactionMessage(entry);
-    entry.activeApproval = { approvalId, toolCallId: req.toolCallId, message, deadlineAt, resolve: finish, nativeChoices: req.nativeChoices, isCurrent };
+    entry.activeApproval = { approvalId, requestedAt: Date.now(), toolCallId: req.toolCallId, message, deadlineAt, resolve: finish, nativeChoices: req.nativeChoices, isCurrent };
     if (message.approval) rememberInteraction(message, { kind: 'approval', card: message.approval });
     message.approval = { ...approvalView(req, approvalId, deadlineAt), anchorPartIndex: message.parts.length };
     applySignal(host, entry, 'blocked', 'gui-approval');
@@ -490,11 +494,11 @@ export function handleUserQuestionRequest(
       resolveUserQuestionInternal(host, entry, entry.activeUserQuestion.questionId, { kind: 'aborted' });
     }
     const message = interactionMessage(entry);
-    entry.activeUserQuestion = { questionId, message, deadlineAt, resolve: finish };
+    entry.activeUserQuestion = { questionId, requestedAt: Date.now(), message, deadlineAt, resolve: finish };
     if (message.userQuestion) rememberInteraction(message, { kind: 'question', card: message.userQuestion });
     message.userQuestion = {
       questionId, questions: req.questions, status: 'pending', deadlineAt, anchorPartIndex: message.parts.length,
-      ...(req.approval ? { approval: true } : {})
+      ...(req.approval ? { approval: true } : {}), ...(req.localOnly ? { localOnly: true } : {})
     };
     applySignal(host, entry, 'blocked', 'gui-user-question');
     persistEntry(host, entry, [message]);
@@ -511,11 +515,13 @@ export function respondUserQuestion(
   sessionId: string,
   questionId: string,
   action: 'answer' | 'abort',
-  answers?: Array<{ id: string; selected: string[]; custom?: string }>
+  answers?: Array<{ id: string; selected: string[]; custom?: string }>,
+  local = false
 ): boolean {
   const entry = host.entries.get(sessionId);
   const pending = entry?.activeUserQuestion;
   if (!entry || entry.closed || entry.abortRequested || pending?.questionId !== questionId) return false;
+  if (pending.message?.userQuestion?.localOnly && !local) return false;
   if (Date.now() >= (pending.deadlineAt ?? Infinity)) {
     resolveUserQuestionInternal(host, entry, questionId, { kind: 'timedOut' });
     return false;

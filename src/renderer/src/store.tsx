@@ -141,8 +141,10 @@ export function reconcileSessions(prev: SessionMeta[], next: SessionMeta[]): Ses
   return allSame ? prev : out;
 }
 
+type BoardQueue = import('../../shared/boardNext').BoardQueue;
 interface StoreValue {
   sessions: SessionMeta[];
+  boardQueues: BoardQueue[];
   /** 当前工作区可见会话（terminal / scheduled 都按 workspaceId 过滤） */
   visibleSessions: SessionMeta[];
   /** registry 快照；写操作后经 runtimes:changed 刷新 */
@@ -216,7 +218,7 @@ interface StoreValue {
  * 就要重渲。流式聊天每帧都在改 messages，所以它单独一片：输入框、中栏、左栏只订
  * 阅各自那片，打字时不跟着抖。新增字段前先问它多久变一次。
  */
-type SessionSlice = Pick<StoreValue, 'sessions' | 'visibleSessions' | 'activeId' | 'displayActiveId'>;
+type SessionSlice = Pick<StoreValue, 'sessions' | 'visibleSessions' | 'boardQueues' | 'activeId' | 'displayActiveId'>;
 /** registry 快照：只在 runtimes:changed 时变，是全应用最冷的一片 */
 type RuntimesSlice = Pick<StoreValue, 'runtimes'>;
 type ChatSlice = Pick<
@@ -338,6 +340,9 @@ const UiActionsStoreContext = createContext<UiActionsSlice | null>(null);
 export function StoreProvider({ children }: { children: React.ReactNode; }): React.JSX.Element {
   const { t } = useTranslation();
   const [sessions, setSessions] = useState<SessionMeta[]>([]);
+  const [boardQueues, setBoardQueues] = useState<BoardQueue[]>([]);
+  const syncQueues = useCallback((next: BoardQueue[] = []) =>
+    setBoardQueues(old => jsonDeepEqual(old, next) ? old : next), []);
   /** 上一轮会话表快照：sessions:changed / 切区重拉两条入口共用做差集（懒清理 localStorage） */
   const prevSessionsRef = useRef<SessionMeta[]>([]);
   const [runtimes, setRuntimes] = useState<AgentRuntimeEntry[]>([]);
@@ -575,6 +580,7 @@ export function StoreProvider({ children }: { children: React.ReactNode; }): Rea
     switch (snapshot.kind) {
       case 'sessions':
         applySessions(snapshot.value.sessions);
+        syncQueues(snapshot.value.boardQueues);
         setActiveId(snapshot.value.activeId);
         if (snapshot.value.schedulerByWs) setSchedulerByWs(snapshot.value.schedulerByWs);
         break;
@@ -596,8 +602,9 @@ export function StoreProvider({ children }: { children: React.ReactNode; }): Rea
     }
   });
   useIpcEvent('runtimes:changed', syncAndSet);
-  useIpcEvent('sessions:changed', ({ sessions, activeId }) => {
+  useIpcEvent('sessions:changed', ({ sessions, activeId, boardQueues }) => {
     applySessions(sessions);
+    syncQueues(boardQueues);
     setActiveId(activeId);
   });
   useIpcEvent(isWebGateway() ? null : 'messages:activity', recordSentMailPreview);
@@ -711,6 +718,7 @@ export function StoreProvider({ children }: { children: React.ReactNode; }): Rea
         pruneRemovedSessionLocals(prevSessionsRef.current, sess.sessions);
         prevSessionsRef.current = sess.sessions;
         setSessions(sess.sessions);
+        syncQueues(sess.boardQueues);
         setActiveId(sess.activeId);
         if (sess.schedulerByWs) setSchedulerByWs(sess.schedulerByWs);
       } catch (err) {
@@ -776,8 +784,8 @@ export function StoreProvider({ children }: { children: React.ReactNode; }): Rea
   );
 
   const sessionSlice = useMemo<SessionSlice>(
-    () => ({ sessions, visibleSessions, activeId, displayActiveId }),
-    [sessions, visibleSessions, activeId, displayActiveId]
+    () => ({ sessions, visibleSessions, boardQueues, activeId, displayActiveId }),
+    [sessions, visibleSessions, boardQueues, activeId, displayActiveId]
   );
   const runtimesSlice = useMemo<RuntimesSlice>(() => ({ runtimes }), [runtimes]);
   const chatSlice = useMemo<ChatSlice>(

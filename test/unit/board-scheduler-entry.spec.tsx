@@ -45,12 +45,12 @@ describe('全局看板调度入口', () => {
     expect(document.querySelector('.agent-notify-scheduler')).toBeNull();
   });
 
-  it('没有 Worker 时保留工作会话空态和空 TODO 列，不用调度卡占位', async () => {
+  it('没有 Worker 时保留工作会话空态和空 TODO 入口，不用调度卡占位', async () => {
     seed();
     renderBoard();
     await waitFor(() => expect(screen.getByText('所有工作区都还没有工作会话')).toBeTruthy());
     expect(document.querySelector('.board-sched-card')).toBeNull();
-    expect(document.querySelector('.board-grid [data-zone="todo"]')).toBeTruthy();
-    expect(document.querySelector('.board-grid [data-zone="todo"] .board-column-count')?.textContent).toBe('0');
+    expect(document.querySelector('.board-grid [data-zone="todo"]')).toBeNull();
+    expect(document.querySelector('[data-scope="todo"] span')?.textContent).toBe('0');
   });
 });

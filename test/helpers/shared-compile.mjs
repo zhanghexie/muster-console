@@ -190,9 +190,17 @@ module.exports = {
     if (fs.existsSync(idx)) return { abs: idx, outSpec: `${spec}/index.mjs` };
     return null;
   };
+  // Keep workspace packages under the fixture too. A ../packages output would be
+  // shared between concurrent suites and survive the fixture cleanup.
+  const outputPath = abs => {
+    const rel = path.relative(path.join(root, 'src'), abs);
+    const file = rel.startsWith('..' + path.sep) ? path.relative(root, abs) : rel;
+    if (file.startsWith('..' + path.sep) || path.isAbsolute(file)) throw new Error('Dependency outside project: ' + abs);
+    return path.join(tmpDir, file.replace(/\.ts$/, '.mjs'));
+  };
   const emitOne = (absTs) => {
     const rel = path.relative(path.join(root, 'src'), absTs);
-    const outPath = path.join(tmpDir, rel.replace(/\.ts$/, '.mjs'));
+    const outPath = outputPath(absTs);
     if (done.has(rel)) return outPath;
     done.add(rel);
     if (rel.replaceAll('\\', '/') === 'main/agentSession/process/windowsJobAsset.ts') {
@@ -206,7 +214,8 @@ module.exports = {
       const dep = resolveDep(absTs, spec);
       if (!dep) throw new Error(`[shared-compile] 解析不到相对依赖 '${spec}'（自 ${absTs}）`);
       deps.push(dep.abs);
-      return `${head}'${dep.outSpec}'`;
+      const target = path.relative(path.dirname(outPath), outputPath(dep.abs)).split(path.sep).join('/');
+      return `${head}'${target.startsWith('../') ? target : './' + target}'`;
     });
     const { outputText } = ts.transpileModule(rewritten, { compilerOptions: TS_OPTS, fileName: absTs });
     fs.mkdirSync(path.dirname(outPath), { recursive: true });

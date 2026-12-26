@@ -176,6 +176,25 @@ export class AgentSessionHost implements HostCore {
     modelParameters.rememberLaunchParameterContext(this, session, context);
   }
 
+  /** Snapshot only. Never run isCurrent callbacks here (some resolve the same session again). */
+  boardRequests(sessionId: string): SessionMeta['boardRequests'] {
+    const entry = this.entries.get(sessionId);
+    if (!entry) return this.ctx.shellApi?.questions?.boardRequests?.(sessionId);
+    if (entry.closed || entry.abortRequested) return;
+    const items: NonNullable<SessionMeta['boardRequests']> = [];
+    const question = entry.activeUserQuestion;
+    if (question) items.push({ id: question.questionId, kind: question.message?.userQuestion?.approval ? 'approval' : 'question',
+      ...(question.message?.userQuestion?.localOnly ? { desktopOnly: true as const }
+        : { prompt: question.message?.userQuestion?.questions[0]?.question?.trim().slice(0, 180) }),
+      since: question.requestedAt, deadlineAt: question.deadlineAt });
+    const approval = entry.activeApproval;
+    if (approval) items.push({ id: approval.approvalId, kind: 'approval', since: approval.requestedAt, deadlineAt: approval.deadlineAt });
+    for (const [id, item] of this.subagentApprovals) {
+      if (item.sessionId === sessionId) items.push({ id, kind: 'approval', since: item.requestedAt, deadlineAt: item.deadlineAt });
+    }
+    return items;
+  }
+
   /** Child agents inherit an active turn's fixed directory set. */
   getWorkspaceContext(sessionId: string) {
     const captured = this.entries.get(sessionId)?.turnWorkspaceContext;
@@ -501,9 +520,10 @@ export class AgentSessionHost implements HostCore {
     sessionId: string,
     questionId: string,
     action: 'answer' | 'abort',
-    answers?: Array<{ id: string; selected: string[]; custom?: string }>
+    answers?: Array<{ id: string; selected: string[]; custom?: string }>,
+    local = false
   ): boolean {
-    return approvals.respondUserQuestion(this, sessionId, questionId, action, answers);
+    return approvals.respondUserQuestion(this, sessionId, questionId, action, answers, local);
   }
 
   // ---------- 会话设置（settings.ts） ----------

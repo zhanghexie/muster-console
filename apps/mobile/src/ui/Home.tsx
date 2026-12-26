@@ -1,18 +1,19 @@
 import { useMemo, useState } from 'react';
 import { Alert, Animated, FlatList, I18nManager, Modal, Pressable, RefreshControl, ScrollView, SectionList, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
-import type { MobileConversation, MobilePhase } from '@muster/mobile-protocol';
+import { boardGroupText, boardStateText, boardTone, compareBoardItems, mobileBoardItem,
+  type BoardGroup, type BoardSummary, type MobileConversation } from '@muster/mobile-protocol';
 import { getMobileLocale, t, type MobileLocale } from '../i18n';
 import type { MobileDevice, MobileModel, MobileThreadRef } from '../model';
 import { BoardScopeButton, BoardScopeDialog, boardScopeOptions, boardWorkspaceKey, emptyBoardScope, reconcileBoardScope } from './BoardScopeFilter';
+import { useMarkdownPreview } from './NativeMarkdown';
 import { FrostedSurface } from './FrostedSurface';
 import { useMobilePresence, useMotionReveal } from './motion';
-import { Button, EmptyState, Glyph, IconButton, PageHeading, Pill, connectionPresentation, errorText, phasePresentation, platforms, toneColors, type IconName } from './Primitives';
+import { Button, EmptyState, Glyph, IconButton, PageHeading, Pill, connectionPresentation, errorText, platforms, toneColors, type IconName } from './Primitives';
 import { WorkspaceIdentity } from './RemoteImages';
 import { layout, type MobileColors } from './theme';
 
 export type MobileTab = 'recent' | 'contacts' | 'board';
 type OwnedConversation = { device: MobileDevice; conversation: MobileConversation };
-type BoardGroup = Exclude<MobilePhase, 'idle'> | 'archived';
 export type BoardFilter = BoardGroup | 'all';
 
 const tabs = [
@@ -27,17 +28,28 @@ const tabInset = tabPadding + StyleSheet.hairlineWidth;
 const contentPaddingBottom = 20;
 const tabRadius = 23;
 
-const boardGroups = ['needs_you', 'working', 'done', 'error', 'archived'] as const satisfies readonly BoardGroup[];
-const archivedPresentation = { label: '已归档', tone: 'plain', icon: 'archive-outline' } as const;
+const boardGroups = ['needsYou', 'working', 'done', 'attention', 'other', 'archived'] as const satisfies readonly BoardGroup[];
 const filters = ['all', ...boardGroups] as const;
+const overview = new Set<BoardGroup>(['needsYou', 'working', 'done']);
+const groupStyle = {
+  needsYou: { tone: 'attention', icon: 'alert-circle-outline' },
+  working: { tone: 'active', icon: 'pulse-outline' },
+  done: { tone: 'plain', icon: 'time-outline' },
+  attention: { tone: 'attention', icon: 'warning-outline' },
+  other: { tone: 'plain', icon: 'chatbubbles-outline' },
+  archived: { tone: 'plain', icon: 'archive-outline' },
+} as const satisfies Record<BoardGroup, { tone: 'attention' | 'active' | 'plain'; icon: IconName }>;
 
-function boardPresentation(group: MobilePhase | 'archived') {
-  return group === 'archived' ? archivedPresentation : phasePresentation[group];
-}
-
-function boardGroupOf(conversation: MobileConversation): BoardGroup {
-  if (conversation.archived) return 'archived';
-  return conversation.phase === 'idle' ? 'working' : conversation.phase;
+function boardPreview(c: MobileConversation, b: BoardSummary): string | undefined {
+  if (b.state === 'partial' || b.state === 'merged') return b.total
+    ? t('{{merged}}/{{total}} 个仓库已完成合入', { merged: b.merged ?? 0, total: b.total }) : t('请核对每个仓库的合入记录。');
+  const detail = b.failed ? t('{{n}} 项必需检查未通过', { n: b.failed }) :
+    b.missing ? t('{{n}} 项必需检查缺少依据', { n: b.missing }) : '';
+  if (detail || b.desktopOnly) return [detail, b.desktopOnly && t('请在电脑端处理')].filter(Boolean).join(' · ');
+  if (b.pending && b.pending > 1) return t('另有 {{n}} 项', { n: b.pending - 1 });
+  if (!c.board && b.state === 'reported') return t('当前电脑未提供核验信息');
+  if (b.group === 'attention') return;
+  return c.preview?.trim();
 }
 
 function compareConversations(a: OwnedConversation, b: OwnedConversation, locale: MobileLocale): number {
@@ -113,7 +125,7 @@ export function TabBar({ selected, select, position, attention, colors }: {
         const tint = active ? colors.accent : colors.secondary;
         return (
           <Pressable testID={`nav-${tab.key}`} key={tab.key} accessibilityRole="tab" accessibilityState={{ selected: active }}
-            accessibilityLabel={tab.key === 'board' && attention ? [t(tab.label), t('{{n}} 项需要你', { n: attention })].join(t('，')) : t(tab.label)}
+            accessibilityLabel={tab.key === 'board' && attention ? [t(tab.label), t('{{n}} 项等你处理', { n: attention })].join(t('，')) : t(tab.label)}
             onPress={() => select(tab.key)} style={({ pressed }) => [styles.tab, { backgroundColor: active && !pillWidth ? colors.tint : !active && pressed ? colors.pressed : 'transparent' }]}>
             <View style={styles.tabIcon}>
               <Glyph name={active ? tab.selectedIcon : tab.icon} color={tint} size={21} />
@@ -170,7 +182,7 @@ function ConversationRow({ item, colors, variant, open, loadAvatar, actions, pin
         </Text>
         {variant === 'recent' ? <Text numberOfLines={1} ellipsizeMode="middle" style={[styles.deviceMeta, { color: colors.muted }]}>{device.name}{!stackMetadata && deviceStatus ? ` · ${deviceStatus}` : ''}</Text> : null}
       </View>
-      {conversation.phase === 'needs_you' ? <View style={[styles.attentionDot, { backgroundColor: colors.accent }]} /> : null}
+      {mobileBoardItem(conversation).group === 'needsYou' ? <View style={[styles.attentionDot, { backgroundColor: colors.accent }]} /> : null}
     </Pressable>
   );
 }
@@ -345,21 +357,26 @@ function DeviceGap() { return <View style={styles.deviceGap} />; }
 
 function BoardCard({ item, colors, open }: { item: OwnedConversation; colors: MobileColors; open: () => void }) {
   const { conversation, device } = item;
-  const status = boardPresentation(conversation.archived ? 'archived' : conversation.phase);
-  const time = formatConversationTime(conversation.updatedAt);
-  const preview = oneLinePreview(conversation);
+  const board = mobileBoardItem(conversation);
+  const tone = boardTone(board);
+  const label = t(boardStateText[board.state]);
+  const time = formatConversationTime(board.since);
+  const title = useMarkdownPreview(conversation.title, colors);
+  const preview = useMarkdownPreview(boardPreview(conversation, board), colors);
+  const offline = device.state === 'online' ? '' : device.syncedAt
+    ? t('上次同步 {{time}}', { time: formatConversationTime(device.syncedAt) }) : t(connectionPresentation[device.state].label);
   return (
     <Pressable testID={(conversation.target.kind === 'agent' ? 'board-agent-' : 'worker-') + device.id + '-' + conversation.target.id} accessibilityRole="button" onPress={open}
-      accessibilityLabel={[conversation.title, t(status.label), device.name].join(t('，'))}
+      accessibilityLabel={[title.label, label, device.name, preview.label, offline].filter(Boolean).join(t('，'))}
       style={({ pressed }) => [styles.boardCard, layout.hairline, { backgroundColor: pressed ? colors.pressed : colors.page, borderColor: colors.line }]}>
       <View style={styles.boardCardHeader}>
-        <Text style={[styles.rowTitle, { color: colors.text }]} numberOfLines={2}>{conversation.title}</Text>
-        <Glyph name="chevron-forward" color={colors.muted} size={17} />
+        <Text style={[styles.rowTitle, { color: colors.text }]} numberOfLines={2}>{title.content}</Text>
+        <Pill label={label} colors={colors} tone={tone === 'waiting' || tone === 'error' ? 'attention' : tone === 'active' || tone === 'done' ? 'active' : 'plain'} />
       </View>
-      {preview ? <Text style={[styles.boardPreview, { color: colors.secondary }]} numberOfLines={1} ellipsizeMode="tail">{preview}</Text> : null}
+      {preview.label ? <Text style={[styles.boardPreview, { color: colors.secondary }]} numberOfLines={1} ellipsizeMode="tail">{preview.content}</Text> : null}
       <View style={styles.boardMeta}>
         <Glyph name="desktop-outline" color={colors.muted} size={14} />
-        <Text style={[styles.rowDetail, styles.flexText, { color: colors.muted }]} ellipsizeMode="middle" numberOfLines={1}>{device.name} · {conversation.workspaceName}{device.state === 'online' ? '' : ` · ${t(connectionPresentation[device.state].label)}`}</Text>
+        <Text style={[styles.rowDetail, styles.flexText, { color: colors.muted }]} ellipsizeMode="middle" numberOfLines={1}>{device.name} · {conversation.workspaceName}{offline ? ` · ${offline}` : ''}</Text>
         {time ? <Text style={[styles.meta, { color: colors.muted }]} numberOfLines={1}>{time}</Text> : null}
       </View>
     </Pressable>
@@ -394,15 +411,32 @@ export function Board({ model, colors, open, pair, filter, selectFilter, active 
     return all.filter(({ device, conversation }) => (!devices.size || devices.has(device.id)) &&
       (!workspaces.size || workspaces.has(boardWorkspaceKey(device.id, conversation.workspaceId))));
   }, [all, scope, scopeCount]);
+  const queues = useMemo(() => model.devices.flatMap(device => device.agents.flatMap(agent => {
+    const q = agent.boardQueue;
+    if (!q || (scope.deviceIds.length && !scope.deviceIds.includes(device.id)) ||
+        (scope.workspaceKeys.length && !scope.workspaceKeys.includes(boardWorkspaceKey(device.id, agent.workspaceId)))) return [];
+    return [{ device, agent, q }];
+  })), [model.devices, scope]);
+  const inQueue = queues.reduce((sum, { q }) => sum + q.queued + q.starting, 0);
   const byGroup = useMemo(() => {
     const grouped = new Map<BoardGroup, OwnedConversation[]>(boardGroups.map((group) => [group, []]));
-    for (const item of scoped) grouped.get(boardGroupOf(item.conversation))?.push(item);
+    for (const item of scoped) {
+      const { group } = mobileBoardItem(item.conversation);
+      grouped.get(group)?.push(item);
+      if (item.conversation.archived && group !== 'archived') grouped.get('archived')?.push(item);
+    }
+    for (const rows of grouped.values()) rows.sort((a, b) =>
+      compareBoardItems(mobileBoardItem(a.conversation), mobileBoardItem(b.conversation)) || rowKey(a).localeCompare(rowKey(b)));
     return grouped;
   }, [scoped]);
+  const countOf = (g: BoardGroup) => (byGroup.get(g)?.length ?? 0) + (g === 'working' ? inQueue : 0);
+  const overviewCount = countOf('needsYou') + countOf('working') + countOf('done') + countOf('attention');
   const sections = boardGroups.flatMap((group) => {
-    const data = byGroup.get(group) ?? [];
-    return data.length && (filter === 'all' || filter === group) ? [{ group, key: group, data }] : [];
+    const rows = byGroup.get(group) ?? [];
+    const data = filter === 'all' && group === 'done' ? rows.slice(0, 5) : rows;
+    return countOf(group) && (filter === 'all' ? overview.has(group) : filter === group) ? [{ group, key: group, data }] : [];
   });
+  const exception = byGroup.get('attention')?.[0];
   return (
     <View style={layout.fill}>
       <SectionList
@@ -421,24 +455,32 @@ export function Board({ model, colors, open, pair, filter, selectFilter, active 
             <PageHeading colors={colors} title={t('全局看板')} detail={model.devices.length
               ? [t('{{n}} 个会话', { n: scoped.length }), t('{{n}} 台设备', { n: deviceCount })].join(' · ') : t('汇总配对设备的会话')}
               action={options.devices.length ? <BoardScopeButton colors={colors} count={scopeCount} open={() => setScopeOpen(true)} /> : undefined} />
-            {all.length ? <ScrollView horizontal nestedScrollEnabled overScrollMode="never" bounces={false} showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filters}>
-              {filters.filter((group) => group !== 'archived' || filter === 'archived' || byGroup.get('archived')?.length).map((group) => {
+            {all.length || inQueue ? <ScrollView horizontal nestedScrollEnabled overScrollMode="never" bounces={false} showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filters}>
+              {filters.filter(group => group === 'all' || overview.has(group) || group === filter || countOf(group)).map((group) => {
                 const active = group === filter;
-                const name = group === 'all' ? t('全部') : t(boardPresentation(group).label);
-                const count = group === 'all' ? scoped.length : byGroup.get(group)?.length ?? 0;
+                const name = group === 'all' ? t('工作概览') : t(boardGroupText[group]);
+                const count = group === 'all' ? overviewCount : countOf(group);
                 return (
-                  <Pressable key={group} testID={`board-filter-${group}`} onPress={() => selectFilter(group)} accessibilityRole="button"
+                  <Pressable key={group} testID={`board-filter-${group === 'needsYou' ? 'needs_you' : group}`} onPress={() => selectFilter(group)} accessibilityRole="button"
                     accessibilityState={{ selected: active }} accessibilityLabel={[name, t('{{n}} 个会话', { n: count })].join(t('，'))}
                     style={({ pressed }) => [styles.filter, { backgroundColor: active ? colors.tint : pressed ? colors.pressed : colors.raised }]}
                   >
-                    <Text style={[styles.filterText, { color: active ? colors.accent : colors.secondary }]}>{name}</Text>
+                    <Text style={[styles.filterText, { color: active ? colors.accent : colors.secondary }]}>{name} {count}</Text>
                   </Pressable>
                 );
               })}
             </ScrollView> : null}
+            {filter === 'all' && exception && <Pressable accessibilityRole="button" testID="board-attention"
+              style={styles.sectionHeading} onPress={() => selectFilter('attention')}>
+              <Glyph name="warning-outline" size={17} color={colors.accent} />
+              <Text style={[styles.rowDetail, styles.flexText, { color: colors.text }]} numberOfLines={1}>
+                {t('{{n}} 项需核对', { n: countOf('attention') })} · {t(boardStateText[mobileBoardItem(exception.conversation).state])} · {exception.conversation.title}
+              </Text>
+              <Glyph name="chevron-forward" color={colors.muted} size={17} />
+            </Pressable>}
           </View>
         }
-        ListEmptyComponent={<Animated.View style={filterMotion}>
+        ListEmptyComponent={filter === 'all' && exception ? null : <Animated.View style={filterMotion}>
           <EmptyState colors={colors} icon="grid-outline"
             title={model.ready ? (model.devices.length ? t('没有匹配的会话') : t('先连接一台设备')) : t('正在加载会话')}
             detail={model.ready ? (model.devices.length ? (scopeCount ? t('调整设备、工作区或状态筛选，查看其他会话。')
@@ -446,19 +488,30 @@ export function Board({ model, colors, open, pair, filter, selectFilter, active 
               : t('配对后就可以查看设备上的对话和会话。')) : t('正在读取此手机的配对记录。')}
             action={model.ready && !model.devices.length ? <Button colors={colors} label={t('添加设备')} icon="add-outline" onPress={pair} /> : undefined} />
         </Animated.View>}
-        renderSectionHeader={({ section: { group, data } }) => {
-          const state = boardPresentation(group);
+        renderSectionHeader={({ section: { group } }) => {
+          const state = groupStyle[group];
           const palette = toneColors(colors, state.tone);
           return (
-            <Animated.View style={[styles.sectionHeading, filterMotion]}>
-              <View style={[styles.sectionIcon, { backgroundColor: palette.fill }]}>
-                <Glyph name={state.icon} size={17} color={palette.text} />
+            <Animated.View style={filterMotion}>
+              <View style={styles.sectionHeading}>
+                <View style={[styles.sectionIcon, { backgroundColor: palette.fill }]}>
+                  <Glyph name={state.icon} size={17} color={palette.text} />
+                </View>
+                <Text accessibilityRole="header" style={[styles.sectionTitle, { color: colors.text }]}>{t(boardGroupText[group])}</Text>
+                <Text style={[styles.sectionCount, { color: colors.muted }]}>{countOf(group)}</Text>
               </View>
-              <Text accessibilityRole="header" style={[styles.sectionTitle, { color: colors.text }]}>{t(state.label)}</Text>
-              <Text style={[styles.sectionCount, { color: colors.muted }]}>{data.length}</Text>
+              {group === 'working' && queues.map(({ q, device, agent }) => <Text key={boardWorkspaceKey(device.id, q.workspaceId)}
+                style={[styles.rowDetail, { color: colors.secondary }]}>
+                {[device.name, agent.workspaceName, q.queued ? t('{{n}} 项排队中', { n: q.queued }) : '',
+                  q.starting ? t('{{n}} 项启动中', { n: q.starting }) : ''].filter(Boolean).join(' · ')}
+              </Text>)}
             </Animated.View>
           );
         }}
+        renderSectionFooter={({ section: { group, data } }) => group === 'done' && data.length < countOf('done')
+          ? <Pressable accessibilityRole="button" style={styles.sectionHeading} onPress={() => selectFilter('done')}>
+            <Text style={[styles.rowDetail, { color: colors.accent }]}>{t('查看全部 {{n}} 项结果', { n: countOf('done') })}</Text>
+          </Pressable> : null}
         renderItem={({ item }) => <Animated.View style={filterMotion}>
           <BoardCard item={item} colors={colors} open={() => open(openTarget(item))} />
         </Animated.View>}

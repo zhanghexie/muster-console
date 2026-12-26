@@ -25,6 +25,9 @@ import { AppLogo } from '../components/AppLogo';
 import { ContextMenu } from '../components/ContextMenu';
 import { IconChevronDown, IconClose, IconLayout, IconMore, IconSearch, IconExpand, IconShrink, IconRefresh } from '../components/icons';
 import { SessionStatusIcon } from '../components/StatusIcon';
+import { BOARD_STATUS_PRESENTATION } from './boardPresentation';
+import { useBoardTransitionClock } from './boardClock';
+import { boardIcon, boardStateText, nextBoardItem } from '../../../shared/boardNext';
 import { sessionDisplayStatus, type BoardStatus } from '../../../shared/boardStatus';
 import { getChatFindShared, patchChatFindShared } from '../chatSurface/chatFindRegistry';
 import { CenterSnapBar } from '../components/CenterSnapBar';
@@ -199,7 +202,7 @@ function PaneToolbar({
   onResetRatio,
   onDissolve,
   onClose
-  , slot, splitOpen, hidden, moving, gesture, agentControl, paneCount, snapDisabled, status, progress, crumbs, onFind, onRefresh, paneSwitch, rightPin, fullscreen, onFullscreen
+  , slot, splitOpen, hidden, moving, gesture, agentControl, paneCount, snapDisabled, status, statusLabel, progress, crumbs, onFind, onRefresh, paneSwitch, rightPin, fullscreen, onFullscreen
 }: {
   title: string;
   fullscreen: boolean;
@@ -225,6 +228,7 @@ function PaneToolbar({
   gesture: ReturnType<typeof useCenterPaneDrag>;
   agentControl?: AgentPaneControl;
   status?: BoardStatus;
+  statusLabel?: string;
   progress?: string;
   /** 层级路径面包屑（子代理会话用）：自根到自身的祖先链，末级为当前会话 */
   crumbs?: PaneCrumb[];
@@ -255,8 +259,6 @@ function PaneToolbar({
   useDomEvent(listening ? window : null, 'blur', clearHover);
   const revealed = !hidden && (hovered || keyboardFocus || menuAt != null || moving || gesture.captureActive || gesture.barOpen);
   const toolbarPresence = usePresence(revealed);
-  const statusLabel = status ? t({ working: '工作中', idle: '空闲', quiet: '空闲', blocked: '待确认', waiting: '需要你',
-    error: '错误', no_signal: '无信号', done: '已完成', exited: '已退出', scheduled: '定时任务' }[status]) : '';
   const toggleMenu = (element: HTMLElement): void => {
     const rect = element.getBoundingClientRect();
     setMenuAt(prev => prev ? null : { x: rect.left, y: rect.bottom + 6 });
@@ -442,6 +444,7 @@ function CenterPanelInner({
   const { activeWorkspaceId, workspaces, switchWorkspace } = useWorkspaceStore();
   const navigation = useWorkbenchNavigation(activeWorkspaceId ?? '');
   const { sessions, displayActiveId } = useSessionStore();
+  const boardNow = useBoardTransitionClock(sessions);
   const { runtimes } = useRuntimesStore();
   const split = useCenterSplit();
   const active = sessions.find((s) => s.id === displayActiveId);
@@ -1042,6 +1045,8 @@ function CenterPanelInner({
           const ref = paneRefs[slot] ?? { kind: 'empty' };
           const hidden = !paneRefs[slot] || (!split.open && ref.kind === 'empty') || (singlePane && visibleSlot !== slot) || (!!gesture.drag && ref.kind === 'empty');
           const session = ref.kind === 'session' ? sessions.find(s => s.id === ref.sessionId) : undefined;
+          const next = session?.type === 'terminal' && session.launchKind !== 'shell' ? nextBoardItem(session, boardNow) : undefined;
+          const status = next ? boardIcon(next) : session ? sessionDisplayStatus(session) : undefined;
           const searchable = session && runtimeSurface(session.runtime ? runtimesById[session.runtime] : undefined) === 'chat';
           const canFullscreen = ref.kind !== 'empty' && !split.pendingLayout && supportsCenterSplitRef(ref, {
             sessions, navigation: navigation.nodes,
@@ -1064,7 +1069,12 @@ function CenterPanelInner({
               secondaryEmpty={pane1Ref.kind === 'empty'} gesture={gesture}
               paneCount={paneRefs.length} snapDisabled={ref.kind === 'empty' || !!split.pendingLayout}
               agentControl={ref.kind === 'session' ? agentControls[ref.sessionId] : undefined}
-              status={session ? sessionDisplayStatus(session) : undefined} progress={session?.liveStatus?.label}
+              status={status}
+              statusLabel={next ? t(boardStateText[next.state]) : status ? BOARD_STATUS_PRESENTATION[status].label : undefined}
+              progress={!next ? session?.liveStatus?.label
+                : next.state === 'working' || next.state === 'repairing'
+                  ? session?.liveStatus?.summary || (session?.liveStatus?.kind === 'active' ? session.liveStatus.label : undefined)
+                  : undefined}
               crumbs={paneCrumbs(ref)}
               onFind={searchable ? () => openSessionFind(session.id) : undefined}
               onRefresh={ref.kind === 'utility' && workflowRunOwner(ref.sel) ? () => {

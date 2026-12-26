@@ -18,20 +18,23 @@
 
 升级前没有版本的普通 Worker 默认保留原流程。对已收口、可处理且无待审批的旧任务，同工作区的本地调度在详情中可取得 `legacyDelivery.newDeliveryRef`，只允许用于 `host.mail.send(newDelivery:true)`。引用绑定调度分支、旧证据、阶段、验收记录及工作树归属。宿主私下暂存新信，严格提交第一轮后才释放，历史证据 ID 只随 `superseded` 记录保留，不沿用先前的核验或批准。接管前变动、失败或中断不自动激活新任务。缺少可核对的原绑定时，远程回合不能接管。
 
+创建受派任务可指定 `deliveryGoal`。共享检出支持 `verify`（调度核验）、`human`（人工验收），隔离任务支持 `verify`、`integrate`（调度合入）、`human-integrate`（人工验收并合入）。原调度更正要求或另派新任务时可在请求顶层改目标。返工与更正默认继承，另派新任务未指定则清掉旧目标。目标经队列恢复写入 `workerDelivery.goal`，缺省不推断用户要求。目标不提供权限，人工目标会阻止调度替人通过或合入。
+
 1. `assignmentId` 为 `worker:<sessionId>`。同一任务跨模型切换和续接保留 `round`。实质证据变化或裁决更新 `revision` 与不透明的 `deliveryRef`。只读邮件、补记通知、重复收到同一事实不更新引用。引用没有授权作用。
 2. GUI 首信 `worker-task-<id>`、单封返工信关联的 `mailbox-wake-…` 或可验证的路由接手，在 [turn.ts](../../src/main/agentSession/host/turn.ts) 发送前固定输入、引擎回合、助手消息、轮次和要求版本。旧尝试的收口及邮件无法覆盖后续尝试。直接进入 Worker 的无关对话、人工改阶段、混合唤醒不认领为交付。
 3. [投递](../../src/main/messages/deliver.ts)在同一会话串行通道登记正式 `handoff` 和 `intent=integrate` 的请求，核对真实发件人、收件人、工作区、执行或原信。有效信可让 `working` 进入 `pending`，成功收口前仍不能通过。CLI 需要在正式交付或合入请求中显式关联当前版本或回复当轮信件，空闲只触发已有证据的检查。
-4. 非用户 `done` 与对应成功 GUI 收口均到达时，若通知已启用且没有正式信，宿主用 `worker-completion:<assignmentId>:<round>` 确定键发一封待核验通知。先有正式信则复用，晚到的同轮交付保留正文并随摘要处理。合入请求仍保留独立的 `askId`。遇到已存信但语义或交付索引失败，按原 ID 回查修复。
+4. 非用户 `done` 与对应成功 GUI 收口均到达、通知已启用且没有正式信时，[轮次服务](../../src/main/tasks/deliveryRounds.ts) 以 `worker-completion:v2:` 加上任务、轮次、要求引用、实际执行回合的摘要确定幂等键。同轮改要求或重新执行有独立未读回执。只刷新检查和轮换 `deliveryRef` 不重发。宿主确认已存信后保存 `noticeId` 和 `noticeStoredAt`。有冲突记录标记 `noticeIssue=mismatch`，其余无法确认的失败记作 `unconfirmed`。恢复时先读信再修登记；旧键仅在来源、作用域、要求和对应回复均一致时沿用。先有正式交接信可直接复用，合入请求保留独立的 `askId`。
 5. 读 `host.sessions.observe({sessionId})` 查看 `delivery`、`deliveryPreview`、`requirements` 和最近决定。目录只带有权可见的轮次、状态和阻塞摘要。详情可以更新文件快照，只有显式 `includeGit:true` 或人工预览才按需刷新 Git。资料变化可发布新证据版本，观察不改阶段、不发信、不抢焦点。工具结果超过序列化预算时，`deliveryItems` 按字段和下标保留完整条目，携带 `nextDeliveryCursor` 作为 `deliveryCursor` 续读。引用、预览或资料改变会使游标失效。合入预览引用只在末页出现。
 6. 提交决定时带回实际读到的 `deliveryRef`。存储、真实审批、待答、异常、在途执行、维度门和必需检查优先于通过。旧版给 `stale_delivery`，缺引用给 `delivery_ref_required`，证据未齐给 `evidence_missing`，未决外部动作给 `outcome_unknown`。当前决定的相同请求可回读 `replayed`，不会再派发或合入。
 
 | 决定 | 约束和结果 |
 | --- | --- |
 | `linkEvidence` | 仅原调度可用。指定可核对的本轮未关联交付信或对应任务回复及理由。禁止改绑其他轮次。写新版本后另行核验 |
-| `verified` | 仅原调度可用。记录核验结论，不改看板阶段、归档或合入。新证据、要求变化会使其失效 |
+| `verifying` | 原调度显式开始核验已收口的当前交付。保存版本、开始时刻与调度回合。只有原回合仍活跃且授权有效时投影 `boardVerifyingSince`。重复开始不重置时间。读信、观察、重启均不能自动认领 |
+| `verified` | 原调度记录当前版本的核验结论。人工目标触发 `needs_you` 和原维度门，调度合入目标继续显示待合入，其余显示中性「调度已核验」。新证据或更正要求会让旧决定失效 |
 | `deferred` | 暂缓当前待审版本。原人工待审可沿用搁置，单纯调度待核验不新建人工待办 |
-| `rejected`、`host.mail.send(newDelivery:true)` | 明确返工或另派一份工作，使用原 Worker 和新一轮。后者只限原调度。原要求默认继承 |
-| `passed`、`host.sessions.integrate` | 前者仍需合法的人工待验收资格。后者由原调度直接提交核验与合入决定。隔离任务都必须先绑定预览 |
+| `rejected`、`host.mail.send(newDelivery:true)` | 返工或另派新任务，复用 Worker 并开始新一轮。返工记 `rework`，接手并执行后才显示补做中。新任务限原调度 |
+| `passed`、`host.sessions.integrate` | 验收需有合法待验收资格。原调度可在非人工目标下提交合入决定。隔离任务必须绑定预览，合入成功后保存操作 ID、审核时的版本和逐仓结果 |
 | `processed` | 停止跟踪并按原入口处理归档，未执行验收或合入。多目标先整批校验 `deliveryRefs`，提交时逐项复核，中断返回已完成、失败和剩余目标 |
 
 明确停止当前执行或归档使旧交付失效，已通过的例行归档保留通过。选择插话时的短暂中断不关闭任务。重开历史会话不恢复已停止的任务。
@@ -48,7 +51,7 @@
 
 [检查器](../../src/main/tasks/deliveryChecks.ts)最多接收 12 项条件和 8 个声明文件。机检覆盖存在性、完整 UTF-8 文本的字面包含与排除、逐仓候选、真实回合与信件回执。共享目录读取可变快照，从受权源根和当前工作目录同时校验相对路径，确认普通文件身份及打开前后状态。裁决或复核同一产物时，在注册表实际写入前再核对已读文件的物理路径、文件标识、大小、修改时间和状态变更时间。期间变动须重新观察。[隔离任务](../../src/main/git/deliveryArtifact.ts)读已登记工作树的提交对象。拒绝私有存储、越界、链接、设备及不支持的类型。单文件 256 KiB、每次 1 MiB、两次并发检查，超时或不可确认返回 `unchecked`。同一产物一次读取复用结果。未接入可信测试回执时 `test.passed` 保持未核验。
 
-人工项由 `judgments` 指定条件、证据 ID 和原因。必需机检失败或未核验时，文字说明与维度门覆盖都不能替代结果。检查从不执行输入提供的脚本。`skipDimensionGate` 只处理原维度门，版本化通过必须带理由，和实际合入结果写入同一验收记录。
+人工项由 `judgments` 指定条件、证据 ID 和原因。必需机检失败或未核验时，文字说明与维度门覆盖都不能替代结果。检查从不执行输入提供的脚本。`skipDimensionGate` 只处理原维度门，版本化通过必须带理由，和实际合入结果写入同一验收记录。 机检无法替代人工条件，保存的有效 `judgments` 只在本版 `verified` 或 `passed` 下消除对应人工缺项。
 
 ## 中断和恢复
 
@@ -73,6 +76,7 @@
 
 ## 验证入口
 
+- [同轮更正、回执、核验和验收](../../test/delivery-board.mjs)、[看板证据和分组](../../test/board-next.mjs)、[真实 Git 合入](../../test/delivery-git-integration.mjs)
 - [真实会话和路由替换](../../test/delivery-gui-binding.mjs)、[三轮返工](../../test/delivery-rounds.mjs)、[重复提交和故障补记](../../test/delivery-binding.mjs)、[严格写入中断](../../test/delivery-recovery.mjs)。
 - [来源和权限](../../test/delivery-sources.mjs)、[大结果分页](../../test/delivery-pages.mjs)、[逐项检查](../../test/delivery-checks.mjs)、[审批失效](../../test/unit/node-main/delivery-authority.spec.ts)、[真实 Git](../../test/delivery-git-integration.mjs)。
 - [告警恢复](../../test/orchestrator-alert-recovery.mjs)、[排队恢复](../../test/delegate-recovery.mjs)、[差量确认](../../test/scheduler-delivery-delta.mjs)、[看板验收](../../test/e2e/global-board-status.spec.ts)。

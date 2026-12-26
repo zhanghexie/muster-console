@@ -21,6 +21,9 @@ export type OrchestratorHumanWait = {
   reason: 'askQuestion';
   questionId: string;
   since: number;
+  deadlineAt?: number;
+  approval?: boolean;
+  localOnly?: boolean;
 };
 
 export function buildAskQuestionCard(

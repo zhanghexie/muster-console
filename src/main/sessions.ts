@@ -37,7 +37,7 @@ import { assertTaskWorktreeOperationIdle, beginTaskWorktreeOperation, taskWorktr
 import { worktreeSessionReferences } from './storage/sessionDependencies';
 import {
   appendAcceptanceLog,
-  type ReviewDecision
+  type SessionAcceptance
 } from '../shared/boardReview';
 import type { Store } from './store';
 import type { ConfigManager } from './config';
@@ -60,7 +60,8 @@ import { deleteSessionHandover, sweepOrphanHandovers } from './handover/paths';
 import { purgeEndedSessionReminders, purgeSessionReminders } from './sessionReminders/service';
 import { recoverWorkerRouteAfterRestart, type WorkerRouteFailureDetails } from '../shared/workerRouting';
 import { noteWorkerCandidate } from './tasks/workerCandidateDiagnostics';
-import { currentWorkerDelivery, workerDeliveryAssignmentId, versionedDelivery, type VersionedDelivery, type WorkerDeliveryState } from '../shared/workerDelivery';
+import { liveVerificationSince } from './tasks/deliveryVerification';
+import { currentWorkerDelivery, requiresHumanReview, workerDeliveryAssignmentId, versionedDelivery, type VersionedDelivery, type WorkerDeliveryState } from '../shared/workerDelivery';
 import { deliveryCandidateRefs, deliveryRepositoryKey } from './git/approvedIntegration';
 import { releaseThenCleanup } from './sessions/releaseThenCleanup';
 import { GuiSessionDataCleanupError } from './agentSession/cleanupError';
@@ -120,6 +121,7 @@ import {
 import { matchFlexibleSessionId } from '../shared/sessionQuery';
 import { adjacentSessionId, decideAdoptActive, decideSelectDisplay, railFirstTerminalId, sessionIdsByRail,
   type ArchiveSelectionHint } from '../shared/workspaceActiveSession';
+import { hasQueueReceipts, listBoardQueues } from './tasks/delegateProblems';
 import { notifyDelegateSlotFreed } from './tasks/delegateQueue';
 import { turnChangesDir } from './turnChanges/runtime';
 import { purgeTurnChangesForSessions } from './turnChanges/cleanup';
@@ -189,6 +191,7 @@ function storageRecoveryError(id: string, error: unknown): Error {
 export type { CreateTerminalOptions } from './sessions/createTerminal';
 
 type SessionServiceAgentSessions = {
+  boardRequests?(id: string): SessionMeta['boardRequests'];
   isBusy?(id: string): boolean;
   observe?(id: string): { lastReply: { text: string } | null };
   validateLaunchModel?(runtime: string, cwd: string, model: SessionMeta['modelOverride'], piModeId?: string): Promise<void>;
@@ -1447,9 +1450,15 @@ export class SessionsService {
     return 'skip';
   }
 
+  boardQueues(): import('../shared/boardNext').BoardQueue[] {
+    if (!hasQueueReceipts()) return [];
+    return listBoardQueues(new Set(this.config.get().workspaces.map(ws => ws.id)), new Set(this.sessions.map(s => s.id)));
+  }
+
   broadcast(): void {
     this.getWindow()?.webContents.send('sessions:changed', {
       sessions: this.list(),
+      boardQueues: this.boardQueues(),
       activeId: this.activeId
     });
   }
@@ -1792,6 +1801,14 @@ export class SessionsService {
       base.meta = meta;
     }
     if (live !== s.liveStatus) base.liveStatus = live;
+    const requests = !s.archived && this.agentSessionsRef?.boardRequests?.(s.id);
+    if (requests && requests.length) base.boardRequests = requests;
+    else delete base.boardRequests;
+    if (this.dimGateInFlight?.has(s.id)) base.boardGatePending = true;
+    else delete base.boardGatePending;
+    const checking = liveVerificationSince(s.workerDelivery);
+    if (checking !== undefined) base.boardVerifyingSince = checking;
+    else delete base.boardVerifyingSince;
     if (this.archiveCleanupPending?.has(s.id) || this.deletingSessions?.has(s.id)) base.worktreeCleanupPending = true;
     if (s.type !== 'terminal') return base;
     // GUI 会话无 pty：未结束时 status 由 AgentSessionHost 维护（open 后恒 running）。
@@ -1847,13 +1864,19 @@ export class SessionsService {
   }
 
   /** Refresh summaries when the GUI history is already loaded. */
-  setBoardReplyPreview(id: string, preview: string, mobileActivity?: SessionMeta['mobileActivity']): void {
+  setBoardReplyPreview(id: string, preview: string, mobileActivity?: SessionMeta['mobileActivity'],
+    reply: SessionMeta['boardReply'] | null = mobileActivity === null ? null : undefined): void {
     const session = this.sessions.find(item => item.id === id);
     if (!session) return;
     const previous = session.mobileActivity;
     const activityChanged = mobileActivity !== undefined && (mobileActivity === null ? previous !== null :
       mobileActivity.updatedAt !== previous?.updatedAt || mobileActivity.preview !== previous?.preview);
-    if ((session.boardReplyPreview ?? '') === preview && !activityChanged) return;
+    const replyChanged = reply !== undefined && (reply?.id !== session.boardReply?.id || reply?.finishedAt !== session.boardReply?.finishedAt);
+    if ((session.boardReplyPreview ?? '') === preview && !activityChanged && !replyChanged) return;
+    if (replyChanged) {
+      if (reply) session.boardReply = reply;
+      else delete session.boardReply;
+    }
     if (preview) session.boardReplyPreview = preview;
     else delete session.boardReplyPreview;
     if (activityChanged) session.mobileActivity = mobileActivity;
@@ -1872,6 +1895,12 @@ export class SessionsService {
     else delete next.pendingSince;
     const changes: Partial<SessionMeta> = { workerDelivery: next };
     if (options.record) changes.acceptanceLog = appendAcceptanceLog(previousLog, options.record);
+    const requestHumanReview = options.record?.decision === 'verified' && requiresHumanReview(next) && !options.archive;
+    const previousStatus = requestHumanReview ? boardStatusOfSession(row) : null;
+    if (requestHumanReview) {
+      changes.phase = { value: 'needs_you', source: 'model', ts: options.record!.at };
+      changes.reviewDeferred = undefined;
+    }
     if (options.reset) {
       changes.dimensionGates = undefined;
       changes.reviewDeferred = undefined;
@@ -1892,6 +1921,14 @@ export class SessionsService {
     };
     const published = () => {
       if (options.reset) this.dimGateLastRunAt.delete(row.id);
+      if (requestHumanReview) {
+        if (row.orchestrated && row.type === 'terminal') this.scheduleDimensionGates(row);
+        this.emitSessionFactKind(row, 'session.phase');
+        this.notifyBus.report({
+          session: row, snapshot: () => this.project(row), workspaceId: this.workspaceIdFor(row),
+          prev: previousStatus, next: boardStatusOfSession(row), source: 'system'
+        });
+      }
       this.noteSchedulerDeliveryChange(row);
     };
     const started = measuringDelivery() ? performance.now() : undefined;
@@ -3116,13 +3153,15 @@ export class SessionsService {
   /** 验收留痕：append-only，截断上限见 ACCEPTANCE_LOG_MAX */
   recordAcceptance(
     id: string,
-    rec: { at: number; decision: ReviewDecision; note?: string }
+    rec: SessionAcceptance
   ): SessionMeta {
     const s = requireSessionRow(this.sessions, id);
     const note = rec.note?.trim();
     s.acceptanceLog = appendAcceptanceLog(s.acceptanceLog, {
       at: rec.at,
       decision: rec.decision,
+      ...(rec.actor ? { actor: rec.actor } : {}),
+      ...(rec.results ? { results: rec.results, repositoryCount: rec.repositoryCount } : {}),
       ...(note ? { note } : {})
     });
     this.persist();
@@ -3480,6 +3519,7 @@ export class SessionsService {
     this.emitSessionFactKind(s, 'session.activity');
     this.notifyBus.report({
       session: s,
+      snapshot: () => this.project(s),
       workspaceId: this.workspaceIdFor(s),
       prev: prevStatus,
       next: boardStatusOfSession(s),
@@ -3702,6 +3742,7 @@ export class SessionsService {
     // （needs_you/done 触发规则见 shared/notifyDecision）
     this.notifyBus.report({
       session: s,
+      snapshot: () => this.project(s),
       workspaceId: this.workspaceIdFor(s),
       prev: prevStatus,
       next: nextStatus,
@@ -3727,6 +3768,7 @@ export class SessionsService {
     if (!s) return;
     if (s.phase?.value !== 'done' && s.phase?.value !== 'needs_you') return;
     delete s.phase;
+    delete s.reviewDeferred;
     delete s.liveStatus;
     this.persist();
     this.broadcast();
@@ -3780,6 +3822,7 @@ export class SessionsService {
       .finally(() => {
         this.dimGateInFlight.delete(s.id);
         if (!gateCurrent() && !s.archived && s.phase?.value === 'needs_you') this.scheduleDimensionGates(s);
+        if (!s.archived && s.phase?.value === 'needs_you') this.broadcast();
       });
   }
 

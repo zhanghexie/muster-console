@@ -10,7 +10,7 @@
 
 | 展示入口 | 承载内容 |
 |---|---|
-| 会话胶囊（左栏 + 看板卡） | 会话自身状态：`liveStatus.label` 自由文案 + phase 列/圆点。左栏工作会话胶囊已读后隐藏，看板保留状态 |
+| 会话胶囊（左栏 + 看板卡） | [下一步](board-status.md)统一决定可见文字与色调。左栏已读后保留待处理、进行中和需核对状态，看板保留每项状态 |
 | 全局面板 | 跨工作区谁在忙/等人/完成，读时推导 |
 | 调度者气泡（调度对话内） | 调度回合实时态 `ui:bubble`（思考中/生成中/执行工具/待命） |
 | 系统 toast（桌面通知） | **唯一通知出口**：人需要出手/知晓的时刻（见矩阵）；点击回跳工作区并选中会话 |
@@ -35,7 +35,7 @@ Worker 协议里的 `ui.setBubble` 已废弃（shellApi 返回 400 并指向 pha
 
 ## 2. NotifyStore（去重账本 + toast 出口）
 
-左栏工作会话的状态胶囊复用 `needsReadStore` 已读集合：点击会话（`jumpToSession`）或主进程 `sessions:reveal` 后隐藏；会话名称与状态图标保留。鼠标悬浮整个会话条目时临时显示已读胶囊，移开后隐藏，不改变已读记录。左栏、看板状态视图和自由视图的会话右键菜单对已读项提供「标记未读」，恢复胶囊和该会话已有的未读强调，不跳转或重新选中会话。普通 shell 终端不使用胶囊隐藏规则。已读记录沿用原 localStorage 键跨重启保留，`GlobalBoard` 仅修剪已删除会话；状态标签/时间戳、phase 或运行状态变化时清掉该项已读，重新展示胶囊，普通列表刷新与选中时间变化不重置。看板列归属和验收状态不变。
+工作会话共用 `needsReadStore`。点击或 `sessions:reveal` 只改变已读标记。左栏的最近结果、其他会话和归档项读过后收起胶囊，悬停可再看。待处理、进行中和需核对始终可见。右键标记未读不切换会话。记录沿用原 localStorage 键，删除会话时修剪。新请求、换版交付、新回复和状态切换重新提示，刷新时间和选择时间不影响已读。普通 shell 终端沿用独立展示。
 
 `src/main/notify/store.ts`：按工作区记最近 50 条（**纯内存，不落盘**——`workspace-notifies.json` 已随通知面板移除而废弃）；800ms 短窗去重；`update:true + updateKey` 同键原地替换。
 
@@ -64,6 +64,8 @@ Worker 协议里的 `ui.setBubble` 已废弃（shellApi 返回 400 并指向 pha
 6. **45s 账本**：同会话同触发类去重（信号账本，参考 wmux AgentDetector 的 per-cycle dedup 思路）；账本只记真实发送，被拦截不续窗。
 
 分发：`send=true` → 桌面 toast（NotifyStore.push，同键 `phase:<id>` 原地更新）+ 事件发订阅者；隐藏会话（hidden 模板）一律拦下；会话删除时 `clearSession` 清账本。旧桥飞书自动推送已退役。订阅端现状：**T1.2 手机表面 WS 已接**（见 web-access.md）；**T3.3 phase 触发源已接**（走决策前的 `onFlip`，不受偏好/免打扰/45s 账本影响，见 prompt-tasks.md）。
+
+`NotifyBus.report` 在需要文本时才取会话投影，桌面 toast 和 Web 推送使用当前分组的具体原因。裸 `done` 没有通过依据时显示「已报完成，未核验」。自动化仍读取底层翻转，查看、接手、核验和已读各自独立。
 
 写入点：phase → needs_you/done 走总线（`setPhase` 上报）；lifecycle → blocked 移交总线（`applyActivitySignal` 上报，`phase:<id>` 键），hook `waiting_input` 由总线按 needs_you 类推送；exited 的 toast 原地保留在 sessions.applyLifecycle（进程事实，不走总线）。
 

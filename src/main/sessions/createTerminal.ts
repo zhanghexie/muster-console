@@ -10,7 +10,7 @@ import { WorktreeDiskSpaceError } from '../git/worktreeDiskSpace';
  * 先物化会话行并 broadcast；CLI/Shell 后台拉起，GUI 等目录校验与 host.open 完成再返回。
  */
 import { randomUUID } from 'node:crypto';
-import { workerTaskMessageId } from '../../shared/workerDelivery';
+import { parseDeliveryGoal, workerTaskMessageId } from '../../shared/workerDelivery';
 import { assertLaunchModel } from '../../shared/guiInheritMeta';
 import { cliArgsForSession, effectiveCliLaunchOptions } from '../../shared/cliLaunchOptions';
 import { validateCliModelReasoning } from '../agentSession/cliModelReasoning';
@@ -561,9 +561,11 @@ export async function createAgentTerminalSession(
     if (opts.deliveryOrigin && !session.parentSessionId && session.meta?.workerCompletionNotice) {
       session.workerDelivery = {
         assignmentId: `worker:${session.id}`, round: 1, revision: 1, deliveryRef: randomUUID(), review: 'working',
+        goal: parseDeliveryGoal(session.meta.deliveryGoal, !!session.worktreePath),
         origin: { ...opts.deliveryOrigin, inputId: workerTaskMessageId(session.id) },
         ...(opts.requirementsRef ? { requirementsRef: opts.requirementsRef } : {})
       };
+      delete session.meta.deliveryGoal;
       delete session.meta.deliveryRequirements;
       delete session.meta.deliveryBranch;
       delete session.meta.deliveryRemote;

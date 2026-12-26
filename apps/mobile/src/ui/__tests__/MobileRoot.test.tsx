@@ -50,17 +50,23 @@ jest.mock('../Thread', () => {
 // Native frames belong to MobileMotion.test. Settle them synchronously here so
 // the functional screen tests do not depend on the host runner's frame clock.
 beforeEach(() => {
+  // Keep VirtualizedList batch callbacks on the same clock as interaction assertions.
+  jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask', 'setImmediate'] });
+  jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(false);
   mockSystemAppearance = 'light';
   jest.spyOn(Animated, 'timing').mockImplementation((_value, _config) => ({
     start: (complete) => complete?.({ finished: true }), stop: () => {}, reset: () => {},
   }));
 });
 
-afterEach(() => jest.restoreAllMocks());
+afterEach(() => {
+  jest.useRealTimers();
+  jest.restoreAllMocks();
+});
 
 const updatedAt = Date.UTC(2026, 11, 2, 7);
 const work: MobileConversation = { target: { kind: 'worker', id: 'shared' }, title: '排查连接', workspaceId: 'p', workspaceName: '产品', phase: 'needs_you', updatedAt };
-const recent: MobileConversation = { target: { kind: 'agent', id: 'p' }, title: '产品调度', workspaceId: 'p', workspaceName: '产品', phase: 'idle', updatedAt, preview: '发布准备好了。' };
+const recent: MobileConversation = { target: { kind: 'agent', id: 'p' }, title: '产品调度', workspaceId: 'p', workspaceName: '产品', phase: 'idle', board: { group: 'done', state: 'reply', since: updatedAt }, updatedAt, preview: '发布准备好了。' };
 const hosts: MobileDevice[] = [
   { id: 'desk', name: '工作电脑', platform: 'darwin', state: 'online', agents: [recent, { ...recent, target: { kind: 'agent', id: 'new' }, title: '从未对话', updatedAt: 0, preview: undefined }], conversations: [work] },
   { id: 'remote', name: '家里电脑', platform: 'win32', state: 'offline', agents: [{ ...recent, title: '个人调度', preview: '草稿可以继续。' }], conversations: [{ ...work, title: '已归档会话', archived: true, phase: 'done' }] },
@@ -216,8 +222,9 @@ test('recent conversations are schedulers, workspaces are grouped by device, and
   expect(screen.queryByText('从未对话')).toBeNull();
   fireEvent.press(screen.getByTestId('board-agent-remote-p'));
   expect(model.openThread).toHaveBeenLastCalledWith({ hostId: 'remote', kind: 'agent', id: 'p' }, { fromBoard: true });
-  expect(screen.getByText('已归档会话')).toBeOnTheScreen();
+  expect(screen.queryByText('已归档会话')).toBeNull();
   fireEvent.press(screen.getByTestId('board-filter-archived'));
+  expect(screen.getByText('已归档会话')).toBeOnTheScreen();
   expect(screen.queryByText('排查连接')).toBeNull();
   fireEvent.press(screen.getByTestId('worker-remote-shared'));
   expect(model.openThread).toHaveBeenLastCalledWith({ hostId: 'remote', kind: 'worker', id: 'shared' }, { fromBoard: true });
@@ -320,7 +327,7 @@ describe('phone language preference', () => {
     fireEvent.press(screen.getByTestId('nav-board'));
     expect(screen.getByRole('header', { name: 'Global board' })).toBeOnTheScreen();
     expect(screen.getByText('2 sessions · 1 device')).toBeOnTheScreen();
-    expect(screen.getByRole('button', { name: 'Needs you, 1 session' })).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: 'Needs your input, 1 session' })).toBeOnTheScreen();
     fireEvent.press(screen.getByTestId('board-scope-open'));
     expect(screen.getByRole('header', { name: 'Filter board' })).toBeOnTheScreen();
     fireEvent.press(screen.getByTestId('board-scope-close'));
@@ -489,6 +496,101 @@ test('primary tabs have their own headings and contacts show built-in and host w
   expect(screen.queryByText(/^Muster$/i)).toBeNull();
 });
 
+test('the host verdict overrides stale progress, distinguishes old done, and keeps archived results in both views', () => {
+  const worker = (id: string, board?: MobileConversation['board']): MobileConversation => ({
+    ...work, target: { kind: 'worker', id }, title: id, phase: 'done', preview: '旧的完成声明', board, archived: board?.archived,
+  });
+  const device: MobileDevice = {
+    ...hosts[0], state: 'offline', syncedAt: updatedAt, agents: [{ ...recent,
+      boardQueue: { workspaceId: 'p', queued: 2, starting: 1, since: updatedAt } }],
+    conversations: [
+      worker('report', { group: 'working', state: 'blocked', since: updatedAt, failed: 1 }),
+      worker('decision', { group: 'needsYou', state: 'review', desktopOnly: true, since: updatedAt }),
+      worker('legacy'), worker('passed', { group: 'done', state: 'accepted', archived: true, since: updatedAt + 1 }),
+      worker('partial', { group: 'attention', state: 'partial', merged: 1, total: 2, since: updatedAt })
+    ]
+  };
+  render(<MobileRoot model={makeModel({ devices: [device] })} />);
+  fireEvent.press(screen.getByTestId('nav-board'));
+  const report = within(screen.getByTestId('worker-desk-report'));
+  expect(report.getByText('检查未通过')).toBeOnTheScreen();
+  expect(report.getByText('1 项必需检查未通过')).toBeOnTheScreen();
+  expect(report.queryByText('旧的完成声明')).toBeNull();
+  expect(report.getByText(/上次同步/)).toBeOnTheScreen();
+  expect(screen.getByText(/2 项排队中 · 1 项启动中/)).toBeOnTheScreen();
+  expect(screen.getByText('请在电脑端处理')).toBeOnTheScreen();
+  expect(screen.getByText('已报完成，未核验')).toBeOnTheScreen();
+  expect(screen.getByText('当前电脑未提供核验信息')).toBeOnTheScreen();
+  expect(screen.getAllByTestId('worker-desk-passed')).toHaveLength(1);
+  fireEvent.press(screen.getByTestId('board-attention'));
+  expect(screen.getByText('1/2 个仓库已完成合入')).toBeOnTheScreen();
+  fireEvent.press(screen.getByTestId('board-filter-archived'));
+  expect(screen.getByText('已验收')).toBeOnTheScreen();
+  expect(screen.getAllByTestId('worker-desk-passed')).toHaveLength(1);
+});
+
+test('a submitted delivery shows the pending scheduler status and opens the original thread', () => {
+  const submitted: MobileConversation = { ...work, phase: 'idle',
+    board: { state: 'stored', group: 'working', since: updatedAt } };
+  const model = makeModel({ devices: [{ ...hosts[0], agents: [], conversations: [submitted] }] });
+  render(<MobileRoot model={model} />);
+  fireEvent.press(screen.getByTestId('nav-board'));
+  const card = screen.getByTestId('worker-desk-shared');
+  expect(within(card).getByText('待调度处理')).toBeOnTheScreen();
+  expect(card.props.accessibilityLabel).toContain('待调度处理');
+  fireEvent.press(card);
+  expect(model.openThread).toHaveBeenCalledWith({ hostId: 'desk', kind: 'worker', id: 'shared' }, { fromBoard: true });
+});
+
+test('board Markdown keeps the card as the only tap target and gives it a readable label', () => {
+  const formatted: MobileConversation = { ...work, phase: 'idle', title: '检查 **键盘**',
+    board: { state: 'reply', group: 'done', since: updatedAt },
+    preview: '按 `Esc`，**已完成。**参见[说明](https://example.org) ![截图](https://example.org/img)' };
+  const model = makeModel({ devices: [{ ...hosts[0], agents: [], conversations: [formatted] }] });
+  render(<MobileRoot model={model} />);
+  fireEvent.press(screen.getByTestId('nav-board'));
+  const card = screen.getByTestId('worker-desk-shared');
+  expect(card.props.accessibilityLabel).toContain('检查 键盘');
+  expect(card.props.accessibilityLabel).toContain('按 Esc，已完成。参见说明 截图');
+  expect(within(card).queryByRole('link')).toBeNull();
+  expect(within(card).queryByRole('image')).toBeNull();
+  fireEvent.press(within(card).getByText('Esc'));
+  expect(model.openThread).toHaveBeenCalledTimes(1);
+  expect(model.openThread).toHaveBeenCalledWith({ hostId: 'desk', kind: 'worker', id: 'shared' }, { fromBoard: true });
+});
+
+test('the only outstanding exception has a reason and does not trigger an empty board', () => {
+  const partial: MobileConversation = { ...work, phase: 'error',
+    board: { state: 'partial', group: 'attention', merged: 1, total: 2, since: updatedAt } };
+  render(<MobileRoot model={makeModel({ devices: [{ ...hosts[0], agents: [], conversations: [partial] }] })} />);
+  fireEvent.press(screen.getByTestId('nav-board'));
+  expect(screen.queryByText('没有匹配的会话')).toBeNull();
+  const entry = screen.getByTestId('board-attention');
+  expect(within(entry).getByText('1 项需核对 · 合入待核对 · 排查连接')).toBeOnTheScreen();
+  fireEvent.press(entry);
+  expect(screen.getByText('1/2 个仓库已完成合入')).toBeOnTheScreen();
+});
+
+test('board replaces an offline approval with the refreshed reply and removes the badge', async () => {
+  const waiting: MobileConversation = { ...work, board: { group: 'needsYou', state: 'approval', since: updatedAt } };
+  const phone = (state: MobileDevice['state'], row: MobileConversation) => makeModel({ devices: [
+    { ...hosts[0], agents: [], conversations: [row], syncedAt: updatedAt, state }
+  ] });
+  const view = await renderAsync(<MobileRoot model={phone('offline', waiting)} />);
+  fireEvent.press(screen.getByTestId('nav-board'));
+  const approval = within(screen.getByTestId('worker-desk-shared'));
+  expect(approval.getByText('待授权')).toBeOnTheScreen();
+  expect(approval.getByText(/上次同步/)).toBeOnTheScreen();
+  expect(screen.getByTestId('nav-board').props.accessibilityLabel).toContain('1 项等你处理');
+  await view.rerenderAsync(<MobileRoot model={phone('online', { ...work, phase: 'idle',
+    board: { group: 'done', state: 'reply', since: updatedAt + 2 }, preview: '已按你的选择继续。' })} />);
+  await act(async () => { await jest.advanceTimersByTimeAsync(100); });
+  expect(screen.queryByText('待授权')).toBeNull();
+  expect(screen.queryByText(/上次同步/)).toBeNull();
+  expect(within(screen.getByTestId('worker-desk-shared')).getByText('已回复')).toBeOnTheScreen();
+  expect(screen.getByTestId('nav-board').props.accessibilityLabel).toBe('全局看板');
+});
+
 test('board separates scheduler and worker IDs on the same device', () => {
   const model = makeModel({ devices: [{
     ...hosts[0],
@@ -502,15 +604,17 @@ test('board separates scheduler and worker IDs on the same device', () => {
   expect(model.openThread).toHaveBeenLastCalledWith({ hostId: 'desk', kind: 'agent', id: 'shared' }, { fromBoard: true });
 });
 
-test('idle board entries are still reachable under working and have no separate filter', () => {
+test('idle sessions stay reachable in Other sessions without inflating work in progress', () => {
   const idle = { ...work, title: '空闲的工作会话', phase: 'idle' as const };
   render(<MobileRoot model={makeModel({ devices: [{ ...hosts[0], agents: [], conversations: [idle] }] })} />);
   fireEvent.press(screen.getByTestId('nav-board'));
   expect(screen.queryByTestId('board-filter-idle')).toBeNull();
   expect(screen.queryByRole('header', { name: '待处理' })).toBeNull();
+  expect(screen.queryByTestId('worker-desk-shared')).toBeNull();
+  fireEvent.press(screen.getByTestId('board-filter-other'));
   expect(screen.getByLabelText('空闲的工作会话，空闲，工作电脑')).toBeOnTheScreen();
   fireEvent.press(screen.getByTestId('board-filter-working'));
-  expect(screen.getByTestId('worker-desk-shared')).toBeOnTheScreen();
+  expect(screen.queryByTestId('worker-desk-shared')).toBeNull();
   fireEvent.press(screen.getByTestId('board-filter-needs_you'));
   expect(screen.queryByTestId('worker-desk-shared')).toBeNull();
 });
@@ -523,10 +627,10 @@ test('identical host names remain distinguishable in contacts, on the board, and
   expect(screen.getByLabelText('设备设置，Muster-PC · DESK，在线')).toBeOnTheScreen();
   expect(screen.getByLabelText('设备设置，Muster-PC · REMOTE，离线')).toBeOnTheScreen();
   fireEvent.press(screen.getByTestId('nav-board'));
-  expect(screen.getByLabelText('排查连接，需要你，Muster-PC · DESK')).toBeOnTheScreen();
+  expect(screen.getByLabelText('排查连接，等待处理，Muster-PC · DESK')).toBeOnTheScreen();
   fireEvent.press(screen.getByTestId('nav-recent'));
   view.rerender(<MobileRoot model={makeModel({ devices, thread: opened('desk') })} />);
-  expect(screen.getByText('Muster-PC · DESK · 产品')).toBeOnTheScreen();
+  expect(screen.getByText('等待处理 · Muster-PC · DESK · 产品')).toBeOnTheScreen();
 });
 
 test('the narrow large-text recent list gives the title room and preserves the device suffix', () => {

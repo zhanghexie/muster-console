@@ -9,21 +9,16 @@ import { useWorkspaceTransitSwitch } from '../workspaceTransit';
 import type { SessionMeta } from '../../../shared/types';
 import { currentWorkerDelivery } from '../../../shared/workerDelivery';
 import { sessionEventWriteGuidance, sessionEventWriteTitle } from '../../../shared/sessionEventWriteFault';
-import {
-  boardStatusOfSession,
-  isGlobalBoardSession,
-  isWorkflowBoardSession,
-  boardZoneOf,
-  sessionBoardColumn,
-  sessionDisplayStatus,
-  type BoardStatus
-} from '../../../shared/boardStatus';
+import { isGlobalBoardSession, isWorkflowBoardSession } from '../../../shared/boardStatus';
+import { boardIcon, boardStateText, boardTone, compareBoardItems, nextBoardItem, type BoardGroup, type BoardSummary } from '../../../shared/boardNext';
+import { queueLabel } from '../../../shared/boardQueueLabel';
+import { cardAction, cardExplanation } from './boardCardCopy';
 import { BOARD_ZONE_PRESENTATION } from './boardPresentation';
 import { BoardCard } from './BoardCard';
 import { BoardColumnScroll } from './BoardColumnScroll';
 import { IconChevronDown, IconFilter, IconFolder, IconFolderOpen, IconPlus } from '../components/icons';
 import { MOTION, usePresence } from '../components/motion';
-import { boardNeedsReason, canReviewSession, gatedFromNeedsYouColumn, reviewFactsOf } from '../../../shared/boardReview';
+import { canReviewSession } from '../../../shared/boardReview';
 import {
   dimensionGateBadgeLabel,
   dimensionGateDetailText,
@@ -97,69 +92,44 @@ function snapshotCtxMenu(s: SessionMeta, x: number, y: number): CtxMenuState {
 
 interface CardItem {
   s: SessionMeta;
-  status: BoardStatus;
+  next: BoardSummary;
 }
 
-/** 看板列骨架：定义在模块级——渲染体内定义会让每次重渲整板 remount（丢状态/重挂卡片） */
-function Column({
-  zone,
-  count,
-  unreadCount,
-  onToggle,
-  children
-}: {
-  zone: 'todo' | 'working' | 'needsYou' | 'done' | 'archived';
+const mainGroups = ['needsYou', 'working', 'done'] as const;
+const recentLimit = 5;
+type Scope = 'overview' | 'focus' | 'todo' | 'other' | 'archived' | 'attention';
+
+/** Only mount the selected list and its outgoing sibling. Hidden actions never receive focus. */
+function BoardPage({ shown, children }: { shown: boolean; children: () => React.ReactNode }): React.JSX.Element | null {
+  const presence = usePresence(shown, MOTION.exitMs);
+  if (!presence.mounted) return null;
+  return <div className={`xfade board-body board-page${shown && presence.stage === 'in' ? ' is-shown' : ''}`}
+    aria-hidden={!shown} ref={el => { el?.toggleAttribute('inert', !shown); }} {...presence.spread}>
+    {children()}
+  </div>;
+}
+
+function Column({ zone, count, unreadCount, detail, children }: {
+  zone: BoardFilterPanel;
   count: number;
   unreadCount?: number;
-  onToggle?: () => void;
+  detail?: string;
   children: React.ReactNode;
 }): React.JSX.Element {
   const { t } = useTranslation();
-  const visual = zone === 'todo' ? { get label() { return t('代办'); }, headClass: 'board-head-todo' } : BOARD_ZONE_PRESENTATION[zone];
-  const head = (
-    <>
-      <span className={`board-head-dot ${visual.headClass}`} />
-      <span className="board-column-title">{visual.label}</span>
-      <span className="board-column-count">{count}</span>
-      {unreadCount && unreadCount > 0 ? (
-        <span className="board-column-unread">{t('{{n}} 未读', { n: unreadCount })}</span>
-      ) : null}
-      {onToggle ? (
-        <span className="board-column-chevron" aria-hidden>
-          ▾
-        </span>
-      ) : null}
-    </>
-  );
+  const visual = zone === 'todo' ? { label: t('代办'), headClass: 'board-head-todo' } : BOARD_ZONE_PRESENTATION[zone];
   return (
-    <section className="board-column" data-zone={zone}>
+    <section className="board-column" data-zone={zone} aria-label={visual.label}>
       <header className="board-column-head">
-        {onToggle ? (
-          <button
-            type="button"
-            className="board-column-toggle"
-            aria-expanded
-            onClick={onToggle}
-          >
-            {head}
-          </button>
-        ) : (
-          head
-        )}
+        <span className={`board-head-dot ${visual.headClass}`} />
+        <h2 className="board-column-title">{visual.label}</h2>
+        <span className="board-column-count">{count}</span>
+        {unreadCount ? <span className="board-column-unread">{t('{{n}} 未读', { n: unreadCount })}</span> : null}
+        {detail ? <span className="board-column-detail" title={detail}>{detail}</span> : null}
       </header>
       <BoardColumnScroll label={t('滚动{{name}}列表', { name: visual.label })}>{children}</BoardColumnScroll>
     </section>
   );
-}
-
-type BoardZone = 'working' | 'needsYou' | 'done' | 'archived';
-
-function boardFilterPanelOf(session: SessionMeta, now: number): BoardFilterPanel {
-  if (sessionBoardColumn(session, now) === 'archived') return 'archived';
-  const status = sessionDisplayStatus(session, now);
-  if (gatedFromNeedsYouColumn(session, now)) return 'working';
-  const zone = boardZoneOf(status);
-  return zone === 'needsYou' ? 'needsYou' : zone === 'done' ? 'done' : 'working';
 }
 
 /** 分组的开合状态由看板持有，切换过滤或列变化时不丢失。 */
@@ -190,16 +160,13 @@ export interface BoardPanelProps {
 }
 
 /**
- * 全局看板主体：四区由 deriveBoardStatus 读时推导——
- * 卡片不可拖拽，事实变了自己跳列。点击卡片选中会话并聚焦中央终端
- * （sessions.select → sessions:reveal 自动收回本面板）。
- * 数据源走现有 useSessionStore（IPC 全量 broadcast），卡片 memo + 分桶 useMemo 扛刷新。
- * 卡片按工作区分组；点跨工作区卡片先切工作区再选中。
+ * 主视图按下一步分组。待处理按紧急程度跨工作区排序，最近结果保留归档入口。
+ * 右键和跳转沿用相同的会话身份。次级列表按工作区分组。
  * 看板过滤菜单按工作区和面板多选；过滤只改渲染，不改自由画布 nodes 位置。
  */
 export function BoardPanel({ onClose, onOpenWorkerSettings, active = true, workflowSessionIds }: BoardPanelProps): React.JSX.Element {
   const { t } = useTranslation();
-  const { sessions, activeId } = useSessionStore();
+  const { sessions, activeId, boardQueues = [] } = useSessionStore();
   const { todos, error: todoError, loaded: todosLoaded } = useBoardTodos();
   const { runtimes } = useRuntimesStore();
   const { workspaces, activeWorkspaceId, switchWorkspace: switchDirect } = useWorkspaceStore();
@@ -225,14 +192,6 @@ export function BoardPanel({ onClose, onOpenWorkerSettings, active = true, workf
       !isWorkflowBoardSession(s, workflowSessionIds));
   }, [sessions, workspaceFilterIds, workflowSessionIds]);
   const scopedTodos = useMemo(() => todos.filter(todo => workspaceMatches(todo.workspaceId)), [todos, workspaceFilterIds]);
-  const sessionsByWs = useMemo(() => {
-    const grouped = new Map<string | undefined, SessionMeta[]>();
-    for (const s of scopedSessions) {
-      const group = grouped.get(s.workspaceId) ?? [];
-      group.push(s); grouped.set(s.workspaceId, group);
-    }
-    return grouped;
-  }, [scopedSessions]);
   // 相对时间刷新节拍（broadcast 之外的低频兜底）
   const tick = useBoardClock();
   /** 会话卡片及自由画布共用右键菜单。 */
@@ -273,7 +232,10 @@ export function BoardPanel({ onClose, onOpenWorkerSettings, active = true, workf
   const [rejectTarget, setRejectTarget] = useState<SessionMeta | null>(null);
   /** R-14：打回默认意见（红灯时预填维度门详情，随打回注入 Worker） */
   const [rejectDefaultNote, setRejectDefaultNote] = useState<string | undefined>();
-  const { requestAcceptance, acceptanceDialog } = useBoardAcceptance();
+  const { requestAcceptance, acceptanceDialog } = useBoardAcceptance(s => {
+    setRejectDefaultNote(dimensionGateDetailText(s.dimensionGates) || undefined);
+    setRejectTarget(s);
+  });
 
   const runtimeLabelOf = useCallback(
     (id?: string): string => (id && runtimes.find((r) => r.id === id)?.label) || id || 'Agent',
@@ -281,67 +243,34 @@ export function BoardPanel({ onClose, onOpenWorkerSettings, active = true, workf
   );
 
   const buckets = useMemo(() => {
-    void tick;
-    const now = Date.now();
-    const idle: CardItem[] = [];
-    const quiet: CardItem[] = [];
-    const working: CardItem[] = [];
-    const needsYou: CardItem[] = [];
-    const done: CardItem[] = [];
-    const exited: CardItem[] = [];
+    const result: Record<BoardGroup, CardItem[]> = { working: [], needsYou: [], done: [], archived: [], other: [], attention: [] };
     for (const s of scopedSessions) {
-      if (s.type !== 'terminal' || s.launchKind === 'shell') continue;
-      const status = sessionDisplayStatus(s, now);
-      const item: CardItem = { s, status };
-      // 归档列只收 archived；done+exited（已合入但进程已退）走已完成列，不因 hiddenFromNeedsYou 误入归档。
-      if (sessionBoardColumn(s, now) === 'archived') {
-        exited.push(item);
-        continue;
-      }
-      // R-14 维度门红灯：needs_you 被机械门挡下——不进需要你列，卡片留在工作列带红灯徽标
-      if (boardZoneOf(status) === 'needsYou' && gatedFromNeedsYouColumn(s, Date.now())) {
-        working.push(item);
-        continue;
-      }
-      switch (boardZoneOf(status)) {
-        case 'working':
-          (status === 'working' ? working : status === 'quiet' ? quiet : idle).push(item);
-          break;
-        case 'needsYou':
-          needsYou.push(item);
-          break;
-        case 'done':
-          done.push(item);
-          break;
-        default:
-          break;
-      }
+      const next = nextBoardItem(s, tick);
+      const card = { s, next };
+      if (panelMatches(next.group)) result[next.group].push(card);
+      if (s.archived && next.group !== 'archived' && panelMatches('archived')) result.archived.push(card);
     }
-    const byTimeDesc = (a: CardItem, b: CardItem): number =>
-      (b.s.liveStatus?.ts ?? b.s.lastUsedAt ?? b.s.createdAt) -
-      (a.s.liveStatus?.ts ?? a.s.lastUsedAt ?? a.s.createdAt);
-    return {
-      idle: idle.sort(byTimeDesc),
-      quiet: quiet.sort(byTimeDesc),
-      working: working.sort(byTimeDesc),
-      needsYou: needsYou.sort(byTimeDesc),
-      done: done.sort(byTimeDesc),
-      exited: exited.sort(byTimeDesc)
-    };
-  }, [scopedSessions, tick]);
-
-  const visibleBuckets = useMemo(() => ({
-    working: panelMatches('working') ? buckets.working : [],
-    quiet: panelMatches('working') ? buckets.quiet : [],
-    idle: panelMatches('working') ? buckets.idle : [],
-    needsYou: panelMatches('needsYou') ? buckets.needsYou : [],
-    done: panelMatches('done') ? buckets.done : [],
-    exited: panelMatches('archived') ? buckets.exited : []
-  }), [buckets, panelFilterIds]);
-  const visibleTotal = visibleBuckets.idle.length + visibleBuckets.quiet.length +
-    visibleBuckets.working.length + visibleBuckets.needsYou.length + visibleBuckets.done.length +
-    visibleBuckets.exited.length + (panelMatches('todo') ? scopedTodos.length : 0);
-
+    for (const items of Object.values(result)) items.sort((a, b) =>
+      compareBoardItems(a.next, b.next) || a.s.id.localeCompare(b.s.id));
+    return result;
+  }, [scopedSessions, tick, panelFilterIds]);
+  const [requestedScope, setScope] = useState<Scope>('overview');
+  const [allResults, setAllResults] = useState(false);
+  const enabled = mainGroups.filter(panelMatches);
+  const scopes: Array<{ id: Scope; label: string; count: number }> = [];
+  const queues = panelMatches('working') ? boardQueues.filter(row => workspaceMatches(row.workspaceId)) : [];
+  const waitingForSlot = queues.reduce((total, row) => total + row.queued, 0);
+  const launching = queues.reduce((total, row) => total + row.starting, 0);
+  const workingCount = buckets.working.length + waitingForSlot + launching;
+  const overviewTotal = waitingForSlot + launching + buckets.needsYou.length + buckets.working.length + buckets.done.length + buckets.attention.length;
+  if (enabled.length || panelMatches('attention')) scopes.push({ id: 'overview', label: t('工作概览'), count: overviewTotal });
+  if (panelMatches('todo')) scopes.push({ id: 'todo', label: t('代办'), count: scopedTodos.length });
+  for (const id of ['other', 'archived'] as const) {
+    if (panelMatches(id)) scopes.push({ id, label: BOARD_ZONE_PRESENTATION[id].label, count: buckets[id].length });
+  }
+  const scope = requestedScope === 'focus' && panelMatches('needsYou') ||
+    requestedScope === 'attention' && panelMatches('attention') || scopes.some(option => option.id === requestedScope)
+    ? requestedScope : scopes[0]?.id;
   const [filterOpen, setFilterOpen] = useState(false);
   const filterButtonRef = useRef<HTMLButtonElement>(null);
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => new Set());
@@ -406,69 +335,68 @@ export function BoardPanel({ onClose, onOpenWorkerSettings, active = true, workf
 
   /** 自由视图节点数据：非归档的工作会话（列视图同口径、去掉归档桶），入参原始值。
    * 过滤后的列表只用于渲染；位置同步走 allFreeIds。 */
-const toFreeItem = useCallback(
-    (s: SessionMeta, now: number): FreeCanvasItem => {
+  const toFreeItem = useCallback(
+    (s: SessionMeta, next: BoardSummary): FreeCanvasItem => {
       const harness = sessionHarness(s, runtimeLabelOf(s.runtime));
-      const fault = s.eventWriteFault;
       return {
-      id: s.id,
-      name: s.name,
-      runtimeLabel: harness?.name ?? runtimeLabelOf(s.runtime),
-      harnessId: harness?.id,
-      status: boardStatusOfSession(s, now),
-      liveLabel: fault ? sessionEventWriteTitle(fault.reason) : s.liveStatus?.label,
-      liveKind: fault ? 'error' : s.liveStatus?.kind,
-      liveSummary: fault ? sessionEventWriteGuidance(fault) : s.liveStatus?.summary,
-      branch: s.worktreeBranch,
-      branchTitle: s.worktreePath,
-      workspaceName: workspaceNameOf(s.workspaceId),
-      zoneId: workspaceAlive(s.workspaceId) ? s.workspaceId! : '',
-      isActive: s.id === activeId,
-      runtime: s.runtime,
-      forkSupport: forkSupportOf(
-        s.runtime,
-        runtimeSurface(runtimes.find((r) => r.id === s.runtime))
-      ),
-      needsUnread:
-        boardZoneOf(boardStatusOfSession(s, now)) === 'needsYou' &&
-        !gatedFromNeedsYouColumn(s, now)
-          ? !needsRead.has(s.id)
-          : undefined,
-      orchestrated: s.orchestrated === true,
-    };
+        id: s.id, name: s.name,
+        runtimeLabel: harness?.name ?? runtimeLabelOf(s.runtime),
+        harnessId: harness?.id, status: boardIcon(next),
+        liveLabel: t(boardStateText[next.state]), liveKind: boardTone(next),
+        liveSummary: cardExplanation(s, next, tick),
+        branch: s.worktreeBranch, branchTitle: s.worktreePath,
+        workspaceName: workspaceNameOf(s.workspaceId), zoneId: workspaceAlive(s.workspaceId) ? s.workspaceId! : '',
+        isActive: s.id === activeId, runtime: s.runtime,
+        forkSupport: forkSupportOf(s.runtime, runtimeSurface(runtimes.find(r => r.id === s.runtime))),
+        needsUnread: next.group === 'needsYou' ? !needsRead.has(s.id) : undefined,
+        orchestrated: s.orchestrated === true
+      };
     },
-    [runtimeLabelOf, workspaceNameOf, workspaceAlive, activeId, runtimes, needsRead, sessionsByWs, t]
+    [runtimeLabelOf, workspaceNameOf, workspaceAlive, activeId, runtimes, needsRead, tick, t]
   );
-const renderCard = (item: CardItem): React.JSX.Element => {
-    const needsReview =
-      canReviewSession(item.s, Date.now()) &&
-      !gatedFromNeedsYouColumn(item.s, Date.now());
-    const reason = boardNeedsReason(item.s, Date.now());
-    const facts = reason ? reviewFactsOf(item.s) : null;
-    const gateRed = isDimensionGateRedSession(item.s);
+
+  const onCardReview = useCallback((id: string, kind: 'review' | 'reject') => {
+    const s = scopedSessions.find(row => row.id === id);
+    if (!s || !canReviewSession(s)) return;
+    if (kind === 'reject') {
+      setRejectDefaultNote(undefined);
+      setRejectTarget(s);
+    } else void requestAcceptance(s);
+  }, [scopedSessions, requestAcceptance]);
+
+  const renderCard = (item: CardItem, grouped = false): React.JSX.Element => {
+    const { next } = item;
+    const needsReview = ['review', 'held', 'decide'].includes(next.state) && canReviewSession(item.s, tick);
+    const gateRed = next.state === 'blocked' && isDimensionGateRedSession(item.s);
     const harness = sessionHarness(item.s, runtimeLabelOf(item.s.runtime));
-    const delivery = currentWorkerDelivery(item.s);
-    const fault = item.s.archived ? undefined : item.s.eventWriteFault;
+    const fault = next.state === 'recover' ? item.s.eventWriteFault : undefined;
+    const statusOnly = !item.s.archived && !!currentWorkerDelivery(item.s)?.deliveryRef &&
+      ['blocked', 'stored', 'waiting', 'verifying', 'verified', 'integrate'].includes(next.state);
+    const detail = cardExplanation(item.s, next, tick);
     const isRenaming = !isFreeView && renaming?.id === item.s.id;
     return (
       <BoardCard
         key={item.s.id}
         sessionId={item.s.id}
-        replyPreview={item.s.boardReplyPreview}
-        deliveryMailId={delivery?.mail?.messageId}
-        deliveryTurnStatus={delivery?.turn?.status}
+        replyPreview={fault || gateRed ? undefined : detail}
+        workspaceName={grouped || workspaceFilterIds?.length === 1 ? undefined : workspaceNameOf(item.s.workspaceId)}
+        stateLabel={t(boardStateText[next.state])}
+        pending={next.pending}
+        deadlineAt={next.deadlineAt}
+        actionLabel={statusOnly ? undefined : cardAction(next, needsReview)}
+        actionKind={needsReview ? next.state === 'decide' ? 'reject' : 'review' : undefined}
+        onReview={onCardReview}
         name={item.s.name}
         runtimeLabel={harness?.name ?? runtimeLabelOf(item.s.runtime)}
         harnessId={harness?.id}
-        status={item.status}
-        liveLabel={fault ? undefined : item.s.liveStatus?.label}
-        liveKind={fault ? 'error' : item.s.liveStatus?.kind}
-        liveSummary={fault ? sessionEventWriteGuidance(fault) : item.s.liveStatus?.summary}
+        status={boardIcon(next)}
+        liveKind={boardTone(next)}
+        liveSummary={fault ? sessionEventWriteGuidance(fault) : detail}
         failureTitle={fault ? sessionEventWriteTitle(fault.reason) : undefined}
         branch={item.s.worktreeBranch}
         branchTitle={item.s.worktreePath}
         orphanWorktree={!!item.s.meta?.orphanWorktree}
-        relTimeTs={item.s.lastUsedAt ?? item.s.createdAt}
+        relTimeTs={next.since}
         isActive={item.s.id === activeId}
         archived={item.s.archived}
         onArchive={archiveFromCard}
@@ -478,7 +406,7 @@ const renderCard = (item: CardItem): React.JSX.Element => {
         onSelect={select}
         onContextMenu={openCtxMenuBySessionId}
         needsUnread={
-          boardZoneOf(item.status) === 'needsYou'
+          next.group === 'needsYou'
             ? !needsRead.has(item.s.id)
             : undefined
         }
@@ -491,21 +419,12 @@ const renderCard = (item: CardItem): React.JSX.Element => {
         onRenameChange={changeRename}
         onRenameCommit={commitRename}
         onRenameCancel={cancelRename}
-        reviewSessionId={facts?.shortId}
-        reviewItem={facts?.item}
-        reviewSummary={facts?.summary || undefined}
-        reviewDeferred={facts?.deferred || undefined}
-        reviewable={needsReview}
       />
     );
   };
-  const freeItems = useMemo<FreeCanvasItem[]>(() => {
-    void tick;
-    const now = Date.now();
-    return scopedSessions
-      .filter((s) => s.type === 'terminal' && s.launchKind !== 'shell' && !s.archived && panelMatches(boardFilterPanelOf(s, now)))
-      .map((s) => toFreeItem(s, now));
-  }, [scopedSessions, tick, toFreeItem, panelFilterIds]);
+  const freeItems = useMemo<FreeCanvasItem[]>(() =>
+    Object.values(buckets).flatMap(items => items.filter(({ s }) => !s.archived).map(({ s, next }) => toFreeItem(s, next))),
+    [buckets, toFreeItem]);
 
   const allFreeIds = useMemo(
     () =>
@@ -542,13 +461,9 @@ const renderCard = (item: CardItem): React.JSX.Element => {
     }).map(id => ({ id, label: workspaceNameOf(id || undefined) ?? t('未归属') }));
   }, [sessions, todos, workspaces, workspaceOrder, workspaceNameOf, t]);
 
-  const panelFilterOptions: Array<BoardFilterOption & { id: BoardFilterPanel }> = [
-    { id: 'todo', label: t('代办') },
-    { id: 'working', label: t('进行中') },
-    { id: 'needsYou', label: t('需要你') },
-    { id: 'done', label: t('已完成') },
-    { id: 'archived', label: t('归档') }
-  ];
+  const panelFilterOptions = BOARD_FILTER_PANEL_ORDER.map(id => ({
+    id, label: id === 'todo' ? t('代办') : BOARD_ZONE_PRESENTATION[id].label
+  }));
   const toggleWorkspaceFilter = useCallback((id: string): void => {
     const all = workspaceFilterOptions.map(option => option.id);
     const current = workspaceFilterIds ?? all;
@@ -562,10 +477,7 @@ const renderCard = (item: CardItem): React.JSX.Element => {
   }, [panelFilterIds]);
   const filtersCustomized = workspaceFilterIds !== null || panelFilterIds !== null;
 
-  const unreadNeedsCount = useMemo(() => {
-    return visibleBuckets.needsYou
-      .filter((item) => !needsRead.has(item.s.id) && !item.s.reviewDeferred).length;
-  }, [visibleBuckets.needsYou, needsRead]);
+  const unreadNeedsCount = buckets.needsYou.filter(item => !needsRead.has(item.s.id)).length;
 
   // 点击卡片：选中并聚焦终端（reveal 会自动收回本面板切回工作页）。
   // 点跨工作区卡片：先切工作区再选中，否则终端不可见。
@@ -636,7 +548,7 @@ const renderCard = (item: CardItem): React.JSX.Element => {
   );
 
   // 状态列内按侧栏工作区顺序归组；已关闭及无归属会话按各自身份保留。
-  const renderWorkspaceGroups = (zone: BoardZone, items: CardItem[]): React.ReactNode => {
+  const renderWorkspaceGroups = (zone: BoardGroup, items: CardItem[]): React.ReactNode => {
     const groups = new Map<string | undefined, CardItem[]>();
     for (const card of items) {
       const group = groups.get(card.s.workspaceId) ?? [];
@@ -653,7 +565,7 @@ const renderCard = (item: CardItem): React.JSX.Element => {
             if (next.has(key)) next.delete(key); else next.add(key);
             return next;
           })}>
-          {groupItems.map(item => renderCard(item))}
+          {groupItems.map(item => renderCard(item, true))}
         </WorkspaceGroup>;
       });
   };
@@ -672,12 +584,59 @@ const renderCard = (item: CardItem): React.JSX.Element => {
     </div>
   );
 
-  const statusBody = (
-      <>
-        <div className="board-grid" style={{ '--board-panel-count': Math.max(1, [
-          panelMatches('todo'), panelMatches('working'), panelMatches('needsYou'), panelMatches('done'), panelMatches('archived')
-        ].filter(Boolean).length) } as React.CSSProperties}>
-          {panelMatches('todo') ? <Column zone="todo" count={scopedTodos.length}>
+  const activeCount = launching + buckets.working.filter(({ next }) => boardTone(next) === 'active').length;
+  const firstException = buckets.attention[0];
+  const overview = (focus: boolean) => {
+    const groups = focus ? ['needsYou'] as const : enabled;
+    return <>
+      {!focus && firstException && <button type="button" className="board-exceptions" onClick={() => setScope('attention')}>
+        <strong>{t('{{n}} 项需核对', { n: buckets.attention.length })}</strong>
+        <span>{t(boardStateText[firstException.next.state])} · {firstException.s.name}</span>
+        <span>{t('逐项查看')}</span>
+      </button>}
+      <div className="board-grid" style={{ '--board-panel-count': Math.max(1, groups.length) } as React.CSSProperties}>
+        {groups.includes('needsYou') && <Column zone="needsYou" count={buckets.needsYou.length} unreadCount={unreadNeedsCount}>
+          {buckets.needsYou.map(item => renderCard(item))}
+          {!buckets.needsYou.length && <p className="board-list-empty">{t('暂无需要处理的项目')}</p>}
+        </Column>}
+        {!focus && panelMatches('working') && <Column zone="working" count={workingCount}
+          detail={workingCount ? t('{{active}} 执行 · {{waiting}} 等待',
+            { active: activeCount, waiting: workingCount - activeCount }) : undefined}>
+          {queues.map(queue => <div key={queue.workspaceId} className="board-queue-line">
+            <span>{workspaceNameOf(queue.workspaceId)}</span>
+            <strong>{queueLabel(queue)}</strong>
+          </div>)}
+          {buckets.working.map(item => renderCard(item))}
+          {!workingCount && (!scopedSessions.length ? emptyBlock : <p className="board-list-empty">{t('暂无进行中的任务')}</p>)}
+        </Column>}
+        {!focus && panelMatches('done') && <Column zone="done" count={buckets.done.length} detail={t('近 7 天')}>
+          {(allResults ? buckets.done : buckets.done.slice(0, recentLimit)).map(item => renderCard(item))}
+          {!buckets.done.length && <p className="board-list-empty">{t('最近 7 天还没有结果')}</p>}
+          {buckets.done.length > recentLimit && <button type="button" className="board-show-all" aria-expanded={allResults}
+            onClick={() => setAllResults(value => !value)}>
+            {allResults ? t('收起结果') : t('查看全部 {{n}} 项结果', { n: buckets.done.length })}
+          </button>}
+        </Column>}
+        {!groups.length && !firstException && <p className="board-list-empty">{t('暂无需要核对的项目')}</p>}
+      </div>
+    </>;
+  };
+  const statusBody = <>
+    <div className="board-scopes" role="group" aria-label={t('显示范围')}>
+      {scopes.map(option => <button type="button" key={option.id} data-scope={option.id}
+        aria-pressed={scope === option.id} onClick={() => setScope(option.id)}>
+        {option.label} <span>{option.count}</span>
+      </button>)}
+      {panelMatches('needsYou') && <button type="button" className="board-focus" aria-pressed={scope === 'focus'}
+        onClick={() => setScope(scope === 'focus' ? 'overview' : 'focus')}>
+        {t('只看等你')} <span>{buckets.needsYou.length}</span>
+      </button>}
+    </div>
+    <div className="xfade-stack board-pages">
+      {!scopes.length && <div className="board-filter-empty hint-muted">{t('未选择面板')}</div>}
+      <BoardPage shown={scope === 'overview'}>{() => overview(false)}</BoardPage>
+      <BoardPage shown={scope === 'focus'}>{() => overview(true)}</BoardPage>
+      <BoardPage shown={scope === 'todo'}>{() => <Column zone="todo" count={scopedTodos.length}>
             {Array.from(new Set(scopedTodos.map(todo => todo.workspaceId))).sort((a, b) =>
               workspaceOrder.indexOf(a ?? '') - workspaceOrder.indexOf(b ?? '')).map(workspaceId => {
               const group = scopedTodos.filter(todo => todo.workspaceId === workspaceId).sort((a, b) => b.updatedAt - a.updatedAt);
@@ -690,29 +649,16 @@ const renderCard = (item: CardItem): React.JSX.Element => {
               </WorkspaceGroup>;
             })}
             {!scopedTodos.length ? <p className="board-todo-empty hint-muted">{t('在新建任务中添加代办')}</p> : null}
-          </Column> : null}
-          {panelMatches('working') ? <Column zone="working" count={visibleBuckets.idle.length + visibleBuckets.quiet.length + visibleBuckets.working.length}>
-            {visibleTotal === 0 ? emptyBlock : null}
-            {renderWorkspaceGroups('working', [...visibleBuckets.working, ...visibleBuckets.quiet, ...visibleBuckets.idle])}
-          </Column> : null}
-          {panelMatches('needsYou') ? <Column zone="needsYou" count={visibleBuckets.needsYou.length}
-            unreadCount={visibleBuckets.needsYou.filter((item) => !needsRead.has(item.s.id)).length}>
-            {renderWorkspaceGroups('needsYou', visibleBuckets.needsYou)}
-          </Column> : null}
-          {panelMatches('done') ? <Column zone="done" count={visibleBuckets.done.length}>
-            {renderWorkspaceGroups('done', visibleBuckets.done)}
-          </Column> : null}
-          {panelMatches('archived') ? <div className="board-column-archive">
-            <Column zone="archived" count={visibleBuckets.exited.length}>
-              {renderWorkspaceGroups('archived', visibleBuckets.exited)}
-            </Column>
-          </div> : null}
-          {visibleTotal === 0 && panelFilterIds !== null && panelFilterIds.length === 0 ? (
-            <div className="board-filter-empty hint-muted">{t('未选择面板')}</div>
-          ) : null}
-        </div>
-      </>
-    );
+          </Column>}</BoardPage>
+      {(['other', 'archived', 'attention'] as const).map(zone => <BoardPage key={zone} shown={scope === zone}>
+        {() => <Column zone={zone} count={buckets[zone].length}
+          detail={zone === 'other' ? t('空闲、已搁置和较早的会话') : undefined}>
+          {renderWorkspaceGroups(zone, buckets[zone])}
+          {!buckets[zone].length && <p className="board-list-empty">{t('暂无项目')}</p>}
+        </Column>}
+      </BoardPage>)}
+    </div>
+  </>;
 
   return (
     <main ref={boardRootRef} className="board-utility-panel">
@@ -833,7 +779,7 @@ const renderCard = (item: CardItem): React.JSX.Element => {
           </div>
         </div>
       </div>
-      <StatusTicker unreadCount={unreadNeedsCount} needsCount={visibleBuckets.needsYou.length} />
+      <StatusTicker unreadCount={unreadNeedsCount} needsCount={buckets.needsYou.length} />
 
       {ctxMenu && (
         <ContextMenu
@@ -876,9 +822,14 @@ const renderCard = (item: CardItem): React.JSX.Element => {
             ctxMenu.session.phase?.value === 'needs_you'
               ? [{ id: 'mark-processed', label: t('标记完成并归档') }]
               : []),
-            ...(canReviewSession(ctxMenu.session) && !isDimensionGateRedSession(ctxMenu.session)
-              ? [{ id: 'review-accept', label: ctxMenu.session.worktreePath && ctxMenu.session.worktreeBranch ? t('验收并合入') : t('验收并归档') }]
-              : []),
+            ...(canReviewSession(ctxMenu.session) && !isDimensionGateRedSession(ctxMenu.session) &&
+                ['review', 'held', 'decide'].includes(nextBoardItem(ctxMenu.session).state)
+              ? [
+                { id: 'review-accept', label: nextBoardItem(ctxMenu.session).state === 'decide' ? t('查看交付')
+                  : ctxMenu.session.worktreePath && ctxMenu.session.worktreeBranch ? t('验收并合入') : t('验收并归档') },
+                { id: 'review-reject', label: t('打回重做') },
+                ...(nextBoardItem(ctxMenu.session).state === 'review' ? [{ id: 'review-defer', label: t('稍后验收') }] : [])
+              ] : []),
             // R-14 维度门红灯专属：打回（自动附红灯详情）与强制验收（确认框跳过门+留痕）
             ...(isDimensionGateRedSession(ctxMenu.session)
               ? [
@@ -931,6 +882,17 @@ const renderCard = (item: CardItem): React.JSX.Element => {
               requestArchive(ctxMenu.session, true, undefined, true);
             } else if (id === 'review-accept') {
               void requestAcceptance(ctxMenu.session);
+            } else if (id === 'review-defer') {
+              const s = ctxMenu.session;
+              void window.api.sessions.review({ sessionId: s.id, decision: 'deferred',
+                ...(s.workerDelivery?.deliveryRef ? { deliveryRef: s.workerDelivery.deliveryRef } : {})
+              }).then(result => {
+                if (result?.ok === false) flashTip(result.error || result.message || t('验收失败，请重新核对交付。'));
+                else flashTip(t('已搁置，可在其他会话中继续验收。'));
+              }).catch(reportError);
+            } else if (id === 'review-reject') {
+              setRejectDefaultNote(undefined);
+              setRejectTarget(ctxMenu.session);
             } else if (id === 'gate-reject') {
               // 打回默认意见预填红灯详情：Worker 第一时间知道被哪个维度挡下、缺什么
               const detail = dimensionGateDetailText(ctxMenu.session.dimensionGates);
@@ -1002,6 +964,7 @@ const renderCard = (item: CardItem): React.JSX.Element => {
         todo={taskSeed.todo}
         extensionSkillNames={taskSeed.todo?.advanced.extensionSource?.skillNames}
         onTodoSaved={todo => {
+          if (!isFreeView && panelMatches('todo')) setScope('todo');
           if (taskSeed.world) freeCanvasRef.current?.placeSession(todo.id, taskSeed.world, taskSeed.stickyId ? { id: taskSeed.stickyId } : undefined);
         }}
         initialTask={taskSeed.initialTask}

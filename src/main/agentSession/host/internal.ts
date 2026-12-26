@@ -72,6 +72,7 @@ export interface QueuedItem {
 }
 
 export interface ActiveApproval {
+  requestedAt?: number;
   approvalId: string;
   toolCallId: string;
   message?: GuiChatMessage;
@@ -82,6 +83,7 @@ export interface ActiveApproval {
 }
 
 export interface ActiveSubagentApproval {
+  requestedAt?: number;
   cardId: string;
   sessionId: string;
   deadlineAt: number;
@@ -91,6 +93,7 @@ export interface ActiveSubagentApproval {
 }
 
 export interface ActiveUserQuestion {
+  requestedAt?: number;
   questionId: string;
   message?: GuiChatMessage;
   deadlineAt?: number;

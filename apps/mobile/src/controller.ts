@@ -802,14 +802,15 @@ export class MobileController {
   }
 
   private setSnapshot(slot: DeviceSlot, cached: CachedMobileSnapshot, persist = true): void {
-    const { observation: storedObservation, ...snapshot } = cached;
-    slot.view = { ...slot.view, agents: snapshot.agents, conversations: snapshot.conversations };
+    const { observation: storedObservation, syncedAt: cachedAt, ...snapshot } = cached;
+    const syncedAt = persist ? Date.now() : cachedAt;
+    slot.view = { ...slot.view, syncedAt, agents: snapshot.agents, conversations: snapshot.conversations };
     const version = JSON.stringify(snapshot);
     if (slot.snapshotVersion !== version) {
       const observed = slot.snapshotVersion !== undefined;
       if (persist) {
         const observation = ++slot.observation;
-        void this.cache.writeSnapshot(slot.scope, { ...snapshot, observation });
+        void this.cache.writeSnapshot(slot.scope, { ...snapshot, observation, syncedAt });
         void this.updateRecent(slot, state => ({ ...this.observeRecent(slot, state, snapshot, observed), observation })).catch(() => {});
       } else {
         const recentObservation = slot.recent.observation;
@@ -1027,7 +1028,7 @@ export class MobileController {
         const { data, revision } = await readDeviceSnapshot(connection, slot.snapshotRevision, lifetime);
         if (!lifetime.aborted && slot.connection === connection) {
           const hadError = !!slot.view.error;
-          slot.view = { ...slot.view, error: undefined };
+          slot.view = { ...slot.view, syncedAt: Date.now(), error: undefined };
           slot.snapshotRevision = revision;
           slot.snapshotConnection = connection;
           if (data) this.setSnapshot(slot, data);

@@ -10,7 +10,7 @@
 
 Worker 报 `needs_you`（交验）时，宿主先对**本次交付的改动**跑一组**零 LLM 的机械维度检查**（编译不过类语义维度不做机械检查，交给调度教学——见 §5）。设计定案（夜批决议）：
 
-- **硬阻断**：任一维度红灯的会话**不进「需要你」列**——卡片留在工作列（工作中 lane）带红灯徽标，验收 API（`sessions.review` passed）同时被阻断。
+- **硬阻断**。检查过程中，交验卡在进行中显示「检查中」。任一维度红灯时显示「检查未通过」，验收 API 同步阻断。独立的真实提问或待授权仍进入等你处理。
 - **逃生门**：红灯会话看板右键「强制验收（跳过维度门）」→ 确认框展示红灯详情 → 确认后按验收通过处理，验收账本留痕 `dimension-gate-override：详情`。LLM 侧等价参数 `sessions.review` 的 `skipDimensionGate=true`。
 - **人是终审不变**：手工会话（未收编 orchestrated）不进门，人验即终局（与 R-08 授权方向一致）；只有编排会话（`orchestrated=true`）的 needs_you 触发。
 - **混合执行者**：机械脚本管 i18n/动画这类可静态判定的维度；常规维度（编译/测试/规约）靠调度教学自查（§5），不设机械门。
@@ -39,9 +39,9 @@ Worker 报 `needs_you`（交验）时，宿主先对**本次交付的改动**跑
 Worker POST phase=needs_you（编排会话）
   → setPhase 落库后 fire-and-forget 跑门（冷却 20s 去重；红灯/无结果时冷却不生效——返工再报必须重查）
   → 快照写入 SessionMeta.dimensionGates（{at, trigger:'needs_you', results[]}）+ broadcast
-  ├─ 全绿/无命中 → 照旧进「需要你」列（meta 记绿灯结果，徽标不显示）
+  ├─ 全绿/无命中 → 依当前证据进入「等你处理」（meta 记绿灯结果，徽标不显示）
   └─ 红灯 →
-      ├─ 看板：不进需要你列（boardReview.gatedFromNeedsYouColumn）；卡片留工作列出红灯徽标（.board-card-gate-red）；不进探出条/轮播（isNeedsYouPeekSession 同步排除）
+      ├─ 看板、左栏和手机端通过 nextBoardItem 共同指示检查未通过，单独的红灯不触发催办
       ├─ 调度：编排事件 dim_gate_red 入队（通知建议先打回）；通知中心补一条纠正 toast（needs_you 的桌面通知先于门结果弹过，需要纠偏）
       └─ API：sessions.review passed 硬阻断报错（文案指路打回/强制验收）；rejected/deferred/processed 不受阻
 ```
@@ -85,14 +85,14 @@ Worker POST phase=needs_you（编排会话）
 - **motion 检查只看 diff 新增行**：存量违规不追溯（与仓设计 lint 的全仓扫互补，不重复）；`--dur-*` token 定义行天然放行。MOTION 同步检查要求 base.css/motion.tsx 都在改动树的预期路径（`src/renderer/src/...`），他仓布局不命中即跳过。
 - **i18n 检查依赖本仓式结构**（key=中文原文 + `src/shared/i18n/locales/**` 词条表）：locale 目录不存在时该维度不产生检查面（不误报）。「en 多余/未引用」不做红灯（数据驱动 key 属正常，与全量对账口径一致）。
 - **needs_you 桌面通知先于门结果**（门是异步的，~百 ms 级）：通知已弹、列里却没出现——由红灯纠正 toast 与徽标解释；如仍觉突兀可在二期把 needs_you 通知延迟到门结果后。
-- **移动端看板**（MobileApp/WorkspaceDetailPage）用自己的 zone 过滤，未接 `gatedFromNeedsYouColumn`——移动端仍按原样展示 needs_you。
+- **移动端看板**随桌面同步检查中与红灯状态，例外验收仍在桌面办理。
 - **打回后 Worker 若不再重报 needs_you**（phase 已是 needs_you、修复后直接 idle）：门不会自动重跑，但打回时已清门结果，卡片不再带红灯徽标；下次任何 needs_you 上报（含 LLM 兜底被粘性拦下的场景之外的模型上报）会重新触发。
 
 ## 设计初衷（2026-10-26 与用户定稿）
 
 > 依据 campaign-intent-drafts/D03.md 草案定稿（用户 2026-10-26「不抽查直接定稿」）；歧义点处置：22 项卡片决策＋长尾按草案推荐，明细见专项账本「意图定稿决策」节。
 
-- 为谁/什么场景：编排会话 Worker 报 needs_you 交验时，宿主先跑零 LLM 机械维度检查（i18n 增量双语对账、motion 静态规约+MOTION 同步），红灯不进「需要你」列、验收 API 硬阻断——把「编译不过类」低级红灯挡在人验收之前。
+- 为谁/什么场景：编排会话 Worker 报 needs_you 交验时，宿主先跑零 LLM 机械维度检查（i18n 增量双语对账、motion 静态规约+MOTION 同步），红灯不进「等你处理」列、验收 API 硬阻断——把「编译不过类」低级红灯挡在人验收之前。
 - 为什么这样设计：机械脚本管可静态判定维度，常规维度（编译/测试/规约）交调度教学自查、不设 LLM 门；硬阻断+逃生门（强制验收留痕 dimension-gate-override，重启可查）；fail-open（门执行抛错按无门处理，不挡 needs_you）；手工会话不进门（人是终审，R-08 方向）。
-- 明确不做：motion 只看 diff 新增行（存量违规不追溯）；不查「en 多余/未引用」；打回后 Worker 不再报 needs_you 就不重跑门；移动端看板未接列过滤。
+- 明确不做：motion 只看 diff 新增行（存量违规不追溯）；不查「en 多余/未引用」；打回后 Worker 不再报 needs_you 就不重跑门。
 - 歧义点：内置两维度（i18n/motion）是长期最小集还是占位待扩（危险命令、回归测试名等）？A=最小集、按发现驱动加维度（review 不催扩）／B=占位（review 关注注册表扩展点健全性并推动扩）。推荐 A——结构上已留 disabled/注册表扩展点，扩维度等真实误验收案例驱动。

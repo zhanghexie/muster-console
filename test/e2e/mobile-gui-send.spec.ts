@@ -98,7 +98,11 @@ test('手机 Web Access 的 GUI 回复是用户消息，忙时与桌面共用自
     const desktopChannels = observeSendChannels(desktop);
     await mobile.goto(url);
     await mobile.locator('.ma-ws-card').filter({ hasText: '演示-游乐场' }).tap();
-    await mobile.locator('.ma-session-row').filter({ hasText: name }).tap();
+    const mobileRow = mobile.locator('.ma-session-row').filter({ hasText: name });
+    const rail = win.locator(`[data-session-row="${sessionId}"] .session-state`);
+    await expect(mobileRow.locator('.session-capsule-label')).toHaveText('待验收');
+    await expect(rail).toHaveAttribute('aria-label', '待验收');
+    await mobileRow.tap();
     await desktop.goto(url);
 
     const mobileChat = mobile.locator('.ma-chat-page');
@@ -111,11 +115,14 @@ test('手机 Web Access 的 GUI 回复是用户消息，忙时与桌面共用自
     const automaticQueue = mobileChat.getByRole('list', { name: '自动发送', exact: true });
     const visibleUsers = mobileChat.locator('.chat-msg.user');
 
-    await expect(mobileChat.locator('.ma-mini-capsule')).toHaveText('等待输入');
+    const status = mobileChat.locator('.ma-mini-capsule');
+    await expect(status).toHaveText('待验收');
     await editor.fill(first);
     await mobileChat.getByRole('button', { name: '发送', exact: true }).tap();
     await expect.poll(() => mobileChannels).toEqual(['agentSession:send']);
     await requested(1);
+    await expect(status).toHaveText('执行中');
+    await expect(rail).toHaveAttribute('aria-label', '执行中');
     await expect(visibleUsers.getByText(first, { exact: true })).toBeVisible();
 
     await expect(editor).toHaveAttribute('aria-placeholder', 'Agent 正在工作，输入内容发送后将排队…');
@@ -151,6 +158,12 @@ test('手机 Web Access 的 GUI 回复是用户消息，忙时与桌面共用自
     expect(userRows.map(guiMessageText)).toEqual(inputs);
     expect(userRows.every(message => !message.host && !message.queued)).toBe(true);
     complete(pending[3].response);
+    // This fixture began with an explicit user mark. A reply cannot accept it on the user's behalf.
+    await expect(status).toHaveText('待验收');
+    await expect(rail).toHaveAttribute('aria-label', '待验收');
+    await win.evaluate(id => window.api.sessions.setPhase(id, { value: 'idle' }), sessionId);
+    await expect(status).toHaveText('已回复');
+    await expect(rail).toHaveAttribute('aria-label', '已回复');
     await expect(mobileChat.getByRole('button', { name: '发送', exact: true })).toBeVisible();
     expect((await mobile.evaluate(() => window.api.themes.activate('light'))).ok).toBe(true);
     await expect.poll(() => mobile.evaluate(() => document.documentElement.dataset.theme)).toBe('light');

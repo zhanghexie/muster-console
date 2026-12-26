@@ -1,5 +1,5 @@
 import type { SessionMeta } from '../../shared/types';
-import { versionedDelivery, type VersionedDelivery } from '../../shared/workerDelivery';
+import { parseDeliveryGoal, versionedDelivery, type VersionedDelivery } from '../../shared/workerDelivery';
 import { boardNeedsReason, canReviewSession, rejectInjectText } from '../../shared/boardReview';
 import { AGENT_MESSAGE_TEXT_MAX } from '../../shared/agentMessage';
 import { runOutsideAgentScope } from '../agent/agentScope';
@@ -13,6 +13,7 @@ import { acceptance, authorizeDelivery, closed, boundedNote, deliveryBusy, hasAr
 import { assertNewDelegation, requirementsPaused } from './deliveryAdmission';
 
 export interface ReturnInput {
+  deliveryGoal?: import('../../shared/workerDelivery').DeliveryGoal;
   deliveryRef?: string;
   text: string;
   newDelivery?: boolean;
@@ -21,6 +22,7 @@ export interface ReturnInput {
 }
 
 interface Draft {
+  goal?: import('../../shared/workerDelivery').DeliveryGoal;
   actor: DeliveryActor;
   sender: string;
   decision: 'rejected' | 'amended' | 'superseded';
@@ -37,6 +39,8 @@ function activate(d: VersionedDelivery, draft: Draft) {
   const op = d.operation;
   if (!op?.messageId || op.stage !== 'reserved') throw new Error('outcome_unknown: missing delivery reservation.');
   return revise(d, {
+    goal: draft.goal ?? (draft.decision === 'superseded' ? undefined : d.goal),
+    rework: draft.decision === 'rejected' || undefined, noticeStoredAt: undefined, noticeIssue: undefined,
     round: draft.round, review: 'working', startedAt: Date.now(), operation: { ...op, stage: 'release' },
     origin: { ...d.origin, inputId: op.messageId, wakeId: undefined }, requirementsRef: draft.requirementsRef,
     execution: undefined, turn: undefined, mail: undefined, request: undefined, linked: undefined, noticeId: undefined,
@@ -82,7 +86,10 @@ export class DeliveryReturn {
     const note = boundedNote(input.text);
     if (!note) throw new Error('A concrete task or correction is required.');
     const decision = input.amendment ? 'amended' : input.newDelivery ? 'superseded' : 'rejected';
-    const fingerprint = deliveryDigest([ws, row.id, actor, decision, input.deliveryRef, note, input.requirements, input.amendment]);
+    const goal = parseDeliveryGoal(input.deliveryGoal, !!row.worktreePath);
+    if (goal && decision === 'rejected') throw new Error('Changing deliveryGoal requires a new task or amendment.');
+    const fingerprint = deliveryDigest([ws, row.id, actor, decision, input.deliveryRef, note, input.requirements, input.amendment,
+      ...(goal ? [goal] : [])]);
     const id = deliveryDigest(['return-v1', fingerprint]);
     let d = existing ?? legacy!;
     const result = () => {
@@ -117,7 +124,7 @@ export class DeliveryReturn {
       input.amendment ? 'The previous requirements are superseded. Use only the following version.' : '',
       !this.ctx.sessions.isChatRuntime(row.runtime) || input.amendment ? requirementBrief(q) : ''].filter(Boolean).join('\n\n');
     if (text.length > AGENT_MESSAGE_TEXT_MAX) throw new Error('Delivery correction exceeds mailbox capacity.');
-    const draft: Draft = { sender, actor, decision, round: d.round + (input.amendment ? 0 : 1), requirementsRef: q?.ref,
+    const draft: Draft = { sender, actor, decision, goal, round: d.round + (input.amendment ? 0 : 1), requirementsRef: q?.ref,
       recheckEvidenceId, text, note };
     const json = JSON.stringify(draft);
     const reserved: VersionedDelivery = { ...d, operation: { id, fingerprint, expected: d.deliveryRef,

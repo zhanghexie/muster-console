@@ -7,6 +7,7 @@ import { deliveryFixture } from './helpers/delivery-fixture.mjs';
 
 await using f = deliveryFixture();
 const { source: main, load, root, ctx, create, begin, finish, scheduler, sessions, sessionsHost, service, ws, review } = f;
+const { nextBoardItem } = load('shared/boardNext.ts');
 const { GitService } = load('main/git/service.ts');
 const { saveRequirements } = load('main/tasks/deliveryRequirements.ts');
 const { gitCommandEnvironment } = load('main/git/gitEnvironment.ts');
@@ -86,6 +87,7 @@ assert.equal(row.workerDelivery.review, 'passed');
 assert.equal(row.acceptanceLog.filter(r => r.decision === 'passed').length, 1);
 assert.equal(row.acceptanceLog.at(-1).candidate[0].sourceCommit, candidateHead);
 assert.equal(row.acceptanceLog.at(-1).results[0].status, 'merged');
+assert.equal(nextBoardItem(row).state, 'merged', 'a real, committed integration receipt is green');
 git(main, 'merge-base', '--is-ancestor', candidateHead, head(main));
 const failed = await task('registry-failure');
 const old = await preview(failed);
@@ -97,6 +99,7 @@ sessions.commitDelivery = async (r, d, next, opts) => {
 await assert.rejects(integrate(failed, old), /outcome_unknown/);
 sessions.commitDelivery = commit;
 assert.equal(failed.workerDelivery.operation.stage, 'unknown');
+assert.equal(nextBoardItem(failed).state, 'partial', 'a merged ref without a committed receipt still needs reconciliation');
 assert.equal(failed.workerDelivery.operation.results[0].status, 'merged');
 assert.equal(failed.acceptanceLog, undefined);
 assert.ok(!failed.archived);

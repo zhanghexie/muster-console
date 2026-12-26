@@ -51,7 +51,7 @@ export class PtyHostQuestions {
     const createdAt = Date.now();
     const deadlineAt = humanResponseDeadline(req.timeoutMs, createdAt);
     const userQuestion: ChatUserQuestionView = { questionId, status: 'pending', deadlineAt, questions: req.questions,
-      ...(req.approval ? { approval: true } : {}) };
+      ...(req.approval ? { approval: true } : {}), ...(req.localOnly ? { localOnly: true } : {}) };
     const record = { createdAt, userQuestion };
     const history = [...this.list(sessionId), record];
     return new Promise(resolve => {
@@ -84,11 +84,11 @@ export class PtyHostQuestions {
     });
   }
 
-  respond(sessionId: string, questionId: string, action: 'answer' | 'abort', answers: NonNullable<ChatUserQuestionView['answers']> = []): boolean {
+  respond(sessionId: string, questionId: string, action: 'answer' | 'abort', answers: NonNullable<ChatUserQuestionView['answers']> = [], local = false): boolean {
     const request = this.requests.get(questionId);
     if (!request || request.sessionId !== sessionId || !request.isCurrent()) return false;
     const card = this.list(sessionId).find(item => item.userQuestion.questionId === questionId)?.userQuestion;
-    if (!card || card.status !== 'pending') return false;
+    if (!card || card.status !== 'pending' || card.localOnly && !local) return false;
     if (Date.now() >= card.deadlineAt!) {
       request.finish({ kind: 'timedOut' });
       return false;
@@ -113,7 +113,17 @@ export class PtyHostQuestions {
     finally { await logs.release(id, 'plugin'); }
   }
 
+  boardRequests(sessionId: string): import('../../shared/boardNext').BoardRequest[] | undefined {
+    // Only inspect in-memory requests. Reading the full history here would make a snapshot open every PTY log.
+    return this.records.get(sessionId)?.flatMap(({ createdAt, userQuestion: q }) =>
+      q.status === 'pending' && this.requests.has(q.questionId)
+        ? [{ id: q.questionId, kind: q.approval ? 'approval' : 'question',
+            ...(q.localOnly ? { desktopOnly: true as const } : { prompt: q.questions[0]?.question?.trim().slice(0, 180) }),
+            since: createdAt, deadlineAt: q.deadlineAt }] : []);
+  }
+
   private publish(sessionId: string): void {
+    this.ctx.sessions?.broadcast?.();
     this.ctx.getWindow()?.webContents.send('pty:hostQuestions', { sessionId, records: this.list(sessionId) });
   }
 }

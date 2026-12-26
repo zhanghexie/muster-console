@@ -1,5 +1,5 @@
 import { setDispatchHarnessConfiguration } from '../agentSession/harnessPickerCatalog';
-import { handle, ipcCaller, ipcRunContext, ownIpcResource } from './handle';
+import { handle, ipcCaller, ipcRunContext, isDesktopMainFrame, ownIpcResource } from './handle';
 import { remoteSchedulerMessage } from '../../shared/humanInteraction';
 import type { ChatMessage } from '../../shared/types';
 import { registerHistorySearchIpc } from './chatSearch';
@@ -270,7 +270,7 @@ export function registerFsIpc(ctx: AppContext, orchestrator: Orchestrator, watch
       if (!questionId) return { ok: false };
       return {
         ok: orchestrator.respondUserQuestion(wsId, questionId, action, args?.answers,
-          ipcRunContext()?.caller.kind === 'desktop' && !!_e.senderFrame && _e.senderFrame === _e.sender.mainFrame)
+          isDesktopMainFrame(_e))
       };
     }
   );

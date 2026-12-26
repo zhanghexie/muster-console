@@ -1,3 +1,7 @@
+import { DELIVERY_GOALS } from '../../../shared/workerDelivery';
+
+export const deliveryGoalProperty = { type: 'string', enum: [...DELIVERY_GOALS],
+  description: 'Expected completion only. Shared: verify or human. Isolated: verify, integrate or human-integrate.' };
 const text = { type: 'string', minLength: 1 };
 export const deliveryRefProperty = { ...text, description: 'Current delivery.deliveryRef from observe. Required on versioned decisions and CLI handoffs.' };
 export const deliveryRefsProperty = { type: 'object', additionalProperties: text, description: 'Versioned session IDs mapped to their observed deliveryRef.' };

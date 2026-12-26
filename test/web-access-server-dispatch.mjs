@@ -38,9 +38,10 @@ require.extensions['.ts'] = (module, filename) => {
 
 const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'web-access-dispatch-'));
 const closeOwnerCalls = [];
+const desktopHandlers = new Map();
 const fakeElectron = {
   app: { getPath: () => fixture, getAppPath: () => root, isReady: () => true },
-  ipcMain: Object.assign(new EventEmitter(), { handle() {} })
+  ipcMain: Object.assign(new EventEmitter(), { handle(id, fn) { desktopHandlers.set(id, fn); } })
 };
 fakeElectron.ipcMain.on('pty:input', (...args) => sentChannels.push(['pty:input', args]));
 const overrides = new Map([
@@ -68,7 +69,7 @@ Module._load = function (request, parent, isMain) {
   return originalLoad.apply(this, arguments);
 };
 const { WebAccessServer } = require(path.join(root, 'src/main/webAccess/server.ts'));
-const { handle, ipcCaller } = require(path.join(root, 'src/main/ipc/handle.ts'));
+const { handle, ipcCaller, isDesktopMainFrame } = require(path.join(root, 'src/main/ipc/handle.ts'));
 
 // 全局 unhandledRejection 侦测：任何逃逸（还原修复的形态）立即失败退出，
 // 不被顶层 await 的评估 rejection 静默吞掉（否则 exit 0 掩盖红）
@@ -115,6 +116,21 @@ const ok = (name) => {
   passed++;
   console.log(`  ✓ ${name}`);
 };
+
+{
+  handle('test:local-question', event => isDesktopMainFrame(event));
+  const check = desktopHandlers.get('test:local-question');
+  const sender = { id: 7, mainFrame: {}, isDestroyed: () => false };
+  assert.equal(await check({ sender, senderFrame: sender.mainFrame }), true);
+  assert.equal(await check({ sender, senderFrame: {} }), false);
+  assert.equal(await check({ sender }), false);
+  send(JSON.stringify({ t: 'invoke', id: 23, channel: 'test:local-question', args: [{ local: true }] }));
+  await settle();
+  const reply = JSON.parse(ws.sent.at(-1));
+  assert.equal(reply.id, 23);
+  assert.equal(reply.result, false);
+  ok('本机专属问答仅认可桌面主框架，Web 参数不能指定应答来源');
+}
 
 // ── 畸形帧全家桶：静默丢弃、无 rejection、不僵死 ──
 {

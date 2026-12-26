@@ -1,7 +1,7 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useState, type ComponentProps, type ReactNode } from 'react';
 import { Alert, Clipboard, Image, Pressable, StyleSheet, Text, View, type ImageSourcePropType, type StyleProp, type ViewStyle } from 'react-native';
-import type { MobilePhase, MobilePlatform } from '@muster/mobile-protocol';
+import type { MobilePlatform } from '@muster/mobile-protocol';
 import { t } from '../i18n';
 import type { MobileDevice } from '../model';
 import { layout, type MobileColors } from './theme';
@@ -17,14 +17,6 @@ export function toneColors(colors: MobileColors, tone: Tone) {
   };
   return palettes[tone];
 }
-
-export const phasePresentation = {
-  needs_you: { label: '需要你', tone: 'attention', icon: 'alert-circle-outline' },
-  working: { label: '进行中', tone: 'active', icon: 'pulse-outline' },
-  error: { label: '失败', tone: 'attention', icon: 'warning-outline' },
-  done: { label: '已完成', tone: 'active', icon: 'checkmark-circle-outline' },
-  idle: { label: '空闲', tone: 'plain', icon: 'time-outline' },
-} as const satisfies Record<MobilePhase, { label: string; tone: Tone; icon: IconName }>;
 
 export const connectionPresentation = {
   online: { label: '在线', tone: 'active' },

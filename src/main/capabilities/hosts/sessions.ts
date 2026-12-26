@@ -339,6 +339,7 @@ export const sessionsHost = {
       rootId?: string;
       task?: string;
       requirements?: RequirementInput;
+      deliveryGoal?: import('../../../shared/workerDelivery').DeliveryGoal;
       previousQueueId?: string;
       asSubagent?: boolean;
       /** 已停用（F-04）：出现即拒（含纯建会话分支）。角色由宿主轮选；显式角色仅剩内部可信路径（重试复用/队列重入直调 delegateTask） */
@@ -371,6 +372,7 @@ export const sessionsHost = {
     // 在 handler 入口统一拒收（覆盖派活与纯建会话两个分支）；重试复用/队列重入直调 delegateTask，不经此面。
     if (Object.hasOwn(args, 'characterId')) throw new Error('sessions.create 不接受 characterId：子代理角色由宿主轮选分配，外部指定已停用');
     if (Object.hasOwn(args, 'crossHarness')) throw new Error('Worker cross-Harness approval is managed in Settings.');
+    if (args.deliveryGoal !== undefined && !args.task?.trim()) throw new Error('deliveryGoal needs a task.');
     if (args.requirements !== undefined && !args.task?.trim()) throw new Error('requirements needs a task.');
     if (args.previousQueueId !== undefined && (!args.task?.trim() || typeof args.previousQueueId !== 'string' || !args.previousQueueId.trim())) {
       throw new Error('previousQueueId requires an exact delegation ID and a new task.');
@@ -631,14 +633,10 @@ export const sessionsHost = {
         : undefined;
       if (isolated) {
         const merge = await ctx.sessions.integrateWorktree(s.id, {
-          acceptanceNote: note,
+          acceptanceNote: [overrideNote, note].filter(Boolean).join('；') || undefined,
           notifyUserOnFail: options?.initiatedBy === 'human'
         }, options?.initiatedBy, options?.signal);
         if (schedulerWorkspace) notifySchedulerIntegration(ctx, s, schedulerWorkspace, merge, note);
-        // 强制验收附记维度门证据，合入自身仍记录正常验收。
-        if (overrideNote) {
-          ctx.sessions.recordAcceptance(s.id, { at: Date.now(), decision: 'passed', note: overrideNote });
-        }
         ctx.sessions.clearDimensionGates(s.id);
         return {
           ok: true,
@@ -647,12 +645,14 @@ export const sessionsHost = {
           merged: true,
         };
       }
-      ctx.sessions.setPhase(s.id, { value: 'done', source: 'user' });
+      const at = Date.now();
       ctx.sessions.recordAcceptance(s.id, {
-        at: Date.now(),
+        at,
         decision: 'passed',
+        actor: options?.initiatedBy === 'human' ? 'human' : isSchedulerInvocation() ? 'scheduler' : undefined,
         note: [overrideNote, note].filter(Boolean).join('；') || undefined
       });
+      ctx.sessions.setPhase(s.id, { value: 'done', source: 'user', ts: at });
       ctx.sessions.clearDimensionGates(s.id);
       if (!s.archived) ctx.sessions.setArchived(s.id, true);
       return {
@@ -998,13 +998,13 @@ export const sessionsHost = {
       }
       const fromSessionId = from?.id ?? (isSchedulerInvocation() ? `orchestrator:${workspaceId}` : 'host');
       if (args.newDelivery !== undefined && typeof args.newDelivery !== 'boolean') throw new Error('newDelivery must be a boolean.');
-      if (args.newDelivery || args.amendment !== undefined || args.requirements !== undefined) {
+      if (args.newDelivery || args.amendment !== undefined || args.requirements !== undefined || args.deliveryGoal !== undefined) {
         if (from || !isSchedulerInvocation() || kind !== 'notice' || args.replyTo !== undefined || args.interrupt ||
             args.subject !== undefined || args.idempotencyKey !== undefined ||
             !args.newDelivery && !args.amendment || args.newDelivery && args.amendment !== undefined) throw new Error('Invalid delivery mail parameters.');
         const target = ctx.sessions.resolveSessionRef({ sessionId: to });
         return decisions(ctx).send(target.id, { text, deliveryRef: args.deliveryRef,
-          newDelivery: args.newDelivery, requirements: args.requirements, amendment: args.amendment }, options?.signal);
+          newDelivery: args.newDelivery, deliveryGoal: args.deliveryGoal, requirements: args.requirements, amendment: args.amendment }, options?.signal);
       }
       if (args.deliveryRef !== undefined && (kind !== 'handoff' || !from || !versionedDelivery(from) ||
           args.interrupt || (to !== 'scheduler' && to !== `orchestrator:${workspaceId}`))) throw new Error('Invalid delivery binding.');

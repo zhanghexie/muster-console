@@ -328,6 +328,7 @@ export function attachDelegateQueue(recovery: DelegateRecovery) {
         removeQueuedDelegate(row.queueId);
       } catch { console.error('[delegate-queue] unable to cancel removed workspace request', row.queueId); }
     }
+    if (recovery.pending.size) recovery.queueChanged();
     for (const id of open) if (queues.get(id)?.length) scheduleDrain(id);
   }
   let shuttingDown: Promise<void> | undefined;

@@ -20,15 +20,17 @@ describe('调度回复悬浮预览', () => {
   it('悬浮卡只显示正文并带入场动画，悬浮本身不清除未读', () => {
     const onOpen = vi.fn();
     const onClose = vi.fn();
-    render(<SchedulerReplyPreviewCard open text={snapshots.alpha.text} anchor={anchor}
+    render(<SchedulerReplyPreviewCard open text="**Alpha** 的[最后一段回复正文](https://example.org)" anchor={anchor}
       onOpen={onOpen} onKeep={vi.fn()} onClose={onClose} />);
     const card = screen.getByRole('dialog', { name: '未读调度回复' });
     expect(card.textContent).toBe('Alpha 的最后一段回复正文');
+    expect(card.querySelector('strong')?.textContent).toBe('Alpha');
+    expect(card.querySelector('a')).toBeNull();
     expect(card.className).toContain('mp-pop');
     fireEvent.mouseEnter(card);
     expect(onOpen).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
-    fireEvent.click(card);
+    fireEvent.click(card.querySelector('strong')!);
     expect(onOpen).toHaveBeenCalledTimes(1);
   });
 

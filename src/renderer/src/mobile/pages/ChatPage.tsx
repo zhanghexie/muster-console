@@ -21,10 +21,11 @@ import {
 } from '../../chatSurface/orchestratorSurface';
 import { useAgentSessionSurface } from '../../chatSurface/agentSessionSurface';
 import { ChatSurfaceView, useChatSurfaceSnapshot } from '../../chatSurface/ChatSurfaceView';
-import { useRuntimesStore, useSessionStore } from '../../store';
+import { useBoardClock } from '../../panels/boardClock';
+import { useChatStore, useRuntimesStore, useSessionStore } from '../../store';
 import { MobileSheet } from '../MobileSheet';
 import { MobilePtyReply } from '../MobilePtyReply';
-import { sessionCapsule, type SessionCapsuleInfo } from '../sessionStatus';
+import { dispatchCapsule, dispatchItem, miniCapsuleClass, mobileItem, sessionCapsule } from '../sessionStatus';
 import { AppLogo } from '../../components/AppLogo';
 import type { MobileChatTarget } from '../nav';
 
@@ -72,7 +73,11 @@ export function ChatPage(props: {
   // 快照订阅与桌面 AgentFloat 同款（消息空态/忙碌胶囊）；流式期间视图本身就在逐帧渲染
   const snap = useChatSurfaceSnapshot(surface);
   const title = isDispatch ? t('调度 Agent') : (session?.name ?? t('会话'));
-  const sessionCap = useMemo(() => (session ? sessionCapsule(session) : null), [session]);
+  const now = useBoardClock();
+  const { schedulerByWs } = useChatStore();
+  const schedulerStatus = schedulerByWs?.[props.wsId];
+  const sessionCap = isDispatch ? dispatchCapsule(dispatchItem(snap, schedulerStatus, now).board)
+    : session ? sessionCapsule(session, mobileItem(session, now)) : null;
 
   const onClear = useCallback((): void => {
     setMenuOpen(false);
@@ -112,12 +117,12 @@ export function ChatPage(props: {
         );
         return;
       }
-      const busyNow = dispatchSurface.getSnapshot().busy;
+      const { board } = dispatchItem(dispatchSurface.getSnapshot(), schedulerStatus);
       dispatchSurface.actions.localEcho?.(
-        t('调度 Agent：{{state}}', { state: busyNow ? t('工作中') : t('待命') })
+        t('调度 Agent：{{state}}', { state: dispatchCapsule(board).label })
       );
     },
-    [dispatchSurface, t]
+    [dispatchSurface, schedulerStatus, t]
   );
 
   const dispatchHeader = useMemo(() => {
@@ -157,11 +162,7 @@ export function ChatPage(props: {
         </button>
         <div className="ma-topbar-title">
           <span className="ma-topbar-name">{title}</span>
-          {isDispatch ? (
-            <span className="ma-mini-capsule work">
-              {snap.busy ? t('工作中') : t('待命')}
-            </span>
-          ) : sessionCap ? (
+          {sessionCap ? (
             <span className={`ma-mini-capsule ${miniCapsuleClass(sessionCap)}`}>
               {sessionCap.label}
             </span>
@@ -227,21 +228,4 @@ export function ChatPage(props: {
       </MobileSheet>
     </div>
   );
-}
-
-/** 会话胶囊 kind → 顶栏迷你胶囊类（mobile.css .ma-mini-capsule*） */
-function miniCapsuleClass(cap: SessionCapsuleInfo): string {
-  if (cap.exited) return 'arch';
-  switch (cap.kind) {
-    case 'active':
-      return 'work';
-    case 'waiting':
-      return 'needs';
-    case 'done':
-      return 'done';
-    case 'error':
-      return 'error';
-    default:
-      return '';
-  }
 }

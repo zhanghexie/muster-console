@@ -26,6 +26,25 @@ const current = entries => new Map(entries.map(entry => [entry.key, entry]));
 const ids = batch => batch.entries.map(entry => entry.key.slice('session:'.length)).sort().join('');
 const workers = [...'ABCDEFGHIJKL'].map(id => worker(id));
 {
+  const human = workerDeliveryLine(scope, worker('human', { goal: 'human', review: 'verified' }));
+  assert.match(human.text, /awaiting human acceptance/);
+  assert.equal(human.closed, undefined);
+  const merge = workerDeliveryLine(scope, worker('merge', { goal: 'integrate', review: 'verified' }));
+  assert.match(merge.text, /awaiting integration/);
+  assert.equal(merge.closed, undefined);
+  assert.equal(workerDeliveryLine(scope, worker('done', { goal: 'verify', review: 'verified' })).closed, true);
+  const lost = workerDeliveryLine(scope, worker('lost', { noticeIssue: 'mismatch' }));
+  assert.match(lost.text, /receipt mismatch/);
+  assert.notEqual(lost.fingerprint, workerDeliveryLine(scope, worker('lost')).fingerprint);
+  const asked = workerDeliveryLine(scope, { ...worker('q'), activity: { kind: 'blocked', event: 'gui-user-question' } });
+  assert.match(asked.text, /human answer/);
+  const manual = workerDeliveryLine(scope, worker('judged', { review: 'verified', goal: 'human-integrate',
+    checks: [{ id: 'c', required: true, manual: true, status: 'unchecked' }],
+    judgments: [{ id: 'c', evidence: 'private', reason: 'private' }] }));
+  assert.match(manual.text, /awaiting human acceptance/);
+  assert.doesNotMatch(manual.text, /private/);
+}
+{
   const baseline = new DeliveryBaseline();
   const first = baseline.prepare(lines(workers));
   assert.equal(ids(first), 'ABCDEFGH');

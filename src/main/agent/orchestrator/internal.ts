@@ -97,6 +97,7 @@ export interface PendingAsk {
   questionId: string;
   since: number;
   deadlineAt: number;
+  approval?: boolean;
   localOnly?: boolean;
   dispose(): void;
   resolve: (o: OrchestratorAskOutcome) => void;

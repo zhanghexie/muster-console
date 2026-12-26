@@ -3,6 +3,7 @@ import React from 'react';
 import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import type { WorkspaceInfo } from '../../src/shared/types';
 import { StoreProvider } from '../../src/renderer/src/store';
+import { getOrchestratorSurface } from '../../src/renderer/src/chatSurface/orchestratorSurface';
 import { WorkspaceDetailPage } from '../../src/renderer/src/mobile/pages/WorkspaceDetailPage';
 import { currentApiMock } from './helpers/api-mock';
 
@@ -18,6 +19,99 @@ beforeEach(() => {
   api.override('runtimes.availability', async () => ({ runtimes: [{ id: 'pi', label: 'Pi', enabled: true, surface: 'chat' }], acpAgents: [], checkedAt: 1 }));
   api.override('sessions.create', async () => ({ id: 'created' }));
 });
+it('手机沿用看板判定，已读问题仍在最前，旧完成胶囊不能盖过检查失败', async () => {
+  const now = Date.now();
+  const base = { type: 'terminal', workspaceId: 'own', runtime: 'pi', lifecycle: 'idle', createdAt: now };
+  const rows = [
+    { ...base, id: 'idle', name: '空会话', pinned: true },
+    { ...base, id: 'worker', name: '报告', phase: { value: 'done', source: 'model', ts: now },
+      meta: { workerCompletionNotice: 'enabled' }, liveStatus: { label: '已完成', kind: 'done', ts: now },
+      workerDelivery: { assignmentId: 'worker:worker', origin: { requestId: 'r', inputId: 'i' }, review: 'pending',
+        revision: 3, round: 1, deliveryRef: 'report', checks: [{ required: true, status: 'fail' }] } },
+    { ...base, id: 'sent', name: '等待核验的报告', meta: { workerCompletionNotice: 'enabled' },
+      workerDelivery: { assignmentId: 'worker:sent', origin: { requestId: 'r', inputId: 'i' }, review: 'pending',
+        revision: 1, round: 1, deliveryRef: 'v1', pendingSince: now - 30000,
+        mail: { messageId: 'm', mailboxWorkspaceId: 'own', storedAt: now - 30000 } } },
+    { ...base, id: 'ask', name: '确认', boardRequests: [{ id: 'a', kind: 'question', desktopOnly: true }] },
+    { ...base, id: 'result', name: '回复', boardReply: { id: 'a1', finishedAt: now } },
+    { ...base, id: 'attention', name: '中断', lifecycle: 'starting', createdAt: 1 }
+  ];
+  currentApiMock().override('sessions.list', async () => ({ sessions: rows, activeId: 'ask',
+    boardQueues: [{ workspaceId: 'own', queued: 3, starting: 0, since: now }] }));
+  const props = p(); render(view(props));
+  await screen.findByText('检查未通过');
+  expect([...document.querySelectorAll('.ma-session-row .session-capsule-label')].map(n => n.textContent))
+    .toEqual(['待答复', '暂无信号', '检查未通过', '待调度处理', '已回复', '空闲']);
+  expect(screen.queryByText('已完成')).toBeNull();
+  expect(screen.getByText(/3 项排队中/)).toBeTruthy();
+  const add = screen.getByRole('button', { name: '新建会话' });
+  expect(add.closest('.ma-topbar')).toBeTruthy();
+  expect(add.closest('.ma-scroll')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '返回' }));
+  expect(props.onBack).toHaveBeenCalledOnce();
+  const first = document.querySelector('.ma-session-row')!;
+  expect(first.textContent).toContain('请在电脑端处理');
+  fireEvent.click(first);
+  expect(props.onOpenChat).toHaveBeenCalledWith('own', { kind: 'session', sessionId: 'ask' });
+});
+
+it('手机工作区展示尚在有效期的归档成果，显示合入数量且不唤醒已归档会话', async () => {
+  const now = Date.now();
+  const row = { type: 'terminal', workspaceId: 'own', runtime: 'pi', archived: true, createdAt: 1 };
+  const receipt = { actor: 'human', decision: 'passed', at: now, repositoryCount: 2,
+    results: [{ repo: 'a', status: 'merged' }, { repo: 'b', status: 'already-merged' }] };
+  currentApiMock().override('sessions.list', async () => ({ activeId: null, sessions: [
+    { ...row, id: 'ok', name: '手机同步', acceptanceLog: [receipt] },
+    { ...row, id: 'old', name: '过期记录', acceptanceLog: [{ ...receipt, at: 1 }] },
+    { ...row, id: 'archived', name: '手动收起' }
+  ] }));
+  const props = p();
+  render(view(props));
+  expect(await screen.findByText('已合入')).toBeTruthy();
+  expect(screen.getByText(/2\/2 个仓库已完成合入/)).toBeTruthy();
+  expect(screen.queryByText(/过期记录/)).toBeNull();
+  expect(screen.queryByText(/手动收起/)).toBeNull();
+  const result = screen.getByText(/手机同步/);
+  expect(result.closest('button')).toBeNull();
+  fireEvent.click(result);
+  expect(props.onOpenChat).not.toHaveBeenCalled();
+});
+
+it('调度卡只呈现当前授权和可见回复，下一次采样撤销已答复的提示', async () => {
+  vi.useFakeTimers();
+  const surface = getOrchestratorSurface(ws.id);
+  const original = surface.getSnapshot();
+  const snapshot = vi.spyOn(surface, 'getSnapshot');
+  try {
+    const question = { role: 'assistant', createdAt: Date.now(), content: 'local details',
+      userQuestion: { status: 'pending', questionId: 'qa', approval: true, localOnly: true } };
+    snapshot.mockReturnValue({ ...original, busy: true, messages: [question] });
+    const props = p();
+    const { container, unmount } = render(view(props));
+    await act(async () => vi.advanceTimersByTimeAsync(0));
+    const card = container.querySelector('.ma-dispatch-card')!;
+    expect(card.textContent).toContain('待授权');
+    expect(card.textContent).toContain('请在电脑端处理');
+    expect(card.textContent).not.toContain('local details');
+    snapshot.mockReturnValue({ ...original, busy: false, messages: [
+      { role: 'assistant', content: '检查**已恢复** [详情](https://example.org/' + 'long/'.repeat(24) + ')', finishedAt: Date.now() }, { host: true, content: 'hidden' }
+    ] });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1600); });
+    expect(card.textContent).toContain('已回复');
+    expect(card.textContent).toContain('检查已恢复 详情');
+    expect(card.querySelector('strong')?.textContent).toBe('已恢复');
+    expect(card.querySelector('a')).toBeNull();
+    expect(card.textContent).not.toContain('https:');
+    expect(card.textContent).not.toContain('待授权');
+    fireEvent.click(card);
+    expect(props.onOpenChat).toHaveBeenCalledWith('own', { kind: 'dispatch' });
+    unmount();
+  } finally {
+    snapshot.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
 const open = async () => {
   const button = screen.getByRole('button', { name: '新建会话' });
   await waitFor(() => expect(button.hasAttribute('disabled')).toBe(false));

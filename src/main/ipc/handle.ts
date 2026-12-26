@@ -58,6 +58,11 @@ const audit: IpcAuditRecord[] = [];
 export function listIpcAudit(): readonly IpcAuditRecord[] { return audit.map(record => ({ ...record })); }
 export function ipcRunContext(): RunContext | undefined { return runScope.getStore(); }
 
+/** Device-only human decisions must originate in the main desktop renderer. */
+export function isDesktopMainFrame(event: IpcMainInvokeEvent | null): boolean {
+  return ipcRunContext()?.caller.kind === 'desktop' && !!event?.senderFrame && event.senderFrame === event.sender.mainFrame;
+}
+
 /** Server-authenticated transport identity, never supplied in renderer arguments. */
 export function ipcCaller(event: IpcMainInvokeEvent): IpcCaller {
   const caller = callerScope.getStore();

@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react-native';
 import { Animated, Clipboard, FlatList, Image, StyleSheet } from 'react-native';
-import type { MobileMessage } from '@muster/mobile-protocol';
+import type { MobileConversation, MobileMessage } from '@muster/mobile-protocol';
 import type { MobileModel, MobileOpenThread } from '../../model';
 import { ThreadScreen } from '../Thread';
 import { useMobileTheme } from '../theme';
@@ -11,7 +11,8 @@ jest.mock('react-native-safe-area-context', () => jest.requireActual('react-nati
 const reference = { hostId: 'desktop', kind: 'agent', id: 'team' } as const;
 const uri = 'file:///cache/picture.png';
 
-function Preview({ message, messages, olderThan, loadOlder, loadImage = async () => uri, onInitialViewportReady, loading = false }: {
+function Preview({ message, messages, board, olderThan, loadOlder, loadImage = async () => uri, onInitialViewportReady, loading = false }: {
+  board?: MobileConversation['board'];
   message?: MobileMessage; messages?: MobileMessage[]; olderThan?: number; loadOlder?: MobileModel['loadOlder'];
   loadImage?: MobileModel['loadImage']; onInitialViewportReady?: () => void; loading?: boolean;
 }) {
@@ -25,7 +26,7 @@ function Preview({ message, messages, olderThan, loadOlder, loadImage = async ()
   const thread: MobileOpenThread = {
     ref: reference, loading, hostName: '桌面', data: loading ? undefined : {
       type: 'thread', target: reference, workspaceId: 'team', workspaceName: '工作区', title: '消息',
-      phase: 'idle', updatedAt: 1, canSend: true, messages: messages ?? (message ? [message] : []), olderThan,
+      phase: 'idle', board, updatedAt: 1, canSend: true, messages: messages ?? (message ? [message] : []), olderThan,
     },
   };
   return <ThreadScreen colors={colors} model={model} thread={thread} initialDraft="" rememberDraft={jest.fn()} close={jest.fn()}
@@ -58,11 +59,23 @@ function readEarlier(height: number) {
 }
 
 beforeEach(() => {
+  jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask', 'setImmediate'] });
   jest.spyOn(Animated, 'timing').mockImplementation(() => ({
     start: complete => complete?.({ finished: true }), stop: () => {}, reset: () => {},
   }));
 });
-afterEach(() => jest.restoreAllMocks());
+afterEach(() => {
+  jest.useRealTimers();
+  jest.restoreAllMocks();
+});
+
+test('the thread header follows the same board summary as the list even with a legacy idle phase', () => {
+  const view = render(<Preview board={{ state: 'approval', group: 'needsYou', since: 1 }} />);
+  expect(screen.getByText('待授权 · 桌面 · 工作区')).toBeOnTheScreen();
+  view.rerender(<Preview board={{ state: 'reply', group: 'done', since: 2 }} />);
+  expect(screen.queryByText(/待授权/)).toBeNull();
+  expect(screen.getByText('已回复 · 桌面 · 工作区')).toBeOnTheScreen();
+});
 
 test('shows the full Chinese list item in a user bubble with a separate image attachment', async () => {
   const bodyText = '手机端打开会话后应显示这段完整说明，2.翻阅较早的消息时保留正在看的位置，3.长按正文可以复制，回到会话后仍能查看图片4.最后检查图片下方的中文长文本能在窄屏自然换行。';
@@ -118,7 +131,7 @@ test('a tap during an authenticated Markdown image load opens its preview after 
   fireEvent.press(screen.getByTestId('message-image-pending'));
   expect(screen.queryByTestId('thread-image-preview')).toBeNull();
   await waitFor(() => expect(request).toHaveBeenCalledWith(reference, 'embedded', 'pending'));
-  finish(uri);
+  await act(async () => finish(uri));
   const viewer = await screen.findByTestId('thread-image-preview');
   expect(within(viewer).UNSAFE_getByType(Image).props.source).toEqual({ uri });
   expect(request).toHaveBeenCalledTimes(1);

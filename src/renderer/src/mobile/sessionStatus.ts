@@ -1,22 +1,22 @@
-/**
- * 手机端会话状态工具：SessionMeta → 看板区（shared/boardStatus 单源推导）与
- * 胶囊样式类。L1 汇总徽标、L2 会话行、L3 顶栏胶囊、needs_y 列表共用。
- *
- * 胶囊词/色两源合一：liveStatus 文案优先（Worker 自报状态最准）；缺失时按
- * 看板状态推导（BOARD_STATUS_PRESENTATION 同一套词）——手机端任何会话都
- * 有状态可见（桌面左栏只在 liveStatus 在场时渲染胶囊）。
- */
+/** Same conclusion as desktop. Shell entries retain their separate runtime semantics. */
 import type { LiveStatusKind, SessionMeta } from '../../../shared/types';
-import {
-  boardStatusOfSession,
-  boardZoneOf,
-  type BoardStatus,
-  type BoardZone
-} from '../../../shared/boardStatus';
+import { boardStatusOfSession, boardZoneOf, type BoardStatus } from '../../../shared/boardStatus';
+import { boardStateText, boardTone, nextBoardItem, type BoardGroup, type BoardSummary } from '../../../shared/boardNext';
+import { t } from '../../../shared/i18n';
+import type { ChatSurfaceSnapshot } from '../../../shared/chatSurface';
+import type { ChatMessage } from '../../../shared/types';
+import type { SchedulerStatus } from '../../../shared/schedulerStatus';
+import { schedulerBoardItem, visibleSchedulerActivity } from '../../../shared/schedulerBoard';
 import { BOARD_STATUS_PRESENTATION } from '../panels/boardPresentation';
 
-export function sessionZone(s: SessionMeta): BoardZone {
-  return boardZoneOf(boardStatusOfSession(s));
+export function mobileItem(s: SessionMeta, now = Date.now()): BoardSummary {
+  if (s.launchKind !== 'shell') return nextBoardItem(s, now);
+  const status = boardStatusOfSession(s, now);
+  return { group: boardZoneOf(status), state: status === 'working' ? 'working' : 'terminal', since: s.lastUsedAt ?? s.createdAt };
+}
+
+export function sessionZone(s: SessionMeta, now = Date.now()): BoardGroup {
+  return mobileItem(s, now).group;
 }
 
 /** 终端会话且未归档（手机列表口径：hidden 由主进程 list 已过滤） */
@@ -60,19 +60,44 @@ export interface SessionCapsuleInfo {
   exited: boolean;
 }
 
-/** 会话状态胶囊（L2 行 / L3 顶栏）：liveStatus 优先，缺省按看板状态推导 */
-export function sessionCapsule(s: SessionMeta): SessionCapsuleInfo {
-  const st = boardStatusOfSession(s);
-  if (s.liveStatus) {
-    return {
-      kind: s.liveStatus.kind ?? 'info',
-      label: s.liveStatus.label,
-      exited: st === 'exited'
-    };
+/** Generated progress prose can never override the next decision. */
+export function sessionCapsule(s: SessionMeta, item = mobileItem(s)): SessionCapsuleInfo {
+  if (s.launchKind === 'shell') {
+    const st = boardStatusOfSession(s);
+    return { kind: FALLBACK_KIND[st], label: BOARD_STATUS_PRESENTATION[st].label, exited: st === 'exited' };
   }
-  return {
-    kind: FALLBACK_KIND[st],
-    label: BOARD_STATUS_PRESENTATION[st].label,
-    exited: st === 'exited'
-  };
+  return boardCapsule(item);
+}
+
+function boardCapsule(item: BoardSummary): SessionCapsuleInfo {
+  return { kind: boardTone(item), label: t(boardStateText[item.state]), exited: item.group === 'archived' };
+}
+
+export function dispatchItem(snapshot: Pick<ChatSurfaceSnapshot, 'messages' | 'busy'>, status?: SchedulerStatus, now = Date.now()) {
+  let last: ChatMessage | undefined;
+  for (let i = snapshot.messages.length - 1; i >= 0; i--) {
+    const message = snapshot.messages[i] as ChatMessage;
+    if (visibleSchedulerActivity(message)) { last = message; break; }
+  }
+  return { last, board: schedulerBoardItem({ last, status, busy: snapshot.busy, now }) };
+}
+
+export function dispatchCapsule(item: BoardSummary): SessionCapsuleInfo {
+  return item.state === 'idle' ? { label: t('待命'), kind: 'info', exited: false } : boardCapsule(item);
+}
+
+export function miniCapsuleClass(cap: SessionCapsuleInfo): string {
+  if (cap.exited) return 'arch';
+  switch (cap.kind) {
+    case 'active':
+      return 'work';
+    case 'waiting':
+      return 'needs';
+    case 'done':
+      return 'done';
+    case 'error':
+      return 'error';
+    default:
+      return '';
+  }
 }

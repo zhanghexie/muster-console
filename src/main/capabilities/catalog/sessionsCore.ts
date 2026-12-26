@@ -3,7 +3,7 @@ import type { ToolDef } from './types';
 import { sessionIdProp } from './types';
 import { worktreeSelectionProperty } from './worktreeSelection';
 import { isolationProperty } from '../../../shared/sessionIsolation';
-import { deliveryRefsProperty, requirementsProperty } from './delivery';
+import { deliveryGoalProperty, deliveryRefsProperty, requirementsProperty } from './delivery';
 
 export const SESSIONS_CORE_TOOL_DEFS: ToolDef[] = [
   {
@@ -47,6 +47,7 @@ export const SESSIONS_CORE_TOOL_DEFS: ToolDef[] = [
       type: 'object',
       properties: {
         force: { type: 'boolean', description: "Skip preflight only when necessary." },
+        deliveryGoal: deliveryGoalProperty,
         requirements: requirementsProperty,
         task: {
           type: 'string',

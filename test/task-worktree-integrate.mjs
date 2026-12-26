@@ -11,6 +11,7 @@ const tempRoot = path.join(project, '.tmp'); fs.mkdirSync(tempRoot, { recursive:
 const fixture = fs.mkdtempSync(path.join(tempRoot, 'task-worktree-integrate-'));
 const compile = createSharedCompiler(project, path.join(fixture, 'compiled'));
 const load = rel => import(pathToFileURL(compile(rel)).href);
+const { nextBoardItem } = await load('shared/boardNext.ts');
 const { integrateSessionWorktree } = await load('main/git/worktreeIntegrate.ts');
 const { integrateTaskWorktrees } = await load('main/git/worktreeTaskIntegrate.ts');
 const { mergeIsolateBranch } = await load('main/git/mergeIsolate.ts');
@@ -146,6 +147,8 @@ try {
   await assert.rejects(integrateSessionWorktree(partial.ctx, partial.owner.id, { ...mergeOpts, approvedIntegration: reviewed(partial) }),
     error => error.partial && /fixture-second-group-hook/.test(error.message));
   assert.deepEqual(statuses(partial), [['merged', 'merged'], ['merged', 'failed'], ['not-started']]);
+  const status = nextBoardItem(partial.owner);
+  assert.deepEqual([status.state, status.merged, status.total], ['partial', 3, 5]);
   const after = heads(partial);
   assert.notEqual(after[0], before[0]); assert.notEqual(after[1], before[1]); assert.notEqual(after[3], before[3]);
   assert.equal(after[2], before[2]); assert.equal(after[4], before[4]);
@@ -162,6 +165,8 @@ try {
   assert.deepEqual(statuses(partial), [['already-merged', 'already-merged'], ['already-merged', 'merged'], ['merged']]);
   const final = heads(partial); assert.equal(final[0], after[0]); assert.equal(final[1], after[1]); assert.equal(final[3], after[3]);
   assert.equal(partial.phases.length, 1); assert.equal(partial.acceptances.length, 1);
+  const complete = nextBoardItem({ ...partial.owner, phase: partial.phases[0], acceptanceLog: partial.acceptances });
+  assert.deepEqual([complete.state, complete.merged, complete.total], ['merged', 5, 5]);
   assert.ok(partial.groups.every(group => fs.existsSync(group.path)), 'cleanup is delayed until the result is delivered');
   await new Promise(resolve => setTimeout(resolve, 2800));
   assert.equal(partial.archived.length, 1, 'successful multi-group integration schedules archive');

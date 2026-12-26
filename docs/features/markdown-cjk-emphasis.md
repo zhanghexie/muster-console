@@ -38,7 +38,7 @@ ZWSP **必须插在定界符内侧**：`**a。\u200b**b` 能解析，`**a。**\u
 
 ## 3. 接线
 
-`MarkdownBody` 是唯一 ReactMarkdown 入口（`ChatMarkdownBody` → 调度/GUI 会话；FileEditor md 预览；TextToolResultCard；MobileFiles）。兼容层挂在这里即两表面 + 预览一起生效。
+`MarkdownBody.tsx` 为会话、文件、工具结果卡等完整正文提供 `MarkdownBody`，为[看板卡片](global-board.md)提供行内 `MarkdownPreview`。两者都先处理中文强调，再由同一组 remark 插件解析并去掉辅助零宽字符。
 
 ```
 text → softenCjkMarkdownEmphasis（跳过代码，必要时插 ZWSP）

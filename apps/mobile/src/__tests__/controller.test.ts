@@ -779,7 +779,7 @@ test('a failed snapshot write cannot revive a dismissed reply at the same timest
   expect(client.getSnapshot().recent).toEqual([]);
   expect(client.getSnapshot().unreadRecent).toEqual([]);
   const scope = { hostId: host, credentialId: invite(host).credentialId };
-  expect(mockWriteSnapshot).toHaveBeenCalledWith(scope, { ...latest, observation: 9 });
+  expect(mockWriteSnapshot).toHaveBeenCalledWith(scope, { ...latest, observation: 9, syncedAt: expect.any(Number) });
   expect(mockSaveRecentState).toHaveBeenCalledWith(scope, {
     entries: [[key, seen.updatedAt]], pinned: [key], emptyTargets: [emptyKey], observation: 9,
     activity: [[key, seen.updatedAt, seen.preview, false]],

@@ -17,6 +17,8 @@
 
 `boardReplyPreview?: string` 保存 GUI 会话最近助手正文的最后一句（最多 240 个 Unicode 字符），由 GUI 历史正常加载及输出持久化时更新，清空会话时删除；缺字段的旧会话在下次正常打开时补齐。看板直接消费此字段，不为预览读取完整会话历史；CLI 不生成该字段。细节见 [全局看板](global-board.md)。
 
+`boardReply` 保存可见普通回复的消息 ID 和结束时间，失败、取消、空回复或更新的输入会清除它。历史预览文本独立保留，不能替代本轮结果。`boardRequests`、`boardVerifyingSince`、`boardGatePending` 由 `SessionsService.project` 在读取时附加。`sessions:list` 与 `sessions:changed` 另带每个工作区的 `boardQueues`，注册后的任务不再计入。会话与工作区的可见性仍由原有权限确定。见[看板状态](board-status.md)。
+
 调度 Agent 落盘会话（Pi jsonl / 聊天桶）**不是** `SessionMeta`，没有 `statusToken`。它的 phase 走独立通道 `orchestrator:<workspaceId>`（`scheduler-status.json` + `scheduler:status`），不进原生会话列表 / 看板，模型侧 sessions.observe 额外生成调度快照；见 [board-status.md](board-status.md)「调度自身的状态通道」。其源根/cwd/管理根物理身份存于 Pi 的 `muster-workspace-source` custom entry，不进入模型历史。已有对话不随默认根或排序移动；目录快照变更时重建连接并续用同一会话文件，冷启动读 header 再重验 metadata，失效来源/缺失文件拒绝自动改根。分叉继承原档案来源，原文件只读，新文件即使只有用户消息也立即落盘；SDK 等待期间正文、选择资格、会话绑定或结构变化则拒绝覆盖并清理本次未绑定文件；分叉开始时捕获 `liveThinkingOnly`：仅实时显示时，复制的 UI 消息与持久化版本校验都剥离思考字段/片段；保留思考时，思考变化也使分叉失效。等待 SDK 或落盘期间改变该配置会拒绝分叉并清理未绑定文件。异步收口的撤回/审查回执本来就从分叉剥离，仍写入原事实日志但不推进分叉源版本，避免正常回合刚结束时被无关回执打断。回合记忆等待、模型执行、压缩与分叉期间保持全部引用根占用，具体装配和限制见 [调度提示词](scheduler-prompt-injection.md)。
 
 ### GUI 初始化和单行持久化

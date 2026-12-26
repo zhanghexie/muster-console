@@ -2,7 +2,7 @@
  * GUI（chat surface）Worker 会话 IPC：与调度 agent:* 频道分开。
  * 审批响应只经 respondApproval 送达主进程；渲染层不改本地消息状态。
  */
-import { handle, ipcCaller, ownIpcResource, type IpcCaller } from './handle';
+import { handle, ipcCaller, isDesktopMainFrame, ownIpcResource, type IpcCaller } from './handle';
 import { registerHistorySearchIpc } from './chatSearch';
 import { pagedSearchCursor } from '../chatHistorySearch';
 import { listModelRequests, readModelRequest, readCompressionTrace, recordingToken, setModelRequestRecording } from '../agentSession/modelRequestStore';
@@ -243,7 +243,7 @@ export function registerAgentSessionIpc(ctx: AppContext): void {
               String(args?.sessionId ?? ''),
               String(args?.questionId ?? ''),
               args?.action === 'abort' ? 'abort' : 'answer',
-              args?.answers
+              args?.answers, isDesktopMainFrame(_e)
             )
           }
         : { ok: false }

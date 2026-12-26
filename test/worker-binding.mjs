@@ -360,10 +360,24 @@ for (const tool of ACTOR_BOUND_TOOL_IDS) {
     await new Promise(resolve => setImmediate(resolve));
     const question = server.questions.list(worker.id).at(-1)?.userQuestion;
     assert.equal(question?.status, 'pending');
+    const [card] = server.questions.boardRequests(worker.id);
+    assert.equal(card.id, question.questionId);
+    assert.equal(card.kind, 'approval', 'confirmation is carried on the question channel');
+    assert.equal(card.desktopOnly, undefined, 'standard PTY questions support mobile answers');
+    assert.ok(card.deadlineAt > card.since);
     deps.invalidateDeliveryAuthority(server.ctx, worker);
     assert.equal(server.questions.respond(worker.id, question.questionId, 'answer'), false);
     assert.equal(server.questions.list(worker.id).at(-1)?.userQuestion.status, 'aborted');
     assert.match((await ask).text, /stale_delivery/);
+    assert.deepEqual(server.questions.boardRequests(worker.id), []);
+    const local = server.questions.request(worker.id, { questions: [{ id: 'q', question: 'private' }], localOnly: true },
+      new AbortController().signal, () => true);
+    const [restricted] = server.questions.boardRequests(worker.id);
+    assert.equal(restricted.desktopOnly, true);
+    assert.equal(restricted.prompt, undefined);
+    assert.equal(server.questions.respond(worker.id, restricted.id, 'abort'), false);
+    assert.equal(server.questions.respond(worker.id, restricted.id, 'abort', [], true), true);
+    assert.deepEqual(await local, { kind: 'aborted' });
   }
 }
 

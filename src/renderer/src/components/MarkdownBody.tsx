@@ -4,6 +4,8 @@ import React, { isValidElement, memo } from 'react';
 import { createRoot } from 'react-dom/client';
 import { useTranslation } from 'react-i18next';
 import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown';
+import type { Root } from 'mdast';
+import { hasPreviewMarkdown, previewInlineNodes, previewSource } from '../../../shared/markdownPreview';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
@@ -361,6 +363,31 @@ function MarkdownBodyInner({ className, emptyContent, ...content }: Props): Reac
 }
 
 export const MarkdownBody = memo(MarkdownBodyInner);
+
+// Cards can themselves be buttons. Reduce the same parsed Markdown to phrasing
+// content before rendering, so lists, tables and fenced code respect line clamps.
+function remarkPreview(imageLabel: string, source: string) {
+  return (tree: Root) => {
+    const children = previewInlineNodes(tree, imageLabel);
+    // A name like <release> is parsed as raw HTML. Keep its accessible name as text.
+    if (!children.length) children.push({ type: 'text', value: source });
+    tree.children = [{ type: 'paragraph', children }];
+  };
+}
+const PREVIEW_COMPONENTS: Components = { p: ({ children }) => <>{children}</> };
+
+function FormattedPreview({ text }: { text: string }): React.JSX.Element {
+  const { t } = useTranslation();
+  return <span className="md-preview"><ReactMarkdown skipHtml components={PREVIEW_COMPONENTS}
+    remarkPlugins={[...REMARK_PLUGINS, [remarkPreview, t('图片'), text]]}>
+    {guardInlineMathCurrency(softenCjkMarkdownEmphasis(text))}
+  </ReactMarkdown></span>;
+}
+
+export const MarkdownPreview = memo(function MarkdownPreview({ text }: { text: string }) {
+  const source = previewSource(text);
+  return hasPreviewMarkdown(source) ? <FormattedPreview text={source} /> : <>{source}</>;
+});
 
 /**
  * P2-3②：markdown 解析链预热——boot 后空闲时用样本正文跑一遍真实渲染链

@@ -23,7 +23,7 @@ it('看板状态和自由视图都按会话的 GUI、ACP 和 CLI 身份显示图
     { id: 'core', name: 'Core 会话', runtime: 'pi', piModeId: 'creator' },
     { id: 'legacy', name: '旧 ACP 会话', runtime: 'acp' }
   ].map((item): SessionMeta => ({ ...item, type: 'terminal', launchKind: 'agent', workspaceId: 'ws',
-    createdAt: 1, lastUsedAt: 1, status: 'idle', lifecycle: 'idle' }));
+    createdAt: 1, lastUsedAt: 1, status: 'running', lifecycle: 'working' }));
   const mock = currentApiMock();
   mock.override('workspaces.list', async () => ({ workspaces: ws, activeWorkspaceId: 'ws' }));
   mock.override('config.get', async () => ({ workspaces: ws, activeWorkspaceId: 'ws', locale: 'zh-CN' }));

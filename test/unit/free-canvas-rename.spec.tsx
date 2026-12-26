@@ -186,6 +186,7 @@ it('在重命名输入框中点击、拖选和输入时保留画布的多选与�
 
 it('状态视图仍使用原来的右键重命名流程', async () => {
   renderBoard();
+  fireEvent.click(await screen.findByRole('button', { name: /^其他会话/ }));
   const name = await screen.findByRole('button', { name: session.name });
   const input = await startRename(name.closest<HTMLElement>('.board-card')!);
 

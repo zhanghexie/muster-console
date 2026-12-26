@@ -9,6 +9,7 @@ import { t } from '../i18n';
 import { useMobileLocale } from './language';
 import { remarkStripCjkEmphasisZwsp, softenCjkMarkdownEmphasis } from '../../../../src/shared/cjkMarkdownEmphasis';
 import { guardInlineMathCurrency } from '../../../../src/shared/markdownMathGuard';
+import { hasPreviewMarkdown, previewInlineNodes, previewSource } from '../../../../src/shared/markdownPreview';
 import { NativeMath } from './NativeMath';
 import { NativeMermaid } from './NativeMermaid';
 import { CopyButton } from './Primitives';
@@ -214,6 +215,22 @@ function blocks(nodes: RootContent[], ctx: RenderContext): ReactNode[] {
       case 'definition': return null;
     }
   });
+}
+
+/** Keep card text and its screen-reader label in sync. No nested tap targets. */
+export function useMarkdownPreview(text: string | undefined, colors: MobileColors) {
+  const locale = useMobileLocale();
+  return useMemo(() => {
+    const source = previewSource(text ?? '');
+    const tree = hasPreviewMarkdown(source) ? parse(source) : undefined;
+    if (!tree) return { label: source, content: source };
+    const nodes = previewInlineNodes(tree, t('会话图片'));
+    const label = nodes.map(selectionText).join('').trim();
+    if (!label) return { label: source, content: source };
+    const ctx: RenderContext = { colors, foreground: colors.text, definitions: new Map(), footnotes: new Map(),
+      renderImage: undefined, onActions: undefined };
+    return { label, content: nodes.map((node, i) => inline(node, i, ctx)) };
+  }, [text, colors, locale]);
 }
 
 export const NativeMarkdown = memo(function NativeMarkdown({ text, colors, foreground = colors.text, renderImage, onActions }: NativeMarkdownProps) {

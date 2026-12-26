@@ -14,6 +14,7 @@ interface DeliveryTurn {
   userInputId?: string;
   userInputDigest?: string;
   active: boolean;
+  lifetime: AbortController;
 }
 
 const current = new AsyncLocalStorage<DeliveryTurn>();
@@ -54,7 +55,7 @@ export async function runWithDeliveryOrigin<T>(bucket: WsAgentBucket, workspaceI
   userInputId: string | undefined, remote: boolean, run: () => Promise<T>,
   options: { text?: string; remoteScope?: string; remoteSignal?: AbortSignal } = {}): Promise<T> {
   const previous = active.get(bucket);
-  if (previous) previous.active = false;
+  if (previous) { previous.active = false; previous.lifetime.abort(); }
   // Pin the exact pre-injection text. An edit under the same message ID must
   // not grant a running tool access to a new instruction it never received.
   // A retry carrying only an IM message ID, a desktop submission or a Worker
@@ -66,11 +67,12 @@ export async function runWithDeliveryOrigin<T>(bucket: WsAgentBucket, workspaceI
   const text = userInputId ? options.text ?? bucket.schedulerSession?.deliverySource?.(userInputId)?.content : undefined;
   const turn = { workspaceId, turnId, schedulerSessionId: bucket.schedulerSession?.sessionId,
     remote, remoteScope: remote ? options.remoteScope : undefined, remoteSignal: remote ? options.remoteSignal : undefined, userInputId,
-    userInputDigest: typeof text === 'string' ? deliveryDigest(text) : undefined, active: true };
+    lifetime: new AbortController(), userInputDigest: typeof text === 'string' ? deliveryDigest(text) : undefined, active: true };
   active.set(bucket, turn);
   try { return await current.run(turn, run); }
   finally {
     turn.active = false;
+    turn.lifetime.abort();
     if (active.get(bucket) === turn) active.delete(bucket);
   }
 }

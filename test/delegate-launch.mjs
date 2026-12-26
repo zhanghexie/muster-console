@@ -291,7 +291,7 @@ try {
         const requirements = saveRequirements(ctx, 'w', id, { sources: ['current:1'] });
         const value = await delegateTask(ctx, { task: 'Read the attachment', runtime, workspaceId: 'w', force: true,
           creationKey: id, isolate: false, select: false, notifyOrchestrator: false, attachments: [attachment(id)],
-          extensionMeta: { deliveryRequirements: requirements.ref, deliveryBranch: session.sessionId, workerCompletionNotice: 'enabled' } });
+          extensionMeta: { deliveryRequirements: requirements.ref, deliveryBranch: session.sessionId, workerCompletionNotice: 'enabled', deliveryGoal: 'human' } });
         assert.equal(value.queued, true);
         assert.ok(!JSON.stringify(recovery.store.restore(recovery.store.get(value.queueId), false)).includes(line));
         return { ...value, ref: requirements.ref };
@@ -328,6 +328,8 @@ try {
         assert.equal(receipt.status, 'handedOff');
         const d = ctx.sessions.peek(receipt.sessionId).workerDelivery;
         assert.equal(d.requirementsRef, item.ref);
+        assert.equal(d.goal, 'human', 'the declared review goal survives a queue restart for GUI and CLI');
+        assert.equal(ctx.sessions.peek(receipt.sessionId).meta?.deliveryGoal, undefined);
         assert.equal(d.round, 1);
       }
       const taskGui = sent.find(message => message.sessionId === inspect(queuedGuiFile.queueId).sessionId && message.opts.workerTask);

@@ -2,7 +2,7 @@ import { useRequestOwner } from '../../hooks/useRequestOwner';
 import { useScopedState } from '../../hooks/useScopedState';
 /**
  * 手机端 L2 工作区详情（mobile-remote-interaction-plan）：置顶调度 Agent 卡
- * （状态胶囊 + 低频消息预览，见 useDispatchDigest）+ 会话列表（needs_you 置顶）；
+ * （状态胶囊 + 低频消息预览，见 useDispatchDigest）+ 按下一步分组的会话列表；
  * 「＋」弹底部抽屉选模式新建 GUI 会话（sessions.create 直建空会话，首条消息在
  * L3 输入框发——与桌面左栏 createTerminal 同一条管线）。
  *
@@ -14,11 +14,19 @@ import { formatRelativeTime } from '../../../../shared/relativeTime';
 import { sessionCliLabel, formatSessionListName } from '../../../../shared/sessionListName';
 import { runtimeSurface } from '../../../../shared/types';
 import { useRuntimesStore, useSessionStore, useWorkspaceStore } from '../../store';
+import { MarkdownPreview } from '../../components/MarkdownBody';
 import { TaskSourceField, useTaskSource } from '../../components/TaskSourceField';
+import { MobileTopbar } from '../MobileTopbar';
 import { MobileSheet } from '../MobileSheet';
 import { useDispatchDigest } from '../useDispatchDigest';
-import { capsuleKindClass, listableSession, sessionCapsule, sessionZone } from '../sessionStatus';
+import { capsuleKindClass, dispatchCapsule, miniCapsuleClass, listableSession, mobileItem, sessionCapsule } from '../sessionStatus';
+import { boardGroupText, compareBoardItems, type BoardGroup } from '../../../../shared/boardNext';
+import { isGlobalBoardSession } from '../../../../shared/boardStatus';
+import { queueLabel } from '../../../../shared/boardQueueLabel';
+import { useBoardClock } from '../../panels/boardClock';
 import { availableRuntimeEntries, runtimeSelectionAvailable, useRuntimeAvailability } from '../../hooks/useRuntimeAvailability';
+
+const groupOrder: BoardGroup[] = ['needsYou', 'attention', 'working', 'done', 'other', 'archived'];
 
 export function WorkspaceDetailPage(props: {
   wsId: string;
@@ -28,7 +36,9 @@ export function WorkspaceDetailPage(props: {
   children?: React.ReactNode;
 }): React.JSX.Element {
   const { t } = useTranslation();
-  const { sessions } = useSessionStore();
+  const { sessions, boardQueues = [] } = useSessionStore();
+  const queue = boardQueues.find(q => q.workspaceId === props.wsId);
+  const now = useBoardClock();
   const { runtimes } = useRuntimesStore();
   const [createOpen, setCreateOpen] = useScopedState([props.wsId], false);
   const [creating, setCreating] = useScopedState([props.wsId], false);
@@ -41,33 +51,38 @@ export function WorkspaceDetailPage(props: {
   const createRequest = useRequestOwner(props.wsId);
 
   const digest = useDispatchDigest(props.wsId);
+  const dispatch = dispatchCapsule(digest.board);
 
-  const rows = useMemo(() => {
-    const own = sessions.filter((s) => listableSession(s) && (s.workspaceId ?? '') === props.wsId);
-    const zoneRank = (s: (typeof own)[number]): number => {
-      const z = sessionZone(s);
-      if (z === 'needsYou') return 0;
-      if (s.pinned) return 1;
-      return 2;
-    };
-    return [...own].sort((a, b) => {
-      const r = zoneRank(a) - zoneRank(b);
-      if (r !== 0) return r;
-      return (b.lastUsedAt ?? b.createdAt) - (a.lastUsedAt ?? a.createdAt);
-    });
-  }, [sessions, props.wsId]);
+  const groups = useMemo(() => {
+    type Row = { s: (typeof sessions)[number]; item: ReturnType<typeof mobileItem> };
+    const groups = new Map<BoardGroup, Row[]>();
+    for (const s of sessions) {
+      if ((s.workspaceId ?? '') !== props.wsId) continue;
+      // Show archived receipts without selecting or reopening a closed session.
+      if (!listableSession(s) && !(s.archived && isGlobalBoardSession(s))) continue;
+      const item = mobileItem(s, now);
+      if (s.archived && item.group !== 'done' && item.group !== 'attention') continue;
+      const group = groups.get(item.group);
+      if (group) group.push({ s, item });
+      else groups.set(item.group, [{ s, item }]);
+    }
+    for (const [group, rows] of groups) rows.sort((a, b) =>
+      (group === 'needsYou' ? 0 : Number(!!b.s.pinned) - Number(!!a.s.pinned)) ||
+      compareBoardItems(a.item, b.item) || a.s.id.localeCompare(b.s.id));
+    return groups;
+  }, [sessions, props.wsId, now]);
 
   const chatRuntimes = useMemo(
     () => availableRuntimeEntries(availability.snapshot, runtimes).filter(r => runtimeSurface(r) === 'chat'),
     [availability.snapshot, runtimes]
   );
 
-  const isChatSession = (s: (typeof rows)[number]): boolean => {
+  const isChatSession = (s: (typeof sessions)[number]): boolean => {
     const entry = s.runtime ? runtimes.find((r) => r.id === s.runtime) : undefined;
     return runtimeSurface(entry) === 'chat';
   };
 
-  const onRowTap = (s: (typeof rows)[number]): void => {
+  const onRowTap = (s: (typeof sessions)[number]): void => {
     props.onOpenChat(props.wsId, { kind: 'session', sessionId: s.id });
   };
 
@@ -93,11 +108,17 @@ export function WorkspaceDetailPage(props: {
 
   return (
     <div className="ma-page-body ma-ws-detail">
-      {props.children}
+      <MobileTopbar title={workspace?.name ?? t('工作区')} onBack={props.onBack}>
+        {props.children}
+        <button type="button" className="ma-topbar-btn ma-create-session" aria-label={t('新建会话')}
+          disabled={creating || !workspace} onClick={() => setCreateOpen(true)}>
+          ＋
+        </button>
+      </MobileTopbar>
       <main className="ma-scroll">
         <button
           type="button"
-          className={`ma-dispatch-card${digest.busy ? ' busy' : ''}`}
+          className={`ma-dispatch-card${dispatch.kind === 'active' ? ' busy' : ''}`}
           onClick={() => props.onOpenChat(props.wsId, { kind: 'dispatch' })}
         >
           <span className="ma-dispatch-icon" aria-hidden>
@@ -106,56 +127,52 @@ export function WorkspaceDetailPage(props: {
           <span className="ma-ws-info">
             <span className="ma-ws-name">{t('调度 Agent')}</span>
             <span className="ma-ws-sub">
-              {digest.preview ||
-                (digest.busy ? t('正在处理…') : t('工作区管家：对话 / 状态 / 远程审批'))}
+              {digest.board.desktopOnly ? t('请在电脑端处理') : digest.preview ? <MarkdownPreview text={digest.preview} /> :
+                (dispatch.kind === 'active' ? t('正在处理…') : t('工作区管家：对话 / 状态 / 远程审批'))}
             </span>
           </span>
-          <span className={`ma-mini-capsule ${digest.busy ? 'work' : ''}`}>
-            {digest.busy ? t('工作中') : t('待命')}
+          <span className={`ma-mini-capsule ${miniCapsuleClass(dispatch)}`}>
+            {dispatch.label}
           </span>
         </button>
 
-        <div className="ma-section-title">{t('会话')}</div>
-        {rows.length === 0 ? (
-          <div className="ma-empty">{t('暂无会话，点右上角「＋」新建')}</div>
-        ) : (
-          rows.map((s) => {
-            const cap = sessionCapsule(s);
-            return (
-              <button
-                type="button"
-                key={s.id}
-                className={`ma-session-row${sessionZone(s) === 'needsYou' ? ' needs' : ''}${
-                  isChatSession(s) ? '' : ' is-cli'
-                }`}
-                onClick={() => onRowTap(s)}
-              >
+        {groups.size === 0 && !queue && <div className="ma-empty">{t('暂无会话，点右上角「＋」新建')}</div>}
+        {groupOrder.map(group => {
+          const items = groups.get(group) ?? [];
+          const pending = group === 'working' && queue;
+          if (!items.length && !pending) return null;
+          return <React.Fragment key={group}>
+            <div className="ma-section-title">{t(boardGroupText[group])}</div>
+            {pending && <div className="board-queue-line">{queueLabel(pending)}</div>}
+            {items.map(({ s, item }) => {
+              const cap = sessionCapsule(s, item);
+              const desktop = item.desktopOnly || group === 'needsYou' && !['question', 'approval'].includes(item.state);
+              const detail = [
+                desktop && t('请在电脑端处理'),
+                item.total && t('{{merged}}/{{total}} 个仓库已完成合入', { merged: item.merged ?? 0, total: item.total }),
+                item.failed && t('{{n}} 项必需检查未通过', { n: item.failed }),
+                item.missing && t('{{n}} 项必需检查缺少依据', { n: item.missing }),
+                (item.pending ?? 0) > 1 && t('另有 {{n}} 项', { n: (item.pending ?? 1) - 1 }),
+                s.archived && t('已归档'), formatRelativeTime(item.since)
+              ].filter(Boolean).join(' · ');
+              const content = <>
                 <span className="ma-ws-info">
-                  <span className="ma-ws-name">
-                    {formatSessionListName(s.name, sessionCliLabel(s, runtimes))}
-                  </span>
-                  <span className="ma-ws-sub">
-                    {formatRelativeTime(s.lastUsedAt ?? s.createdAt)}
-                  </span>
+                  <span className="ma-ws-name"><MarkdownPreview text={formatSessionListName(s.name, sessionCliLabel(s, runtimes))} /></span>
+                  <span className="ma-ws-sub">{detail}</span>
                 </span>
                 <span className={capsuleKindClass(cap.kind) + (cap.exited ? ' dim' : '')}>
                   <span className="session-capsule-label">{cap.label}</span>
                 </span>
-              </button>
-            );
-          })
-        )}
+              </>;
+              if (s.archived) return <div key={s.id} className="ma-session-row receipt">{content}</div>;
+              return <button key={s.id} type="button" onClick={() => onRowTap(s)}
+                className={`ma-session-row${group === 'needsYou' ? ' needs' : ''}${isChatSession(s) ? '' : ' is-cli'}`}>
+                {content}
+              </button>;
+            })}
+          </React.Fragment>;
+        })}
       </main>
-
-      <button
-        type="button"
-        className="ma-fab"
-        aria-label={t('新建会话')}
-        disabled={creating || !workspace}
-        onClick={() => setCreateOpen(true)}
-      >
-        ＋
-      </button>
 
       <MobileSheet open={createOpen} onClose={() => { if (!creating) setCreateOpen(false); }} title={t('新建会话')}>
         <TaskSourceField source={source} disabled={creating} />

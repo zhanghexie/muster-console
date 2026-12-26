@@ -2327,6 +2327,22 @@ async function testPermissionOptIn() {
   assert.equal((await queued).approved, false);
   const question = callbacks.requestUserQuestion({ questions: [{ id: 'question', question: 'Choose', options: [] }] });
   await waitUntil('ordinary question', () => !!host.entries.get(row.id).activeUserQuestion);
+  const cards = host.boardRequests(row.id);
+  assert.deepEqual(cards.map(item => item.kind), ['question', 'approval']);
+  assert.ok(cards.every(item => item.since && item.deadlineAt >= item.since && item.id));
+  assert.equal(cards[0].prompt, 'Choose');
+  const subStop = new AbortController();
+  const sub = host.requestSubagentApproval(row.id, { toolCallId: 'sub', toolName: 'subagent',
+    input: { raw: 'not a preview' }, nativeChoices: allow }, subStop.signal);
+  await waitUntil('subagent request', () => host.boardRequests(row.id).length === 3);
+  const subCard = host.boardRequests(row.id).at(-1);
+  assert.equal(subCard.kind, 'approval');
+  assert.ok(subCard.since && subCard.deadlineAt > subCard.since);
+  assert.ok(!JSON.stringify(subCard).includes('not a preview'));
+  subStop.abort();
+  assert.equal((await sub).approved, false);
+  assert.deepEqual(host.boardRequests(row.id), cards);
+  assert.doesNotMatch(JSON.stringify(cards), /persistent-native|exact-allow-2|toolCallId/);
   assert.equal((await host.setConfigurePermissions(row.id, false)).ok, true);
   assert.deepEqual(await first, { approved: true, nativeChoiceId: 'exact-allow-2' });
   assert.ok(host.entries.get(row.id).activeUserQuestion, 'ordinary questions are not answered by a permission toggle');
@@ -2334,6 +2350,15 @@ async function testPermissionOptIn() {
   const pendingQuestion = host.entries.get(row.id).activeUserQuestion;
   host.respondUserQuestion(row.id, pendingQuestion.questionId, 'abort');
   assert.equal((await question).kind, 'aborted');
+  assert.deepEqual(host.boardRequests(row.id), []);
+  const local = callbacks.requestUserQuestion({ questions: [{ id: 'local', question: 'private' }], localOnly: true });
+  await waitUntil('desktop-only question', () => !!host.entries.get(row.id).activeUserQuestion);
+  const [restricted] = host.boardRequests(row.id);
+  assert.equal(restricted.desktopOnly, true);
+  assert.equal(restricted.prompt, undefined);
+  assert.equal(host.respondUserQuestion(row.id, restricted.id, 'abort'), false);
+  assert.equal(host.respondUserQuestion(row.id, restricted.id, 'abort', undefined, true), true);
+  assert.equal((await local).kind, 'aborted');
   state.queue.push({ type: 'text-delta', delta: 'done' });
   state.queue.push({ type: 'turn-complete' });
   await waitUntil('turn complete', () => !host.isBusy(row.id));
@@ -2414,6 +2439,7 @@ async function testAutomaticPlanApproval() {
   await waitUntil('plan confirmation', () => !!host.entries.get(row.id).activeUserQuestion);
   const question = host.getHistory(row.id).messages.at(-1).userQuestion;
   assert.equal(question?.approval, true);
+  assert.equal(host.boardRequests(row.id)[0].kind, 'approval');
   assert.equal(question?.status, 'pending');
   assert.equal((await host.setConfigurePermissions(row.id, false)).ok, true);
   const decision = await waiting;

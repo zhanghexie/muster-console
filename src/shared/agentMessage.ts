@@ -32,6 +32,7 @@ export interface AgentMessageMeta {
   /** Host routing only. Removed from model-facing mailbox results. */
   deliveryScope?: string;
   deliveryExecutionId?: string;
+  deliveryWorkerId?: string;
   deliveryRequirementsRef?: string;
   /** Host-created assignment for a GUI Worker. */
   initialAssignment?: true;
@@ -289,6 +290,7 @@ export function coerceAgentMessageMeta(v: unknown): AgentMessageMeta | undefined
   const meta: AgentMessageMeta = {
     ...(typeof o.deliveryScope === 'string' && /^(?:local|[a-f0-9]{64})$/.test(o.deliveryScope)
       ? { deliveryScope: o.deliveryScope } : {}),
+    ...(clipMetaStr(o.deliveryWorkerId, 150) ? { deliveryWorkerId: clipMetaStr(o.deliveryWorkerId, 150) } : {}),
     ...(clipMetaStr(o.deliveryExecutionId, 150) ? { deliveryExecutionId: clipMetaStr(o.deliveryExecutionId, 150) } : {}),
     ...(typeof o.deliveryRound === 'number' && Number.isSafeInteger(o.deliveryRound) && o.deliveryRound > 0
       ? { deliveryRound: o.deliveryRound } : {}),

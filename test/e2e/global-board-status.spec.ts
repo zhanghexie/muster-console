@@ -71,7 +71,7 @@ test('GUI 新回合清旧完成态；静默保持运行；调度刷新后从主�
     expect((await row())?.activity?.guiTurn).toBe(true);
     await win.locator('.chrome-gboard-btn').click();
     const card = win.locator('.board-grid .board-card').filter({ has: win.getByRole('button', { name: '静默任务', exact: true }) });
-    await expect(card.locator('.session-rail-status')).toHaveText('工作中');
+    await expect(card.locator('.session-rail-status')).toHaveText('执行中');
     // Real renderer → preload → delivery owner. A stale version is rejected
     // before the current preview can be accepted from the same board.
     const stale = await win.evaluate(() => window.api.sessions.deliveryPreview({
@@ -80,6 +80,8 @@ test('GUI 新回合清旧完成态；静默保持运行；调度刷新后从主�
     expect(stale.ok).toBe(false);
     if (!stale.ok) expect(stale.error).toContain('stale_delivery');
     const delivery = win.locator('.board-grid .board-card').filter({ hasText: '交付验收' });
+    await expect(delivery.locator('.session-rail-status')).toHaveText('待验收');
+    await expect(win.locator('.board-grid [data-zone]')).toHaveCount(3);
     await delivery.click({ button: 'right' });
     await win.locator('#ctx-item-review-accept').click();
     const confirm = win.getByRole('dialog', { name: /第 2 轮交付/ });
@@ -90,12 +92,17 @@ test('GUI 新回合清旧完成态；静默保持运行；调度刷新后从主�
     const accepted = await win.evaluate(async () => (await window.api.sessions.list()).sessions
       .find(session => session.id === 'board-delivery'));
     expect(accepted?.archived).toBe(true);
+    await expect(delivery.locator('.session-rail-status')).toHaveText('已验收');
+    await expect(win.locator('[data-zone="done"] .board-card').filter({ hasText: '交付验收' })).toHaveCount(1);
+    await win.locator('[data-scope="archived"]').click();
+    await expect(win.locator('[data-zone="archived"]')).toContainText('交付验收');
+    await win.locator('[data-scope="overview"]').click();
     expect(accepted?.acceptanceLog).toHaveLength(1);
     expect(accepted?.acceptanceLog?.[0]).toMatchObject({ actor: 'human', decision: 'passed', deliveryRef: 'board-v3', round: 2 });
     // Advance only renderer time: the real Host still owns an unfinished request.
     await win.clock.install();
     await win.clock.fastForward(600_001);
-    await expect(card.locator('.session-rail-status')).toHaveText('工作中');
+    await expect(card.locator('.session-rail-status')).toHaveText('执行中');
     const rejection = await win.evaluate(async () => {
       try { await window.api.sessions.review({ sessionId: 'board-worker', decision: 'passed' }); return ''; }
       catch (error) { return String(error); }
@@ -104,7 +111,9 @@ test('GUI 新回合清旧完成态；静默保持运行；调度刷新后从主�
     expect((await row())?.archived).not.toBe(true);
     reply(held.get('worker')!); held.delete('worker');
     await expect.poll(async () => (await row())?.activity?.kind).toBe('idle');
-    await expect(card.locator('.session-state')).toHaveAttribute('aria-label', '空闲');
+    await expect.poll(async () => (await row())?.boardReply?.finishedAt).toBeTruthy();
+    await expect(card.locator('.session-rail-status')).toHaveText('已回复');
+    await expect(win.locator('[data-zone="done"]')).toContainText('静默任务');
 
     await win.evaluate(ws => window.api.chat.setMode('default', ws), ws);
     expect((await win.evaluate(ws => window.api.chat.send('hold-board-scheduler', ws), ws)).accepted).toBe(true);

@@ -24,7 +24,8 @@ function workerPreview(message: GuiChatMessage, generatedImages: boolean): strin
       const continuation = workerTextLine(message.parts.slice(Math.max(0, anchorPartIndex)));
       if (continuation) return continuation;
     }
-    const label = t('提问');
+    const label = message.userQuestion.approval ? t('审批') : t('提问');
+    if (message.userQuestion.localOnly) return label;
     const question = mobilePreviewText(message.userQuestion.questions[0]?.question ?? '').trim();
     return question ? `${label} · ${question}`.slice(0, 240) : label;
   }

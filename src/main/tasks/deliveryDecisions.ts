@@ -2,13 +2,15 @@ import { randomUUID } from 'node:crypto';
 import type { SessionMeta } from '../../shared/types';
 import { canCompleteAndArchiveSession, canReviewSession } from '../../shared/boardReview';
 import { dimensionGateDetailText, dimensionGateOverrideNote, hasRedGate } from '../../shared/dimensionGates';
-import { versionedDelivery, type DeliveryCandidate, type DeliveryJudgment, type DeliveryRepositoryResult, type VersionedDelivery } from '../../shared/workerDelivery';
+import { requiresHumanReview, versionedDelivery, type DeliveryCandidate, type DeliveryJudgment, type DeliveryRepositoryResult, type VersionedDelivery } from '../../shared/workerDelivery';
 import { readAgentMessageEntry } from '../metaAgent/messageStore';
 import { WorktreeIntegrationError, type IntegrateWorktreeOpts } from '../git/worktreeIntegrate';
 import { deliveryDigest, readRequirements } from './deliveryRequirements';
 import { expectDelivery, revise, sourceCandidates, type DeliveryRounds } from './deliveryRounds';
 import { acceptance, authorizeDelivery, closed, boundedNote, deliveryBusy, evidenceBlock, evidenceIds, requireJudgments, type DeliveryActor } from './deliveryPolicy';
 import { DeliveryReturn, type ReturnInput } from './deliveryReturn';
+import { currentDeliveryTurn } from '../agent/orchestrator/deliveryOrigin';
+import { trackVerification } from './deliveryVerification';
 
 export interface DeliveryReviewInput {
   deliveryRef?: string;
@@ -77,8 +79,9 @@ export class DeliveryDecisions {
         candidate, previewRef: candidate?.length ? this.previewRef(d, candidate, actor) : undefined,
         checks: d.checks ?? [], evidence: evidenceIds(d), block,
         criteria: q?.criteria.map(c => ({ id: c.id, kind: c.kind, description: c.description, required: c.required !== false })),
-        canVerify: !block, canPass: !block && canReviewSession(this.ctx.sessions.get(id) ?? row),
-        canIntegrate: !block && !!candidate?.length, judgments: d.judgments };
+        canVerify: !block,
+        canPass: !block && (actor === 'human' || !requiresHumanReview(d)) && canReviewSession(this.ctx.sessions.get(id) ?? row),
+        canIntegrate: !block && !requiresHumanReview(d) && !!candidate?.length, judgments: d.judgments };
     });
   }
 
@@ -118,9 +121,9 @@ export class DeliveryDecisions {
       if (row.archived) throw new Error('stale_delivery');
       const passing = decision === 'passed' || decision === 'verified' || decision === 'integrate';
       const isolated = !!(row.worktreePath && row.worktreeBranch);
-      if (!decision || !['passed', 'verified', 'integrate', 'rejected', 'processed', 'deferred', 'linkEvidence'].includes(decision) ||
+      if (!decision || !['passed', 'verified', 'integrate', 'rejected', 'processed', 'deferred', 'linkEvidence', 'verifying'].includes(decision) ||
           decision === 'integrate' && (!isolated || !mergeOptions) ||
-          decision !== 'integrate' && !!mergeOptions || actor === 'human' && ['verified', 'linkEvidence', 'integrate'].includes(decision) ||
+          decision !== 'integrate' && !!mergeOptions || actor === 'human' && ['verified', 'linkEvidence', 'integrate', 'verifying'].includes(decision) ||
           input.previewRef !== undefined && (!isolated || !passing) || input.judgments !== undefined && !passing ||
           input.evidenceId !== undefined && decision !== 'linkEvidence' ||
           input.skipDimensionGate !== undefined && (decision !== 'passed' || typeof input.skipDimensionGate !== 'boolean') ||
@@ -133,6 +136,28 @@ export class DeliveryDecisions {
         authorizeDelivery(row, actor, this.ctx);
         if (this.rounds.row(id) !== row) throw new Error('stale_delivery');
       };
+      if (decision === 'verifying') {
+        const turn = currentDeliveryTurn(row.workspaceId);
+        if (!turn || turn.remoteSignal?.aborted || turn.schedulerSessionId !== d.origin.schedulerSessionId)
+          throw new Error('A live originating scheduler turn is required.');
+        if (d.review !== 'pending' || deliveryBusy(this.ctx, row) || row.eventWriteFault)
+          throw new Error('evidence_missing: no settled delivery.');
+        if (d.verification?.turnId === turn.turnId && d.verification.deliveryRef === d.deliveryRef)
+          return { ok: true as const, decision, sessionId: id, deliveryRef: d.deliveryRef };
+        const verification = { turnId: turn.turnId, deliveryRef: d.deliveryRef, startedAt: Date.now() };
+        const release = trackVerification(verification, turn, () => {
+          if (versionedDelivery(row)?.verification === verification) this.ctx.sessions.broadcast();
+        });
+        try {
+          await this.ctx.sessions.commitDelivery(row, d, { ...d, verification }, { validate: () => {
+            validate();
+            if (!turn.active || turn.remoteSignal?.aborted || deliveryBusy(this.ctx, row)) throw new Error('stale_delivery');
+          } });
+        } catch (error) { release(); throw error; }
+        return { ok: true as const, decision, sessionId: id, deliveryRef: d.deliveryRef };
+      }
+      if (requiresHumanReview(d) && actor !== 'human' && (decision === 'passed' || decision === 'integrate'))
+        throw new Error('This delivery requires a human acceptance decision.');
       if (decision === 'processed') {
         const guard = () => {
           validate();
@@ -174,7 +199,7 @@ export class DeliveryDecisions {
       const reviewNote = [overrides ? dimensionGateOverrideNote(dimensionGateDetailText(gate)) : undefined, note].filter(Boolean).join(' · ') || undefined;
       if (decision === 'verified' || !isolated) {
         const result = decision === 'verified' ? 'verified' as const : 'passed' as const;
-        const next = revise(d, { review: result, judgments, lastDecision: { fingerprint, decision: result } });
+        const next = revise(d, { review: result, judgments, lastDecision: { fingerprint, deliveryRef: d.deliveryRef, decision: result } });
         await this.ctx.sessions.commitDelivery(row, d, next, { validate: () => {
           check();
           for (const validateSnapshot of fresh.snapshots) validateSnapshot();
@@ -242,7 +267,7 @@ export class DeliveryDecisions {
         commit: async (results, warnings, note) => {
           completed = results;
           const next = revise(running, { operation: undefined, review: 'passed', candidate, judgments,
-            lastDecision: { fingerprint: decisionFingerprint, decision: 'passed', merged: true },
+            lastDecision: { fingerprint: decisionFingerprint, deliveryRef: d.deliveryRef, decision: 'passed', merged: true },
             lastOperation: { id: op.id, kind: op.kind, expected: d.deliveryRef, fingerprint } });
           await this.ctx.sessions.commitDelivery(row, running, next, { validate,
             record: acceptance(d, actor, 'passed', note, { operationId: op.id, candidate, judgments, warnings, results }) });

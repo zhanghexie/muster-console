@@ -5,6 +5,8 @@ import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import type { SessionMeta, WorkspaceInfo } from '../../../shared/types';
 import { formatRelativeTime } from '../../../shared/relativeTime';
+import { boardIcon, nextBoardItem } from '../../../shared/boardNext';
+import { cardExplanation } from '../panels/boardCardCopy';
 import { sessionDisplayStatus } from '../../../shared/boardStatus';
 import { usePresenceValue, MOTION } from './motion';
 import { SessionStatusIcon } from './StatusIcon';
@@ -74,6 +76,8 @@ export function SessionDetailsCard({ target, session, workspace, runtime, stateL
       setCopyResult({ sessionId: s.id, message: t('复制失败') });
     }
   };
+  const next = s.type === 'terminal' && s.launchKind !== 'shell' ? nextBoardItem(s) : undefined;
+  const description = next ? cardExplanation(s, next, Date.now()) : s.liveStatus?.summary;
   const time = formatRelativeTime(s.lastUsedAt ?? s.createdAt);
   const harness = sessionHarness(s, value.runtime);
   const fields = [
@@ -92,15 +96,12 @@ export function SessionDetailsCard({ target, session, workspace, runtime, stateL
     onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) onSurfaceLeave?.(); }}>
     <header className="session-details-header">
       <strong>{s.name}</strong>
-      <div className="session-details-state"><SessionStatusIcon status={sessionDisplayStatus(s)} size={14} />
+      <div className="session-details-state"><SessionStatusIcon status={next ? boardIcon(next) : sessionDisplayStatus(s)} size={14} />
         <StatusBadge label={value.stateLabel}/>{s.pinned && <span className="session-details-tag">{t('已置顶')}</span>}
       </div>
       {showTime && <span className="session-details-time">{time}</span>}
     </header>
-    {(s.liveStatus?.label || s.liveStatus?.summary) && <div className="session-details-summary">
-      {s.liveStatus.label && <div>{s.liveStatus.label}</div>}
-      {s.liveStatus.summary && s.liveStatus.summary !== s.liveStatus.label && <p>{s.liveStatus.summary}</p>}
-    </div>}
+    {description && description !== value.stateLabel && <div className="session-details-summary"><p>{description}</p></div>}
     <dl className="session-details-fields">{fields.map(field => <React.Fragment key={field.key}>
       <dt>{field.label}</dt><dd className={field.key === 'runtime' && harness ? 'session-details-runtime' : undefined}>
         {field.key === 'runtime' && harness ? <HarnessIcon className="session-details-harness-icon" harnessId={harness.id} size={14} /> : null}

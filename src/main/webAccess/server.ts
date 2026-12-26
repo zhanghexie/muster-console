@@ -522,7 +522,7 @@ export class WebAccessServer {
   bindNotifyBus(bus: NotifyBus): void {
     this.offNotifyBus?.();
     this.offNotifyBus = bus.on((e) => {
-      const label = formatNotifyText(e.sessionName, notifyTriggerLabel(e.trigger));
+      const label = formatNotifyText(e.sessionName, e.label ?? notifyTriggerLabel(e.trigger));
       this.broadcastPush({ type: 'session-status', sessionId: e.sessionId, phase: e.trigger, label });
     });
   }

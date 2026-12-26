@@ -62,27 +62,130 @@
   background: var(--surface-board-column);
 }
 
-/* 列宽不足时横向滚动；TODO 与三列会话状态，展开归档后五列。
- * flex:1 + min-height:0 占满面板剩余高；行高锁 minmax(0,1fr)——行不再被内容撑开，
- * 四列等高锁定在网格高度内，超高由列井自己滚（用户口径：每列独立滚动） */
+/* Three independently scrolling columns. A narrow panel keeps readable cards and native scrolling. */
+.board-status-body { container: board / inline-size; }
 .board-grid {
   display: grid;
-  grid-template-columns: repeat(var(--board-panel-count, 5), minmax(220px, 1fr));
+  grid-template-columns: repeat(var(--board-panel-count, 3), minmax(0, 1fr));
   grid-template-rows: minmax(0, 1fr);
-  min-width: 0;
+  min-inline-size: 0;
   gap: var(--board-divider-width);
-  /* Keep the existing view-switch paint buffer without adding layout height. */
-  padding: 8px var(--board-divider-width) 16px;
-  margin: -8px 0 -16px;
   background: var(--surface-board-column);
   overflow-x: auto;
   flex: 1;
   min-height: 0;
-  /* 归档列开合：列轨道宽度平滑重排（Chromium 支持 track 过渡；归档列本体瞬时挂载，
-     入场见 .board-column-archive 的 one-shot keyframes） */
-  transition: grid-template-columns var(--dur-panel) var(--ease-standard);
 }
 
+.board-scopes {
+  display: flex;
+  gap: 4px;
+  margin-inline: var(--board-divider-width);
+  padding-block: 2px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  overflow-x: auto;
+  flex: none;
+}
+.board-scopes button, .board-card-action, .board-show-all, .board-exceptions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-block-size: 28px;
+  font: inherit;
+  font-size: var(--font-caption);
+  color: var(--fg-secondary);
+  border: none;
+  background: transparent;
+  border-radius: var(--radius-control);
+  padding-inline: 9px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+:is(.board-scopes button, .board-card-action, .board-show-all, .board-exceptions):focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: -2px;
+}
+:is(.board-scopes button, .board-card-action, .board-show-all):hover { background: var(--interaction-hover); color: var(--fg-primary); }
+.board-scopes button[aria-pressed='true'] { background: var(--interaction-selected); color: var(--fg-selected-primary); font-weight: 500; }
+.board-scopes button span { font-variant-numeric: tabular-nums; }
+.board-scopes .board-focus { margin-inline-start: auto; color: var(--status-warning-fg); border: 1px solid var(--border-subtle); }
+.board-page { padding: 0 var(--board-divider-width) 8px; }
+.board-page > .board-column { flex: 1; }
+.board-exceptions {
+  flex: none;
+  gap: 12px;
+  padding: 7px 12px;
+  margin-block-start: 10px;
+  color: var(--status-danger-fg);
+  background: var(--status-danger-bg);
+  border: 1px solid var(--status-danger-border);
+}
+.board-exceptions strong { font-weight: 500; }
+.board-exceptions > span:first-of-type {
+  min-inline-size: 0;
+  flex: 1;
+  text-align: start;
+  color: var(--fg-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.board-exceptions:hover > span:last-child,
+.board-card-action:hover { text-decoration: underline; text-underline-offset: 3px; }
+.board-list-empty, .board-filter-empty {
+  margin-block: 0;
+  padding: 24px 8px;
+  text-align: center;
+  font-size: var(--font-caption);
+  color: var(--fg-muted);
+}
+.board-column-detail {
+  margin-inline-start: auto;
+  min-inline-size: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: var(--font-caption);
+  font-weight: 400;
+  color: var(--fg-muted);
+}
+.board-card-footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--fg-secondary);
+  font-size: var(--font-caption);
+  margin-block: 4px -4px;
+}
+.board-card-source { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.board-card-action { margin-inline-start: auto; padding-inline: 6px; margin-inline-end: -5px; color: var(--status-info-fg); font-weight: 500; }
+.board-request-deadline { color: var(--status-warning-fg); }
+.board-status-body .board-card-output { font-size: var(--font-control); color: var(--fg-secondary); line-height: 1.5; margin-top: 6px; }
+.board-status-body .board-tone-error .board-card-output { color: var(--status-danger-fg); }
+@container board (width < 810px) {
+  .board-grid { grid-template-columns: repeat(var(--board-panel-count, 3), minmax(min(260px, 100%), 1fr)); }
+  .board-scopes button { padding-inline: 6px; }
+}
+@container board (width < 530px) {
+  .board-scopes { flex-wrap: wrap; }
+  .board-scopes .board-focus { margin-inline-start: 0; }
+  .board-grid { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; grid-auto-rows: max-content; overflow-y: auto; }
+  .board-grid .board-column-body { overflow: visible; }
+}
+
+.board-queue-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  color: var(--fg-secondary);
+  font-size: var(--font-caption);
+  background: var(--interaction-hover);
+  border-radius: var(--radius-control);
+}
+.board-queue-line span { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.board-queue-line strong { font-weight: 500; }
 .board-head-todo { background: var(--fg-secondary); }
 .board-todo-card { cursor: pointer; }
 .board-todo-card:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
@@ -102,32 +205,6 @@
 }
 .board-icon-btn svg { flex: none; }
 .board-filter { position: relative; }
-
-/* 归档列包装层只承担入场动画：它是普通 grid item，必须自己把行高约束传下去
- * （flex 列 + min-height:0 + 子列 flex:1），否则内部 .board-column 拿不到高度
- * 约束、被内容撑开溢出，整板跟着滚（列内滚动的破口） */
-.board-column-archive {
-  min-width: 0;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  animation: board-col-in var(--dur-panel) var(--ease-standard) both;
-}
-
-.board-column-archive > .board-column {
-  flex: 1;
-}
-
-@keyframes board-col-in {
-  from {
-    opacity: 0;
-    transform: translateY(6px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
 
 .board-column {
   position: relative;
@@ -159,6 +236,8 @@
 }
 
 .board-column-title {
+  font: inherit;
+  margin: 0;
   flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
@@ -210,7 +289,8 @@
 
 .board-head-working { background: var(--status-info-fg); }
 .board-head-needs-you { background: var(--status-warning-fg); }
-.board-head-done { background: var(--status-success-fg); }
+.board-head-done { background: var(--fg-secondary); }
+.board-head-attention { background: var(--status-danger-fg); }
 .board-head-archived { background: var(--fg-muted); }
 
 /* 列内原生滚动不显示滚动条，也不占内容宽度。 */
@@ -371,6 +451,9 @@
   align-items: flex-start;
   gap: 6px;
 }
+
+.board-card-output .md-preview { white-space: pre-line; }
+:is(.board-card-output, .board-todo-preview) .md-preview code { word-break: break-all; }
 
 .board-card-output,
 .board-todo-preview {
@@ -795,7 +878,6 @@
 .board-card-failure { overflow-wrap: anywhere; }
 .board-card-failure strong { color: var(--status-danger-fg); }
 .board-card-summary .board-card-capsule:not(.error) { color: var(--fg-secondary); font-weight: 400; }
-.worker-delivery-report .confirm-modal { width: min(640px, calc(100% - 32px)); min-width: 0; }
 
 /* 状态看板紧凑卡：操作与标题同行；标题聚焦后同样可用键盘进入工具栏。 */
 .board-status-body .board-card { padding: 10px 11px; }
@@ -808,6 +890,17 @@
 }
 .board-status-body .board-card-head .session-row-content { min-height: 24px; }
 .board-status-body .board-card-head .session-name { width: 100%; }
+/* A full label takes priority over squeezing the title down to an icon. Keep the
+   sidebar on a single line, but let the board wrap a long status onto its own row. */
+.board-status-body .board-card-head .session-rail-content {
+  min-block-size: 22px;
+  height: auto;
+  flex-wrap: wrap;
+  row-gap: 3px;
+}
+.board-status-body .board-card-head .session-rail-name { flex: 1 1 6em; }
+.board-status-body .board-card-head .session-rail-status { max-width: 100%; height: auto; min-height: 22px; }
+.board-status-body .board-card-head .session-rail-status-label { white-space: normal; overflow-wrap: anywhere; }
 .board-status-body .board-card-head .session-rail-name > .session-name { height: 22px; }
 .board-status-body .board-card:hover .session-harness-icon,
 .board-status-body .board-card:focus-within .session-harness-icon { display: inline-flex; }
@@ -900,7 +993,8 @@
 
 /* 视图主体层（xfade 的每一层 / 非全局时的单层宿主） */
 .board-view-stack {
-  overflow: visible;
+  overflow-x: clip;
+  overflow-y: visible;
   /* Clip sliding pages horizontally while allowing vertical cast shadows. */
   clip-path: inset(-16px 0);
 }

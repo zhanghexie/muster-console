@@ -1,3 +1,4 @@
+import { parseDeliveryGoal, type DeliveryGoal } from '../../../shared/workerDelivery';
 import type { AppContext } from '../../context';
 import { delegateTask } from '../../tasks/delegate';
 import { delegateCreationKey } from '../../tasks/delegateIdentity';
@@ -43,6 +44,7 @@ export const createSessionWithTask = (
       select?: boolean | string;
       notifyOnCompletion?: boolean;
       requirements?: RequirementInput;
+      deliveryGoal?: DeliveryGoal;
       previousQueueId?: string;
       /** 派子代理：父会话由宿主从调用者身份注入（模型无法伪造，见 tools.ts 的 asSubagent） */
       asSubagent?: boolean;
@@ -73,6 +75,8 @@ export const createSessionWithTask = (
       throw new Error('asSubagent 需要会话身份：请从 Worker 会话内调用（宿主从调用链注入父会话）');
     }
     const schedulerAssignment = isSchedulerInvocation() && !actorSessionId && !!args.task?.trim();
+    const deliveryGoal = parseDeliveryGoal(args.deliveryGoal, isolation === 'isolated');
+    if (deliveryGoal && !schedulerAssignment) throw new Error('Only a scheduler assignment accepts deliveryGoal.');
     if (args.requirements !== undefined && !schedulerAssignment) throw new Error('Only a scheduler assignment accepts requirements.');
     if (schedulerAssignment && !target && !args.runtime?.trim()) {
       throw new Error(`Choose a Worker tier with target:{tierId}, or pass an exact targetRef. Configure tiers in ${WORKER_ROUTING_SETTINGS_LOCATION}.`);
@@ -96,6 +100,7 @@ export const createSessionWithTask = (
           workerCompletionNotice: args.notifyOnCompletion === false ? 'silent' : 'enabled',
           ...(turn?.schedulerSessionId ? { deliveryBranch: turn.schedulerSessionId } : {}),
           ...(turn?.remote ? { deliveryRemote: '1', deliveryRemoteScope: turn.remoteScope } : {}),
+          ...(deliveryGoal ? { deliveryGoal } : {}),
           ...(requirements ? { deliveryRequirements: requirements.ref } : {})
         } } : {}),
         force: args.force,

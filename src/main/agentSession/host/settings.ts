@@ -1,5 +1,5 @@
 import { resolveChatHistoryWindow } from '../../../shared/chatHistory';
-import { guiReplyLine } from '../../../shared/boardReplyPreview';
+import { guiReplyLine, settledBoardReply } from '../../../shared/boardReplyPreview';
 import { isOpen, materializeForExecution } from './lifecycle';
 import { initialGuiWorkerMode } from './internal';
 import { captureDeliveryAuthority } from '../../tasks/deliveryAuthority';
@@ -563,8 +563,13 @@ export function getHistoryRange(
     if (!session || !isChatRuntimeId(session.runtime ?? '')) return null;
     const range = host.store.loadRangeSnapshot(sessionId, before, limit, targetMessageId);
     if (range.before + range.messages.length === range.total) {
-      const preview = guiReplyLine(range.messages);
-      if (preview && preview !== session.boardReplyPreview) host.ctx.sessions.setBoardReplyPreview?.(sessionId, preview);
+      // Only a tail containing the latest non-host message can establish an outcome.
+      // A short page of host notices alone says nothing about the preceding reply.
+      if (!range.total || range.messages.some(message => !message.host)) {
+        const reply = settledBoardReply(range.messages);
+        const preview = guiReplyLine(range.messages, range.before ? session.boardReplyPreview : undefined);
+        host.ctx.sessions.setBoardReplyPreview?.(sessionId, preview, undefined, reply);
+      }
     }
     return {
       ...restoredHistory(host, session, {...range,injections:[],compactions:[]}, true),

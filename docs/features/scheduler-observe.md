@@ -18,7 +18,9 @@
 
 `host.sessions.interrupt({queueId,queueRevision})` 按当前回执撤销未交接请求。`cancel` 在可能送达前可用，`dismiss` 仅停止追踪待核对或失败项。修订过期时返回 `conflict` 与当前回执。关联会话和隔离资源保留供核对，终端从不收到队列撤销信号。已明确停在未建资源阶段的委派，可用 `host.sessions.create` 指定 `previousQueueId` 并提交完整新要求，旧回执记录 `replacementRequestId`。有交付疑点时先核对原会话的原生历史和邮箱，明确拒收的路由任务仍走原 `host.sessions.recover` 路径。
 
-指定 sessionId 读取身份、进程/运行状态、note/share 摘要和最近已结束回复。scheduler 为调用方工作区调度，orchestrator:<workspaceId> 可明确指定；显式 workspaceId 必须与目标一致。phase 为看板状态，busy/lifecycle 为运行状态：phase=idle 可与 busy=true 并存，busy=null 是未知；busy 与回复状态也独立，回复结束不证明任务成功。缺完成依据的旧历史 status=unknown；PTY 保留 terminalTail，lastReply=null，不能把原始终端尾部当 AI 最终回复。
+指定 sessionId 读取身份、进程/运行状态、note/share 摘要和最近已结束回复。scheduler 为调用方工作区调度，orchestrator:<workspaceId> 可明确指定；显式 workspaceId 必须与目标一致。phase 为底层上报阶段，busy/lifecycle 为运行状态：phase=idle 可与 busy=true 并存，busy=null 是未知；busy 与回复状态也独立，回复结束不证明任务成功。缺完成依据的旧历史 status=unknown；PTY 保留 terminalTail，lastReply=null，不能把原始终端尾部当 AI 最终回复。
+
+授权范围内的版本化 Worker，目录 `deliverySummary` 给出轮次、裁决、可选最终目标 `goal`、通知问题和待核验标志。有效的人工判断能解决机械项的 `unchecked`。详情 `delivery.verifyingSince` 仅在当前调度回合持有该版本的核验记录期间返回，打开详情不产生核验声明。人工目标的调度预览禁用 `canPass` 和 `canIntegrate`。现有交付变化摘要将核验后仍待人工或待合入的任务保留为未结项。见 [Worker 交付](worker-delivery.md)。
 
 当前工作区的主调度可在目录中按名称、短 ID 和归档状态查专家朋友，条目附 `expertFriend.state`。该工作区的调度及专家本人可读取该专家会话的详情。主调度使用会话 ID 向专家寄信，使用 `host.experts.run` 的 `inspect` 查看所辖 Worker 和定时任务。 [专家朋友](expert-friends.md)
 

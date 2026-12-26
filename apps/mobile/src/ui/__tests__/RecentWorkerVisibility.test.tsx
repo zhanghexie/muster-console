@@ -119,10 +119,10 @@ test.each(['android', 'ios'] as const)('keeps live delegated activity off Recent
   expect(recentFeed.getByText('调度对话')).toBeOnTheScreen();
   expect(recentFeed.getByText('手工工作会话')).toBeOnTheScreen();
   expect(recentFeed.queryByText('派活会话')).toBeNull();
-  const boardTab = screen.getByRole('tab', { name: '全局看板，1 项需要你' });
+  const boardTab = screen.getByRole('tab', { name: '全局看板，1 项等你处理' });
   fireEvent.press(boardTab);
-  fireEvent.press(screen.getByRole('button', { name: '需要你，1 个会话' }));
-  fireEvent.press(screen.getByRole('button', { name: '派活会话，需要你，已配对电脑' }));
+  fireEvent.press(screen.getByRole('button', { name: '等你处理，1 个会话' }));
+  fireEvent.press(screen.getByRole('button', { name: '派活会话，等待处理，已配对电脑，这一条活动来自派活会话' }));
   expect(openThread).toHaveBeenCalledWith(owned(worker), { fromBoard: true });
   expect(working.recent).toEqual([owned(scheduler), owned(manual)]);
   expect(model.recent).toEqual([owned(scheduler), owned(manual)]);

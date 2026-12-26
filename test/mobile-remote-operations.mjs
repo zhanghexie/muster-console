@@ -218,11 +218,42 @@ test('snapshots combine actual scheduler contacts with visible top-level board s
   assert.equal(snapshot.agents[0].updatedAt, 0);
   assert.equal(snapshot.agents[0].hasMessages, false);
   assert.equal(snapshot.agents[1].hasMessages, true);
-  assert.equal(snapshot.agents[1].preview, 'Deployment is ready.');
+  assert.equal(snapshot.agents[1].preview, 'Choose colors', 'a live question must not repeat the prior deployment result');
   assert.deepEqual(snapshot.conversations.map(c => [c.target.id, c.phase, c.archived ?? false]), [
-    ['gui', 'needs_you', false], ['pty', 'idle', false], ['archive', 'done', true], ['unassigned', 'idle', false]
+    ['gui', 'needs_you', false], ['pty', 'idle', false], ['archive', 'idle', true], ['unassigned', 'idle', false]
   ]);
   assert.equal(snapshot.conversations[0].preview, 'Need approval');
+  assert.equal(snapshot.conversations[2].board.group, 'archived');
+  assert.equal(snapshot.agents[1].board.state, 'question');
+});
+
+test('mobile snapshot sends the shared outcome and counts, never the delivery or the question payload', async () => {
+  const { ctx, dispatch } = fixtures();
+  const now = Date.now();
+  const base = { ...ctx.sessions.get('gui'), activity: undefined, lifecycle: 'idle' };
+  const queue = { workspaceId: 'a', queued: 3, starting: 1, since: now };
+  ctx.sessions.boardQueues = () => [queue];
+  const worker = { ...base, id: 'report', meta: { workerCompletionNotice: 'enabled' },
+    phase: { value: 'done', source: 'model', ts: now },
+    workerDelivery: { assignmentId: 'worker:report', origin: { requestId: 'private-id', inputId: 'in' },
+      review: 'pending', deliveryRef: 'private-revision', requirementsRef: 'q', round: 1, revision: 3,
+      checks: [{ status: 'fail', required: true, artifact: 'private-file' }] } };
+  const question = { ...base, id: 'question', mobileActivity: { updatedAt: now, preview: 'private-stale' }, boardRequests: [
+    { kind: 'question', id: 'private-question', prompt: 'private-text', desktopOnly: true, deadlineAt: now + 60_000 },
+    { kind: 'approval', id: 'private-approval' }] };
+  ctx.sessions.list = () => [worker, question, { ...base, id: 'reply', boardReply: { id: 'private-reply', finishedAt: now } },
+    { ...base, id: 'archive', archived: true, acceptanceLog: [{ actor: 'human', decision: 'passed', at: now }] }];
+  const snapshot = success(await dispatch({ type: 'snapshot', id: 'next' }), 'snapshot');
+  assert.deepEqual(snapshot.conversations.map(c => [c.phase, c.board.group, c.board.state]), [
+    ['working', 'working', 'blocked'], ['needs_you', 'needsYou', 'question'], ['idle', 'done', 'reply'], ['done', 'done', 'accepted']
+  ]);
+  assert.deepEqual(snapshot.agents.filter(agent => agent.boardQueue).map(agent => agent.boardQueue), [queue]);
+  assert.equal(snapshot.conversations.some(c => c.boardQueue), false);
+  assert.equal(snapshot.conversations[0].board.failed, 1);
+  assert.equal(snapshot.conversations[1].board.desktopOnly, true);
+  assert.equal(snapshot.conversations[1].board.pending, 2);
+  assert.equal(snapshot.conversations[1].board.deadlineAt, now + 60_000);
+  assert.ok(!JSON.stringify(snapshot).includes('private-'));
 });
 
 test('snapshot keeps the board phase and excludes recents by durable scheduler assignment, not current tracking', async () => {
@@ -241,9 +272,30 @@ test('snapshot keeps the board phase and excludes recents by durable scheduler a
   assert.deepEqual(snapshot.conversations.map(({ target, phase, hasMessages, excludeFromRecents }) =>
     [target.id, phase, hasMessages, excludeFromRecents]), [
     ['delegated-waiting', 'needs_you', true, true],
-    ['delegated-released', 'done', true, true],
+    ['delegated-released', 'idle', true, true],
     ['user-adopted', 'needs_you', true, undefined],
   ]);
+});
+
+test('scheduler summaries pair the latest user input and image-only result with their own text', async () => {
+  const { dispatch, schedulerMessages } = fixtures();
+  const now = Date.now();
+  schedulerMessages.a.push(
+    { id: 'old', role: 'assistant', content: 'Earlier success', createdAt: now - 20, finishedAt: now - 10 },
+    { id: 'followup', role: 'user', content: 'Draw it.', createdAt: now - 5 },
+  );
+  const current = async () => success(await dispatch({ id: 'a-only', type: 'snapshot' }), 'snapshot').agents[0];
+  assert.equal((await current()).preview, 'Draw it.');
+  schedulerMessages.a.push({ id: 'image-only', role: 'assistant', content: '', images: [{}], createdAt: now, finishedAt: now });
+  const image = await current();
+  assert.equal(image.board.state, 'reply');
+  assert.match(image.preview, /^(图片|Image)$/);
+  const q = schedulerMessages.b.at(-1).userQuestion;
+  q.localOnly = true;
+  q.questions[0].question = 'private prompt';
+  const restricted = success(await dispatch({ id: 'restricted', type: 'snapshot' }), 'snapshot').agents[1];
+  assert.equal(restricted.board.desktopOnly, true);
+  assert.equal(restricted.preview, undefined);
 });
 
 test('scheduler activity and tool output alone do not mark an untouched contact as a recent conversation', async () => {
@@ -291,6 +343,15 @@ function guiRecentFixture() {
   guiMessages.length = 0;
   return { row, dispatch, persist, recent };
 }
+
+test('a local-only question stays out of cached activity and board previews', async () => {
+  const { row, persist, recent } = guiRecentFixture();
+  const question = { questionId: 'local-only', localOnly: true, status: 'pending', questions: [{ id: 'device', question: 'private prompt' }] };
+  row.boardRequests = [{ id: question.questionId, kind: 'question', desktopOnly: true }];
+  persist({ id: 'q', role: 'assistant', ts: 123, parts: [], userQuestion: question });
+  assert.doesNotMatch(row.mobileActivity.preview, /private prompt/);
+  assert.equal((await recent()).preview, undefined);
+});
 
 test('GUI recents show a no-prose question after a prior answer even with unchanged usage metadata', async () => {
   const { row, dispatch, persist, recent } = guiRecentFixture();
@@ -344,6 +405,29 @@ test('GUI recents show prose after an answered question in the same assistant me
   const continued = await recent();
   assert.equal(continued.preview, 'Version validated.');
   assert.equal(continued.updatedAt, pending.updatedAt);
+});
+
+test('the first cold thread header uses a newly recovered result even when activity was already cached', async () => {
+  const { ctx, dispatch, guiMessages } = fixtures();
+  const now = Date.now();
+  const row = ctx.sessions.get('gui');
+  row.activity = undefined;
+  row.mobileActivity = { updatedAt: now - 4, preview: 'Visible reply.' };
+  guiMessages.splice(0, guiMessages.length, { id: 'reply', role: 'assistant', ts: now - 4, finishedAt: now,
+    parts: [{ kind: 'text', text: row.mobileActivity.preview }] });
+  const get = ctx.sessions.get;
+  ctx.sessions.get = id => ({ ...get(id) }); // SessionsService.get returns a projection, not the mutable row.
+  ctx.agentSessions.entries.delete(row.id);
+  const read = ctx.agentSessions.getHistoryRange;
+  ctx.agentSessions.getHistoryRange = (...args) => {
+    const page = read(...args);
+    row.boardReply = { id: 'reply', finishedAt: now }; // Cold tail recovery happens during the read.
+    return page;
+  };
+  const thread = success(await dispatch({ id: 'cold', type: 'thread', target: guiWorker }), 'thread');
+  assert.equal(thread.board.state, 'reply');
+  const fresh = success(await dispatch({ id: 'refreshed', type: 'snapshot' }), 'snapshot');
+  assert.deepEqual(thread.board, fresh.conversations[0].board);
 });
 
 test('GUI recents distinguish empty or hidden activity from a first image-only reply', async () => {

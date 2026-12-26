@@ -29,6 +29,16 @@ export class DelegateRecovery {
     } catch (error) { this.store.close(); throw error; }
   }
 
+  private boardUpdatePending = false;
+  queueChanged(): void {
+    if (!this.started || this.closing || this.boardUpdatePending) return;
+    this.boardUpdatePending = true;
+    queueMicrotask(() => {
+      this.boardUpdatePending = false;
+      if (!this.closing) this.ctx.sessions.broadcast?.();
+    });
+  }
+
   accept(workspaceId: string, input: DelegateTaskInput, request: DelegateRequest): DelegateRecord {
     if (this.closing) throw new Error('The delegation queue is closing.');
     const binding = delegateBinding(this.ctx, this.userData, input, request.principal);
@@ -38,6 +48,7 @@ export class DelegateRecovery {
     }
     if (row.previousQueueId) this.pending.delete(row.previousQueueId);
     this.pending.set(row.queueId, row);
+    this.queueChanged();
     return row;
   }
 
@@ -63,6 +74,7 @@ export class DelegateRecovery {
       this.delivered.delete(next.queueId);
     }
     else this.pending.set(next.queueId, next);
+    if (row.state !== next.state || row.sessionId !== next.sessionId) this.queueChanged();
     return next;
   }
 

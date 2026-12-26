@@ -366,7 +366,7 @@ test('a phone queues a busy scheduler turn and receives its literal reply after 
     expect(start.accepted).toBe(true);
     await expect.poll(() => held.has(firstText)).toBe(true);
     const active = await read();
-    expect(active).toMatchObject({ turnState: 'processing', queuedCount: 0 });
+    expect(active).toMatchObject({ turnState: 'processing', queuedCount: 0, board: { group: 'working', state: 'working' } });
 
     expect(await send(queuedText)).toEqual({ type: 'receipt', queued: true });
     const queued = getPayload(await client.request({ type: 'thread', target, revision: active.revision }), 'thread');
@@ -386,7 +386,7 @@ test('a phone queues a busy scheduler turn and receives its literal reply after 
     await expect.poll(() => held.has(queuedText)).toBe(true);
     expect(await read()).toMatchObject({ turnState: 'processing', queuedCount: 0 });
     completeTurn(held.get(queuedText)!, reply);
-    await expect.poll(read).toMatchObject({ turnState: 'idle', queuedCount: 0,
+    await expect.poll(read).toMatchObject({ turnState: 'idle', queuedCount: 0, board: { group: 'done', state: 'reply' },
       messages: expect.arrayContaining([expect.objectContaining({ role: 'assistant', text: reply })]) });
     expect(held.has(cancelText)).toBe(false);
   } finally {
@@ -456,6 +456,7 @@ test('a Worker question without prose reaches the mobile recent summary and can 
       return row;
     };
     const empty = await readRow();
+    const rail = page.locator(`[data-session-row="${target.id}"] .session-state`);
     expect(empty.hasMessages).not.toBe(true);
     expect(empty.preview).toBeUndefined();
 
@@ -463,13 +464,23 @@ test('a Worker question without prose reaches the mobile recent summary and can 
     expect((await readThread()).turnState).toBe('idle');
     getPayload(await client.request({ type: 'send', target, text: prompt }), 'receipt');
     await expect.poll(() => !!deliverQuestion).toBe(true);
-    expect((await readThread()).turnState).toBe('processing');
+    expect(await readThread()).toMatchObject({ turnState: 'processing', board: { group: 'working', state: 'working' } });
+    await expect(rail).toHaveAttribute('aria-label', '执行中');
     deliverQuestion?.();
     await expect.poll(readRow, { timeout: 20_000 }).toMatchObject({
-      hasMessages: true, preview: expect.stringContaining(question)
+      hasMessages: true, preview: expect.stringContaining(question), board: { group: 'needsYou', state: 'question' }
     });
     const readCard = async () => (await readThread()).messages.find(message => message.question?.text.includes(question));
-    expect((await readThread()).turnState).toBe('waiting');
+    expect(await readThread()).toMatchObject({ turnState: 'waiting', board: { group: 'needsYou', state: 'question' } });
+    await expect(rail).toHaveAttribute('aria-label', '待答复');
+    // The peek moves continuously. Exercise its keyboard path without waiting for a stationary hover target.
+    const peek = page.getByRole('button', { name: /^展开全局看板/ });
+    await expect(peek).toBeVisible();
+    await peek.press('Enter');
+    const inColumn = (group: 'needsYou' | 'done') =>
+      page.locator(`.board-grid [data-zone="${group}"] .board-card`).filter({ hasText: '手机待确认的 Worker' });
+    await expect(inColumn('needsYou').locator('.session-rail-status')).toHaveText('待答复');
+    await expect(inColumn('needsYou')).toContainText(question);
     const card = await readCard();
     expect(card?.text).toBe('');
     const questionId = card?.question?.id;
@@ -479,7 +490,11 @@ test('a Worker question without prose reaches the mobile recent summary and can 
       text: expect.stringContaining(reply), question: { status: 'answered', answers: [{ id: 'which', selected: ['候选版'] }] }
     });
     await expect.poll(async () => (await readThread()).turnState).toBe('idle');
-    await expect.poll(readRow).toMatchObject({ preview: expect.stringContaining(reply) });
+    await expect.poll(readRow).toMatchObject({ preview: expect.stringContaining(reply), board: { group: 'done', state: 'reply' } });
+    await expect(rail).toHaveAttribute('aria-label', '已回复');
+    await expect(inColumn('needsYou')).toHaveCount(0);
+    await expect(inColumn('done').locator('.session-rail-status')).toHaveText('已回复');
+    await expect(inColumn('done')).toContainText(reply);
   } finally {
     await phone?.close();
     await gateway?.cleanup();

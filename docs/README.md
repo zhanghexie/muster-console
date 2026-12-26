@@ -61,10 +61,10 @@
 | [features/session-model.md](features/session-model.md) | **会话模型**：SessionMeta 投影；hidden 临时会话（不进左栏/看板/不抢 activeId，仅内部 createTerminal） |
 | [features/session-search.md](features/session-search.md) | **按线索找会话**：`sessions.search` 按路径/提交/关键词只读 grep 落盘转写；默认当前区，`*`=本机全部区；再 `sessions.observe({sessionId,includeHistory:true})` 读上下文 |
 | [features/notification-system.md](features/notification-system.md) | **通知系统与气泡**：系统桌面 toast 是唯一通知出口（应用内通知面板已移除）、通知矩阵与 updateKey 家族、看板翻转推送决策总线（notifyDecision + NotifyBus）、通知偏好设置页、ui:bubble 辨析 |
-| [features/global-board.md](features/global-board.md) | **全局看板**：跨工作区会话看板，按工作区和面板多选筛选。筛选弹层与调度并排视图共用样式，需要你卡片区分已读和未读，自由视图见下。 |
+| [features/global-board.md](features/global-board.md) | **全局看板**按等你处理、进行中、最近结果组织跨工作区会话，可筛选范围并查看需核对、其他会话、代办和归档。自由视图见下。 |
 | [features/board-free-view.md](features/board-free-view.md) | **全局看板 · 自由视图**：会话画布——平移缩放/节点拖拽对齐吸附/四缘圆点按拖放位置连线/框选打组/卡片按内容撑高；自动布局按实测高度堆叠、间距固定；工作区凸包分区（实时、不持久）；过滤不丢节点位置；拉线空白建会话见下 |
 | [features/free-canvas-create.md](features/free-canvas-create.md) | **自由画布 · 连线建会话联动**：拉线空白菜单（fork / 交接 / 思路便签）、会话专属交接历史文档与任务确认、连线标签和新建任务 |
-| [features/board-status.md](features/board-status.md) | **看板状态**：模型主动报「需要你」或「完成」，普通对话结束由宿主判空闲；列归属、进度胶囊与终端读屏兜底 |
+| [features/board-status.md](features/board-status.md) | **看板状态**由当前真人请求、运行、交付、验收和逐仓记录共同决定，桌面、左栏、Web 和原生手机端共用。 |
 | [features/scheduler-panel-entry.md](features/scheduler-panel-entry.md) | **调度入口与并排对话**：工作区行打开单窗，栈头展开全部工作区对话，同屏居中或横向滚动；未读回复按工作区显示正文预览；单窗和展开视图共用标头、手机与记忆子系统 |
 | [features/scheduler-stage-manager.md](features/scheduler-stage-manager.md) | **台前调度**：中央焦点会话、左列实时缩略图和可打断的布局切换 |
 | [features/runtime-status.md](features/runtime-status.md) | **运行时状态流与事件订阅**：sessions.observe 查询现态，share.set 发布摘要；events 覆盖事实及注册来源，SQLite 保留 72 小时、按订阅位点重放与分页读取，支持邮箱通知和事件任务；自定义事件仍须审核 |
@@ -189,6 +189,7 @@
 
 ## 方案与计划（plans/）
 
+- [全局看板按下一步分组](plans/implemented/board-status-redesign.md) · [同类产品调研](research/agent-board-status-2026-12-26.md) · [两种分组交互对照](prototypes/board-status/index.html)
 - 调度改造 · [P0 交付版本、验收与重启恢复](plans/scheduler-delivery-and-recovery.md) · [P1 用户要求、验收条件与调度差量](plans/scheduler-requirements-and-deltas.md) · [MiniMax Bunny 对照调研](research/minimax-bunny-scheduling-2026-12-26.md)
 - [官网、README 与宣传片制作计划](plans/product-launch-media.md) · [录制与双语同步技能](../.agents/skills/muster-promo/SKILL.md) · [官网本地预览](../apps/website/README.md)
 - [Composer 引用与斜杠命令优化](plans/composer-mentions-and-commands.md)
@@ -202,6 +203,7 @@
 
 ## 内部审查（audits/）
 
+- [项目改进优先级与 Worker 交付可信度](audits/project-priorities-2026-12-26.md)（同轮更正回执、跨端核验状态、派发前检查与注册表成本）
 - [桌面端、手机端与信令服务依赖升级](audits/dependency-upgrades-2026-12-19.md)（版本选择、兼容性验证与剩余告警）
 - [Harness 接入与跨会话通信审查](audits/harness-communication-2026-12-12.md)（驱动能力、投递回执、故障复现与邮箱性能）
 - [工程质量与开发流程审查](audits/engineering-quality-2026-12-12.md)（跨端接口、选测、发布批次与会话模块依赖）

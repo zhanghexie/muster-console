@@ -1,7 +1,7 @@
 import type { SessionMeta } from '../../../shared/types';
 import { HOST_NOTIFICATION_TRIGGER } from '../../../shared/hostNotification';
 import { SCHEDULER_BACKGROUND_TURN_NOTICE } from '../../../shared/schedulerBackgroundTurn';
-import { versionedDelivery } from '../../../shared/workerDelivery';
+import { requiresHumanReview, unresolvedRequiredChecks, versionedDelivery } from '../../../shared/workerDelivery';
 import { hasRedGate } from '../../../shared/dimensionGates';
 import type { listDelegateProblems } from '../../tasks/delegateProblems';
 
@@ -36,18 +36,18 @@ export function workerDeliveryLine(scope: DeliveryScope, row: SessionMeta,
   const label = 'sessionId=' + row.id + ' R' + round + '/V' + revision;
   const routeBlocked = row.workerRouting?.phase === 'blocked';
   const failCount = delivery.checks?.filter(item => item.required && item.status === 'fail').length ?? 0;
-  const missingCount = delivery.checks?.filter(item => item.required && item.status === 'unchecked').length ?? 0;
+  const missingCount = unresolvedRequiredChecks(delivery).filter(item => item.status === 'unchecked').length;
   const changed = (review === 'working' && delivery.lastOperation?.kind === 'amend' &&
     delivery.lastOperation.messageId === delivery.origin.inputId) || (!!delivery.evidenceRequirementsRef &&
     delivery.evidenceRequirementsRef !== delivery.requirementsRef);
   const invalidated = review === 'pending' && !!row.acceptanceLog?.some(item =>
     item.round === round && item.decision === 'verified');
   const gate = hasRedGate(row.dimensionGates);
-  const approval = human?.approvalId ?? row.activity?.kind === 'blocked';
-  const question = human?.questionId ?? row.activity?.kind === 'waiting_input';
+  const approval = human?.approvalId ?? (row.activity?.kind === 'blocked' && !human?.questionId && row.activity.event !== 'gui-user-question');
+  const question = human?.questionId ?? (row.activity?.kind === 'waiting_input' || row.activity?.event === 'gui-user-question');
   const route = routeBlocked && row.workerRouting?.attempts?.at(-1);
   const fingerprint = JSON.stringify([round, revision, review, delivery.deliveryRef, delivery.requirementsRef,
-    stopped, operation?.kind, operation?.stage, operation?.id, gate, failCount, missingCount, changed,
+    stopped, delivery.goal, delivery.noticeIssue, operation?.kind, operation?.stage, operation?.id, gate, failCount, missingCount, changed,
     question, approval, route && route.attempt, delivery.linked, invalidated]);
   const note = (priority: DeliveryLine['priority'], status: string): DeliveryLine =>
     ({ key, fingerprint, priority, text: label + ' ' + status });
@@ -58,8 +58,16 @@ export function workerDeliveryLine(scope: DeliveryScope, row: SessionMeta,
   if (changed) return note(1, 'requirements changed, recheck before acting');
   if (review === 'deferred') return;
   if (gate) return note(2, 'blocked by dimension gate');
-  if (review === 'verified') return { ...note(4, 'verified'), closed: true };
+  if (review === 'verified') {
+    if (failCount || missingCount) return note(2, 'required checks unresolved, review again');
+    if (requiresHumanReview(delivery)) return note(3, 'verified, awaiting human acceptance');
+    if (delivery.goal === 'integrate') return note(2, 'verified, awaiting integration');
+    return { ...note(4, 'verified'), closed: true };
+  }
   if (review !== 'pending') return { ...note(4, 'working, prior review no longer current'), closed: true };
+  if (!delivery.mail && !delivery.request && !delivery.rechecked && delivery.noticeIssue &&
+      row.meta?.workerCompletionNotice === 'enabled') return note(1, delivery.noticeIssue === 'mismatch'
+    ? 'delivery receipt mismatch, check handoff' : 'delivery receipt unconfirmed, check handoff');
   if (failCount) return note(2, 'required checks failed=' + failCount);
   if (invalidated) return note(2, 'prior verification no longer current, review again');
   const mailId = delivery.request?.messageId ?? delivery.mail?.messageId;

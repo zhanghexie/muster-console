@@ -27,7 +27,7 @@ function workingSession(id: string, name: string): SessionMeta {
     runtime: 'pi',
     workspaceId: 'ws-a',
     status: 'running',
-    lifecycle: 'idle',
+    lifecycle: 'working',
     liveStatus: { label: '写代码', kind: 'active', ts: 1 }
   };
 }
@@ -57,6 +57,7 @@ function setupBoard(sessions: SessionMeta[] = [workingSession('s1', '看板会�
       <Bubble />
     </StoreProvider>
   );
+  if (sessions.every(s => s.archived)) fireEvent.click(screen.getByRole('button', { name: /^归档 / }));
 }
 
 function menu(): HTMLElement | null {
@@ -88,7 +89,8 @@ afterEach(() => {
 });
 
 it('看板卡片不渲染更多按钮，仍提供与会话列表共用的归档入口', async () => {
-  setupBoard();
+  setupBoard([{ ...workingSession('s1', '看板会话一'), lifecycle: 'idle' }]);
+  fireEvent.click(screen.getByRole('button', { name: /^其他会话/ }));
   const title = await screen.findByRole('button', { name: '看板会话一' });
   const card = title.closest('.board-card')!;
   expect(card.querySelector('.board-card-more-btn')).toBeNull();

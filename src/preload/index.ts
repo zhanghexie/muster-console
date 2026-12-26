@@ -242,6 +242,7 @@ const api = {
     list: noArgs<{
       sessions: SessionMeta[];
       activeId: string | null;
+      boardQueues?: import('../shared/boardNext').BoardQueue[];
       schedulerByWs?: Record<string, import('../shared/schedulerStatus').SchedulerStatus>;
     }>('sessions:list'),
     create: <Report extends boolean = false>(opts?: {

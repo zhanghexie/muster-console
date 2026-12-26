@@ -3,7 +3,7 @@ import { sendSessionMail, storeSessionRecoveryBrief } from '../messages/assignme
 import { prepareComposerObjectReferences } from '../tasks/composerObjectReferences';
 import { isolationRecommendation } from '../sessions/isolationPolicy';
 import { app, ipcMain, Notification } from 'electron';
-import { handle, ipcCaller } from './handle';
+import { handle, ipcCaller, isDesktopMainFrame } from './handle';
 import type { AppContext } from '../context';
 import { t } from '../../shared/i18n';
 import { listShellProfiles } from '../shell/profiles';
@@ -67,6 +67,7 @@ export function registerSessionIpc(ctx: AppContext): void {
   handle('sessions:list', () => ({
     sessions: ctx.sessions.list(),
     activeId: ctx.sessions.activeId,
+    boardQueues: ctx.sessions.boardQueues?.() ?? [],
     schedulerByWs: ctx.schedulerStatus.list()
   }));
   handle(
@@ -460,7 +461,7 @@ export function registerSessionIpc(ctx: AppContext): void {
   handle('pty:answerHostQuestion', (_event, sessionId: string, questionId: string, action: 'answer' | 'abort',
     answers?: NonNullable<import('../../shared/types').ChatUserQuestionView['answers']>) => ({
     ok: (action === 'answer' || action === 'abort') &&
-      ctx.shellApi?.questions.respond(sessionId, questionId, action, answers) === true
+      ctx.shellApi?.questions.respond(sessionId, questionId, action, answers, isDesktopMainFrame(_event)) === true
   }));
   ipcMain.on('sessions:touch-used', (_e, sessionId: string) => {
     ctx.sessions.touchUsed(sessionId);

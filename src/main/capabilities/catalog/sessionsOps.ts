@@ -4,7 +4,7 @@ import { sessionIdProp } from './types';
 import { ESCALATE_BUDGET_LIMIT } from '../../../shared/escalateBudget';
 import { SESSION_PHASE_GUIDANCE, SESSION_PHASE_LABELS } from '../../../shared/workerGuidance';
 import { MODEL_STATUS_PHASES } from '../../../shared/setStatus';
-import { deliveryDecisionProperties, deliveryRefProperty, requirementsProperty } from './delivery';
+import { deliveryGoalProperty, deliveryDecisionProperties, deliveryRefProperty, requirementsProperty } from './delivery';
 
 export const SESSIONS_OPS_TOOL_DEFS: ToolDef[] = [
   {
@@ -21,8 +21,8 @@ export const SESSIONS_OPS_TOOL_DEFS: ToolDef[] = [
         evidenceId: { type: 'string', description: 'Only linkEvidence. Exact unbound reply or handoff ID, with a reason in note.' },
         decision: {
           type: 'string',
-          enum: ['passed', 'rejected', 'deferred', 'processed', 'verified', 'linkEvidence'],
-          description: "verified records only. passed accepts/merges. rejected sends rework. processed archives without acceptance. linkEvidence requires evidenceId and note."
+          enum: ['passed', 'rejected', 'deferred', 'processed', 'verifying', 'verified', 'linkEvidence'],
+          description: "verifying starts this turn’s check. verified records only. passed accepts/merges. rejected sends rework. processed archives without acceptance. linkEvidence requires evidenceId and note."
         },
         note: { type: 'string', description: "Send-back body or review note." },
         skipDimensionGate: {
@@ -137,6 +137,7 @@ export const SESSIONS_OPS_TOOL_DEFS: ToolDef[] = [
       properties: {
         to: { type: 'string', description: "Host session id; scheduler=current workspace scheduler, parent=host-bound parent." },
         deliveryRef: deliveryRefProperty,
+        deliveryGoal: deliveryGoalProperty,
         newDelivery: { type: 'boolean', description: 'Scheduler starts new work. For a legacy Worker use legacyDelivery.newDeliveryRef as deliveryRef.' },
         requirements: requirementsProperty,
         amendment: { type: 'object', additionalProperties: false, required: ['requirementsRef', 'requirements'],

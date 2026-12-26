@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
 import { AccessibilityInfo, ActivityIndicator, Animated, Clipboard, FlatList, Keyboard, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
+import { boardStateText, mobileBoardItem } from '@muster/mobile-protocol';
 import type { MobileApproval, MobileConversation, MobileMessage, MobileMessagePart, MobileQuestion, MobileQuestionAnswer, MobileQuestionItem, MobileQuestionReply } from '@muster/mobile-protocol';
 import { t } from '../i18n';
 import { conversationTranscript } from '../conversationTranscript';
@@ -366,6 +367,7 @@ export function ThreadScreen({ colors, close, model, thread, device, initialConv
   const list = useRef<FlatList<MobileMessage>>(null);
   const reducedMotion = useMobileReducedMotion();
   const detail = thread.data ?? initialConversation;
+  const board = detail && mobileBoardItem(detail);
   const available = device?.state === 'online';
   const status = device ? connectionPresentation[device.state] : connectionPresentation.offline;
   const canSend = available && !!thread.data?.canSend;
@@ -605,7 +607,7 @@ export function ThreadScreen({ colors, close, model, thread, device, initialConv
       dismissOverlay={dismissComposer} error={error} setError={setError} onSent={() => jumpToLatest(false)}>
       {bottomClearance => <>
         <DetailHeader colors={colors} title={detail?.title || (thread.ref.kind === 'agent' ? t('调度对话') : t('Worker 会话'))}
-          detail={detail?.workspaceName ? `${thread.hostName} · ${detail.workspaceName}` : thread.hostName}
+          detail={[board && t(boardStateText[board.state]), thread.hostName, detail?.workspaceName].filter(Boolean).join(' · ')}
           close={close} action={<Pill label={t(status.label)} tone={status.tone} colors={colors} />} />
         {connectionNotice ? <View style={styles.noticeWrap}><Notice colors={colors} text={connectionNotice}
           error={!!thread.error && device?.state !== 'connecting'} /></View> : null}

@@ -18,6 +18,7 @@ import { deliverSession } from '../agentSession/delivery';
 import { formatResumeBrief } from '../../shared/interruptSnapshot';
 import { isPendingInitialAssignment, type AgentMessageLedgerEntry } from '../../shared/agentMessage';
 import { versionedDelivery } from '../../shared/workerDelivery';
+import { completionNoticePrefix, legacyNoticeWorker } from '../tasks/deliveryNotice';
 
 type WakeSender = (...args: Parameters<typeof deliverMailboxNotice>) => Promise<boolean | RuntimeDeliveryResult>;
 const services = new WeakMap<AppContext, MailboxWakes>();
@@ -100,7 +101,22 @@ export class MailboxWakes {
   private currentDeliveryMail(recipient: string, message: AgentMessageLedgerEntry): boolean {
     const scope = message.meta?.deliveryScope;
     if (scope && scope !== 'local' && !this.ctx.isRemoteDeliveryAuthorized?.(scope)) return false;
-    if (!message.meta?.deliveryRound || recipient.startsWith('orchestrator:')) return true;
+    if (!message.meta?.deliveryRound) return true;
+    if (recipient.startsWith('orchestrator:')) {
+      const automated = message.from === 'host';
+      const legacy = automated && !message.meta.deliveryWorkerId;
+      const id = legacy ? legacyNoticeWorker(message.text) : automated ? message.meta.deliveryWorkerId : message.from;
+      if (!id) return false;
+      const row = this.ctx.sessions.peek?.(id) ?? this.ctx.sessions.get(id);
+      const d = versionedDelivery(row);
+      if (!row || row.archived || recipient !== 'orchestrator:' + row.workspaceId || !d ||
+          d.review === 'stopped' || d.review === 'passed' || d.round !== message.meta.deliveryRound ||
+          d.requirementsRef !== message.meta.deliveryRequirementsRef || scope !== (d.origin.remoteScope ?? 'local')) return false;
+      if (automated && (d.review !== 'pending' || !d.execution || d.noticeIssue === 'mismatch' ||
+          d.noticeId && d.noticeId !== message.id)) return false;
+      return legacy ? message.text.startsWith(completionNoticePrefix(row.id, d))
+        : d.execution?.turnId === message.meta.deliveryExecutionId;
+    }
     const delivery = versionedDelivery(this.ctx.sessions.peek?.(recipient) ?? this.ctx.sessions.get(recipient));
     return !!delivery && !delivery.operation && !delivery.rechecked && delivery.review !== 'stopped' && delivery.review !== 'passed' &&
       delivery.origin.inputId === message.id && delivery.round === message.meta.deliveryRound &&

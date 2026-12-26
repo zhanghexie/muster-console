@@ -33,7 +33,7 @@ function sess(partial: Partial<SessionMeta> & Pick<SessionMeta, 'id' | 'name'>):
     runtime: 'cursor',
     workspaceId: 'ws-a',
     status: 'running',
-    lifecycle: 'idle',
+    lifecycle: 'working',
     ...partial
   };
 }

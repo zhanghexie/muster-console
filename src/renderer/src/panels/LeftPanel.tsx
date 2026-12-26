@@ -26,6 +26,9 @@ import {
   type ShellProfile,
   type ShellProfileId
 } from '../../../shared/types';
+import { useBoardTransitionClock } from './boardClock';
+import { queueLabel } from '../../../shared/boardQueueLabel';
+import { boardIcon, boardStateText, boardTone, nextBoardItem } from '../../../shared/boardNext';
 import { sessionDisplayStatus } from '../../../shared/boardStatus';
 import { adjacentSessionId, compareSessionsByRail } from '../../../shared/workspaceActiveSession';
 import { IconBranch, IconChevronDown } from '../components/icons';
@@ -84,6 +87,7 @@ function runtimeLabel(runtimes: AgentRuntimeEntry[], id?: string | null): string
 type TFunc = (key: string, options?: Record<string, unknown>) => string;
 
 function sessionStateLabel(s: SessionMeta, t: TFunc): string {
+  if (isAgentSession(s)) return t(boardStateText[nextBoardItem(s).state]);
   switch (sessionDisplayStatus(s)) {
     case 'scheduled':
       return t('定时任务');
@@ -457,7 +461,8 @@ function LeftPanelInner({
 }): React.JSX.Element {
   const sessionScrollRef = useScrollEdges();
   const { t } = useTranslation();
-  const { visibleSessions, displayActiveId } = useSessionStore();
+  const { visibleSessions, displayActiveId, boardQueues = [] } = useSessionStore();
+  const boardNow = useBoardTransitionClock(visibleSessions);
   const { flashTip } = useUiStore();
   /** 左栏会话操作族（新建/重命名/重启/续作/关闭等）失败统一上浮——照 BoardPanel reportError 范式（X4-F02） */
   const reportError = useCallback((err: unknown): void => {
@@ -476,6 +481,7 @@ function LeftPanelInner({
   const { runtimes } = useRuntimesStore();
   const readSessions = useNeedsRead();
   const { workspaces, activeWorkspaceId } = useWorkspaceStore();
+  const queue = boardQueues.find(q => q.workspaceId === activeWorkspaceId);
   const { setChatWorkspaceId } = useChatStore();
   const workspace = workspaces.find(w => w.id === activeWorkspaceId);
   const workflowNavigation = useWorkflowNavigation(activeWorkspaceId, reportError);
@@ -799,14 +805,17 @@ function LeftPanelInner({
     treeCollapsed = false
   ): React.JSX.Element => {
     const renaming = editingId === s.id;
-    const st = sessionDisplayStatus(s);
+    const next = isAgentSession(s) ? nextBoardItem(s, boardNow) : undefined;
+    const st = next ? boardIcon(next) : sessionDisplayStatus(s);
     const grayed = s.archived || st === 'exited';
     const dimState = st === 'idle' || st === 'no_signal' || grayed || st === 'scheduled';
-    const stateLabel = sessionStateLabel(s, t);
+    const stateLabel = next ? t(boardStateText[next.state]) : sessionStateLabel(s, t);
     const worktreeLabel = archivedWorktreeLabel(s, t);
-    const capsuleLabel = isAgentSession(s) && readSessions.has(s.id) && hoveredSessionId !== s.id
-      ? '' : s.liveStatus?.label || stateLabel;
-    const capsuleKind = s.liveStatus?.kind ?? (st === 'done' ? ('done' as const) : undefined);
+    // Reading clears the dot, never a still outstanding decision, fault or handoff.
+    const hideRead = next && (next.group === 'done' || next.group === 'other' || next.group === 'archived')
+      && readSessions.has(s.id) && hoveredSessionId !== s.id;
+    const capsuleLabel = next ? hideRead ? '' : stateLabel : s.liveStatus?.label || stateLabel;
+    const capsuleKind = next ? boardTone(next) : s.liveStatus?.kind;
     const harness = sessionHarness(s, runtimeLabel(runtimes, s.runtime));
     const ref: SplitPaneRef = { kind: 'session', sessionId: s.id };
     const opened = paneOpened(ref), focused = paneFocused(ref);
@@ -1068,6 +1077,7 @@ function LeftPanelInner({
             </>
           )}
         </div>
+        {!showArchivedAgents && !agentsCollapsed && queue && <div className="board-queue-line">{queueLabel(queue)}</div>}
         {showArchivedAgents && archivedAgentCount > 0 && !agentsCollapsed && <div className="archived-session-actions">
           <button type="button" className="git-btn ghost tiny" aria-pressed={retainedWorktreesOnly}
             onClick={() => setRetainedWorktreesOnly(value => !value)}>{t('有保留项')}</button>

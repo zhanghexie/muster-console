@@ -71,6 +71,8 @@ test('TODO 通过真 IPC 保存，重启恢复，状态列与自由画布双击�
     const saved = await win.evaluate(() => window.api.boardTodos.list());
     expect(saved).toHaveLength(1); expect(saved[0].task).toContain('\n第二步');
     expect(saved[0].name).toBe('全局 TODO 示例');
+    await expect(win.locator('[data-scope="todo"]')).toHaveAttribute('aria-pressed', 'true');
+    await win.locator('[data-scope="overview"]').click();
     await win.getByRole('button', { name: '过滤' }).click();
     const filter = win.getByRole('dialog', { name: '过滤' });
     await expect(filter.getByRole('button', { name: '当前工作区', exact: true })).toBeVisible();
@@ -111,12 +113,14 @@ test('TODO 通过真 IPC 保存，重启恢复，状态列与自由画布双击�
     await win.evaluate(() => window.api.themes.activate('light'));
     await app!.evaluate(({ BrowserWindow }) => { const win = BrowserWindow.getAllWindows()[0]; win.setSize(1440, 1000); });
     await win.getByRole('button', { name: '过滤' }).click();
+    await win.locator('[data-scope="todo"]').click();
     await capture('todo-status-light.png');
     await expect(card).toBeInViewport();
     await stop();
 
     win = await launch();
     await win.locator('.chrome-gboard-btn').click();
+    await win.locator('[data-scope="todo"]').click();
     const restored = win.locator('[data-zone="todo"] [data-todo-id]');
     await expect(restored).toHaveCount(1); await restored.dblclick();
     const edit = win.getByRole('dialog', { name: '编辑代办' });

@@ -132,7 +132,7 @@ describe('MobilePtyReply（pty 回复框 → 邮箱存信）', () => {
 describe('WorkspaceDetailPage pty 行可进 L3', () => {
   it('点 pty 会话行 → onOpenChat，不 toast', async () => {
     const user = userEvent.setup();
-    seedStores([ptySession()]);
+    seedStores([{ ...ptySession(), name: 'CLI **Worker**' }]);
     const onOpenChat = vi.fn();
     const onTip = vi.fn();
     render(
@@ -145,7 +145,7 @@ describe('WorkspaceDetailPage pty 行可进 L3', () => {
         />
       </StoreProvider>
     );
-    await waitFor(() => expect(screen.getByText(/CLI Worker/)).toBeTruthy());
+    expect((await screen.findByText('Worker')).tagName).toBe('STRONG');
     await user.click(screen.getByRole('button', { name: /CLI Worker/ }));
     expect(onOpenChat).toHaveBeenCalledWith('ws-a', { kind: 'session', sessionId: 'pty-1' });
     expect(onTip).not.toHaveBeenCalled();

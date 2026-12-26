@@ -67,6 +67,9 @@ await assert.rejects(review(r, 'verified', { judgments: [reason, reason] }), /in
 await review(r, 'verified', { judgments: [reason] });
 assert.equal(r.workerDelivery.review, 'verified');
 assert.equal(r.acceptanceLog[0].judgments[0].evidence, mail.messageId);
+const directory = await scheduler(() => observeHost(ctx, { mode: 'directory', limit: 1 }));
+assert.equal(directory.sessions.find(s => s.sessionId === r.id).deliverySummary.blocked, false,
+  'a validated manual judgment resolves an unchecked human criterion in the directory');
 fs.writeFileSync(file, 'published\n');
 await assert.rejects(review(r, 'passed'), /stale_delivery/);
 assert.equal(r.workerDelivery.review, 'pending');

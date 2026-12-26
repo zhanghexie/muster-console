@@ -4,7 +4,7 @@
  * 主进程来源（系统 toast / sessions.select）发 `sessions:reveal`，
  * 由 StoreProvider 的 `subscribeRevealNeedsRead` 兜底，不挂在 App 其它回调的 effect 上。
  * 已读影响提醒面（探出条 / 底栏轮播只展示未读）以及看板卡片/画布节点的未读强调。
- * 左栏工作会话胶囊在已读后隐藏，标记未读后恢复；不改看板列归属。
+ * 左栏只收起已读的结果和非当前会话胶囊。等待处理、核对和进行中的事项持续可见。
  * 新状态或（重新）进入需要你区会清掉已读，重新展示胶囊与相应提醒。
  *
  * 已读集合落 localStorage（`muster.needs-read.v1`），跨重启保留；变更时同步写。

@@ -12,17 +12,19 @@ import type { SessionMeta } from '../../shared/types';
 import { t } from '../../shared/i18n';
 import { subagentLaunchReceipt, workerRouteReceipt } from '../tasks/workerRouting';
 import { getWorkflowRuntime } from '../workflow/runtimeRef';
-import { currentWorkerDelivery, versionedDelivery, type VersionedDelivery } from '../../shared/workerDelivery';
+import { currentWorkerDelivery, unresolvedRequiredChecks, versionedDelivery, type VersionedDelivery } from '../../shared/workerDelivery';
 import { availableDeliverySources, isBoundDeliveryReader, readRequirements } from '../tasks/deliveryRequirements';
 import { legacyDeliveryBase, ownsDelivery } from '../tasks/deliveryPolicy';
 import { currentToolInvocation } from '../runtimeKernel/toolInvocation';
 import { currentDeliveryTurn } from '../agent/orchestrator/deliveryOrigin';
 import { RESULT_MAX_CHARS } from '../../shared/toolResultBudget';
 import { deliveryPage } from './deliveryPages';
+import { liveVerificationSince } from '../tasks/deliveryVerification';
 
 function deliveryDetail(d: VersionedDelivery) {
-  const { lastOperation, lastDecision, origin, operation, ...facts } = d;
-  return { ...facts, requirementsMode: d.requirementsRef ? 'structured' : 'task-only',
+  const { lastOperation, lastDecision, origin, operation, verification, ...facts } = d;
+  const verifyingSince = liveVerificationSince(d);
+  return { ...facts, ...(verifyingSince !== undefined ? { verifyingSince } : {}), requirementsMode: d.requirementsRef ? 'structured' : 'task-only',
     origin: { inputId: origin.inputId, remote: !!origin.remote },
     ...(operation ? { operation: { kind: operation.kind, stage: operation.stage, expected: operation.expected, messageId: operation.messageId,
       candidate: operation.candidate, results: operation.results, reconciliation: operation.reconciliation } } : {}) };
@@ -134,8 +136,9 @@ export function observeSessions(ctx: AppContext, args: ObserveSessionsArgs = {})
     const d = versionedDelivery(s);
     return { ...sessionObservation(s, ctx.awareness?.getShare(s.id), busy),
       ...(!includeRoutingDiagnostics && d && (isBoundDeliveryReader(ctx, s) || ownsDelivery(s, ctx)) ? { deliverySummary: {
-        round: d.round, review: d.review, needsVerification: d.review === 'pending',
-        blocked: !!d.operation || d.checks?.some(c => c.required && c.status !== 'pass') === true
+        round: d.round, review: d.review, ...(d.goal ? { goal: d.goal } : {}),
+        ...(d.noticeIssue ? { noticeIssue: d.noticeIssue } : {}), needsVerification: d.review === 'pending',
+        blocked: !!d.operation || unresolvedRequiredChecks(d).length > 0
       } } : {}),
       ...(expert ? { expertFriend: { state: expert.state }, archived: expert.state === 'archived' } : {}),
       activeTurnMs: turn.activeTurnMs,

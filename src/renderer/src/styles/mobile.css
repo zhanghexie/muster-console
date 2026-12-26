@@ -164,7 +164,7 @@
 
 .ma-ws-card:active,
 .ma-dispatch-card:active,
-.ma-session-row:active {
+button.ma-session-row:active {
   background: var(--interaction-hover);
 }
 
@@ -254,12 +254,35 @@
 }
 
 /* ── L2 ── */
+.ma-topbar-btn.ma-create-session {
+  font-size: 22px;
+}
+.ma-topbar-btn.ma-create-session:disabled {
+  color: var(--fg-muted);
+  cursor: default;
+}
+.ma-session-row.receipt {
+  cursor: default;
+}
+.ma-session-row .ma-ws-sub {
+  white-space: normal;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+.ma-session-row .session-capsule {
+  max-width: 45%;
+  height: auto;
+  min-block-size: 22px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .ma-dispatch-card {
   border-left: 3px solid var(--border-focus);
 }
 
 .ma-dispatch-card.busy {
-  border-left-color: var(--status-success-fg);
+  border-left-color: var(--status-info-fg);
 }
 
 .ma-section-title {
@@ -287,8 +310,8 @@
 }
 
 .ma-mini-capsule.work {
-  color: var(--status-success-fg);
-  background: var(--status-success-bg);
+  color: var(--status-info-fg);
+  background: var(--status-info-bg);
 }
 
 .ma-mini-capsule.needs {
@@ -305,24 +328,6 @@
 .ma-mini-capsule.arch {
 
   color: var(--fg-muted);
-}
-
-/* 新建会话 FAB */
-.ma-fab {
-  position: absolute;
-  right: 16px;
-  bottom: calc(20px + env(safe-area-inset-bottom));
-  width: 52px;
-  height: 52px;
-  border: none;
-  border-radius: var(--radius-card);
-  background: var(--action-bg);
-  color: var(--action-fg);
-  font-size: 26px;
-  line-height: 1;
-  box-shadow: var(--shadow-pop);
-  cursor: pointer;
-  z-index: 5;
 }
 
 /* ── 底部抽屉（mp-panel 骨架 + 自底向上） ── */

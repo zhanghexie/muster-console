@@ -68,7 +68,7 @@ export interface RecentConversationState {
   emptyTargets?: readonly string[];
   observation?: number;
 }
-export type CachedMobileSnapshot = MobileSnapshot & { observation?: number };
+export type CachedMobileSnapshot = MobileSnapshot & { observation?: number; syncedAt?: number };
 export type MobileHistoryCheckpoint = readonly [firstMessageId: string, olderThan: number];
 export type CachedMobileThread = MobileThread & { historyCheckpoints?: readonly MobileHistoryCheckpoint[] };
 type RecentRecord = RecentConversationState & { type: 'recents' };
@@ -157,7 +157,7 @@ function boundedSnapshot(snapshot: CachedMobileSnapshot, limit: number): Uint8Ar
   const agents: MobileConversation[] = [];
   const conversations: MobileConversation[] = [];
   const ordered = [...snapshot.agents, ...snapshot.conversations].sort((a, b) => b.updatedAt - a.updatedAt);
-  const bounded: CachedMobileSnapshot = { type: 'snapshot', agents, conversations, observation: snapshot.observation };
+  const bounded: CachedMobileSnapshot = { type: 'snapshot', agents, conversations, observation: snapshot.observation, syncedAt: snapshot.syncedAt };
   let size = encode(bounded).length;
   for (const row of ordered) {
     const cost = Buffer.byteLength(JSON.stringify(row)) + 1;

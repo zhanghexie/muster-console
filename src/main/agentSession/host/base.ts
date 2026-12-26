@@ -8,7 +8,7 @@ import type { GuiDriverConnectInput, GuiRuntimeDriver, GuiRuntimeProbeResult } f
 import type { HostCore, SessionEntry } from './internal';
 import { t } from '../../../shared/i18n';
 import { advanceGuiLiveSequence, advanceGuiMessagesVersion, guiMessagesVersion } from './messagesVersion';
-import { guiReplyLine } from '../../../shared/boardReplyPreview';
+import { guiReplyLine, settledBoardReply } from '../../../shared/boardReplyPreview';
 import { workerRecentActivity } from '../../mobileRemote/recentActivity';
 import { SessionEventWriteBackpressure } from '../../runtimeKernel/sessionEventWriteError';
 import { SessionEventFlushBackpressure } from '../../runtimeKernel/sessionEventLog';
@@ -193,7 +193,7 @@ export function persistEntry(host: HostCore, entry: SessionEntry, changes: Messa
   // removed it from the host. Do not resurrect its event log or checkpoint.
   if (entry.closed && host.entries.get(entry.sessionId) !== entry) return;
   host.ctx?.sessions?.setBoardReplyPreview?.(entry.sessionId, guiReplyLine(entry.messages),
-    workerRecentActivity(entry.messages, entry.runtimeId));
+    workerRecentActivity(entry.messages, entry.runtimeId), settledBoardReply(entry.messages));
   // Also cover message edits persisted without a UI push (for example hidden lifecycle work).
   advanceGuiMessagesVersion(entry);
   if (entry.deferEventWrite) { retainEventWrite(entry, changes); return; }

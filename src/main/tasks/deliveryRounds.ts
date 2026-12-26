@@ -9,13 +9,16 @@ import { serialOperation } from '../runtimeKernel/semanticOperations';
 import { runOutsideAgentScope } from '../agent/agentScope';
 import { readAgentMessageEntry, readAgentMessageBody, mailboxEntries } from '../metaAgent/messageStore';
 import { agentMailIdForKey, deliverAgentMessage } from '../messages/deliver';
-import { readRequirements, requirementBrief } from './deliveryRequirements';
+import { deliveryDigest, readRequirements, requirementBrief } from './deliveryRequirements';
 import { checkDelivery } from './deliveryChecks';
 import { measureBlocked, measuringDelivery } from './deliveryDiagnostics';
 import { closed, deliveryBusy, sourceAuthorized } from './deliveryPolicy';
+import { completionNoticePrefix } from './deliveryNotice';
+
+class ConflictingReceipt extends Error {}
 
 export function revise(d: VersionedDelivery, patch: Partial<VersionedDelivery>): VersionedDelivery {
-  return { ...d, lastDecision: undefined, ...patch, revision: d.revision + 1, deliveryRef: randomUUID() };
+  return { ...d, lastDecision: undefined, verification: undefined, ...patch, revision: d.revision + 1, deliveryRef: randomUUID() };
 }
 
 export function expectDelivery(row: SessionMeta, ref: string | undefined, operation?: string): VersionedDelivery {
@@ -31,6 +34,12 @@ export function sourceCandidates(candidate?: DeliveryCandidate[]) {
 }
 
 export function receiptKey(d: VersionedDelivery): string {
+  // A refresh or decision rotates deliveryRef without starting new work. An
+  // amendment can keep the same round while changing the required evidence.
+  return 'worker-completion:v2:' + deliveryDigest([d.assignmentId, d.round, d.requirementsRef, d.execution?.turnId]);
+}
+
+function legacyReceiptKey(d: VersionedDelivery): string {
   return `worker-completion:${d.assignmentId}:${d.round}`;
 }
 
@@ -119,6 +128,7 @@ export class DeliveryRounds {
       const execution = { turnId, replyId, inputId, round: d.round, requirementsRef: d.requirementsRef };
       let brief: string | undefined;
       await this.ctx.sessions.commitDelivery(row, d, revise(d, { execution, turn: undefined, linked: undefined, rechecked: undefined,
+        noticeId: undefined, noticeStoredAt: undefined, noticeIssue: undefined,
         mail: undefined, request: undefined, evidenceRequirementsRef: undefined, judgments: undefined,
         declaration: undefined, checks: undefined, candidate: undefined, review: 'working' }), {
         validate: () => { brief = requirementBrief(currentRequirements()); }
@@ -182,19 +192,30 @@ export class DeliveryRounds {
 
   fold(row: SessionMeta, d: VersionedDelivery, meta?: AgentMessageMeta): boolean {
     if (!meta?.deliveryRound) return false;
-    if (meta.deliveryRound !== d.round || meta.deliveryRequirementsRef !== d.requirementsRef || closed(d)) return true;
-    return !!d.mail || !!d.request || this.noticeSaved(row, d) || !!this.storedEvidence(row, d).length;
+    if (meta.deliveryRound !== d.round || meta.deliveryRequirementsRef !== d.requirementsRef ||
+        meta.deliveryExecutionId !== d.execution?.turnId || closed(d)) return true;
+    return !!d.mail || !!d.request || !!this.noticeSaved(row, d) || !!this.storedEvidence(row, d).length;
   }
 
   private noticeSaved(row: SessionMeta, d: VersionedDelivery) {
     const ws = row.workspaceId!;
-    const saved = readAgentMessageEntry(ws, agentMailIdForKey('host', recipient(ws), receiptKey(d)));
-    if (!saved) return false;
+    const read = (key: string) => readAgentMessageEntry(ws, agentMailIdForKey('host', recipient(ws), key));
+    const fresh = read(receiptKey(d));
+    const saved = fresh ?? read(legacyReceiptKey(d));
+    if (!saved) return;
+    const meta = saved.meta;
     if (saved.from !== 'host' || saved.to !== recipient(ws) || saved.receipt !== 'stored' || saved.kind !== 'notice' ||
-        saved.meta?.deliveryRound !== d.round || saved.meta.deliveryScope !== (d.origin.remoteScope ?? 'local') ||
-        !readAgentMessageBody('', ws, saved).startsWith(`Worker ${row.id} 第 ${d.round} 轮已标完成，`))
-      throw new Error('outcome_unknown: conflicting delivery receipt.');
-    return true;
+        meta?.deliveryRound !== d.round || meta.deliveryScope !== (d.origin.remoteScope ?? 'local'))
+      throw new ConflictingReceipt('outcome_unknown: conflicting delivery receipt.');
+    // Upgrade an old key only when the stored notice describes this exact input and reply.
+    if (meta.deliveryRequirementsRef !== d.requirementsRef || (fresh
+        ? meta.deliveryExecutionId !== d.execution?.turnId || meta.deliveryWorkerId !== row.id
+        : !readAgentMessageBody('', ws, saved).startsWith(
+          completionNoticePrefix(row.id, d)))) {
+      if (fresh) throw new ConflictingReceipt('outcome_unknown: conflicting delivery version.');
+      return;
+    }
+    return saved;
   }
 
   private storedEvidence(row: SessionMeta, d: VersionedDelivery) {
@@ -218,7 +239,7 @@ export class DeliveryRounds {
         readAgentMessageBody('', row.workspaceId!, previous) === readAgentMessageBody('', row.workspaceId!, msg)) return;
     if (d.operation) throw new Error('outcome_unknown: cannot replace evidence during an operation');
     const evidence = { messageId: msg.id, mailboxWorkspaceId: row.workspaceId!, storedAt: msg.ts };
-    await this.updateEvidence(row, d, { [field]: evidence, evidenceRequirementsRef: msg.meta.deliveryRequirementsRef });
+    await this.updateEvidence(row, d, { [field]: evidence, noticeIssue: undefined, evidenceRequirementsRef: msg.meta.deliveryRequirementsRef });
   }
 
   private async updateEvidence(row: SessionMeta, d: VersionedDelivery, patch: Partial<VersionedDelivery>) {
@@ -264,28 +285,41 @@ export class DeliveryRounds {
   }
 
   private async notify(row: SessionMeta, d: VersionedDelivery) {
-    if (this.stopped || closed(d) || d.operation || d.review === 'verified' || d.mail || d.request || d.noticeId ||
+    if (this.stopped || d.review !== 'pending' || d.operation || d.mail || d.request || d.rechecked ||
         !sourceAuthorized(this.ctx, d) ||
         row.archived || row.meta?.workerCompletionNotice !== 'enabled' || row.phase?.value !== 'done' ||
         row.phase.source === 'user' || d.declaration?.value !== 'done' || !d.execution ||
         d.declaration.executionId !== d.execution.turnId || d.turn?.status !== 'completed' ||
         d.turn.messageId !== d.execution.replyId) return;
-    if (this.noticeSaved(row, d)) {
-      const noticeId = agentMailIdForKey('host', recipient(row.workspaceId!), receiptKey(d));
-      await this.ctx.sessions.commitDelivery(row, d, { ...d, noticeId });
-      return;
+    const ws = row.workspaceId!;
+    if (d.noticeStoredAt && !d.noticeIssue && d.noticeId === agentMailIdForKey('host', recipient(ws), receiptKey(d))) return;
+    let notice: AgentMessageLedgerEntry | undefined;
+    try {
+      // The mailbox may have committed before the registry. Never issue a second wake for it.
+      notice = this.noticeSaved(row, d);
+      if (!notice) {
+        const formal = this.storedEvidence(row, d)[0];
+        if (formal) return this.savedEvidence(row, formal);
+        await runOutsideAgentScope(() => deliverAgentMessage(this.ctx, {
+          from: 'host', to: recipient(ws), workspaceId: ws,
+          subject: 'Worker 交付回执',
+          text: completionNoticePrefix(row.id, d) + '请用 host.sessions.observe 查看本版证据。',
+          meta: { deliveryRound: d.round, deliveryRequirementsRef: d.requirementsRef, deliveryWorkerId: row.id,
+            deliveryExecutionId: d.execution!.turnId, deliveryScope: d.origin.remoteScope ?? 'local' },
+          idempotencyKey: receiptKey(d)
+        }));
+        notice = this.noticeSaved(row, d);
+        if (!notice) throw new Error('outcome_unknown: missing delivery receipt.');
+      }
+    } catch (error) {
+      if (versionedDelivery(row) === d) {
+        const issue = error instanceof ConflictingReceipt ? 'mismatch' : 'unconfirmed';
+        if (d.noticeIssue !== issue) await this.ctx.sessions.commitDelivery(row, d, { ...d, noticeIssue: issue });
+      }
+      throw error;
     }
-    // The mailbox may have committed before the session registry failed. Repair the same receipt.
-    const formal = this.storedEvidence(row, d)[0];
-    if (formal) return this.savedEvidence(row, formal);
-    const saved = await runOutsideAgentScope(() => deliverAgentMessage(this.ctx, {
-      from: 'host', to: recipient(row.workspaceId!), workspaceId: row.workspaceId,
-      subject: 'Worker 交付回执',
-      text: `Worker ${row.id} 第 ${d.round} 轮已标完成，待核验，回复 ${d.turn!.messageId}。请用 host.sessions.observe 查看本版证据。`,
-      meta: { deliveryRound: d.round, deliveryRequirementsRef: d.requirementsRef, deliveryScope: d.origin.remoteScope ?? 'local' },
-      idempotencyKey: receiptKey(d)
-    }));
-    await this.ctx.sessions.commitDelivery(row, d, { ...d, noticeId: saved.messageId });
+    if (d.noticeId !== notice.id || d.noticeStoredAt !== notice.ts || d.noticeIssue)
+      await this.ctx.sessions.commitDelivery(row, d, { ...d, noticeId: notice.id, noticeStoredAt: notice.ts, noticeIssue: undefined });
   }
 
   async reconcile(row: SessionMeta): Promise<void> {

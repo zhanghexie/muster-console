@@ -1,4 +1,4 @@
-import React, { useId, useRef, useState } from 'react';
+import React, { useCallback, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { t } from '../../../shared/i18n';
 import type { SessionMeta } from '../../../shared/types';
@@ -11,7 +11,7 @@ import { CustomSelect } from './CustomSelect';
 type Preview = Extract<DeliveryPreviewResult, { ok: true }>;
 type Review = { session: SessionMeta; force: boolean; preview?: Preview; error?: string; busy?: boolean };
 
-function checkReason(reason?: string): string | undefined {
+export function checkReason(reason?: string): string | undefined {
   switch (reason) {
     case 'review-required': return;
     case 'closed-or-reserved': return t('本轮已结束或正在处理，请刷新后再试。');
@@ -25,7 +25,7 @@ function checkReason(reason?: string): string | undefined {
     case 'file-missing': return t('缺少要求的文件');
     case 'literal-missing': return t('缺少要求的文字');
     case 'forbidden-literal': return t('发现禁止出现的文字');
-    case 'handoff-required': case 'unbound-mail': case 'mail-unavailable': return t('无法核对本轮交付信');
+    case 'handoff-required': case 'unbound-mail': case 'mail-unavailable': return t('无法核对本轮交付记录');
     case 'artifact-changed': case 'changed': return t('文件在检查期间发生变化');
     case 'source-unavailable': return t('无法核对当前要求的来源');
     case 'check-timeout': return t('交付检查超时，请稍后重新预览。');
@@ -51,7 +51,7 @@ function evidenceLabel(id: string, { session, preview }: Review): string {
   const repo = preview?.candidate?.find(row => row.sourceCommit === id);
   const check = preview?.checks.find(row => row.fingerprint === id);
   const label = delivery?.turn?.messageId === id ? t('回合回复') :
-    delivery?.mail?.messageId === id ? t('交付信') :
+    delivery?.mail?.messageId === id ? t('交付记录') :
     delivery?.request?.messageId === id ? t('合入请求') : repo?.name ?? check?.id;
   return label ? label + ' · ' + id : id;
 }
@@ -132,12 +132,12 @@ function ReviewFields({ review, formId, submit }: {
 
 /** All confirmation data belongs to the menu snapshot. A late preview may
  * neither reopen a cancelled dialog nor replace a different request. */
-export function useBoardAcceptance() {
+export function useBoardAcceptance(onReject?: (session: SessionMeta) => void) {
   const { t } = useTranslation();
   const [review, setReview] = useState<Review>();
   const sending = useRef(false);
   const formId = useId();
-  const requestAcceptance = async (session: SessionMeta, force = false) => {
+  const requestAcceptance = useCallback(async (session: SessionMeta, force = false) => {
     if (sending.current) return;
     const request = { session, force };
     setReview(request);
@@ -154,7 +154,7 @@ export function useBoardAcceptance() {
     } catch (error) {
       setReview(current => current === request ? { ...request, error: reviewError(error) } : current);
     }
-  };
+  }, [t]);
   const { session, force, preview } = review ?? {};
   const deliveryRef = session?.workerDelivery?.deliveryRef;
   const loading = !!deliveryRef && !preview && !review?.error;
@@ -197,6 +197,9 @@ export function useBoardAcceptance() {
     open={!!review} className="delivery-review"
     title={preview ? title + ' · ' + t('第 {{round}} 轮交付', { round: preview.round }) : title}
     detail={[detail, gateDetail].filter(Boolean).join('\n')}
+    alternate={onReject && session && !review?.busy && !loading && !review?.error ? {
+      label: t('打回重做'), onClick: () => { setReview(undefined); onReject(session); }
+    } : undefined}
     confirmLabel={force ? t('强制验收（跳过维度门）') : isolated ? t('验收并合入') : t('验收并归档')}
     danger={force} focusCancel containFocus busy={review?.busy} confirmDisabled={loading || !!blocked}
     formId={preview ? formId : undefined}
