@@ -585,6 +585,17 @@ app-server 档暂不支持 MCP elicitation 或密文原生问卷，这类请求�
 
 容量错误 `Selected model is at capacity. Please try a different model.` 来自 Codex 引擎；原始 rollout 的 `event_msg/task_complete.error.codex_error_info=server_overloaded` 可确认模型服务过载。driver 保留原始错误，并在 exec 异常收口时追加「下一条消息会自动 resume 续聊」：这只说明下次发送恢复原线程，不自动重试、不自动换模型，也不保证服务恢复。用户可在本会话模型菜单换模型后发送继续，或稍后重试原模型。排查时对照 `userData/logs/main.log`、`sessions.json` 的 `runtimeResumeToken` 与 `~/.codex/sessions` 对应 rollout 的 `turn_context.model` / 回合错误；不要仅凭模型目录或当前 config.toml 推断失败回合的模型。参见 [官方模型过载说明](https://developers.openai.com/api/docs/guides/error-codes)。
 
+### 工具读图记录
+
+GUI Worker 共用读图判断。只有工具成功完成且具备下列证据之一，聊天才尝试显示图片。这里的「已查看」表示工具成功提供图片或报告查看完成，无法证明模型对内容的理解。
+
+- 原生查看工具（如 `read_image`、`view_image`）报告完成。Codex app-server 的 `imageView` 项由 `appServerEvents.ts` 和 `streamMap.ts` 转成 `read_image` 工具事件。
+- 文件读取工具实际返回图片内容块。`drivers/toolImages.ts` 识别协议的 read 分类、常用读文件工具名及结构化图片数据。Pi、外部 Pi、Claude、ACP 和带图片块的 Codex MCP 在结果转成文本前提取 `tool-result.readImage`，仅传布尔标记。ACP 支持先到内容、后到终态。内置 Pi 跳过模型不支持图片的情况。
+
+`host/events.ts` 在对应调用收口时使用 `host/viewedImage.ts`。从结构化路径参数取文件名，相对路径按本轮 cwd 解析，校验真实文件及 `turnWorkspaceContext.readableDirectories`（含本会话获准读取的附件目录）。通过后仅向展示记录写入规范化 `GuiToolCallView.viewedImagePath`，随原有工具片段推送和保存。渲染层 `guiToolDisplay.ts` 透传至 [聊天读图记录](chat-transcript.md)，再次检查路径后走只读媒体通道。没有新增图片副本、工具权限或模型上下文。
+
+未提交成功的工具、仅路径或文字摘要的通用读取、目录外文件、URL、无本地来源的图片块、单纯生成或保存截图均不计数。旧会话没有此字段时保持原展示。前台调度的纯正文投影和 CLI 不变。回归见 `test/viewed-images.mjs`、`test/codex-image-event-mapper.mjs`、`test/gui-tool-display.mjs` 和 `test/e2e/acp-tool-display.spec.ts`。
+
 ### 输出帧限额与图片投影
 
 worker 要求转发给工作台的原生 JSON-RPC 帧不超过 1 MiB（`MAX_APP_SERVER_FRAME_BYTES`），解析前还受原始帧上限约束（`MAX_APP_SERVER_IMAGE_FRAME_BYTES`）。超限帧无法可靠缩减时以 app-error 收口，Host 按「投递状态未知」停止自动重发。
@@ -617,7 +628,7 @@ worker 的错误分类必须分开（`native-worker.mjs`）：`JSON.parse` 失�
 - 懒加载：`loading=lazy` + `decoding=async`，图片解码不阻塞流式渲染；缩略图 `object-fit: contain` 保持宽高比。
 - 状态无 effect：失败按具体 src 记账（`failedSrc`），换路径自然复位。
 
-已知边界：根目录内指向外部文件的硬链接无法用路径判断区分；同一 `generated_images` 根下的其他会话产物会被接受（同一 Codex 账号的生成结果）。assistant 内嵌图片与其他工具结果仍只有摘要（超限帧的 `type: image` / `input_image` 会被投影成文本），没有可持久化本地路径就不伪造缩略图；`image_generation` 之外的来源想上内联图，需要引擎侧先给出受控本地路径。其他既有边界：`ImageLightbox` 的缩放工具条在约 390px 宽会横向溢出（`position: absolute; left: 50%` 加定宽内容，mermaid 大图同一套工具条同样受影响），这是查看器既有布局限制，不是本次缩略图改动引入，本次未改。
+已知边界：根目录内指向外部文件的硬链接无法用路径判断区分；同一 `generated_images` 根下的其他会话产物会被接受（同一 Codex 账号的生成结果）。读图工具的本地引用按[工具读图记录](#工具读图记录)处理。assistant 内嵌图片、仅有文本摘要的超限图片块等缺少可核验本地来源的内容仍不生成缩略图。其他既有边界：`ImageLightbox` 的缩放工具条在约 390px 宽会横向溢出（`position: absolute; left: 50%` 加定宽内容，mermaid 大图同一套工具条同样受影响），这是查看器既有布局限制，不是本次缩略图改动引入，本次未改。
 
 视觉验收（2026-11-05）：用临时 Electron harness 截真实 `ToolImagePreview`（真实 `chat.css` + `muster-ext` 协议读本地 PNG + `resolveAppearance` 注入真暗/亮主题 token），覆盖 920/390 宽 × 深/浅主题 + 点击放大态共 6 张，产物写到 Git 忽略的 `.tmp/ui-captures/` 不入库。结论：缩略图与失败占位在 390 窄栏同为 168×168 不跳动、深浅主题描边与路径文本可读。
 

@@ -37,7 +37,7 @@ try {
   let next = toDisplayToolCall(completed);
   assert.notEqual(next, done);
   assert.equal(JSON.parse(next.arguments).body, 'replaced input');
-  for (const [key, value] of [['status', 'error'], ['output', ''], ['patch', ''], ['id', 'new-id'], ['name', 'new-name']]) {
+  for (const [key, value] of [['viewedImagePath', '/work/screen.png'], ['status', 'error'], ['output', ''], ['patch', ''], ['id', 'new-id'], ['name', 'new-name']]) {
     const previous = next;
     completed[key] = value;
     next = toDisplayToolCall(completed);

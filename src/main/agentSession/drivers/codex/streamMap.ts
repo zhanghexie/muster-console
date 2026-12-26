@@ -1,6 +1,7 @@
 /** Projects normalized Codex turn and item events into the GUI stream. */
 import type { GuiDriverStreamEvent } from '../../types';
 import type { CodexThreadEvent, CodexThreadItem } from './protocol';
+import { imageReadResult } from '../toolImages';
 
 export interface CodexStreamState {
   textById: Map<string, string>;
@@ -36,6 +37,8 @@ function toolInputOf(item: CodexThreadItem): Record<string, unknown> {
       };
     case 'web_search':
       return { query: item.query };
+    case 'read_image':
+      return { path: item.path };
     case 'image_generation':
       return {
         ...(item.revisedPrompt ? { prompt: item.revisedPrompt } : {}),
@@ -76,6 +79,8 @@ function toolOutputOf(item: CodexThreadItem): { ok: boolean; output: string } {
     }
     case 'web_search':
       return { ok: true, output: item.query };
+    case 'read_image':
+      return { ok: item.status === 'completed', output: '' };
     case 'image_generation': {
       const ok = item.status !== 'failed' && !item.failure;
       const output = [
@@ -103,6 +108,7 @@ function isToolItem(item: CodexThreadItem): boolean {
     item.type === 'file_change' ||
     item.type === 'mcp_tool_call' ||
     item.type === 'web_search' ||
+    item.type === 'read_image' ||
     item.type === 'image_generation' ||
     item.type === 'todo_list'
   );
@@ -196,6 +202,8 @@ function mapItem(state: CodexStreamState, item: CodexThreadItem, completed: bool
       toolName: item.type,
       ok,
       output,
+      ...(item.type === 'mcp_tool_call' && !item.error && !item.result?.isError
+        ? imageReadResult(item.tool, item.result?.content) : {}),
       ...(changes.length ? { reviewChanges: changes } : {})
     });
   }

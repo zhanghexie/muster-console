@@ -32,6 +32,20 @@ const delivered = (item) => {
   return { started, completed, events: [...started, ...completed].flatMap((event) => mapCodexEvent(state, event)) };
 };
 
+const viewed = delivered({ id: 'view-1', type: 'imageView', path: realImage });
+assert.deepEqual(viewed.events.map(event => event.type), ['tool-start', 'tool-result']);
+assert.equal(viewed.events[0].toolName, 'read_image');
+assert.deepEqual(viewed.events[0].input, { path: realImage });
+assert.equal(viewed.events[1].ok, true);
+for (const status of ['failed', 'cancelled', 'declined']) {
+  assert.equal(delivered({ id: 'view-2', type: 'imageView', path: realImage, status }).events[1].ok, false);
+}
+assert.deepEqual(delivered({ id: 'view-3', type: 'imageView' }).events, []);
+const mcpImage = { id: 'view-4', type: 'mcpToolCall', server: 'files', tool: 'view_image', arguments: { path: realImage },
+  status: 'completed', result: { content: [{ type: 'image', data: 'pixel-bytes', mimeType: 'image/png' }] } };
+assert.equal(delivered(mcpImage).events[1].readImage, true);
+assert.equal(delivered({ ...mcpImage, result: { ...mcpImage.result, isError: true } }).events[1].readImage, undefined);
+
 const generated = delivered({ id: 'gen-1', type: 'imageGeneration', status: 'completed', result: summary,
   revisedPrompt: 'four pixel characters', savedPath, generationId: 'g-1' });
 assert.equal(generated.started.length, 1);

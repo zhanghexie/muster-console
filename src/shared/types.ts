@@ -606,6 +606,8 @@ export interface ToolCallRecord {
   status: 'running' | 'ok' | 'error' | 'cancelled';
   /** 仅 UI：终端截图本地路径，不回传模型 */
   previewPath?: string;
+  /** 仅展示。宿主已核验的读图来源，与截图产物和生成图片分开。 */
+  viewedImagePath?: string;
   /** 仅 UI：编辑类工具的 unified patch（git-diff 展示） */
   patch?: string;
 }

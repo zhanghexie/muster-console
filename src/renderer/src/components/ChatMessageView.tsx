@@ -53,6 +53,7 @@ import { makeNoteToken } from '../../../shared/noteAnnotations';
 import { hasWorkerModelMentions, summarizeWorkerModelMentions } from '../../../shared/workerModelMention';
 import { ImageLightbox } from './ImageLightbox';
 import { ToolImagePreview } from './ToolImagePreview';
+import { ViewedImages } from './ViewedImages';
 import { generatedImageSource } from '../chatSurface/generatedImageSource';
 import { TerminalActivityIcon, ThinkingActivityIcon, ToolActivityIcon, WaitingActivityIcon, WriteActivityIcon } from './ActivityIcons';
 import { WaitingTip } from './WaitingTip';
@@ -995,6 +996,13 @@ function PartsBody({
           ) : null
         });
         const artifacts = artifactsForTools(stack);
+        // Keep the current gallery visible when the finished tools auto-fold.
+        // Earlier turns still unmount their activity, including all thumbnails.
+        if ((visible || activityOnly) && stack.some(call => call.viewedImagePath)) {
+          addRun(toBody && !activityOnly, {
+            key: `images-${idx}`, el: <ViewedImages calls={stack} streaming={streaming} />
+          });
+        }
         if (artifacts.length) {
           // The artifact belongs to this tool run, but stays outside the fold
           // body so collapsing tool activity never hides the rendered UI.
@@ -1076,15 +1084,15 @@ function PartsBody({
         {r.el}
       </div>
     );
-  if (!foldMode) {
-    const runs = orderedRuns;
-    if (runs.length === 0) return null;
-    return <>{runs.map(renderItem)}</>;
-  }
-  if (activityOnly) return <>
-    {firstFoldableIdx >= start && firstFoldableIdx < end ? <TurnFold toolCount={foldToolCount}
-      thinkingCount={foldThinkingCount} workedMs={workedMs} open={effOpen} onToggle={onFoldToggle} disabled={staleTurn} /> : null}
-    {orderedRuns.map(run => run.inBody ? (foldBodyLive && run.el ?
+  const foldHeader = firstFoldableIdx >= start && firstFoldableIdx < end ? (
+    <TurnFold toolCount={foldToolCount} thinkingCount={foldThinkingCount} workedMs={workedMs}
+      open={effOpen} onToggle={onFoldToggle} disabled={staleTurn} />
+  ) : null;
+  // Keep the keyed list in the same child slot when streaming ends and the
+  // activity header appears. Otherwise React remounts open previews and loses scroll.
+  if (!foldMode || activityOnly) return <>
+    {foldHeader}
+    {orderedRuns.map(run => foldMode && run.inBody ? (foldBodyLive && run.el ?
       <div key={run.key} className={`acc turn-fold-body${effOpen && foldPresence.stage === 'in' ? ' is-open' : ''}`} {...foldPresence.spread}>
         <div className="acc-body">{renderItem(run)}</div>
       </div> : null) : renderItem(run))}
@@ -1114,22 +1122,7 @@ function PartsBody({
     }
   }
   flushFoldGroup();
-  return (
-    <>
-      {firstFoldableIdx >= start && firstFoldableIdx < end ? (
-        <TurnFold
-          key="fold"
-          toolCount={foldToolCount}
-          thinkingCount={foldThinkingCount}
-          workedMs={workedMs}
-          open={effOpen}
-          onToggle={onFoldToggle}
-          disabled={staleTurn}
-        />
-      ) : null}
-      {orderedFoldRuns}
-    </>
-  );
+  return <>{foldHeader}{orderedFoldRuns}</>;
 }
 
 function ChatMessageViewInner({
@@ -1530,6 +1523,9 @@ function ChatMessageViewInner({
                     ) : null}
                     {message.toolCalls?.length ? (
                       <ToolCallStack items={message.toolCalls} onFileLink={onFileLink} streaming={streaming} />
+                    ) : null}
+                    {message.toolCalls?.some(call => call.viewedImagePath) ? (
+                      <ViewedImages calls={message.toolCalls} streaming={streaming} />
                     ) : null}
                   </div>
                 )}

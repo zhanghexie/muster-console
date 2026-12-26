@@ -20,6 +20,10 @@
 
 工具卡展开后先显示命令或实际参数，再显示结果或读取内容。终端命令独立显示，其他参数仍可查阅。摘要中的文件链接显示文件名，悬停查看完整路径。搜索摘要显示匹配式或查询，MCP 调用显示工具名，无文件路径时显示服务名。迟到的参数沿用原调用 ID 更新卡片，展开状态随卡片保留。
 
+GUI Worker 的**读图记录**在对应工具组下方显示「已查看 N 张图片」。`ChatMessageView.PartsBody` 按原活动分组和调用顺序收集成功且带 `viewedImagePath` 的工具，重复读取保留，正文、提问、审批等分段分别计数。当前回合收尾时工具自动折叠，图片仍留在原处，保持手动收起状态和横滚位置。历史回合随活动折叠卸载，沿用归档规则。工具参数与结果仍可独立展开。
+
+`components/ViewedImages.tsx` 复用 `AnimatedDetails`，默认展开。缩略图等高 80px，宽度按原图比例自适应，单行横滚。流式追加跟到末张，读者往回滚动后暂停跟随。点击或键盘激活打开 `ImageLightbox`，Esc 关闭。图片按需加载，原文件移动或清理后以文件名和不可读提示占位。只保存核验过的本地路径，所以同名文件被覆盖时历史预览也会改变。识别范围和数据流见 [GUI Worker 会话](gui-worker-session.md#工具读图记录)。回归见 `test/unit/viewed-images.spec.tsx` 与 `test/e2e/acp-tool-display.spec.ts`。
+
 工具卡里的**本地生成图片**（目前只有 Codex `image_generation` 的 `savedPath`）在摘要下方渲染 168×168 缩略图，点击开 `ImageLightbox`；路径不合格、文件缺失或读取失败时换同尺寸占位并显示路径，摘要与布局不变。权威闸门在主进程（`drivers/codex/generatedImageRef.ts`：只放行 `generated_images` 根内 realpath 归一的真实图片），渲染层 `chatSurface/generatedImageSource.ts` 只做词法纵深防御，渲染与回退在 `components/ToolImagePreview.tsx`（细节与回归入口见 [gui-worker-session.md](gui-worker-session.md#输出帧限额与图片投影)）。
 
 GUI Worker 主动读到的来信正文是输出内容，折叠工具活动时继续显示；展开时位于原调用附近，快速切换不会产生重复卡片。宿主发给 Worker 的事件信仅在来源、主题和事件正文均匹配时翻译主题，其他信件及原始正文保持不变。调度主动读信的正文随工具结果进入模型上下文，调度聊天省略本次读取的来信卡片。

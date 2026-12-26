@@ -14,6 +14,7 @@
  *   current_mode_update → current-mode（模式 chip）
  */
 import type { GuiDriverStreamEvent } from '../../types';
+import { hasToolImage, imageReadResult } from '../toolImages';
 import unidiff from 'unidiff';
 import { TURN_FILE_LIMIT, type ReportedFileChange } from '../../../../shared/turnChanges';
 
@@ -25,6 +26,7 @@ type AcpToolCall = {
   kind?: string;
   input?: Record<string, unknown>;
   locations?: unknown[];
+  readImage?: true;
 };
 
 export interface AcpStreamState {
@@ -80,6 +82,7 @@ function toolOutputText(raw: unknown): string {
   if (Array.isArray(raw)) {
     const t = raw.map(toolContentText).filter(Boolean).join('\n');
     if (t) return t;
+    if (hasToolImage(raw)) return '[Image omitted]';
   }
   const rec = asRecord(raw);
   if (typeof rec.text === 'string') return rec.text;
@@ -200,8 +203,11 @@ export function mapAcpSessionUpdate(
         input: inputOf(u) ?? previous?.input,
         locations: Array.isArray(u.locations) ? u.locations : previous?.locations
       };
-      state.toolCalls.set(id, tool);
       const name = toolNameOf(tool, id);
+      // Some agents send the image before the terminal status. Retain only the signal.
+      if (previous?.readImage || imageReadResult(name, u.content, tool.kind).readImage ||
+          imageReadResult(name, u.rawOutput ?? u.raw_output, tool.kind).readImage) tool.readImage = true;
+      state.toolCalls.set(id, tool);
       const term = isTerminalStatus(u.status);
       const events: GuiDriverStreamEvent[] = [];
       if (!previous || name !== toolNameOf(previous, id) || tool.kind !== previous.kind ||
@@ -229,6 +235,7 @@ export function mapAcpSessionUpdate(
           toolCallId: id,
           toolName: name,
           ok: term.ok,
+          ...(tool.readImage ? { readImage: true } : {}),
           // Qwen's raw read/search output can be empty or a short status summary.
           output: resultText(u, qwen && (!term.ok || tool.kind === 'read' || tool.kind === 'search')),
           ...(term.ok && reviewChanges.length ? { reviewChanges } : {})

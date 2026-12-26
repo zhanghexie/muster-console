@@ -21,6 +21,8 @@ export interface GuiToolCallView {
   /** cancelled：引擎/服务端未回报结果，由回合收口或恢复消毒兜底落定（不是执行失败） */
   status: 'running' | 'ok' | 'error' | 'cancelled';
   output?: string;
+  /** Display only. Canonical local file checked against the turn's readable directories. */
+  viewedImagePath?: string;
   /** 编辑类工具的 unified patch（Pi edit 结果自带；渲染层按 git-diff 展示） */
   patch?: string;
   /** 工具执行时长（driver 起止打点；旧会话/无打点引擎缺省） */
@@ -483,6 +485,7 @@ export function guiChatMessageEqual(a: GuiChatMessage, b: GuiChatMessage): boole
         pa.tool.name !== pb.tool.name ||
         pa.tool.status !== pb.tool.status ||
         pa.tool.output !== pb.tool.output ||
+        pa.tool.viewedImagePath !== pb.tool.viewedImagePath ||
         pa.tool.patch !== pb.tool.patch ||
         pa.tool.durationMs !== pb.tool.durationMs
       ) {

@@ -88,6 +88,13 @@ export class CodexAppServerEventMapper {
       this.toolInputs.set(id, { server: str(item.server), tool: str(item.tool), arguments: item.arguments });
     } else if (kind === 'webSearch') {
       converted = { type: 'web_search', id, query: str(item.query) };
+    } else if (kind === 'imageView') {
+      const path = str(item.path);
+      if (!path || path.length > 1024) return [];
+      // The native item has no status. If a provider supplies one, only count a successful completion.
+      const failed = item.error || item.failure || (completed && item.status && item.status !== 'completed');
+      converted = { type: 'read_image', id, path, status: failed ? 'failed' : completed ? 'completed' : 'in_progress' };
+      this.toolInputs.set(id, { path });
     } else if (isImageGeneration(kind, item)) {
       const image = { ...object(item.extension), ...item };
       const revisedPrompt = str(image.revisedPrompt), rawSavedPath = str(image.savedPath), generationId = str(image.generationId);

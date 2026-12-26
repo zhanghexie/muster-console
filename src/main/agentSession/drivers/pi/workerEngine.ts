@@ -9,6 +9,7 @@ import { t } from '../../../../shared/i18n';
 import type { ModelParameterValues } from '../../../../shared/modelParameters';
 import type { GuiDriverConnectInput, GuiRuntimeConnection, GuiDriverStreamEvent, GuiSendImage, GuiCompactResult, GuiSeedMessage } from '../../types';
 import { AsyncEventQueue } from '../eventQueue';
+import { hasToolImage, imageReadResult } from '../toolImages';
 import { loadPiSdk, type PiModule } from './piSdk';
 import { filterPiNativeTools, PI_NATIVE_TOOL_ALL } from './modes';
 import { buildPiCustomTools } from './customTools';
@@ -120,10 +121,12 @@ function openVerifiedSession(pi: PiModule, file: string, sessionDir: string, cwd
 function toolResultText(result: unknown): string {
   if (result == null) return '';
   if (typeof result === 'string') return result;
-  if (typeof result === 'object' && Array.isArray((result as { content?: unknown[] }).content)) {
-    const text = (result as { content: Array<{ text?: string }> }).content
+  const content = (result as { content?: unknown }).content;
+  if (Array.isArray(content)) {
+    const text = content
       .map(part => typeof part?.text === 'string' ? part.text : '').filter(Boolean).join('\n');
     if (text) return text;
+    if (hasToolImage(content)) return '[Image omitted]';
   }
   try { return JSON.stringify(result); } catch { return String(result); }
 }
@@ -616,7 +619,8 @@ export class PiWorkerEngine {
           }
           case 'tool_execution_end': {
             // edit 工具的 details 自带 unified patch（渲染层 git-diff 展示）
-            const details = (event.result as { details?: { patch?: string } } | undefined)?.details;
+            const result = event.result as { content?: unknown; details?: { patch?: string; imageUnsupportedByModel?: string } } | undefined;
+            const details = result?.details;
             const patch =
               typeof details?.patch === 'string' && details.patch ? details.patch : undefined;
             const toolCallId = String(event.toolCallId ?? '');
@@ -628,6 +632,8 @@ export class PiWorkerEngine {
               toolName: String(event.toolName ?? 'tool'),
               ok: !event.isError,
               output: toolResultText(event.result),
+              ...(model.input.includes('image') && !details?.imageUnsupportedByModel
+                ? imageReadResult(String(event.toolName), result?.content) : {}),
               ...(patch ? { patch } : {}),
               ...(startedAt !== undefined ? { durationMs: Math.max(0, Date.now() - startedAt) } : {})
             });

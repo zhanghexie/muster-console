@@ -14,6 +14,9 @@ test('Qwen ACP chat and host context', async ({}, info) => {
   const file = path.join(workspace, 'settings-example.txt');
   const content = 'Fixture read result.';
   fs.writeFileSync(file, content);
+  const imageName = 'screen 50% #1.png';
+  fs.writeFileSync(path.join(workspace, imageName), Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'));
   const sessionId = '7e5642ab-2be5-4d0b-9ebc-6923858c2f16';
   fs.writeFileSync(path.join(userData, 'config.json'), JSON.stringify({
     locale: 'zh-CN', themeId: 'dark', activeWorkspaceId: 'qwen-fixture', defaultCwd: workspace,
@@ -47,6 +50,11 @@ lines.on('line', line => {
       rawInput: { file_path: file, limit: 2 }, locations: [{ path: file, line: null }], _meta: { toolName: 'read_file' } });
     update({ sessionUpdate: 'tool_call_update', toolCallId, status: 'completed', rawOutput: '',
       content: [{ type: 'content', content: { type: 'text', text: ${JSON.stringify(content)} } }] });
+    const image = ${JSON.stringify(imageName)};
+    update({ sessionUpdate: 'tool_call', toolCallId: 'read-2', kind: 'read', status: 'completed',
+      _meta: { toolName: 'read_file' }, rawInput: { file_path: image },
+      content: [{ type: 'content', content: { type: 'image', mimeType: 'image/png',
+        data: require('node:fs').readFileSync(require('node:path').join(${JSON.stringify(workspace)}, image), 'base64') } }] });
     update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Read complete.' } });
     reply({ stopReason: 'end_turn' });
   } else if (id != null) reply({});
@@ -76,6 +84,23 @@ lines.on('line', line => {
     expect(sent.ok, JSON.stringify(sent)).toBe(true);
     const chat = win.locator(`.agent-chat-view[data-session-id="${sessionId}"]`);
     await expect(chat.getByText('Read complete.')).toBeVisible({ timeout: 20_000 });
+    const gallery = chat.locator('.viewed-images');
+    await expect(gallery.locator('summary')).toHaveText('已查看 1 张图片');
+    await expect.poll(() => gallery.locator('img').evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1);
+    // This square image would have side bars inside a shared landscape slot.
+    const geometry = await gallery.locator('img').evaluate((img: HTMLImageElement) => {
+      const frame = img.parentElement!;
+      return { width: img.clientWidth, height: img.clientHeight, innerWidth: frame.clientWidth, innerHeight: frame.clientHeight };
+    });
+    expect(geometry.height).toBeGreaterThan(0);
+    expect(geometry.width).toBe(geometry.height);
+    expect(geometry.innerWidth).toBe(geometry.width);
+    expect(geometry.innerHeight).toBe(geometry.height);
+    await gallery.getByRole('button', { name: /screen 50% #1\.png/ }).click();
+    const viewer = win.getByRole('dialog', { name: '图片查看' });
+    await expect(viewer).toBeVisible();
+    await win.keyboard.press('Escape');
+    await expect(viewer).toBeHidden();
     const sentText = JSON.parse(fs.readFileSync(capturedPrompt, 'utf8')).find((block: { type: string }) => block.type === 'text').text;
     const contextOpen = '<muster_host_context source="automatic">\n';
     expect(sentText.startsWith(`${requestText}\n\n${contextOpen}Muster Console opens or resumes your Harness session.`)).toBe(true);
@@ -129,8 +154,9 @@ lines.on('line', line => {
     await expect(userRow.getByText('Read the fixture.', { exact: true })).toBeVisible();
     await chat.locator('.turn-fold[aria-expanded="false"]').click();
     await chat.locator('.tool-call-group-details > summary').click();
-    const card = chat.locator('details.tool-card');
-    await expect(card).toHaveCount(1);
+    await expect(chat.locator('details.tool-card')).toHaveCount(2);
+    await expect(gallery).toHaveCount(1);
+    const card = chat.locator('details.tool-card').first();
     await expect(card.getByRole('link', { name: /settings-example\.txt/ })).toBeVisible();
     await card.locator('summary .tool-lite-verb').click();
     await expect(card.getByText(content, { exact: true })).toBeVisible();

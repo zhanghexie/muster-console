@@ -22,7 +22,14 @@ const HAS_SCHEME = /^[a-z][a-z0-9+.-]*:/i;
 export function generatedImageSource(
   input: Record<string, unknown> | null | undefined
 ): GeneratedImageSource | null {
-  const raw = input?.savedPath;
+  const path = localToolImagePath(input?.savedPath);
+  if (!path) return null;
+  const prompt = typeof input?.prompt === 'string' && input.prompt.trim() ? input.prompt : undefined;
+  return prompt ? { path, prompt } : { path };
+}
+
+/** Shared second check for host-approved generated and viewed image references. */
+export function localToolImagePath(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
   const path = raw.trim();
   if (!path || path.length > MAX_PATH) return null;
@@ -37,6 +44,5 @@ export function generatedImageSource(
   const absolute = path.startsWith('/') || DRIVE_PATH.test(path);
   if (!absolute) return null;
   if (mediaKindForPath(path) !== 'image') return null;
-  const prompt = typeof input?.prompt === 'string' && input.prompt.trim() ? input.prompt : undefined;
-  return prompt ? { path, prompt } : { path };
+  return path;
 }
