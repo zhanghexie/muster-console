@@ -3,18 +3,17 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
+import { compileFixtureTs } from './fixture-compiler.mjs';
 import { createTemporaryFixture } from './temporary-fixture.mjs';
 
 export function deliveryFixture() {
   const fixture = createTemporaryFixture('muster-delivery-');
   const root = fixture.path, userData = path.join(root, 'userdata'), source = path.join(root, 'source');
   fs.mkdirSync(userData); fs.mkdirSync(source);
-  const require = createRequire(import.meta.url), ts = require('typescript'), Module = require('node:module');
+  const require = createRequire(import.meta.url), Module = require('node:module');
   const originalLoad = Module._load, originalTs = require.extensions['.ts'];
   fixture.defer(() => { Module._load = originalLoad; require.extensions['.ts'] = originalTs; });
-  require.extensions['.ts'] = (module, filename) => module._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true }, fileName: filename
-  }).outputText, filename);
+  require.extensions['.ts'] = compileFixtureTs;
   Module._load = function(request) {
     if (request === 'electron') return { app: { getPath: name => name === 'userData' ? userData : root, isReady: () => true },
       ipcMain: { handle() {}, on() {} } };

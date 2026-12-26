@@ -28,6 +28,7 @@ function t(key, params) {
 }
 const sent = [];
 const mocks = {
+  '../../shared/ipcRequests': compile('src/shared/ipcRequests.ts'),
   './handle': { handle: (name, cb) => handlers.set(name, cb), ipcCaller: () => ({ id: 1, isAlive: () => true }), ownIpcResource: () => {} },
   './chatSearch': { registerHistorySearchIpc: () => {} },
   '../../shared/i18n': { t },

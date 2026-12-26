@@ -1,3 +1,4 @@
+import { invokeChannels, type preflightPayload } from '../../shared/ipcRequests';
 import path from 'node:path';
 import { app, shell } from 'electron';
 import { handle } from './handle';
@@ -265,7 +266,7 @@ export function registerWorkspaceIpc(
     }
   });
   // 可用性预检（只读，无确认门）：设置页徽标与「检测」按钮用
-  handle('runtimes:preflight', async (_e, args?: { id?: string; }) => {
+  handle(invokeChannels['runtimes.preflight'], async (_e, args?: ReturnType<typeof preflightPayload>) => {
     const id = typeof args?.id === 'string' ? args.id.trim() : '';
     try {
       if (id) {
@@ -496,7 +497,7 @@ export function registerWorkspaceIpc(
     }
     return { workspaceId, config: readWorkspaceFile(root) };
   });
-  handle('workspaceFile:get-for-workspace', (_e, workspaceId: string): WorkspaceFileGetResult => {
+  handle(invokeChannels['workspaceFile.getForWorkspace'], (_e, workspaceId: string): WorkspaceFileGetResult => {
     if (!workspaceId) throw new Error('Workspace id is required');
     const root = resolveWorkspaceControlRoot(ctx, workspaceId);
     try {

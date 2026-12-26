@@ -60,7 +60,7 @@ export function catalogHostTool(ctx: AppContext, dotName: string): GuiHostTool {
       const turn = currentGuiExecutionTurn();
       const result = await executeTool(ctx, targetName, JSON.stringify(executorArgs), {
         signal: exec.signal,
-        deliveryAuthority: turn?.sessionId === exec.sessionId ? turn.deliveryAuthority : undefined,
+        deliveryAuthority: turn?.sessionId && turn.sessionId === exec.sessionId ? turn.deliveryAuthority : undefined,
         // 会话作用域：asSubagent 等宿主自判场景据此取「父是谁」
         callingSessionId: exec.sessionId
       });

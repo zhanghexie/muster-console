@@ -178,7 +178,7 @@
 | [features/animation-system.md](features/animation-system.md) | **动画系统**：motion token（唯一曲线/时长来源，MOTION 同步守卫）、usePresence/usePresenceValue 可打断进出场、mp-panel/mp-pop/xfade（先出后入）/acc 骨架、工作区切换过场状态机、接入清单与克制决策 |
 | [features/brand-loading.md](features/brand-loading.md) | 单色品牌环轨：启动占位、发送/停止与复用边界 |
 | [features/performance.md](features/performance.md) | **性能架构**：启动两段化（bootWait 骨架）、Git 点击链路（限流/缓存/乐观切换）、主进程轮询降载、渲染层 token 合批、CDP 测试方法 |
-| [features/testing.md](features/testing.md) | **测试体系**：日常一分钟目标（有界回归/冒烟）、默认并发 2 与同 checkout 互斥、显式全量一小时/专项三分钟预算、Git 测试钩子默认关闭；真实 Git / Chromium / 静态审计显式专项；三层测试、三套类型检查、覆盖率与回归约定 |
+| [features/testing.md](features/testing.md) | **测试体系**涵盖日常选测与关键回归（常见改动争取 30 秒内完成）、默认并发 2 与同 checkout 互斥、显式全量一小时和专项三分钟预算、默认关闭的 Git 测试钩子、三层测试与类型检查、覆盖率与回归约定 |
 | [features/tmp-lifecycle.md](features/tmp-lifecycle.md) | **本机产物生命周期**。E2E 通过后自动清理，可显式保留验收产物。`npm run clean:tmp` 按时间和数量筛选旧产物，默认预览，`--apply` 移到可恢复的同盘隔离区。白名单保护 `desktop-driver` 与 `ui-captures`。 |
 | [features/ui-capture.md](features/ui-capture.md) | **UI 截图采集**：非沙盒启动当前源码、遍历主要页面、生成截图索引与遗漏入口清单 |
 | [features/product-identity.md](features/product-identity.md) | **产品身份与命名**：`PRODUCT_NAME`（纯 ASCII 身份名，进 UA/安装器/日志/CLI）与 `PRODUCT_NAME_ZH`（仅界面的「集序」）的分工、禁止中英混排名、中文名进 UA 曾让四类自定义协议全挂的事故、安装器改名代价与存储身份不变的边界 |
@@ -190,6 +190,7 @@
 
 ## 方案与计划（plans/）
 
+- [可维护性改进与验收](plans/maintainability.md) · 评分依据、日常选测、跨端接口与会话服务拆分
 - [Muster 账号与跨设备设置同步](plans/account-sync.md) · 换机恢复、模型 Key 同步与阿里云试点验收
 - [全局看板按下一步分组](plans/implemented/board-status-redesign.md) · [同类产品调研](research/agent-board-status-2026-12-26.md) · [两种分组交互对照](prototypes/board-status/index.html)
 - 调度改造 · [P0 交付版本、验收与重启恢复](plans/scheduler-delivery-and-recovery.md) · [P1 用户要求、验收条件与调度差量](plans/scheduler-requirements-and-deltas.md) · [MiniMax Bunny 对照调研](research/minimax-bunny-scheduling-2026-12-26.md)
@@ -206,6 +207,7 @@
 ## 内部审查（audits/）
 
 - [原生手机 App 基础体验走查](audits/mobile-interaction-2026-12-26.md)（点按、滑动、键盘避让、看板定位与大字号布局）
+- [工程质量复审](audits/engineering-quality-2026-12-26.md)（Web 接口对照、交付回执、日常选测漏检实验和维护趋势）
 - [项目改进优先级与 Worker 交付可信度](audits/project-priorities-2026-12-26.md)（同轮更正回执、跨端核验状态、派发前检查与注册表成本）
 - [桌面端、手机端与信令服务依赖升级](audits/dependency-upgrades-2026-12-19.md)（版本选择、兼容性验证与剩余告警）
 - [Harness 接入与跨会话通信审查](audits/harness-communication-2026-12-12.md)（驱动能力、投递回执、故障复现与邮箱性能）

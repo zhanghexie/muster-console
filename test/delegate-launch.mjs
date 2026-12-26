@@ -4,13 +4,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { mock } from 'node:test';
 import { build } from 'esbuild';
+import { compileFixtureTs } from './helpers/fixture-compiler.mjs';
 const root = process.cwd(), tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'delegate-launch-'));
-const require = createRequire(import.meta.url), ts = require('typescript'), Module = require('node:module');
+const require = createRequire(import.meta.url), Module = require('node:module');
 const originalLoad = Module._load, oldTs = require.extensions['.ts'];
-require.extensions['.ts'] = (mod, file) => mod._compile(ts.transpileModule(fs.readFileSync(file, 'utf8'), {
-  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true }, fileName: file
-}).outputText, file);
+require.extensions['.ts'] = compileFixtureTs;
 Module._load = function(name, parent) {
   if (name === 'electron') return { app: { getPath: () => tmp, getAppPath: () => tmp, isReady: () => true }, ipcMain: { on() {}, handle() {} } };
   if (parent?.filename === path.join(root, 'src/main/tasks/delegate.ts') && name === '../capabilities/hosts/chat') {
@@ -68,8 +68,28 @@ try {
   assert.equal(sessionObservation(live).launchError, 'runtime missing');
   assert.equal(live.initialPrompt, 'first assignment', 'failed creation still retains its launch input in this fixture');
   outcome = 'slow';
-  const slow = await run();
-  assert.equal(slow.status, 'starting', 'bounded startup reports pending instead of false success');
+  // Start advancing only once the real launch loop has queried the PTY.
+  const firstPoll = Promise.withResolvers();
+  const startedAt = Date.now();
+  const polls = [];
+  const check = mock.method(ctx.pty, 'isRunning', () => {
+    polls.push(Date.now() - startedAt);
+    firstPoll.resolve();
+    return false;
+  });
+  mock.timers.enable({ apis: ['Date', 'setTimeout'], now: startedAt });
+  try {
+    const pending = run();
+    await Promise.race([firstPoll.promise, pending.then(() => assert.fail('startup skipped polling'))]);
+    mock.timers.tick(7999);
+    await Promise.resolve(); // Let the poll schedule the final millisecond.
+    mock.timers.tick(1);
+    assert.equal((await pending).status, 'starting', 'bounded startup reports pending instead of false success');
+    assert.deepEqual(polls, [0, 7999, 8000], 'keep polling until the eight-second deadline');
+  } finally {
+    mock.timers.reset();
+    check.mock.restore();
+  }
   assert.equal(sessionObservation(live).processStatus, 'starting');
   assert.equal(rows.length, 3, 'slow startup never creates a duplicate');
   live.status = 'running'; live.lifecycle = 'working';

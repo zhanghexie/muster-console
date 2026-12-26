@@ -2,7 +2,7 @@
  * 「改了哪些文件 → 该跑哪些自测」的静态影响面分析。
  *
  * 原理：测试脚本引用 src 的方式高度统一——`compile('main/git/adopt.ts')`（相对 src/）、
- * `loadTs('src/...')`、`emitTree(..., 'src/...')`，都是字符串字面量。把这些字面量当入口，
+ * `loadTs('src/...')`、`emitTree(..., 'src/...')`，都是字符串字面量。把测试和本地夹具中的字面量当入口，
  * 再沿相对 import 递归展开（与 helpers/shared-compile.mjs、helpers/transpile.mjs 同一套
  * 解析语义：`<spec>.ts` 或 `<spec>/index.ts`），就得到每个测试的 src 依赖闭包。
  *
@@ -15,15 +15,17 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { testScopesForPath } from '../../scripts/ci-test-scope.mjs';
 
+const require = createRequire(import.meta.url);
+
 /** 纯类型 import 运行期不存在，不算依赖（与两个 transpile helper 一致） */
-const TYPE_ONLY = /(?:import|export)\s+type\s+(?:\{[^}]*\}|[\w$]+)\s+from\s+'[^']+';?\r?\n/g;
-const RELATIVE_SPECIFIER = /(?:from\s+|import\s*\(\s*)'(\.[^']*)'/g;
+const TYPE_ONLY = /(?:import|export)\s+type\s+(?:\{[^}]*\}|[\w$]+)\s+from\s+['"][^'"]+['"];?(?:\r?\n|$)/g;
+const RELATIVE_SPECIFIER = /(?:\bfrom\s+|\bimport\s*(?:\(\s*)?|\brequire\s*\(\s*)['"](\.[^'"]*)['"]/g;
 
 /** compile('main/x.ts') —— 路径相对 src/ */
-const COMPILE_CALL = /\b(?:compile|compileShared)\(\s*'([^']+\.tsx?)'\s*\)/g;
-const LOAD_CALL = /\b(?:load|loadTs)\(\s*'((?:src\/)?(?:main|shared|renderer)\/[^']+\.tsx?)'\s*\)/g;
+const COMPILE_CALL = /\b(?:compile|compileShared)\(\s*['"]([^'"]+\.tsx?)['"]\s*\)/g;
+const LOAD_CALL = /\b(?:load|loadTs|read)\(\s*['"]((?:src\/)?(?:main|shared|renderer)\/[^'"]+\.tsx?)['"]\s*\)/g;
 /** 任何 'src/....ts' 字面量（loadTs / emitTree / path.join(root, 'src/...') 都覆盖） */
-const SRC_LITERAL = /'(src\/[^']+\.tsx?)'/g;
+const SRC_LITERAL = /['"](src\/[^'"]+\.tsx?)['"]/g;
 const MOBILE_PROTOCOL_LITERAL = /'\.\.\/(packages\/mobile-protocol\/[^']+\.tsx?)'/g;
 /** 分段拼接：path.join(root, 'src', 'main', 'git', 'x.ts') */
 const SRC_SEGMENTS = /'src'((?:\s*,\s*'[^']+')+\.?)/g;
@@ -51,6 +53,7 @@ function scansSource(source) {
 /** 把相对 specifier 解析成实际 .ts/.tsx 文件（找不到返回 null） */
 function resolveRelative(fromAbs, spec) {
   const base = path.resolve(path.dirname(fromAbs), spec);
+  if (/\.tsx?$/.test(spec) && fs.existsSync(base)) return base;
   for (const cand of [`${base}.ts`, `${base}.tsx`, path.join(base, 'index.ts'), path.join(base, 'index.tsx')]) {
     if (fs.existsSync(cand)) return cand;
   }
@@ -80,54 +83,87 @@ function closureOf(entryAbs, root, cache) {
   return seen;
 }
 
+function sourceEntries(root, source) {
+  const entries = new Set();
+  for (const pattern of [COMPILE_CALL, LOAD_CALL]) {
+    for (const m of source.matchAll(pattern)) entries.add(path.join(root, 'src', m[1].replace(/^src\//, '')));
+  }
+  for (const m of source.matchAll(SRC_LITERAL)) entries.add(path.join(root, m[1]));
+  for (const m of source.matchAll(MOBILE_PROTOCOL_LITERAL)) entries.add(path.join(root, m[1]));
+  for (const m of source.matchAll(SRC_SEGMENTS)) {
+    const segs = [...m[1].matchAll(SEGMENT)].map((s) => s[1]);
+    if (segs.length > 0 && /\.tsx?$/.test(segs.at(-1))) entries.add(path.join(root, 'src', ...segs));
+  }
+  return [...entries].filter(file => fs.existsSync(file));
+}
+
+// Follow only local test helpers. Cache each module's own edges, never a partially
+// resolved closure: two tests may enter the same fixture cycle at different points.
+function testModules(root) {
+  const helpers = path.resolve(root, 'test/helpers') + path.sep;
+  const src = path.resolve(root, 'src') + path.sep;
+  const modules = new Map();
+  return file => {
+    if (modules.has(file)) return modules.get(file);
+    modules.set(file, null);
+    let source;
+    try { source = fs.readFileSync(file, 'utf8'); }
+    catch { return null; }
+    if (scansSource(source)) return null;
+    const entries = sourceEntries(root, source);
+    const children = [];
+    const imports = require('typescript').preProcessFile(source, true, true).importedFiles;
+    for (const { fileName } of imports) {
+      if (!fileName.startsWith('.')) continue;
+      const target = path.resolve(path.dirname(file), fileName);
+      if (target.startsWith(helpers) && /\.[cm]?[jt]sx?$/.test(target)) children.push(target);
+      if (target.startsWith(src)) {
+        const entry = resolveRelative(file, fileName);
+        if (entry) entries.push(entry);
+      }
+    }
+    const info = { entries, children };
+    modules.set(file, info);
+    return info;
+  };
+}
+
 /**
  * @param root 仓库根
  * @param testFiles 测试文件名数组（test/ 顶层，如 'git-worktree.mjs'）
- * @returns { deps: Map<name, Set<relPath>>, alwaysRun: Set<name> }
+ * @returns { deps: Map<name, Set<relPath>>, direct: Map<name, Set<relPath>>, alwaysRun: Set<name> }
  */
 export function buildImpactGraph(root, testFiles) {
   const deps = new Map();
+  const direct = new Map();
   const alwaysRun = new Set();
   const cache = new Map();
   const entryClosures = new Map();
+  const readModule = testModules(root);
 
   for (const name of testFiles) {
     const testAbs = path.join(root, 'test', name);
-    let source;
-    try {
-      source = fs.readFileSync(testAbs, 'utf8');
-    } catch {
-      alwaysRun.add(name);
-      continue;
-    }
-
-    // 全仓扫描型守卫 → 任何 src 改动都可能影响它
-    if (scansSource(source)) {
-      alwaysRun.add(name);
-      continue;
-    }
-
+    const modules = new Set([testAbs]);
     const entries = new Set();
-    for (const m of source.matchAll(COMPILE_CALL)) entries.add(path.join(root, 'src', m[1].replace(/^src\//, '')));
-    for (const m of source.matchAll(LOAD_CALL)) entries.add(path.join(root, 'src', m[1].replace(/^src\//, '')));
-    for (const m of source.matchAll(SRC_LITERAL)) entries.add(path.join(root, m[1]));
-    for (const m of source.matchAll(MOBILE_PROTOCOL_LITERAL)) entries.add(path.join(root, m[1]));
-    for (const m of source.matchAll(SRC_SEGMENTS)) {
-      const segs = [...m[1].matchAll(SEGMENT)].map((s) => s[1]);
-      if (segs.length > 0 && /\.tsx?$/.test(segs.at(-1))) {
-        entries.add(path.join(root, 'src', ...segs));
+    for (const file of modules) {
+      const info = readModule(file);
+      if (!info) {
+        alwaysRun.add(name);
+        break;
       }
+      if (file === testAbs) direct.set(name, new Set(info.entries.map(p => path.relative(root, p).split(path.sep).join('/'))));
+      for (const entry of info.entries) entries.add(entry);
+      for (const child of info.children) modules.add(child);
     }
 
-    const existing = [...entries].filter((p) => fs.existsSync(p));
-    if (existing.length === 0) {
+    if (!entries.size || alwaysRun.has(name)) {
       // 解析不出任何 src 入口：纯函数自测或写法特殊，宁可多跑
       alwaysRun.add(name);
       continue;
     }
 
     const closure = new Set();
-    for (const entry of existing) {
+    for (const entry of entries) {
       // Cache within this analysis only, never across edits/runs.
       if (!entryClosures.has(entry)) entryClosures.set(entry, closureOf(entry, root, cache));
       for (const rel of entryClosures.get(entry)) closure.add(rel);
@@ -135,7 +171,7 @@ export function buildImpactGraph(root, testFiles) {
     deps.set(name, closure);
   }
 
-  return { deps, alwaysRun };
+  return { deps, direct, alwaysRun };
 }
 
 // Renderer specs normally mock window.api. node-main specs import main modules directly.
@@ -143,7 +179,7 @@ function mainImportSpecs(root, changed) {
   const targets = new Set(changed.filter(file => file.startsWith('src/main/')).map(file => path.resolve(root, file)));
   const dir = path.join(root, 'test/unit/node-main');
   if (!targets.size || !fs.existsSync(dir)) return [];
-  const ts = createRequire(import.meta.url)('typescript');
+  const ts = require('typescript');
   return listSpecs(dir).filter(spec => {
     const source = fs.readFileSync(spec, 'utf8');
     return ts.preProcessFile(source).importedFiles.some(({ fileName }) => {
@@ -214,7 +250,7 @@ function listSpecs(dir) {
  * @returns { selected: string[], reason: string } —— reason 为 'all' 时表示无法安全裁剪
  */
 export function selectAffected(root, testFiles, changedFiles, graph) {
-  const changed = changedFiles.map((f) => f.split(path.sep).join('/')).filter(Boolean);
+  const changed = changedFiles.map(f => f.replaceAll('\\', '/')).filter(Boolean);
   if (changed.length === 0) return { selected: [], reason: 'no-changes' };
 
   const scopes = changed.map(testScopesForPath);
@@ -247,11 +283,15 @@ export function selectAffected(root, testFiles, changedFiles, graph) {
   if (changedSrc.size === 0) {
     return { selected: testFiles.filter(name => changedTests.has(name)), reason: 'affected' };
   }
-  const { deps, alwaysRun } = graph ?? buildImpactGraph(root, testFiles);
+  const { deps, direct, alwaysRun } = graph ?? buildImpactGraph(root, testFiles);
 
   const matched = [];
+  const directMatches = [];
   const selected = testFiles.filter((name) => {
     if (changedTests.has(name)) return true;
+    for (const file of direct.get(name) ?? []) {
+      if (changedSrc.has(file)) { directMatches.push(name); break; }
+    }
     if (alwaysRun.has(name)) return changedSrc.size > 0;
     const closure = deps.get(name);
     if (!closure) return true;
@@ -259,5 +299,5 @@ export function selectAffected(root, testFiles, changedFiles, graph) {
     return false;
   });
 
-  return { selected, reason: 'affected', matched };
+  return { selected, reason: 'affected', matched, directMatches };
 }

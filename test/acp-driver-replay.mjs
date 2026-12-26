@@ -10,12 +10,12 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { createSharedCompiler } from './helpers/shared-compile.mjs';
+import { createEsbuildCompiler } from './helpers/fixture-compiler.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const tmp = path.join(root, '.tmp', 'acp-driver-replay');
 fs.rmSync(tmp, { recursive: true, force: true });
-const compile = createSharedCompiler(root, tmp);
+const compile = createEsbuildCompiler(root, tmp);
 const driverOut = compile('main/agentSession/drivers/acp/driver.ts');
 const { AcpRuntimeDriver } = await import(pathToFileURL(driverOut).href);
 const { NdjsonRpc, NdjsonRpcResponseError } = await import(

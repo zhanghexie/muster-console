@@ -1,4 +1,5 @@
 import { handle, ipcCaller, ownIpcResource } from './handle';
+import { invokeChannels } from '../../shared/ipcRequests';
 import { app, dialog, type IpcMainInvokeEvent } from 'electron';
 import type { AppContext } from '../context';
 import type { ExtensionAppSystem } from '../extensions/extensionAppSystem';
@@ -189,15 +190,15 @@ export function registerExtensionsExtensionIpc(ctx: AppContext, system: Extensio
     if (result.canceled || !result.filePaths[0]) return { canceled: true as const };
     return system.installLocal(text(result.filePaths[0], 'extension directory'));
   });
-  handle('extensionCenter:list', (_event, value?: unknown) => {
+  handle(invokeChannels['extensionCenter.list'], (_event, value?: unknown) => {
     if (value !== undefined && typeof value !== 'boolean') throw new Error('Invalid extension center refresh flag');
     return system.listCenterCatalog({ force: value === true });
   });
-  handle('extensionCenter:install', (_event, value: unknown) => {
+  handle(invokeChannels['extensionCenter.install'], (_event, value: unknown) => {
     const input = record(value);
     return system.installCenterRelease(text(input.packageKey, 'package key'));
   });
-  handle('extensionCenter:uninstall', (_event, value: unknown) => {
+  handle(invokeChannels['extensionCenter.uninstall'], (_event, value: unknown) => {
     const input = record(value);
     return system.uninstallCenterRelease(text(input.packageKey, 'package key'));
   });

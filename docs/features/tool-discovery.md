@@ -27,7 +27,8 @@
 - **GUI 统一网关**：`tools/identity.ts` 和 `tools/gateway.ts` 将实际工具快照绑定到主进程的会话与目录，检查名称冲突、公开 schema、权限和审批后的状态/回合；catalog 结果按 `ok` 投影，不把失败标为成功。内置 Pi、Claude、Cursor、ACP/Codex MCP 和 Muse MCP 复用，原生工具是否经宿主审批仍由引擎能力决定。
 - GUI网关将可信请求ID与宿主turn放入toolInvocation异步作用域，调度Pi传SDK原始tool ID。合并动作继承原调用因果，模型参数不能覆盖；后台脱离调用链时清除来源，语义日志保留来源且不把它混入邮件去重集合。
 - GUI 网关提供单次使用的预检回执，合并调用在执行前逐项检查权限，并在执行时重新核对回合与策略。`tools/projectedGuiTools.ts` 将公开工具连接到原网关与可信会话身份。
-- GUI 和 PTY 工具沿宿主调用链传递[要求版本对应的审批权限](human-interactions.md#worker-要求更正)。`agentScope.ts` 只在发起调用的作用域内保留它，`uiBridge.ts` 在返回确认结果前复核。浏览器上传、GitHub 写入等异步操作也在执行前复核。审批失效仅取消相应等待，已执行动作保留实际结果。
+- GUI 和 PTY 工具沿宿主调用链传递[要求版本对应的审批权限](human-interactions.md#worker-要求更正)。GUI 的 `catalogHostTools.ts` 只在执行回合有会话 ID 且与调用方一致时向执行器传递交付授权。缺少回合或调用方时不会因两个空 ID 相等而读取授权。[身份绑定回归](../../test/browser-run-tool.mjs)覆盖无身份、同会话与跨会话调用。
+- `agentScope.ts` 只在发起调用的作用域内保留授权，`uiBridge.ts` 在返回确认结果前复核。浏览器上传、GitHub 写入等异步操作也在执行前复核。审批失效仅取消相应等待，已执行动作保留实际结果。
 - `host.ask` 的调度、GUI 和 Shell API 调用使用同一套问答入参和模型回执，各自绑定发起会话。PTY 的问答经 `agentSession/ptyHostQuestions.ts` 在输入区处理。扩展面板可使用宿主对话框。 [会话提问与审批](human-interactions.md)
 - **schema 边界**：模型公开面参数根恒为 `type: 'object'`，根级不使用 `anyOf`/`oneOf`/`allOf`（严格供应商会把根级联合判为非法工具）；「至少给一项」等跨字段约束写进 description，由执行器校验。可空与类型联合保留在属性级（如 `model` 为纯 object，清除改用 `clearModel: true`；`facts.kinds` 为 string/array）；内部/legacy 定义可保留服务端断言联合，但模型面不使用。`capabilities/schemaValidation.ts` 用 JSON Schema draft-07 处理 GUI 公开参数和 `X.run` action 参数，`oneOf` 必须恰好命中一支，`not` 按标准执行；未知 schema 关键字明确失败。Claude 的 Zod 投影无法表示的约束仍由主进程网关校验。GUI 不因常驻清单整理而新增开放旧投影中未提供的 `terminal.create` 和 `intent`。
 

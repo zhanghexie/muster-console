@@ -1,3 +1,4 @@
+import { invokeChannels } from '../../shared/ipcRequests';
 import { sendSessionMail } from '../messages/assignment';
 import { uiWidgetSessionFromDirectory } from '../../shared/uiWidgetSession';
 import { app, clipboard, webContents, type IpcMainInvokeEvent, type WebContents } from 'electron';
@@ -100,18 +101,18 @@ export function registerUiWidgetIpc(ctx: AppContext): void {
     }
     return { ok: true, type: 'followup', text: action.text, mode: action.mode || 'draft', sessionId };
   };
-  handle('uiWidget:read', (_event, filePath: string) => store.read(filePath));
-  handle('uiWidget:list', (_event, sessionId: string) => store.list(sessionId));
-  handle('uiWidget:session-action', (_event, filePath: string, request: unknown, state?: unknown) => act(filePath, request, state, true, false, true));
-  handle('uiWidget:save', (_event, filePath: string, patch: unknown) => save(filePath, patch));
-  handle('uiWidget:receipt', (event, filePath: string, receipt: Omit<UiWidgetReceipt, 'updatedAt'>, source: string) => {
+  handle(invokeChannels['uiWidgets.read'], (_event, filePath: string) => store.read(filePath));
+  handle(invokeChannels['uiWidgets.list'], (_event, sessionId: string) => store.list(sessionId));
+  handle(invokeChannels['uiWidgets.sessionAction'], (_event, filePath: string, request: unknown, state?: unknown) => act(filePath, request, state, true, false, true));
+  handle(invokeChannels['uiWidgets.save'], (_event, filePath: string, patch: unknown) => save(filePath, patch));
+  handle(invokeChannels['uiWidgets.receipt'], (event, filePath: string, receipt: Omit<UiWidgetReceipt, 'updatedAt'>, source: string) => {
     const key = cardSource(event, source); trackCard(event, filePath, key); return store.writeReceipt(filePath, receipt, key);
   });
-  handle('uiWidget:release-receipt', (event, filePath: string, source: string) => {
+  handle(invokeChannels['uiWidgets.releaseReceipt'], (event, filePath: string, source: string) => {
     const key = cardSource(event, source); cardSources.get(event.sender.id)?.delete(JSON.stringify([filePath, key]));
     return store.releaseReceipt(filePath, key);
   });
-  handle('uiWidget:action', (_event, filePath: string, request: unknown, state?: unknown) => act(filePath, request, state));
+  handle(invokeChannels['uiWidgets.action'], (_event, filePath: string, request: unknown, state?: unknown) => act(filePath, request, state));
   handle('uiWidget:guest-read', event => store.read(guestPath(event)));
   handle('uiWidget:guest-save', (event, patch: unknown) => save(guestPath(event), patch));
   handle('uiWidget:guest-receipt', (event, receipt: Omit<UiWidgetReceipt, 'updatedAt'>) => {

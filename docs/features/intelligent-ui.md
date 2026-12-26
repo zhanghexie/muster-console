@@ -102,6 +102,8 @@ ma-text 与 ma-badge 支持 tone-bind/tone-expr，计算后仍校验五种合法
 
 ## 版本与边界
 
+桌面和 Web 共用 [`uiWidgets.*` 到 `uiWidget:*` 的通道映射](ipc-contract.md#桌面与-web-共用的请求)。Web 可列出、读取、保存卡片，动作只接受 `followup`，发送仍须确认。可见回执和 guest 通道需要实际的 Electron 窗口或 webview 身份。Web 不能借卡片动作写宿主剪贴板或打开宿主浏览器。
+
 - 2026-10-13 用户明确要求简化且不用兼容，已移除 preset/data、专用运行器/样式/controls 求值器及 v1 自动升级。公共 expr 复用共享状态，不接受旧 controls 数据。当前会话桥只接受 v2，旧文件保持原样，不保证旧运行时交互；需要继续操作时按当前契约重新生成。文件命名和 markdown/link 继续供当前工具使用。
 - update 必须保持展示方式，增加 artifact version，现有引用和已挂载表面刷新。匹配的 name/id 保留状态；不适配的旧键需作者显式迁移。产物是当前可操作内容，不是版本快照档案。
 - 会话删除清理 UI 文件及状态；它们不写进工作区 Git。2MiB 包含公共资源与作者源副本，新增与更新共用上限，去重持久状态另限 256KiB。包含 Three.js 的共享 JS 约 1.04MiB；普通图表也会携带该离线运行时。

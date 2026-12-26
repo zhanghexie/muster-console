@@ -17,6 +17,14 @@ export function testJobs(env = process.env) {
   return Number.isInteger(requested) && requested > 0 ? Math.min(requested, 4) : 2;
 }
 
+/** Give the largest daily file an early start if its duration is still unknown.
+ * Otherwise use measured durations, breaking ties with per-shard source length. */
+export function orderOfflineTests(items, timings) {
+  const largest = Math.max(0, ...items.map(item => item.size));
+  const estimate = item => timings[item.key] ?? (largest && item.size === largest ? Infinity : 1000);
+  return [...items].sort((a, b) => estimate(b) - estimate(a) || b.size - a.size);
+}
+
 export function testDeadline(capMs, env = process.env, started = Date.now()) {
   const requested = Number(env.TEST_BUDGET_MS);
   const budget = requested > 0 ? Math.min(requested, capMs) : capMs;

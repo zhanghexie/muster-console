@@ -213,6 +213,11 @@ const ok = (name) => {
     error: '内置浏览器仅在 Muster 桌面应用中可用。请在桌面应用中继续此操作。' });
   assert.equal(browserOpens, 0);
   ok('网页端的宿主浏览器调用被拒绝，并返回桌面操作指引');
+  for (const [channel, action] of [['uiWidget:action', 'copy'], ['uiWidget:session-action', 'openUrl']]) {
+    const result = await deny(24, channel, ['card', { type: action }]);
+    assert.equal(result.ok, false);
+    assert.match(result.error, /桌面应用.*卡片/, 'unavailable card actions must tell the user how to continue');
+  }
 }
 {
   // 未鉴权连接：仍被 4001 拒绝，且不发任何帧

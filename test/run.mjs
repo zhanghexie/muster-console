@@ -2,7 +2,7 @@
  * 离线自测入口。排除必须开着应用 / 改本机配置 / 拉真实 MCP 的脚本。
  *
  * 运行:
- *   node test/run.mjs              有界日常验证（默认；同 --changed，一分钟目标）
+ *   node test/run.mjs              有界日常验证（同 --changed，常见改动争取 30 秒内）
  *   node test/run.mjs git notify   只跑文件名含 git 或 notify 的
  *   node test/run.mjs --changed-files <清单文件>
  *                                  同上，但改动清单从文件读（一行一个路径）；
@@ -35,8 +35,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { selectAffected, selectUnitSpecs } from './helpers/impact.mjs';
 import { downgradeNotice, resolveRunScope } from './helpers/runScope.mjs';
-import { suiteBudgetMs, testCaseBudgetMs, testJobs, testDeadline } from './helpers/resources.mjs';
-import { dailyReport, dailySelection, dailyUnitPlan, SMOKE_SPECS, testProfile } from './helpers/profiles.mjs';
+import { orderOfflineTests, suiteBudgetMs, testCaseBudgetMs, testJobs, testDeadline } from './helpers/resources.mjs';
+import { dailyReport, dailySelection, dailyUnitPlan, SMOKE_SPECS, testProfile, testProfiles } from './helpers/profiles.mjs';
 import { execute } from './helpers/execute.mjs';
 import { acquireTestLease } from './helpers/lease.mjs';
 import { pathsChangedBetween } from '../scripts/ci-test-scope.mjs';
@@ -116,7 +116,7 @@ const daily = onlyChanged && !profile;
 // Directly edited specs can dominate a release comparison.
 const budgetChanged = onlyChanged
   ? (changedListPath
-    ? fs.readFileSync(changedListPath, 'utf8').split(/\r?\n/).filter(Boolean)
+    ? fs.readFileSync(changedListPath, 'utf8').split(/\r?\n/).filter(Boolean).map(file => file.replaceAll('\\', '/'))
     : changedFiles())
   : [];
 const directUnitTestCount = budgetChanged.filter(file => /test\/unit\/.*\.spec\.tsx?$/.test(file)).length;
@@ -172,8 +172,8 @@ let mergedSpecial = 0;
 
 if (onlyChanged) {
   const changed = budgetChanged;
-  const tierOf = new Map(allFiles.map((name) => [name, testProfile(repoRoot, name)]));
-  const offline = dailySelection(repoRoot, allFiles, changed, selectAffected);
+  const tierOf = testProfiles(repoRoot, allFiles);
+  const offline = dailySelection(repoRoot, allFiles, changed, selectAffected, tierOf);
   const { selected, reason, broad, deferredRelated } = offline;
   const picked = [...selected];
   // D14 F-02：直接改动的测试文件无论档位一律纳入本轮（audit/integration/visual 专项档
@@ -182,7 +182,6 @@ if (onlyChanged) {
   // failed（不静默跳过），需要完整验证时用显式专项命令。
   const changedOffline = new Set(
     changed
-      .map((file) => file.split(path.sep).join('/'))
       .filter((file) => file.startsWith('test/') && file.endsWith('.mjs'))
       .map((file) => file.slice('test/'.length))
   );
@@ -190,7 +189,7 @@ if (onlyChanged) {
   picked.push(...directSpecial);
   // D14 F-01：audit 档静态守卫不再对默认档隐形——按同一改动清单做闭包选取并入：
   // 扫描型守卫随任意 src 改动入选，闭包型守卫在其目标文件改动时入选，宽泛/删除
-  // 改动全带。守卫均为秒级静态断言，闭包选取保证「日常一分钟」预算不被整档拖垮。
+  // 改动全带。静态审计与日常测试共用同一时间预算。
   const auditTier = allFiles.filter((name) => tierOf.get(name) === 'audit');
   const affectedAudits = new Set(selectAffected(repoRoot, auditTier, changed).selected);
   // Enforce the renderer boundary even on clean or docs-only checkouts.
@@ -326,17 +325,18 @@ if (files.length === 0) {
 }
 
 /** `// @test-shards N`：该文件拆成 N 个进程并行（只读文件头，声明须在 import 之前） */
-function shardCount(name) {
-  const head = fs.readFileSync(path.join(testDir, name), 'utf8').slice(0, 4096);
+function shardCount(head) {
   const m = head.match(/^\/\/ @test-shards (\d+)\s*$/m);
   return m ? Math.max(1, Number(m[1])) : 1;
 }
 
 /** 队列项：分片文件展开成多项，key 用于显示与耗时缓存 */
 const items = files.flatMap((name) => {
-  const n = shardCount(name);
-  if (n === 1) return [{ name, key: name, shard: null }];
-  return Array.from({ length: n }, (_, i) => ({ name, key: `${name}#${i + 1}/${n}`, shard: `${i}/${n}` }));
+  const source = fs.readFileSync(path.join(testDir, name), 'utf8');
+  const n = shardCount(source.slice(0, 4096));
+  const size = daily ? source.length / n : 0;
+  if (n === 1) return [{ name, key: name, size, shard: null }];
+  return Array.from({ length: n }, (_, i) => ({ name, key: `${name}#${i + 1}/${n}`, size, shard: `${i}/${n}` }));
 });
 
 /** 上轮耗时：慢的排前面，避免长任务卡在队尾拖长总时间；没记录的按中位偏上排 */
@@ -344,9 +344,9 @@ let prevTimings = {};
 try {
   prevTimings = JSON.parse(fs.readFileSync(timingCache, 'utf8'));
 } catch {
-  // 首次运行或缓存损坏：按字母序跑，下一轮就有数据了
+  // 首次运行或缓存损坏时，日常档先启动较大的测试。
 }
-const queue = [...items].sort((a, b) => (prevTimings[b.key] ?? 1000) - (prevTimings[a.key] ?? 1000));
+const queue = orderOfflineTests(items, prevTimings);
 
 const jobs = testJobs();
 

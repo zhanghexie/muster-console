@@ -4,10 +4,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { createSharedCompiler } from './helpers/shared-compile.mjs';
+import { createEsbuildCompiler } from './helpers/fixture-compiler.mjs';
 const root = process.cwd(), temp = fs.mkdtempSync(path.join(os.tmpdir(), 'review-approval-'));
 try {
-  const compile = createSharedCompiler(root, temp), entry = compile('main/capabilities/executor.ts');
+  const compile = createEsbuildCompiler(root, temp), entry = compile('main/capabilities/executor.ts');
   const source = fs.readFileSync(path.join(root, 'src/main/capabilities/executor.ts'), 'utf8');
   for (const [, exports, name] of source.matchAll(/import \{ ([^}]+) \} from '\.\/hosts\/([^']+)';/g)) {
     if (name === 'sessions') continue;

@@ -27,7 +27,7 @@ Electron 消息专项使用隔离应用数据和替代传输。`logical-channels
 
 ## 日常验证与显式专项（2026-10-05）
 
-用户目标：日常验证一分钟内；显式全量保留完整覆盖并允许较长时间；低并发，不默认安装 Git 测试钩子。测试保留在仓库，缩小默认执行范围；超时或未完成不能返回通过。
+常见本地改动的日常验证争取在 **30 秒以内**完成，计时包含选测、离线测试和组件测试。保留 55 秒的常规超时预算，直接改动较多时仍须执行所有必跑项。超时或未完成按失败处理。默认低并发，不自动安装 Git 测试钩子。
 
 历史 WebView 迁移 spike、旧侧栏状态演示、分屏手柄/Snap、手机 Metro、旧配色及毛玻璃/原生材质小样已退出测试套件。现行浏览器、侧栏、分屏、手机和窗口材质由对应产品组件及视觉/Electron 回归覆盖。
 
@@ -48,13 +48,17 @@ npm run test:full -- --full       # 显式类型检查 + 全部离线测试 + �
 
 日常档由 `test/helpers/profiles.mjs` 管理：
 
-- `test/helpers/impact.mjs` 仍构建源码依赖闭包；配置/基建/删除改动在底层判定为宽泛影响，但日常入口改用**冒烟 + 可解析的相关回归子集**，不自动启动全套。
+- `test/helpers/impact.mjs` 从离线测试和它引用的 `test/helpers/` 本地夹具中提取源码入口，再沿源码相对导入追踪依赖。夹具只跟踪可静态解析的相对路径，共享引用和循环引用去重，缓存仅供本次分析使用。运行时拼接的路径仍需显式指定测试。
+- 日常档先保留直接改动和关键回归。配置、测试基建或删除改动优先补冒烟，剩余名额优先给直接引用改动源码的测试，再考虑经夹具或其他模块命中的测试。无法定位入口的常规测试才参与最后一档抽样。静态审计另行合并。
+- 看板到期规则必跑 `board-next.mjs`。交付回传必跑 `delivery-board.mjs` 和 `delivery-checks.mjs`，交付轮次必跑 `delivery-board.mjs`、`delivery-rounds.mjs` 和 `delivery-gui-binding.mjs`。重复命中只执行一次。跨端请求的入口、共享编码和对应主进程处理函数绑定 [Web 与桌面传输回归](../../test/unit/web-ipc-transport.spec.ts)。完整映射见 [profiles.mjs](../../test/helpers/profiles.mjs)。
+- [fixture-compiler.mjs](../../test/helpers/fixture-compiler.mjs) 用 esbuild 按需转译交付与委派启动的 CommonJS 夹具。审批、能力目录、浏览器工具、事件订阅、调度交付、ACP 回放和翻译守卫的 ESM 夹具显式选择同一转译器，仍由 `shared-compile.mjs` 解析依赖、隔离目录和替换包。其他调用默认沿用 TypeScript。两种转译结果对模块导出和依赖替换的处理可能不同，`gui-host-lifecycle.mjs` 继续使用原 TypeScript 夹具。
+- 委派慢启动用模拟时钟检查 8 秒边界。CI 分批自测保留真实子进程和 65 个模拟 spec，离线进程完成、首批记录落盘后分别推进夹具时间 2.7 秒、2.6 秒，用来检验各批次独立预算。产品等待、进程超时和清理测试仍使用真实时钟。
 - 日常抽样基准为 **16 个离线文件 + 6 个 Vitest spec**（audit 守卫、直接改动与关键回归可超出）。直接修改的测试/spec **无论档位**始终保留——audit/integration/visual 专项档与新建未跟踪测试也一样（EXCLUDE 手动脚本除外），可超过数量上限，但仍受时间预算约束。额外相关离线测试打印延期数量，结果只代表日常范围加并入项。
 - **audit 静态守卫按改动闭包并入默认档**（2026-10-25，修 D14 审计 P2「audit 档守卫永不在默认档可见」）：扫描型守卫（i18n-coverage、packaging-file-filters、test-hygiene 等 15 个）随任意 src 改动入选；闭包型守卫（sessions-slide-css、catalog-public-surface、surface-parity、updater-notify-wiring、impact-select）在其目标文件改动时入选；宽泛/删除改动全带。守卫均为秒级静态断言——实测整档 20 个约 8s（并发 2），并入默认档后墙钟增量约 +2~8s，55s 日常预算内可承受。
 - i18n 日常守卫核对全仓 `t()` 字面量和重复键，按 TypeScript 语法树检查渲染层裸中文、JSX 文本/属性及已登记的数据驱动文案；只遮盖翻译调用、正则与已验证的数据键。主进程和共享层的原文字面量由显式 `node test/i18n-coverage.mjs --audit` 检查；该扫描同时包含模型协议和持久数据，需要结合实际展示路径判断。日常门禁不会证明所有主进程错误都已翻译，已知用户可见错误通过对应字典与 IPC/组件回归核对。共享模块渲染安全守卫区分类型与运行时导入，也检查 Node 内置模块和真实 `process` 引用。
 - 真实 Git 进程测试与 Chromium 测试仍不进默认抽样（但被直接修改时会跑，见「无论档位」条）；长耗时集成专项可能吃满日常 55s 预算，预算耗尽按既有语义记 failed 而非静默跳过，完整验证用 `test:integration` / `test:visual` / `test:audit` 显式执行。专项数量和入口在输出中可见，`--list` 可查看每档实际清单与并入明细。
 - 组件日常档优先保留直接修改和高风险路径对应的 spec，其余名额依次考虑确认框与 presence 冒烟、直接依赖和文件名匹配。改动主进程时，`impact.mjs` 用 TypeScript 扫描 `test/unit/node-main` 的直接相对导入，单改 `chatHistorySearch.ts` 也可选中分页和 IPC 用例。动态拼接及多层间接依赖仍需定向验证。它是抽样验证，不等同于 Vitest 模块图的完整相关集合。完整组件覆盖通过 `test:unit` 或强制全量执行。
-- 纯文档和手机、信令专属改动只执行渲染层 Effect 边界守卫。混合改动仍按桌面文件选取，手机单测可从 `apps/mobile` 显式运行。`test/run.mjs --changed-files <清单>` 读取一行一个相对路径，供手动暂存区门禁和定向验证使用。
+- 纯文档和手机、信令专属改动只执行渲染层 Effect 边界守卫。混合改动仍按桌面文件选取，手机单测可从 `apps/mobile` 显式运行。`node test/run.mjs --changed-files <清单>` 读取一行一个仓库相对路径，支持斜杠与反斜杠、LF 与 CRLF。追加 `--list` 可查看计划，去掉该参数才会执行。
 - `test/helpers/runScope.mjs` 让 AI 的 `--all` 和未过滤的 Vitest 请求降级日常档。现已识别 `CODEX_THREAD_ID` / `CODEX_SESSION_ID`，以及 Cursor、Claude、MetaAgent、Gemini、OpenCode 标记。`--full` / `TEST_FULL=1` 能显式执行完整覆盖，并使用全量预算。
 - `test/design-lint.mjs` 用 PostCSS 按完整值检查圆角；当前分屏短标记只允许指定的隐藏态和对应焦点态，工作区短竖线只允许在切区按钮持有 `aria-current="true"` 的行上显示。内置日报检查读取 `resources/extensions/daily-report/ui/panel.html` 发布源码，不读取工作区安装副本。
 
@@ -92,7 +96,7 @@ npm run test:full -- --full       # 显式类型检查 + 全部离线测试 + �
 - 本地日常内部预算 **55 秒**，GitHub Actions 日常离线与组件测试共用 **90 秒**。显式全量 **一小时**，离线专项、单独组件测试和 E2E 入口 **175 秒**。一次改动直接修改超过 6 个组件 spec 时，本地日常预算为 **90 秒**，CI 离线阶段为 **420 秒**，CI 组件批次各为 **175 秒**。`TEST_BUDGET_MS` 只能缩短对应预算。2026-10-28 全量包含 654 个离线文件、667 个进程及组件全套，三分钟只完成六个进程，经用户同意将全量预算调整为一小时。2026-11-30 的 Beta CI 在 `jobs=4` 下，Windows 和 macOS 离线阶段均耗时 199 秒，因此给这类 CI 离线批次分配 420 秒。
 - `scripts/test-full.mjs` 让类型检查、完整离线测试和组件全套共用同一个截止时刻，并实时转发子阶段输出；`scripts/test-e2e.mjs` 让构建和 Electron E2E 共用截止时刻。Vitest/Playwright 配置内也设看门狗：全量内的 Vitest 继承全量截止时刻，单独调用仍受专项上限约束。`test/helpers/execute.mjs` 超时终止测试进程树（Windows `taskkill /T /F`），返回非零并明确输出“验证未完成”；未执行项不能算绿。
 - 显式全量中单个离线测试另有五分钟上限；超时只终止该测试进程树并记失败，继续执行余下测试，不能消耗整个全量预算。`turn-changes` 夹具在删除临时目录前释放文件监听，`test-policy` 以子进程退出断言守住该回归。
-- 上轮离线耗时缓存仍在 `.tmp/test-timings.json`，只用于慢文件优先；文件分片仍用 `// @test-shards N` + `TEST_SHARD` + `helpers/shard.mjs`，各分片受同一个并发/时间上限。
+- 离线测试按 `.tmp/test-timings.json` 中的上轮耗时从长到短调度。日常档中，若本批源码最长的测试还没有耗时记录，先启动它。估计耗时相同时也优先较长的文件，减少队尾等待。顺序不影响入选范围。文件分片仍用 `// @test-shards N`、`TEST_SHARD` 和 `helpers/shard.mjs`，共用并发与时间上限。
 
 ### 离线夹具清理
 

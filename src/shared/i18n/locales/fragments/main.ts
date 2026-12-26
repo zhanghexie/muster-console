@@ -81,6 +81,7 @@ export const frag: Record<string, string> = {
   '网页访问不支持通道: {{channel}}': 'Web access does not support channel: {{channel}}',
   '等待重新连接…': 'Waiting to reconnect…',
   '内置浏览器仅在 Muster 桌面应用中可用。请在桌面应用中继续此操作。': 'The built-in browser is available in the Muster desktop app. Continue there to use it.',
+  '此操作需要桌面应用。请在 Muster 桌面应用中打开卡片后重试。': 'Open the card in the Muster desktop app to use this action.',
   '[ipc] 无此通道: {{channel}}': '[ipc] Unknown channel: {{channel}}',
   '网页访问网关已启动（端口 {{port}}）': 'Web access gateway started (port {{port}})',
   '当前没有构建产物 out/renderer。两种用法：': 'No out/renderer build is available. Choose one of these options:',

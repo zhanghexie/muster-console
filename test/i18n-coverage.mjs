@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { createSharedCompiler } from './helpers/shared-compile.mjs';
+import { createEsbuildCompiler } from './helpers/fixture-compiler.mjs';
 import { scanJsxChinese } from './helpers/i18n-jsx-scan.mjs';
 import { findIdentifierReferences, maskConsoleCallsPreservingLines, maskCssCommentsPreservingLines, maskDisplayDataPreservingLines, maskKnownLiteralsPreservingLines, maskModelDiagnosticsPreservingLines, maskProtocolFunctionsPreservingLines, maskRegexLiteralsPreservingLines, maskTranslatedCallsPreservingLines, maskVerifiedLabelReferencesPreservingLines, maskVerifiedTemplatesPreservingLines, scanRawChineseLines, shouldScanRawChinese, stripCommentsPreservingLines } from './helpers/i18n-comments.mjs';
 import { AUDIT_ACCEPTED_LINES } from './i18n-audit-policy.mjs';
@@ -29,7 +29,7 @@ await import('./ui-widget-runtime-i18n.mjs');
 const { catalogRequestLabels } = await import('./gui-host-timeout-i18n.mjs');
 
 const gateTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'i18n-gate-src-'));
-const gateCompile = createSharedCompiler(root, gateTmp);
+const gateCompile = createEsbuildCompiler(root, gateTmp);
 // 核心抽取单源在 shared/dimensionGates.ts（R-14 机械门与本测试共用，勿再各写一份）
 const { extractTCallKeyPositions, extractLocaleKeys, duplicateLocaleKeys } = await import(
   pathToFileURL(gateCompile('shared/dimensionGates.ts')).href

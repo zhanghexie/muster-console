@@ -21,6 +21,12 @@
 
 `src/preload/index.ts` 逐项声明允许调用的通道。无参方法用 `noArgs`，原样转发位置参数的方法用 `forward`。参数元组限定槽位数，调用时省略的可选参数仍传 `undefined`，多余参数会被忽略。需要组装对象或订阅事件的方法单独处理。
 
+### 桌面与 Web 共用的请求
+
+[`ipcRequests.ts`](../../src/shared/ipcRequests.ts) 的 `invokeChannels` 将公开方法映射到主进程通道。桌面 preload 显式引用它，Web 的 `CHANNEL_OVERRIDES` 合并它，接收方按同一通道注册。表中包含轮次改动、扩展中心、运行时预检，以及聊天历史、工作区文件、Claude 状态和交互卡片的特殊通道名。其他方法仍沿用各自已有定义。
+
+轮次 Diff、扩展包操作、目录刷新和运行时预检还共用参数转换函数。Web 只在序列化前调用一次 `ARG_PACKERS`。登记通道不授予权限，主进程仍校验调用者、参数与资源归属。改动这些方法时运行 `npm run test:unit -- web-ipc-transport.spec.ts`，核对真实 preload 和 Web 请求帧，并将轮次、扩展请求送进主进程分派器。
+
 ### 桌面账号
 
 `accountSync:run`、`accountSync:editing` 只接受主工作台窗口的实际主帧，校验页面地址和参数。`accountSync:applied`、`accountSync:attention` 只推送刷新信号和处理原因。注册、密码登录、改密及重置分别使用 `register`、`passwordLogin`、`setPassword`、`resetPassword`。重置要求 `discardCloud: true`。密码与验证码只在请求中短时使用，状态、事件与日志不含密码。旧版迁移、设备授权与模型凭据的边界见[账号与同步](account-sync.md)。

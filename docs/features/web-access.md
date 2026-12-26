@@ -72,7 +72,7 @@ HTTP+WebSocket 网关：浏览器打开网页后拿到与桌面壳等价的 `win
 ```
 
 帧/可靠性/caps/候选地址契约在 `src/shared/wsProtocol.ts`（畸形控制帧静默丢弃），invoke 打包表在
-`src/shared/webApiPacking.ts`（shim 与 server 共用）。服务端对**全部输入帧**先过 `parseClientFrame`
+`src/shared/webApiPacking.ts`，由客户端 `GatewaySocket.invoke` 在序列化前打包一次。服务端对**全部输入帧**先过 `parseClientFrame`
 结构解码（合法 JSON 但非协议对象——null/数组/标量/字段类型不对——一律静默丢弃，不进入业务分派；
 R1，审计 2026-10-02），解码后的类型化分支才执行带鉴权/owner 语义的分派；message 回调带局部
 失败收尾（意外异常记日志并释放该连接，不透传全局）。已被吊销（token 轮换后 close 在途）或已断开
@@ -97,6 +97,8 @@ HTML `srcDoc` 保留不开放同源的沙箱，无法依赖父页 SameSite Cooki
   `shared/webApiPacking.ts` 的 `ARG_PACKERS` 打成主进程单对象（尤其
   `agentSession:send` 必须带 `steerOnBusy`、`editQueued`/`reorderQueued` 字段齐全）。
   GUI 的 `abort`、`recallAborted` 和 `planAction` 调用[桌面共用的参数转换](ipc-contract.md#gui-会话操作的请求编码)，中断保队列、召回消息和修订计划不再单独维护 Web 字段表。
+  [共享请求表](ipc-contract.md#桌面与-web-共用的请求)还提供聊天历史、工作区文件、Claude 状态与交互卡片的通道映射。轮次 Diff 发送 `{ target, file }`，扩展安装和卸载发送 `{ packageKey }`，目录刷新默认为 `false`，单项预检发送 `{ id }`。
+  [交互卡片](intelligent-ui.md#版本与边界)的宿主剪贴板、浏览器和窗口回执受调用来源限制。拒绝时网关提示用户在桌面应用中打开卡片后重试。
   GUI 会话历史保持桌面端的位置参数顺序 `sessionId, before, limit, targetMessageId`。
   invoke 客户端超时 **30s**（`INVOKE_TIMEOUT_MS`）后 reject 并清 pending，半开时 UI 不永久转圈。
 - **send 语义通道**：preload 里走 `ipcRenderer.send`（`ipcMain.on` 注册、不在 handle

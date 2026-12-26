@@ -41,6 +41,8 @@
 
 ## 要求和证据
 
+GUI 工具的交付授权按[执行回合和调用方身份](tool-discovery.md)传递。宿主只在回合持有非空会话 ID 且与调用者一致时传入该回合的授权。缺少回合或会话不同，不继承这一授权。
+
 [来源](../../src/main/agent/orchestrator/deliveryOrigin.ts)记录当前真实输入和已被接受的插话。[要求版本](../../src/main/tasks/deliveryRequirements.ts)由原调度分支 SQLite 保存，引用绑定工作区、分支、创建请求和消息摘要。桌面与[受权工作台 IM](multi-channel-messaging.md)分开校验。`current`、`current:N` 和更正时的 `prior:N` 只选宿主认可的完整文本或完整行，最多四段、合计 1,200 个 Unicode 码点。编辑、分支错配、撤权和重绑后停止转引。普通通知和直接绑定 Worker 的聊天不能提供调度原句。引文不授予执行权限。
 
 首派、路由接手和返工都从当前版本生成必要简报。GUI 附在引擎输入，保留原用户气泡，CLI 随首信或更正信投递。`host.workers.context` 仍只开放给换候选后的本 Worker，返回当前轮次及旧首信是否已被取代。要求正文不进入会话广播。未传 `requirements` 的任务继续使用任务说明，详情标明 `requirementsMode=task-only`。读取任务信和正式交付信时，`deliveryBinding` 标注当前、已取代、未关联或已关闭，旧信保留原文。
