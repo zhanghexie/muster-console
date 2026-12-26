@@ -142,9 +142,11 @@ export function SettingsModal({
   modalShell,
   onReady,
   onDirtyChange,
+  onRestartSetup,
   setupGuide
 }: {
   onClose: () => void;
+  onRestartSetup?: () => void;
   setupGuide?: 'model' | 'theme';
   initialTab?: SettingsTab;
   focusItem?: string;
@@ -454,7 +456,13 @@ export function SettingsModal({
     if (!cfg) return null;
     switch (id) {
       case 'general':
-        return <GeneralPane key={formEpoch} cfg={cfg} set={set} />;
+        return <GeneralPane key={formEpoch} cfg={cfg} set={set}
+          restartBlocked={dirty || saving}
+          onRestartSetup={onRestartSetup && !setupGuide ? () => {
+            if (dirty || saving) return;
+            onClose();
+            onRestartSetup();
+          } : undefined} />;
       case 'appearance':
         return <ThemePane setupGuide={setupGuide === 'theme' && active && stage !== 'out' && tab === 'appearance'} />;
       case 'agent':

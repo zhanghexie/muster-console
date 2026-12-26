@@ -71,6 +71,8 @@ interface Props {
   recommendedName?: string;
   /** Opened from the workspace stack during first-time setup. */
   guided?: boolean;
+  /** Replaying the lesson can reuse a workspace after visiting the actual form. */
+  onUseCurrent?: () => void;
   busy?: boolean;
 
 }
@@ -95,6 +97,7 @@ export function CreateWorkspaceModal({
   recommendedRoot,
   recommendedName,
   guided = false,
+  onUseCurrent,
   busy
 }: Props): React.JSX.Element | null {
   const { t } = useTranslation();
@@ -383,7 +386,9 @@ export function CreateWorkspaceModal({
           onOpen={onOpenDependency ? dependency => void openDependency(dependency) : undefined} />
 
         <div className="modal-actions create-ws-actions">
-          <span />
+          {onUseCurrent && !editing && !required
+            ? <button type="button" className="btn" disabled={locked} onClick={onUseCurrent}>{t('使用当前工作区')}</button>
+            : <span />}
           <div className="create-ws-actions-right">
             {!required ? <button
               type="button"

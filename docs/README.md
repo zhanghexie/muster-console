@@ -42,7 +42,7 @@
 |------|------|
 | [features/gui-harness-integration.md](features/gui-harness-integration.md) | **GUI Harness 目录与接入**：内置和外部 Pi、ACP/MiMo Code/MSP/ZCode、预检、模型、工具网关、进程回收及待验收边界 |
 | [features/surface-elevation.md](features/surface-elevation.md) | 表面层级、统一轮廓与投影、裁剪边界及验证范围 |
-| [features/first-run.md](features/first-run.md) | **首次设置**：真实工作台背景、正式模型设置、实际控件导览、暂停续办、完成页与零工作区恢复 |
+| [features/first-run.md](features/first-run.md) | **首次设置**：自动检测工具、可选模型设置、建区与虚拟屏实操、重学和零工作区恢复 |
 | [features/workspaces.md](features/workspaces.md) | **工作区管理**：源根模型/迁移、默认 cwd/固定管理根、路径身份/版本、创建/编辑/激活/关闭、推荐目录与零工作区恢复 |
 | [features/demo-mode.md](features/demo-mode.md) | 本地演示场景的搭建、运行副本、序列化回放、删除和项目文件保护 |
 | [features/session-replay.md](features/session-replay.md) | 用真实 GUI 会话或本地 JSON 在聊天面板重播流式文字与工具卡，同一素材可反复拍摄 |

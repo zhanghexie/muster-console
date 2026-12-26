@@ -27,7 +27,7 @@
 
 - preload：`window.api.app.bootWait()` → invoke `app:boot:wait`。
 - `main.tsx`：`Promise.race([bootWait(), 15s 超时])` 后才 `createRoot().render()`——保证所有 `ipcMain.handle` 已注册、渲染层首批 IPC 不落空；主进程启动链挂死也不会永远骨架。
-- 超时**降级半挂载**（X7-F01，2026-10-25 起）：超时不再当成功挂载了事——`markBootDegraded()` 置 `bootStatus`（`renderer/src/bootStatus.ts`），全量 UI 照挂但顶部 `BootStatusBanner` 常驻「仍在初始化，部分面板可能暂不可用」（`mp-panel-top` 骨架，纯提示不挡操作）；挂载期初始拉取失败 `console.error` 可见。主进程启动链收口后对账补齐：`settleBoot`（bootWait 迟到 resolve 或 `app:boot:ready` 事件，后者覆盖 web 网关 invoke 30s 超时的长尾）→ 广播 `BOOT_REHYDRATE_EVENT` → StoreProvider 重拉会话/工作区/配置/运行时四路快照、横幅退场；若收口为 `ok:false`，初始化横幅同样退场，失败通过窗口 tip 提示。
+- 超时降级时，`markBootDegraded()` 更新 `bootStatus`。桌面主窗口在工作区就绪前显示[等待和恢复入口](first-run.md)，其他表面由 `BootStatusBanner` 提示。主进程启动链成功后，`settleBoot`（迟到的 bootWait 结果或 `app:boot:ready` 事件）广播 `BOOT_REHYDRATE_EVENT`，StoreProvider 重拉会话、工作区、配置和运行时快照。迟到的失败在桌面主窗口显示常驻失败页，其他表面提示错误。
 - 启动链全程 try/finally：任何构造异常只 log，finally 必然放行渲染层，并向主窗广播 `app:boot:ready`（`IPC_EVENT_CHANNELS` 白名单内，web 客户端同样可达）。
 
 **顺序敏感（曾在此翻车）**：`runtimes.ensureSeeded()` 必须先于 `new SessionsService()`——loadSessions 按 runtime 注册表归一化会话，注册表未种子会抛 `runtime 未注册` 且中断 Phase 1（当时窗口创建在构造之后 → 无头进程）。教训：**挪动启动顺序时保持原有相对顺序**，窗口创建尽量早、任何东西都别挡在 createWindow 前面。

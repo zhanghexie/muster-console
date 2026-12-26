@@ -148,10 +148,28 @@ describe('零工作区新建引导', () => {
     const add = screen.getByRole('button', { name: '新建工作区' });
     expect(add.textContent?.trim()).toBe('+');
     expect(add.getAttribute('data-setup-target')).toBe('workspace');
+    expect(add.hasAttribute('title')).toBe(false);
     expect(screen.queryByRole('dialog', { name: '新建工作区' })).toBeNull();
     fireEvent.click(add);
     const dialog = await screen.findByRole('dialog', { name: '新建工作区' });
     await waitFor(() => expect(within(dialog).getByDisplayValue(ROOT)).toBeTruthy());
+    expect(mock.mockOf('workspaces.open')).not.toHaveBeenCalled();
+  });
+
+  it('重新学习须从加号进入创建窗口，再选择沿用工作区，不能自动创建另一份', async () => {
+    const mock = currentApiMock();
+    const reuse = vi.fn();
+    const snapshot = { workspaces: [{ id: 'a', path: 'E:/project', name: 'A', openedAt: 1 }], activeWorkspaceId: 'a' };
+    mock.override('config.get', async () => snapshot);
+    mock.override('workspaces.list', async () => snapshot);
+    await act(async () => {
+      render(<StoreProvider><AgentFloat stackInline requireWorkspace={false} guideNewWorkspace onUseCurrentWorkspace={reuse} /></StoreProvider>);
+    });
+    expect(screen.queryByRole('button', { name: '使用当前工作区' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '新建工作区' }));
+    const dialog = await screen.findByRole('dialog', { name: '新建工作区' });
+    fireEvent.click(within(dialog).getByRole('button', { name: '使用当前工作区' }));
+    expect(reuse).toHaveBeenCalledOnce();
     expect(mock.mockOf('workspaces.open')).not.toHaveBeenCalled();
   });
 

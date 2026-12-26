@@ -53,7 +53,7 @@
 
 | 分组 | 页签 id → 显示名 |
 |------|------------------|
-| 常用 | `general` 通用 · `appearance` 外观 |
+| 常用 | `general` 通用 · `appearance` 外观。已完成[首次设置](first-run.md)的桌面主窗口在「通用 → 新手引导」提供重新开始入口。保存或撤销草稿后可使用。 |
 | AI | `worker` Harness 接入 · `agent` 模型与输入 · `capabilityManagement` 能力管理 · `capabilities` 调度 Agent · `memory` 记忆 · `textTools` 文本工具 |
 | 连接 | `notify` 通知 · `channels` Channels · `remoteAccess` 远程访问 |
 | 其他 | `keybindings` 快捷键 · `localStorage` 本机存储 · `about` 关于（含反馈令牌） |

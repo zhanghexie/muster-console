@@ -889,9 +889,12 @@ test('official mobile pairing generates a working first QR without configuration
     const page = await gateway.app.firstWindow();
     await expect(page.locator('.app-shell')).toBeVisible();
     if (packagedExecutable) {
-      await page.locator('.setup-dialog').getByRole('button', { name: '稍后继续' }).click();
+      const setup = page.locator('.setup-dialog');
+      await setup.getByRole('button', { name: '继续', exact: true }).click({ timeout: 60_000 });
+      await setup.getByRole('button', { name: '去模型设置', exact: true }).click();
+    } else {
+      await page.getByRole('button', { name: '设置', exact: true }).click();
     }
-    await page.getByRole('button', { name: '设置', exact: true }).click();
     const settings = page.getByRole('dialog', { name: '设置', exact: true });
     await settings.getByRole('button', { name: '远程访问', exact: true }).click();
     const pairing = settings.getByRole('region', { name: 'Muster 手机 App' });

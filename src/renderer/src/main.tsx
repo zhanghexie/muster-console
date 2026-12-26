@@ -7,9 +7,8 @@ import { StoreProvider } from './store';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { BootFailure } from './components/BootFailure';
 import { BootReady, finishBoot } from './components/BootReady';
-import { BootStatusBanner } from './components/BootStatusBanner';
 import { AppTipHost } from './components/AppTip';
-import { markBootDegraded, settleBoot } from './bootStatus';
+import { BOOT_WAIT_TIMEOUT_MS, markBootDegraded, settleBoot } from './bootStatus';
 import { applyTheme, getStoredTheme, initTheme } from './theme';
 import { initLocale } from './i18n';
 import { initUserAvatar } from './userAvatar';
@@ -78,11 +77,10 @@ window.addEventListener('error', (e) => {
 
 /**
  * bootWait 兜底超时：主进程启动链卡死/过慢时也放行挂载，避免永远停在骨架。
- * X7-F01：超时不再「当成功挂载了事」——标记降级态（顶部横幅明示部分面板暂不可用），
+ * 主窗口显示等待页，其他表面显示状态横幅。
  * 等主进程启动链真正收口（bootWait 迟到 resolve 或 app:boot:ready 事件）后
  * 重拉初始数据补齐，消灭「静默半工作台」。
  */
-const BOOT_WAIT_TIMEOUT_MS = 15_000;
 const BOOT_TIMED_OUT: BootResult = { ok: true };
 const root = createRoot(document.getElementById('root')!);
 root.render(<><AppTipHost /></>);
@@ -119,7 +117,6 @@ void (async () => {
       <ErrorBoundary label={t('工作台')} onError={finishBoot}>
         {boot.ok ? (
           <StoreProvider>
-            <BootStatusBanner />
             <RootLayout />
           </StoreProvider>
         ) : (

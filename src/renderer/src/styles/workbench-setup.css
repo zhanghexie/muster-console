@@ -67,7 +67,6 @@
 }
 
 .workbench-setup-guide h1 { margin: 0; font-size: var(--font-title); }
-.workbench-setup-close { position: absolute; inset-block-start: 12px; inset-inline-end: 12px; }
 
 .setup-finish-check {
   display: grid;
@@ -88,3 +87,6 @@
   opacity: 1;
   visibility: visible;
 }
+
+/* A click should turn the page without also activating its underlying controls. */
+.h-page[data-setup-target='virtual-screen'] > * { pointer-events: none; }
