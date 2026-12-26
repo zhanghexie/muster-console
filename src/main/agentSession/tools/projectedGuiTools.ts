@@ -19,7 +19,7 @@ type Input = Pick<GuiDriverConnectInput, 'sessionId' | 'cwd' | 'workspaceContext
 
 /** Build from an already filtered connection snapshot. Registration remains an atomic caller decision. */
 export function buildProjectedGuiTools(ctx: Pick<AppContext, 'sessions'>, input: Input,
-  options?: { isCurrent?: () => boolean }): GuiHostTool[] {
+  options?: { isCurrent?: () => boolean; getDeliveryAuthority?(): import('../../tasks/deliveryAuthority').DeliveryAuthority | undefined }): GuiHostTool[] {
   const entries = workerProjectedCatalog(input.hostTools, !!input.requestUserQuestion);
   const gateway = createGuiHostToolGateway(input, options);
   return entries.map(entry => ({

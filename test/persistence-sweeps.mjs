@@ -156,7 +156,10 @@ function testWiringCallsSweeps() {
   assert.ok(canvas.includes('prepareCanvasHandover('), 'canvasLink 通过受管交接文档服务准备交接');
   const documents = src('main/handover/documents.ts');
   assert.ok(documents.includes('handoverSessionDirectory(userData, id)'), '交接文档写入会话隔离目录');
-  assert.match(sessions, /sweepOrphanHandovers\(app\.getPath\('userData'\), new Set\(this\.sessions\.flatMap\(session =>\s*session\.guiHarnessHandoff\?\.hasHistory \? \[session\.id, session\.guiHarnessHandoff\.id\] : \[session\.id\]\)\)\)/, '启动清理遗留草稿时保护现有会话（含 GUI 交接 id）');
+  assert.match(sessions, /new Set\(reservedIds\)[\s\S]*live\.add\(session\.id\)[\s\S]*live\.add\(session\.guiHarnessHandoff\.id\)[\s\S]*sweepOrphanHandovers\(app\.getPath\('userData'\), live\)/,
+    '启动清理遗留草稿时保护排队委派预留 ID、现有会话及 GUI 交接 ID');
+  assert.match(src('main/tasks/delegateQueue.ts'), /sweepUnclaimedHandovers.*recovery\.pending\.values\(\).*row\.reservedId/,
+    '清理须在持久委派列表恢复后进行，避免删除仍在等待的交接目录');
   assert.match(sessions, /void Promise\.all\(ids\.map\(handoverId => deleteSessionHandover\(app\.getPath\('userData'\), handoverId\)\)\)/, '删除会话同步释放交接文档（含 GUI 交接 id）');
 }
 

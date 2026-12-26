@@ -18,6 +18,7 @@ import type { HostNotificationDelivery } from '../../../shared/hostNotification'
 import type { AgentModelSelection } from '../agentModelSelection';
 import type { WsAgentBucket } from './types';
 import { randomUUID } from 'node:crypto';
+import { consumeDeliverySteer } from './deliveryOrigin';
 
 export interface SchedulerSendOptions {
   host?: boolean;
@@ -37,6 +38,7 @@ export interface SchedulerSendOptions {
 export interface SchedulerWorkbenchRemoteTurn {
   assistantId: string;
   signal: AbortSignal;
+  remoteScope?: string;
   settle(message: ChatMessage | undefined): void;
 }
 
@@ -71,6 +73,7 @@ export function activateSchedulerDesktopSteer(o: OrchestratorHost, bucket: WsAge
   if (!latest || !latest.accepted || !latest.consumed || bucket.desktopSteersInFlight ||
       !bucket.busy || bucket.piSession !== latest.session || pending.some(item => item.serial < latest.serial && !item.consumed)) return;
   beginSchedulerDesktopTurn(o, bucket, wsId, latest.id);
+  consumeDeliverySteer(bucket, latest.id, latest.text);
   bucket.desktopPendingSteers = [];
 }
 

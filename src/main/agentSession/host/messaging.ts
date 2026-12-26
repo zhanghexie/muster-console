@@ -99,6 +99,7 @@ async function sendInner(
     messageId?: string;
     /** Host IPC already captured this human instruction before attachment processing. */
     desktopPreaccepted?: boolean;
+    planAuthority?: import('../../tasks/deliveryAuthority').DeliveryAuthority;
     requireIdle?: boolean;
     workflowAssistantMessageId?: string;
     /** Host-only continuation evidence, kept out of transcript and engine input. */
@@ -404,6 +405,7 @@ async function sendInner(
   // finishTurn），await 它不传错误、只剩拖住回执一个效果（队列派发同款 void）。
   const receipt = opts?.mailbox && opts.host && opts.messageId ? createMailboxReceipt() : undefined;
   const started = startTurn(host, entry, { mailboxReceipt: receipt?.resolve,
+    planAuthority: opts?.planAuthority,
     mailboxNeeded: opts?.mailbox && (() => !opts.mailbox!.signal?.aborted && opts.mailbox!.stillNeeded()),
     text: trimmed, images: imgs, userText: userMsg && !userMsg.host && !userMsg.source ? trimmed : undefined,
     desktopUserInstruction: !opts?.fromInject && !!userMsg && !userMsg.host && !userMsg.source, userMessageId: userMsg?.id ?? (opts?.host ? opts.messageId : undefined),

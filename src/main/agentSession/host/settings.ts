@@ -2,6 +2,7 @@ import { resolveChatHistoryWindow } from '../../../shared/chatHistory';
 import { guiReplyLine } from '../../../shared/boardReplyPreview';
 import { isOpen, materializeForExecution } from './lifecycle';
 import { initialGuiWorkerMode } from './internal';
+import { captureDeliveryAuthority } from '../../tasks/deliveryAuthority';
 /**
  * AgentSessionHost 会话设置面：模式（default/ask/plan/auto）、会话级思考档、
  * Pi/ACP 自定义模式、会话级模型覆盖、计划卡操作、历史读取与多模态守卫。
@@ -438,14 +439,17 @@ export async function planAction(
     if (!feedback?.trim()) return { ok: false };
     return send(host, sessionId, feedback, undefined, { steerOnBusy: false });
   }
+  const planAuthority = planMsg?.planDeliveryInputId ? captureDeliveryAuthority(host.ctx, host.ctx.sessions.peek(sessionId)) : undefined;
+  if (planMsg?.planDeliveryInputId && (!planAuthority?.isCurrent() || planAuthority.inputId !== planMsg.planDeliveryInputId)) {
+    return { ok: false, error: t('计划已更新，请在当前计划卡上操作。') };
+  }
   const prompt = entry.modeController.executePlan();
   if (!prompt) return { ok: false, error: t('没有可执行的已批准计划') };
   entry.planExecuting = true;
   if (planMsg?.plan) planMsg.plan = { ...planMsg.plan, status: 'executing' };
   persistEntry(host, entry, [planMsg]);
   syncEntry(host, entry);
-  await send(host, sessionId, prompt);
-  return { ok: true };
+  return send(host, sessionId, prompt, undefined, planAuthority ? { planAuthority, requireIdle: true } : undefined);
 }
 
 export function getHistory(

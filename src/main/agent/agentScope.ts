@@ -1,5 +1,7 @@
 import { runOutsideToolInvocation } from '../runtimeKernel/toolInvocation';
+import { runOutsideDeliveryTurn } from './orchestrator/deliveryOrigin';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import type { DeliveryAuthority } from '../tasks/deliveryAuthority';
 
 /** 当前工具/回合所属工作区：并行多区 Agent 时供 resolveBubbleWorkspaceId 使用 */
 const als = new AsyncLocalStorage<string>();
@@ -33,7 +35,7 @@ export function isSchedulerInvocation(): boolean {
 
 /** Authenticated Worker calls must not inherit authority from the delegating scheduler. */
 export function runOutsideSchedulerTool<T>(fn: () => T): T {
-  return schedulerToolAls.exit(() => runOutsideSchedulerDesktopTurn(fn));
+  return schedulerToolAls.exit(() => runOutsideDeliveryTurn(() => runOutsideSchedulerDesktopTurn(fn)));
 }
 
 /**
@@ -44,21 +46,28 @@ export function runOutsideSchedulerTool<T>(fn: () => T): T {
  * 整条调用链传播，用于「父是谁」这类宿主要自己判断、模型不该自报的场景——
  * 如 sessions.create 的 asSubagent：父必须是调用者本人，模型传什么都不算数。
  */
-const sessionAls = new AsyncLocalStorage<string>();
+const sessionAls = new AsyncLocalStorage<{ sessionId: string; deliveryAuthority?: DeliveryAuthority }>();
 export interface GuiExecutionTurn {
   sessionId: string; turnId: string; isCurrent(): boolean;
   desktopTurnId?: string; isDesktopCurrent?(): boolean;
+  deliveryAuthority?: DeliveryAuthority;
 }
 const guiTurnAls = new AsyncLocalStorage<Readonly<GuiExecutionTurn>>();
 const ptyDesktopTurnAls = new AsyncLocalStorage<Readonly<import('../desktop/ptyDesktopTurns').PtyDesktopTurn>>();
 
-export function runAsAgentSession<T>(sessionId: string, fn: () => Promise<T>): Promise<T> {
-  return sessionAls.run(sessionId, fn);
+export function runAsAgentSession<T>(sessionId: string, fn: () => Promise<T>, deliveryAuthority?: DeliveryAuthority): Promise<T> {
+  return sessionAls.run({ sessionId, deliveryAuthority }, fn);
 }
 
 /** 调用链上的会话 id；宿主直调（调度/UI/自动化）无此上下文 */
 export function currentAgentSessionId(): string | undefined {
-  return sessionAls.getStore();
+  return sessionAls.getStore()?.sessionId;
+}
+
+/** Only the authenticated invocation may provide a Worker approval scope. */
+export function currentWorkerAuthority(): DeliveryAuthority | undefined {
+  const session = sessionAls.getStore();
+  return session ? session.deliveryAuthority : guiTurnAls.getStore()?.deliveryAuthority;
 }
 
 /** The GUI gateway captures this identity from the host, never from tool arguments. */
@@ -116,6 +125,6 @@ export function runOutsideGuiExecutionTurn<T>(fn: () => Promise<T>): Promise<T> 
 
 /** Host background work must not inherit the sender's model/tool identity. */
 export function runOutsideAgentScope<T>(fn: () => T): T {
-  return runOutsideToolInvocation(() => als.exit(() => schedulerToolAls.exit(() => sessionAls.exit(() => guiTurnAls.exit(() =>
-    ptyDesktopTurnAls.exit(() => runOutsideSchedulerDesktopTurn(fn)))))));
+  return runOutsideToolInvocation(() => als.exit(() => sessionAls.exit(() => guiTurnAls.exit(() =>
+    ptyDesktopTurnAls.exit(() => runOutsideSchedulerTool(fn))))));
 }

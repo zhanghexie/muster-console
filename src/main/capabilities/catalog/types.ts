@@ -2,7 +2,7 @@
  * 目录基础类型与动态工具源（catalog 拆分自 catalog.ts 21-78 行）。
  * 动态源保持零相对值导入（装配处启动时注入，见下方原注释）。
  */
-export const CATALOG_VERSION = '1.65.0';
+export const CATALOG_VERSION = '1.66.0';
 
 export interface ToolDef {
   /** Catalog 名，带点：group.action */

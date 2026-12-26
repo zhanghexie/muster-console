@@ -151,7 +151,7 @@ const { validateToolArguments } = await import(piAiHref);
   const a = catalogSnippetFor(TOOL_DEFS.find((d) => d.name === 'sessions.observe'));
   const b = catalogSnippetFor(TOOL_DEFS.find((d) => d.name === 'sessions.integrate'));
   assert.notEqual(a,b,'组内不同动作使用不同摘要');
-  assert.match(a,/List sessions or read one target/);
+  assert.match(a,/Read sessions, expert friends/);
   for(const def of TOOL_DEFS) {
     const snippet=catalogSnippetFor(def);
     assert.ok(snippet.length>0 && snippet.length<=41,def.name);

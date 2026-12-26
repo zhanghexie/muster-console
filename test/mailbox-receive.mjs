@@ -14,7 +14,9 @@ const store=await load('main/metaAgent/messageStore.ts');
 const {readMailbox}=await load('main/messages/read.ts');
 const {deliverAgentMessage}=await load('main/messages/deliver.ts');
 const {attachMailboxWakes}=await load('main/messages/wake.ts');
-const {runAsSchedulerTool}=await load('main/agent/agentScope.ts');
+const {runAsAgentWorkspace,runAsSchedulerTool}=await load('main/agent/agentScope.ts');
+const {runWithDeliveryOrigin}=await load('main/agent/orchestrator/deliveryOrigin.ts');
+const {runWithToolInvocation}=await load('main/runtimeKernel/toolInvocation.ts');
 let seq=0;
 const disposers=[];
 afterEach(()=>{for(const off of disposers.splice(0))off();});
@@ -216,6 +218,74 @@ test('scheduler reads its own mailbox',async()=>{
   const w=world();await w.send('scheduler mail',{to:'scheduler'});
   const own=await runAsSchedulerTool(()=>readMailbox(w.ctx,{includeBody:true},{id:'host',hostView:true,workspaceId:'ws'}));
   assert.equal(own.messages[0].text,'scheduler mail');
+});
+
+test('paired scheduler sees only its delivery mail, receipts, counts and cursor positions', async () => {
+  const w = world(), groupA = 'a'.repeat(64), groupB = 'b'.repeat(64);
+  const allowed = new Set([groupA, groupB]);
+  w.ctx.isRemoteDeliveryAuthorized = scope => allowed.has(scope);
+  const actor = { id: 'host', hostView: true, workspaceId: 'ws' };
+  const scheduler = 'orchestrator:ws';
+  const read = args => readMailbox(w.ctx, args, actor);
+  const remote = (scope, args = {}, branch = 'shared', apiOnly = false) => runAsAgentWorkspace('ws', () =>
+    runAsSchedulerTool(() => {
+      const tool = () => runWithToolInvocation({ sessionId: scheduler, schedulerSessionId: branch, toolCallId: 'read',
+        remote: true, remoteScope: scope }, () => read(args));
+      return apiOnly ? tool() : runWithDeliveryOrigin({ schedulerSession: { sessionId: branch } },
+        'ws', 'turn', undefined, true, tool, { remoteScope: scope });
+    }));
+  const write = (scope, text, sent = false) => store.appendAgentMessageToStore(w.dir, 'ws', {
+    from: sent ? scheduler : 'a', to: sent ? 'a' : scheduler, kind: 'notice', text, ts: Date.now(), receipt: 'stored',
+    meta: scope && { deliveryScope: scope, deliveryRound: 2 }
+  });
+  await write(undefined, 'legacy');
+  const local = await write('local', 'desktop only');
+  const foreign = await write(groupB, 'secret B');
+  const first = await write(groupA, 'first-A');
+  await write(groupB, 'another B');
+  const second = await write(groupA, 'second-A');
+  await write(groupB, 'outgoing B', true);
+  await write(groupA, 'outgoing A', true);
+  const preview = await remote(groupA, { includeBody: false, deliveryScope: groupB });
+  assert.equal(preview.total, 2);
+  assert.equal(preview.unread, 2);
+  assert.deepEqual(preview.messages.map(row => row.preview).sort(), ['first-A', 'second-A']);
+  assert.deepEqual((await remote(groupA, { box: 'sent' })).messages.map(m => m.preview), ['outgoing A']);
+  await assert.rejects(remote(groupA, { messageId: foreign.id }), /不属于当前邮箱/);
+  await assert.rejects(remote(groupA, { messageId: local.id }), /不属于当前邮箱/);
+  await assert.rejects(remote(undefined), /授权已失效/);
+  const batch = await remote(groupA, { limit: 1 });
+  assert.equal(batch.hasMore, true);
+  assert.equal(batch.unread, 1);
+  assert.equal(batch.messages[0].id, first.id);
+  const cursor = JSON.parse(Buffer.from(batch.nextCursor, 'base64url').toString());
+  assert.deepEqual(cursor.positions, { ws: 1 }, 'a cursor must not reveal hidden letter counts');
+  assert.ok(!JSON.stringify(cursor).includes(groupA));
+  await assert.rejects(remote(groupB, { cursor: batch.nextCursor }), /游标无效/);
+  await assert.rejects(remote(groupA, { cursor: batch.nextCursor }, 'new-branch'), /游标无效/);
+  await assert.rejects(runAsSchedulerTool(() => read({ cursor: batch.nextCursor })), /游标无效/);
+  const partial = await remote(groupA, { cursor: batch.nextCursor, length: 3 });
+  assert.equal(partial.messages[0].text, 'sec');
+  await assert.rejects(remote(groupB, { cursor: partial.nextCursor }), /游标无效/);
+  const remainder = await remote(groupA, { cursor: partial.nextCursor });
+  assert.equal(remainder.messages[0].text, 'ond-A');
+  assert.equal(remainder.hasMore, false);
+  const own = await remote(groupA, { messageId: second.id }, 'shared', true);
+  assert.equal(own.meta.deliveryRound, 2);
+  assert.equal(own.sequence, undefined);
+  assert.ok(!JSON.stringify(own).includes(groupA));
+  assert.deepEqual(w.ledger().messages.filter(m => m.read).map(m => m.id), [first.id, second.id]);
+  const desktop = await runAsSchedulerTool(() => read({ includeBody: false, unreadOnly: false }));
+  assert.equal(desktop.total, 6);
+  const host = await read({ messageId: foreign.id });
+  assert.equal(host.text, 'secret B');
+  assert.equal(host.meta.deliveryScope, undefined);
+  assert.equal(host.read, false);
+  allowed.delete(groupA);
+  await assert.rejects(remote(groupA, { cursor: batch.nextCursor }), /授权已失效/);
+  await assert.rejects(remote(groupA, { messageId: first.id }), /授权已失效/);
+  w.ctx.sessions.broadcastMessagesChanged = () => allowed.delete(groupB);
+  await assert.rejects(remote(groupB, { messageId: foreign.id }), /授权已失效/, 'revocation before returning a body wins');
 });
 
 test('a partial unread letter never reintroduces the earlier read prefix', async () => {

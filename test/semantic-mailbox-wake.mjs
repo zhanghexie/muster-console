@@ -13,6 +13,7 @@ const load = entry => import(pathToFileURL(compile(entry)).href);
 const store = await load('main/metaAgent/messageStore.ts');
 fixture.defer(store.resetMessageStoreChainsForTest);
 const { MailboxWakes } = await load('main/messages/wake.ts');
+const { SemanticOperations } = await load('main/runtimeKernel/semanticOperations.ts');
 let sequence = 0;
 function world() {
   const root = path.join(temp, `world-${++sequence}`); fs.mkdirSync(root);
@@ -27,11 +28,22 @@ function world() {
 }
 {
   {
-    const w = world(); await w.seed('same'); let sent = 0;
-    const sender = async () => { sent++; await new Promise(resolve => setTimeout(resolve, 5)); return true; };
+    const w = world(); const letter = await w.seed('same'); let sent = 0;
+    const causes = (owner, id) => SemanticOperations.activeCauses(owner, 'recipient', 'mailbox.wake', id);
+    let wakeId;
+    const sender = async (_ctx, _recipient, _ws, _text, id) => {
+      sent++;
+      wakeId = id;
+      assert.deepEqual(causes(w.ctx, id), [letter.id], 'live dispatch exposes only its source IDs');
+      await new Promise(resolve => setTimeout(resolve, 5));
+      return true;
+    };
     const first = new MailboxWakes(w.ctx, sender), second = new MailboxWakes(w.ctx, sender);
     await Promise.all([first.flush('recipient', 'ws'), second.flush('recipient', 'ws')]);
     assert.equal(sent, 1, 'independent services share actual recipient admission');
+    assert.deepEqual(causes(w.ctx, wakeId), [letter.id]);
+    assert.deepEqual(causes({}, wakeId), []);
+    assert.deepEqual(causes(w.ctx, 'another wake'), []);
     assert.ok(w.ledger().messages[0].notifiedAt);
     first.dispose(); second.dispose();
   }

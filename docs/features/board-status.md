@@ -150,7 +150,7 @@ HTTP 上报示例
 
 ## 7. 需要你与验收资格
 
-`boardReview.ts` 统一区分 approval / question / review / failure / no_signal。blocked 打开审批，waiting_input 与未回答的 decision/blocked ask 继续对话；phase=needs_you 且没有上述等待事实才走验收。notice 只作风险说明。红灯仅挡交付验收，不隐藏审批和异常。主进程 review 的 passed/rejected 重验资格，completeAndArchive 整批预检；显式手工标记/归档仍是独立操作。模型只报 needs_you 而不提供其他结构化事实时，仍按现有待验收约定处理，不根据自由文案猜原因。
+`boardReview.ts` 统一区分 approval / question / review / failure / no_signal。blocked 打开审批，waiting_input 与未回答的 decision/blocked ask 继续对话；phase=needs_you 且没有上述等待事实才走验收。notice 只作风险说明。红灯仅挡交付验收，不隐藏审批和异常。主进程 review 的 passed/rejected 重验资格，completeAndArchive 整批预检。普通 Worker 的[人工验收](global-board.md#人工验收与交付版本)还会核对当前交付版本，隔离合入绑定实际预览的逐仓候选。调度记录 verified 只表示核验结果，维持原有状态列与人工审批。显式手工标记/归档仍是独立操作。模型只报 needs_you 而不提供其他结构化事实时，仍按现有待验收约定处理，不根据自由文案猜原因。
 
 ## 8. 已知边界
 

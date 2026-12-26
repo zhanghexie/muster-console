@@ -17,6 +17,7 @@ import { isSchedulerWaitingOnHuman } from '../schedulerStatusStore';
 import { deliverSession } from '../agentSession/delivery';
 import { formatResumeBrief } from '../../shared/interruptSnapshot';
 import { isPendingInitialAssignment, type AgentMessageLedgerEntry } from '../../shared/agentMessage';
+import { versionedDelivery } from '../../shared/workerDelivery';
 
 type WakeSender = (...args: Parameters<typeof deliverMailboxNotice>) => Promise<boolean | RuntimeDeliveryResult>;
 const services = new WeakMap<AppContext, MailboxWakes>();
@@ -93,6 +94,18 @@ export class MailboxWakes {
     this.retries.set(key, attempt + 1);
     this.retryDelay.set(key, Math.min(this.retryDelays[attempt] ?? 30000, maxDelay));
     this.rerun.add(key);
+  }
+
+  /** Re-evaluate at native admission too. A stored but superseded letter remains readable. */
+  private currentDeliveryMail(recipient: string, message: AgentMessageLedgerEntry): boolean {
+    const scope = message.meta?.deliveryScope;
+    if (scope && scope !== 'local' && !this.ctx.isRemoteDeliveryAuthorized?.(scope)) return false;
+    if (!message.meta?.deliveryRound || recipient.startsWith('orchestrator:')) return true;
+    const delivery = versionedDelivery(this.ctx.sessions.peek?.(recipient) ?? this.ctx.sessions.get(recipient));
+    return !!delivery && !delivery.operation && !delivery.rechecked && delivery.review !== 'stopped' && delivery.review !== 'passed' &&
+      delivery.origin.inputId === message.id && delivery.round === message.meta.deliveryRound &&
+      delivery.requirementsRef === message.meta.deliveryRequirementsRef &&
+      scope === (delivery.origin.remoteScope ?? 'local') && (!delivery.origin.remote || !!delivery.origin.remoteScope);
   }
 
   private async deliver(recipient: string, workspaceId: string): Promise<void> {
@@ -187,7 +200,7 @@ export class MailboxWakes {
     const pending = () => mailboxEntries(workspaceId, { recipient, pending: true }).filter(m =>
       (m.to === recipient || m.to === 'scheduler' && recipient === `orchestrator:${workspaceId}`) &&
       m.receipt === 'stored' && !m.read && !m.notifiedAt && !m.wakeUncertain && !m.initialAssignmentReceipt &&
-      (!m.meta?.interrupt || m.interruption === 'stopped' || m.interruption === 'pending'));
+      (!m.meta?.interrupt || m.interruption === 'stopped' || m.interruption === 'pending') && this.currentDeliveryMail(recipient, m));
     const gui = !!target && this.ctx.sessions.isChatRuntime(target.runtime);
     const assignment = gui ? pending().find(isPendingInitialAssignment) : undefined;
     if (assignment && !this.assignmentKicks.has(assignment.id)) {
@@ -212,6 +225,7 @@ export class MailboxWakes {
     }
     // A known pre-submission failure can be recovered by the router or by
     // explicitly retrying the turn; it must not spin up new kickoff turns.
+    const delivery = versionedDelivery(target);
     const candidates = pending().filter(message => !gui || !message.meta?.initialAssignment);
     const ordinary: AgentMessageLedgerEntry[] = [];
     const priority: AgentMessageLedgerEntry[] = [];
@@ -232,7 +246,11 @@ export class MailboxWakes {
     try {
       if (priority.length) await this.dispatchBatch(scope, priority, true);
     } finally {
-      if (ordinary.length && eligible()) await this.dispatchBatch(scope, ordinary, false);
+      if (ordinary.length && eligible()) {
+        const assignment = delivery && ordinary.find(mail => mail.id === delivery.origin.inputId);
+        // A task wake must have one unambiguous cause. Other mail keeps its normal delivery policy.
+        await this.dispatchBatch(scope, assignment ? [assignment] : ordinary, false);
+      }
     }
   }
 
@@ -351,9 +369,11 @@ export class MailboxWakes {
       }
       const result = await journal.run('mailbox.wake', id, ids, async () => {
         try {
+          if (!recipient.startsWith('orchestrator:')) await this.ctx.workerDelivery?.rounds?.bindWake(recipient, id, ids);
           return await this.send(this.ctx, recipient, workspaceId, text, id,
-            () => eligible() && mailboxEntries(workspaceId, { recipient, pending: true }).some(m =>
-              reserved.has(m.id) && !m.read && !m.notifiedAt && !m.wakeUncertain),
+            () => eligible() && batch.every(m => this.currentDeliveryMail(recipient, m)) &&
+              mailboxEntries(workspaceId, { recipient, pending: true }).some(m =>
+                reserved.has(m.id) && !m.read && !m.notifiedAt && !m.wakeUncertain),
             { signal: this.admission.signal, ...(interrupt ? { intent: 'interrupt' as const, nativeOnly: true } : {}), ...(notification ? { notification } : {}) });
         } catch (error) {
           transportRejected = true;

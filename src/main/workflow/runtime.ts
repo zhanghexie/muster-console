@@ -140,7 +140,7 @@ export interface WorkflowRuntimeDeps {
   workspaceIds: () => string[];
   workspaceRoot: (workspaceId: string) => string | undefined;
   /** 进度事件出口（事件泵 workflow 种类） */
-  emit: (workspaceId: string, e: { runId: string; name: string; trigger: WorkflowEventTrigger; detail: string }) => void;
+  emit: (workspaceId: string, e: { runId: string; name: string; trigger: WorkflowEventTrigger; detail: string; askId?: string }) => void;
   /** 派活：排队时须等到真正拉起再 resolve；失败 reject。ctl 供 run 取消时撤销排队项 */
   delegate: (
     workspaceId: string,
@@ -846,6 +846,12 @@ export class WorkflowRuntime {
       throw new WorkflowError(t('运行记录 {{runId}} 无法读取或已损坏', { runId }));
     }
     return undefined;
+  }
+
+  /** Recheck a queued notification without loading outputs, answering or resuming a run. */
+  hasPendingSchedulerQuestion(ws: string, runId: string, askId: string): boolean {
+    const question = this.runRecord(ws, runId, true)?.pendingAsk;
+    return question?.to === 'scheduler' && question.askId === askId;
   }
 
   private workerOutputContext(owner: WorkflowWorkerOutputOwner) {
@@ -2043,6 +2049,7 @@ export class WorkflowRuntime {
         runId: live.rec.runId,
         name: live.rec.name,
         trigger,
+        ...(trigger === 'ask' && live.rec.pendingAsk ? { askId: live.rec.pendingAsk.askId } : {}),
         detail: formatWorkflowEventDetail(live.rec.name, live.rec.runId, text)
       });
     } catch (err) {

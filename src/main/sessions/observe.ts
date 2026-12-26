@@ -1,5 +1,6 @@
 import { harnessCommunication } from '../../shared/harnessCommunication';
 import { validateObserveMode } from '../../shared/sessionToolArgs';
+import { listDelegationReceipts, observeQueuedDelegate } from '../tasks/delegateQueue';
 import { queryRuntimeState } from '../capabilities/hosts/awareness';
 import { readSessionHistory } from './history';
 import type { AppContext } from '../context';
@@ -11,11 +12,30 @@ import type { SessionMeta } from '../../shared/types';
 import { t } from '../../shared/i18n';
 import { subagentLaunchReceipt, workerRouteReceipt } from '../tasks/workerRouting';
 import { getWorkflowRuntime } from '../workflow/runtimeRef';
-import { currentWorkerDelivery } from '../../shared/workerDelivery';
+import { currentWorkerDelivery, versionedDelivery, type VersionedDelivery } from '../../shared/workerDelivery';
+import { availableDeliverySources, isBoundDeliveryReader, readRequirements } from '../tasks/deliveryRequirements';
+import { legacyDeliveryBase, ownsDelivery } from '../tasks/deliveryPolicy';
+import { currentToolInvocation } from '../runtimeKernel/toolInvocation';
+import { currentDeliveryTurn } from '../agent/orchestrator/deliveryOrigin';
+import { RESULT_MAX_CHARS } from '../../shared/toolResultBudget';
+import { deliveryPage } from './deliveryPages';
+
+function deliveryDetail(d: VersionedDelivery) {
+  const { lastOperation, lastDecision, origin, operation, ...facts } = d;
+  return { ...facts, requirementsMode: d.requirementsRef ? 'structured' : 'task-only',
+    origin: { inputId: origin.inputId, remote: !!origin.remote },
+    ...(operation ? { operation: { kind: operation.kind, stage: operation.stage, expected: operation.expected, messageId: operation.messageId,
+      candidate: operation.candidate, results: operation.results, reconciliation: operation.reconciliation } } : {}) };
+}
 
 export interface ObserveSessionsArgs {
+  queueId?: string;
   mode?: 'directory' | 'detail';
   includeGit?: boolean;
+  target?: string;
+  deliverySources?: boolean;
+  deliveryCursor?: string;
+  sourceOffset?: number;
   includeHistory?: boolean;
   historyLimit?: number;
   facts?: Record<string, unknown>;
@@ -46,8 +66,10 @@ export function observeSessions(ctx: AppContext, args: ObserveSessionsArgs = {})
   const schedulerWorkspaceId = sessionId?.startsWith('orchestrator:') ? sessionId.slice('orchestrator:'.length) : undefined;
   const actor = currentAgentSessionId();
   const expertWorkspaceId = !actor && isSchedulerInvocation() ? currentAgentWorkspaceId() : undefined;
+  const remote = expertWorkspaceId && (currentDeliveryTurn(expertWorkspaceId) ?? currentToolInvocation())?.remote;
+  const visible = (s: SessionMeta) => !remote || !versionedDelivery(s) || ownsDelivery(s, ctx);
   const roster = () => [
-    ...ctx.sessions.list(),
+    ...ctx.sessions.list().filter(visible),
     ...(expertWorkspaceId ? ctx.sessions.listExpertFriends?.(expertWorkspaceId) ?? [] : [])
   ];
   let target = sessionId && !scheduler ? ctx.sessions.get(sessionId) : undefined;
@@ -56,6 +78,7 @@ export function observeSessions(ctx: AppContext, args: ObserveSessionsArgs = {})
     if (found.kind === 'many') throw new Error(`会话定位不唯一：${sessionId}`);
     if (found.kind === 'one') target = ctx.sessions.get(found.id);
   }
+  if (target && !visible(target)) throw new Error('Session unavailable.');
   if (target?.expertFriend && target.workspaceId !== expertWorkspaceId && actor !== target.id) {
     throw new Error('The expert friend is outside the caller’s session directory.');
   }
@@ -79,7 +102,11 @@ export function observeSessions(ctx: AppContext, args: ObserveSessionsArgs = {})
       updatedAt: Math.max(base.updatedAt, detail.updatedAt),
       ...(includeReply ? { communication: { mail: 'declared', bridge: 'host', wake: 'idle', interrupt: 'unsupported' }, transcript: 'structured', lastReply: detail.lastReply } : {}) };
   };
-  if (scheduler) return schedulerSnapshot(true);
+  if (scheduler) {
+    if (!args.deliverySources) return schedulerSnapshot(true);
+    if (expertWorkspaceId !== workspaceId || actor) throw new Error('Only the active scheduler can access delivery sources.');
+    return { ...schedulerSnapshot(true), deliverySources: availableDeliverySources(ctx, workspaceId, args.sourceOffset) };
+  }
   const snapshot = (s: NonNullable<typeof target>, includeRoutingDiagnostics = false) => {
     const chat = ctx.sessions.isChatRuntime(s.runtime ?? '');
     const busy = s.eventWriteFault || s.archived || s.runtimePresence === 'dormant' || s.lifecycle === 'exited' ? false : chat
@@ -104,7 +131,12 @@ export function observeSessions(ctx: AppContext, args: ObserveSessionsArgs = {})
       ? { ...workerRouting, state: 'blocked', reason: 'session-event-write', retryInitialDelivery: undefined }
       : workerRouting ?? subagentLaunchReceipt(s, chat);
     const expert = s.expertFriend;
+    const d = versionedDelivery(s);
     return { ...sessionObservation(s, ctx.awareness?.getShare(s.id), busy),
+      ...(!includeRoutingDiagnostics && d && (isBoundDeliveryReader(ctx, s) || ownsDelivery(s, ctx)) ? { deliverySummary: {
+        round: d.round, review: d.review, needsVerification: d.review === 'pending',
+        blocked: !!d.operation || d.checks?.some(c => c.required && c.status !== 'pass') === true
+      } } : {}),
       ...(expert ? { expertFriend: { state: expert.state }, archived: expert.state === 'archived' } : {}),
       activeTurnMs: turn.activeTurnMs,
       ...(workflow ? { workflow } : {}),
@@ -113,7 +145,8 @@ export function observeSessions(ctx: AppContext, args: ObserveSessionsArgs = {})
   };
   if (target) {
     const observed = snapshot(target, true);
-    const delivery = currentWorkerDelivery(target);
+    const version = versionedDelivery(target);
+    const delivery = !version ? currentWorkerDelivery(target) : isBoundDeliveryReader(ctx, target) || ownsDelivery(target, ctx) ? deliveryDetail(version) : undefined;
     const continuedTo = target.meta?.eventWriteRecoveredTo;
     const recoveryBrief = ctx.sessions.getRecoveryBrief?.(target.id) ??
       (continuedTo ? ctx.sessions.getRecoveryBrief?.(continuedTo) : undefined);
@@ -192,11 +225,21 @@ export function observeSessions(ctx: AppContext, args: ObserveSessionsArgs = {})
     sessions.push(item); size += chars;
   }
   const next = offset + sessions.length;
+  const queue = args.workflowRunId || allWorkspaces || args.archivedOnly ? [] : listDelegationReceipts(ctx, workspaceId);
+  const page = queue.slice(offset, offset + Math.min(limit, 6)).map(({ queueId, queueRevision, requestId, status, step,
+      queuePosition, sessionId, issue, allowedQueueAction }) => ({ queueId, queueRevision, requestId, status, step,
+    queuePosition, sessionId, issue, allowedQueueAction }));
   return { workspaceId, count: sessions.length, total, sessions,
+    ...(queue.length ? { queuedDelegations: page, queueTotal: queue.length,
+      queueNextOffset: offset + page.length < queue.length ? offset + page.length : null } : {}),
     nextOffset: next < total ? next : null, repliesIncluded: false };
 }
 
 export async function observeHost(ctx: AppContext, args: ObserveSessionsArgs = {}) {
+  if (args.queueId !== undefined) {
+    validateObserveMode({ ...args });
+    return observeQueuedDelegate(ctx, args.queueId, args.workspaceId);
+  }
   if (args.includeHistory && !args.sessionId?.trim() && !args.externalSessionId?.trim()) throw new Error('includeHistory 需要指定 sessionId');
   // scheduler-observe F-01: 调度合成身份（scheduler / orchestrator:<ws>）没有会话转写，
   // readSessionHistory 只查实体会话表——若放行会在快照刚成功返回后抛「会话不存在」，
@@ -206,10 +249,58 @@ export async function observeHost(ctx: AppContext, args: ObserveSessionsArgs = {
     throw new Error(t('调度会话不支持 includeHistory，请用 observe/display 快照查看调度状态'));
   }
   const snapshot = observeSessions(ctx, args);
-  const state = args.includeGit || args.facts ? await queryRuntimeState(ctx, { ...args.facts,
+  const session = 'sessionId' in snapshot && snapshot.sessionId && !snapshot.sessionId.startsWith('orchestrator:')
+    ? ctx.sessions.get(snapshot.sessionId) : undefined;
+  const delivery = versionedDelivery(session);
+  const detail: Record<string, unknown> = {};
+  const sessionOnly = args.deliveryCursor === 'session';
+  const continuation = !sessionOnly && args.deliveryCursor;
+  const { delivery: storedDelivery, ...base } = snapshot as Record<string, unknown>;
+  if (session && !delivery && !sessionOnly) {
+    const legacy = legacyDeliveryBase(ctx, ctx.sessions.peek?.(session.id) ?? session);
+    if (legacy) detail.legacyDelivery = { status: 'unbound', newDeliveryRef: legacy.deliveryRef };
+  }
+  let deliveryRef: string | undefined;
+  if (session && delivery && (ownsDelivery(session, ctx) || isBoundDeliveryReader(ctx, session))) {
+    deliveryRef = delivery.deliveryRef;
+    const owner = ownsDelivery(session, ctx);
+    if (owner && !sessionOnly) detail.lastDecision = session.acceptanceLog?.at(-1);
+    if (!sessionOnly && !session.archived && delivery.review !== 'stopped' && delivery.review !== 'passed') {
+      try {
+        const q = readRequirements(ctx, session.workspaceId!, delivery);
+        if (q) detail.requirements = { requirementsRef: q.ref, previous: q.previous, sources: q.excerpts.map((text, index) =>
+          ({ id: `prior:${index + 1}`, messageId: q.sources[index].messageId, text })), artifacts: q.artifacts, criteria: q.criteria };
+      } catch { detail.requirementsError = 'source_unavailable'; }
+      if (owner && !delivery.operation && ctx.workerDelivery?.decisions) {
+        try {
+          const preview = await ctx.workerDelivery.decisions.preview(session.id, delivery.deliveryRef, 'scheduler',
+            args.includeGit === true, args.target);
+          const current = versionedDelivery(ctx.sessions.get(session.id));
+          if (preview.deliveryRef !== current?.deliveryRef) throw new Error('stale_delivery');
+          deliveryRef = preview.deliveryRef;
+          detail.deliveryPreview = preview;
+          if (preview.deliveryRef !== delivery.deliveryRef) detail.delivery = deliveryDetail(current);
+        }
+        catch (error) { detail.deliveryPreview = { ok: false, error: String(error) }; }
+      }
+    }
+  }
+  if (continuation && !deliveryRef) throw new Error('stale_delivery');
+  const state = !continuation && (args.includeGit || args.facts) ? await queryRuntimeState(ctx, { ...args.facts,
     workspaceId: ['*', 'all'].includes(snapshot.workspaceId!) ? undefined : snapshot.workspaceId,
     sessionId: 'sessionId' in snapshot ? snapshot.sessionId : undefined, includeGit: args.includeGit }) : undefined;
-  const history = args.includeHistory ? await readSessionHistory(ctx, {
+  const history = !continuation && args.includeHistory ? await readSessionHistory(ctx, {
     sessionId: 'sessionId' in snapshot ? snapshot.sessionId : args.sessionId, n: args.historyLimit ?? 10 }) : undefined;
-  return { ...snapshot, ...(state ? { state } : {}), ...(history ? { history } : {}) };
+  const result = { ...(sessionOnly ? base : snapshot), ...detail, ...(state ? { state } : {}), ...(history ? { history } : {}) };
+  if (session && deliveryRef) {
+    // History and Git may have waited for other operations. Do not disclose stale or revoked excerpts.
+    const row = ctx.sessions.get(session.id), current = versionedDelivery(row);
+    if (!row || current?.deliveryRef !== deliveryRef || row.workspaceId !== session.workspaceId ||
+        !ownsDelivery(row, ctx) && !isBoundDeliveryReader(ctx, row)) throw new Error('stale_delivery');
+    if (detail.requirements) readRequirements(ctx, row.workspaceId!, current);
+    if (!sessionOnly && (continuation || JSON.stringify(result).length > RESULT_MAX_CHARS - 400)) {
+      return deliveryPage(row.id, current, { delivery: storedDelivery, ...detail }, args.deliveryCursor);
+    }
+  }
+  return result;
 }

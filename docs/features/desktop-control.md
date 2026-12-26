@@ -6,6 +6,8 @@
 >
 > `act/sequence/focus/launch` 使用 `edit` 权限档。工具审批认同回合 30 分钟内的 `turnGrant`，只读门（plan/ask）仍拒绝这些动作。判定点在 `agentSession/tools/policy.ts` 的 `DESKTOP_WRITE_TOOLS` 分支，回归见 `test/desktop-turn-grant-policy.mjs`。
 
+任务要求更正提交预留时，宿主调用 `desktopTurnGrants.nextUserMessage` 使该 Worker 的旧桌面许可及正在等待的授权失效。独立的用户聊天和其他并行会话保留各自授权。由工具发起的本机确认还会在返回授权回执前复核[要求来源](human-interactions.md#worker-要求更正)。
+
 ## 电脑操作状态与 macOS 授权
 
 桌面端的「设置 → 通用 → 电脑操作」可主动查询本机状态。「检查电脑操作状态」和「重新检测」都调用 `desktopSetup:status`。`src/main/desktop/desktopSetup.ts` 检查后端接线及固定版 Cua 驱动。macOS 先由 `macDesktopHost.status()` 读取当前进程的屏幕录制与辅助功能授权。两项授权均通过且环境可用时，主进程再用嵌入式 Cua 执行 `check_permissions({ prompt: false })`，读取驱动看到的授权状态。检查跳过系统授权提示和 ScreenCaptureKit 实际采集探测，完成后回收驱动进程。[固定版 Cua 权限检查](https://github.com/trycua/cua/blob/01207bbf0ddcc0f2bb9642322c4e8b4b02319d1b/libs/cua-driver/rust/crates/platform-macos/src/tools/check_permissions.rs#L504-L535)

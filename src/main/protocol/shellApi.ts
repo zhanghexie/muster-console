@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { app } from 'electron';
 import type { AppContext } from '../context';
+import { approvalSignal, workerRequestAuthority } from '../tasks/deliveryAuthority';
 import { executeTool, serializeModelToolResult, serializeResult, type ExecuteResult } from '../capabilities/executor';
 import { ptyProjectedCatalog } from '../capabilities/catalog/projectedCatalog';
 import { resolveProjectedHostApiName, routeProjectedHostCall } from '../capabilities/projectedHostRoute';
@@ -356,6 +357,9 @@ export class ShellApiServer {
 
       if (req.method === 'POST' && url.pathname === '/v1/tool') {
         const headerToken = bearerToken(req);
+        // A slow request must not acquire the new requirements while reading its body.
+        const headerCaller = headerToken ? this.ctx.sessions.resolveSessionRef({ statusToken: headerToken }) : undefined;
+        const headerAuthority = headerCaller ? workerRequestAuthority(this.ctx, this.ctx.sessions.peek(headerCaller.id)) : undefined;
         let ptyDesktopTurn: ReturnType<typeof capturePtyDesktopRequest> | undefined;
         let ptyDesktopError: string | undefined;
         if (this.ctx.desktopTurns) {
@@ -392,7 +396,7 @@ export class ShellApiServer {
         const caller = token ? this.ctx.sessions.resolveSessionRef({ statusToken: token }) : undefined;
         const session = caller ? this.ctx.sessions.peek(caller.id) : undefined;
         const scopeToken = caller ? this.ctx.sessions.sessionScopeToken(caller.id) : undefined;
-        if (caller && (!session || session.archived || !scopeToken)) {
+        if (caller && (!session || session.archived || !scopeToken || headerCaller && headerCaller.id !== caller.id)) {
           sendJson(res, 401, { ok: false, error: 'Worker session is no longer available.' });
           return;
         }
@@ -401,6 +405,7 @@ export class ShellApiServer {
           return;
         }
         const request = requestAbort(req, res);
+        const deliveryAuthority = headerCaller ? headerAuthority : workerRequestAuthority(this.ctx, session);
         const detach = this.work.attach(request.controller);
         const desktopRequest = publicName.startsWith('host.desktop.');
         const current = () => !request.signal.aborted && (!caller ||
@@ -418,6 +423,8 @@ export class ShellApiServer {
           const selfParams = { ...bound }; delete selfParams[ACTOR_SESSION_ID_ARG];
           const executorArgs = selfAction ? { action: selfAction, params: selfParams } : bound;
           return executeTool(this.ctx, execName, JSON.stringify(executorArgs), {
+            deliveryAuthority,
+            assertCurrent() { if (!current()) throw new Error('The originating Worker request has closed.'); },
             signal: request.signal, ...(caller ? { callingSessionId: caller.id } : {}) });
         };
         try {
@@ -435,7 +442,14 @@ export class ShellApiServer {
               resolveSession: ref => { try { return this.ctx.sessions.get(this.ctx.sessions.resolveSessionRef({ sessionId: ref }).id); } catch { return undefined; } },
               sessionIdentity: id => this.ctx.sessions.peek(id),
               execute: invokeSource,
-              ask: args => executeWorkerHostAsk(args, question => this.questions.request(caller.id, question, request.signal, current), request.signal)
+              ask: args => executeWorkerHostAsk(args, async question => {
+                const grant = question.approval ? deliveryAuthority : undefined;
+                grant?.assertCurrent();
+                const answer = await this.questions.request(caller.id, question, approvalSignal(grant, request.signal)!,
+                  () => current() && (!grant || grant.isCurrent()));
+                grant?.assertCurrent();
+                return answer;
+              }, request.signal)
             });
             value = desktopRequest && ptyDesktopTurn ? await runAsPtyDesktopTurn(ptyDesktopTurn, run)
               : ['host.memory.note', 'host.memory.correct'].includes(publicName) ? await runWithExternalMemoryCandidate(caller.id, run) : await run();

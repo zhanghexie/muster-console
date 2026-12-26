@@ -224,6 +224,10 @@ export class AgentSessionHost implements HostCore {
     return observation.observeWorkflowTurn(this, sessionId, assistantMessageId);
   }
 
+  observeDeliveryReply(sessionId: string, replyId: string) {
+    return observation.observeDeliveryReply(this, sessionId, replyId);
+  }
+
   /** 最近一条 assistant 回复（正文 text part 拼接；无回复或纯空返回 null） */
   lastAssistantReply(sessionId: string): { id: string; text: string } | null {
     return lifecycle.lastAssistantReply(this, sessionId);

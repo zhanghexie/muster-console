@@ -14,6 +14,7 @@ const compile = createSharedCompiler(process.cwd(), path.join(directory, 'compil
 const load = file => import(pathToFileURL(compile(file)).href);
 try {
   const { bindApprovedIntegration } = await load('main/git/approvedIntegration.ts');
+  const { versionedDelivery } = await load('shared/workerDelivery.ts');
   const { mergeIsolateBranch, resolveDefaultBranch } = await load('main/git/mergeIsolate.ts');
   const { taskWorktreeOwnership } = await load('main/git/worktreeTaskOperation.ts');
   const { pathKey } = await load('main/pathKey.ts');
@@ -42,8 +43,8 @@ try {
     worktreePath: tree, worktreeBranch: branch, worktreeBaseBranch: 'main', worktreeSource: { mainRepo: main, commonDir: path.join(main, '.git') } };
   let atWrite, callerWorkspace;
   const Gate = compileApprovalMethods('src/main/sessions.ts', 'SessionsService',
-    ['integrateWorktree', 'captureIntegrationRefs'], {
-      t, fs, path, pathKey, taskWorktreeOwnership, resolveDefaultBranch, bindApprovedIntegration,
+    ['integrateWorktree', 'integrationRepositories', 'captureIntegrationRefs'], {
+      t, fs, path, pathKey, taskWorktreeOwnership, resolveDefaultBranch, bindApprovedIntegration, versionedDelivery,
       currentAgentWorkspaceId: () => callerWorkspace,
       integrateSessionWorktree: async (_ctx, _id, options) => {
         const outcome = await mergeIsolateBranch({ ...options, mainRepo: main, worktreePath: tree, branch,

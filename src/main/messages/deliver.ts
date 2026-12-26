@@ -3,7 +3,11 @@ import { semanticOperationsFor } from '../runtimeKernel/semanticOperations';
 /** Shared mailbox transport. Saving mail is independent of its later wake or delivery. */
 import { createHash, randomUUID } from 'node:crypto';
 import type { AppContext } from '../context';
-import { isSchedulerInvocation } from '../agent/agentScope';
+import { currentAgentSessionId, currentAgentWorkspaceId, isSchedulerInvocation } from '../agent/agentScope';
+import { isBoundDeliveryReader } from '../tasks/deliveryRequirements';
+import { measureDelivery, measuringDelivery } from '../tasks/deliveryDiagnostics';
+import { currentDeliveryTurn } from '../agent/orchestrator/deliveryOrigin';
+import { currentToolInvocation } from '../runtimeKernel/toolInvocation';
 import { AGENT_MESSAGE_TEXT_MAX, initialAssignmentStatus, isAgentMessageId, isPendingInitialAssignment, publicMailWakeReceipt,
   type AgentMessageKind, type AgentMessageMeta, type AgentMessageLedger, type MailSendWakeReceipt } from '../../shared/agentMessage';
 import { canonicalMailboxId, projectMailActivity } from '../../shared/mailActivity';
@@ -11,6 +15,7 @@ import type { DisplayItemSink } from '../../shared/displayItems';
 import { recordMailProcessing, mailboxEntries, agentMessagesFilePath, appendAgentMessageToStore, hasAgentMessageInStore, readAgentMessageEntry, readAgentMessageLedger, listAgentMessageWorkspaceIds } from '../metaAgent/messageStore';
 import { storeMailAtDeparture } from './departure';
 import { requestMailboxWake } from './wake';
+import { versionedDelivery } from '../../shared/workerDelivery';
 
 export { canonicalMailboxId } from '../../shared/mailActivity';
 
@@ -22,6 +27,9 @@ export interface DeliverAgentMessageInput {
   subject?: string;
   idempotencyKey?: string;
   replyToHandle?: string;
+  /** Explicit CLI delivery binding. Never inferred from idle or displayed phase. */
+  deliveryRef?: string;
+  validate?: () => void;
   meta?: AgentMessageMeta;
   workspaceId?: string;
   source?: 'scheduler';
@@ -67,6 +75,15 @@ export function readAgentLedgerFor(ctx: AppContext, workspaceId?: string): Agent
 }
 
 export async function deliverAgentMessage(ctx: AppContext, input: DeliverAgentMessageInput): Promise<DeliverAgentMessageResult> {
+  const rounds = ctx.workerDelivery?.rounds;
+  if (rounds && (input.kind === 'handoff' || input.meta?.intent === 'integrate') &&
+      versionedDelivery(ctx.sessions.peek?.(input.from))) {
+    return rounds.run(input.from, () => deliverOwned(ctx, input));
+  }
+  return deliverOwned(ctx, input);
+}
+
+async function deliverOwned(ctx: AppContext, input: DeliverAgentMessageInput): Promise<DeliverAgentMessageResult> {
   const text = input.text.trim();
   if (!text) throw new Error('text 不能为空');
   if (text.length > AGENT_MESSAGE_TEXT_MAX) throw new Error(`信件正文过长（最多 ${AGENT_MESSAGE_TEXT_MAX} 字符），未保存`);
@@ -87,6 +104,23 @@ export async function deliverAgentMessage(ctx: AppContext, input: DeliverAgentMe
     ended = !live || live.archived === true || live.expertFriend?.state === 'archived' || !ctx.workspaces.list().some(w => w.id === wsId);
   }
   const root = ctx.workspaces.list().find(w => w.id === wsId)?.path ?? '';
+  const source = isSchedulerInvocation() && from.startsWith('orchestrator:')
+    ? currentDeliveryTurn(currentAgentWorkspaceId() ?? wsId) ?? currentToolInvocation() : undefined;
+  const remote = source?.remote;
+  const callerWorkspace = currentAgentWorkspaceId();
+  const worker = currentAgentSessionId() === from ? ctx.sessions.peek?.(from) : undefined;
+  const authorize = () => {
+    input.validate?.();
+    if (worker && versionedDelivery(worker)?.origin.remote && to === `orchestrator:${wsId}` &&
+        !isBoundDeliveryReader(ctx, worker)) throw new Error('The message requires its original Worker assignment.');
+    if (!remote) return;
+    const d = versionedDelivery(ctx.sessions.peek?.(to));
+    if (wsId !== callerWorkspace || 'active' in source && !source.active ||
+        !source.remoteScope || !ctx.isRemoteDeliveryAuthorized?.(source.remoteScope) ||
+        d && (d.origin.remoteScope !== source.remoteScope || d.origin.schedulerSessionId !== source.schedulerSessionId))
+      throw new Error('The message target is outside this authorized conversation.');
+  };
+  authorize();
   let anchor: { replyTo?: string; replyAskId?: string } = {};
   let replyWorkspace: string | undefined;
   const handle = input.replyToHandle?.trim();
@@ -96,8 +130,9 @@ export async function deliverAgentMessage(ctx: AppContext, input: DeliverAgentMe
       const rows = isAgentMessageId(handle) ? [readAgentMessageEntry(w.workspaceId, handle)] : mailboxEntries(w.workspaceId, { askId: handle });
       return rows.flatMap(message => message ? [{ message, workspaceId: w.workspaceId }] : []);
     });
-    const visible = matches.filter(({ message: m, workspaceId }) => ['host', 'human'].includes(from) ||
-      m.from === from || canonicalMailboxId(m.to, workspaceId) === from);
+    const visible = matches.filter(({ message: m, workspaceId }) =>
+      (!remote || workspaceId === wsId && m.meta?.deliveryScope === source.remoteScope) &&
+      (['host', 'human'].includes(from) || m.from === from || canonicalMailboxId(m.to, workspaceId) === from));
     if (visible.length > 1) throw new Error('旧消息 ID 跨工作区重名，请使用该信的 askId 或新邮件 ID 回复');
     const found = visible[0];
     if (!found) throw new Error(`replyTo 引用的消息不存在或不属于自己邮箱：${handle}`);
@@ -114,20 +149,31 @@ export async function deliverAgentMessage(ctx: AppContext, input: DeliverAgentMe
     ? agentMailIdForKey(from, to, input.idempotencyKey)
     : `mail-${randomUUID()}`;
   const fromName = sender?.name ?? (from.startsWith('orchestrator:') ? '调度' : from);
-  const handoffDigest = input.kind === 'handoff' && ctx.workerDelivery && to === `orchestrator:${wsId}`
-    ? (() => {
-      const existing = input.idempotencyKey ? readAgentMessageEntry(wsId, id) : undefined;
-      return existing ? existing.meta?.digest : ctx.workerDelivery?.shouldFoldHandoff(sender, wsId, to);
-    })() : false;
+  const evidence = (input.kind === 'handoff' || input.meta?.intent === 'integrate') && to === `orchestrator:${wsId}`;
+  const existing = evidence && input.idempotencyKey ? readAgentMessageEntry(wsId, id) : undefined;
+  const live = evidence && sender?.workspaceId === wsId ? ctx.sessions.peek?.(from) : undefined;
+  const d = versionedDelivery(live);
+  const rounds = ctx.workerDelivery?.rounds;
+  const binding = existing
+    ? { deliveryRound: existing.meta?.deliveryRound, deliveryRequirementsRef: existing.meta?.deliveryRequirementsRef,
+        deliveryExecutionId: existing.meta?.deliveryExecutionId }
+    : d && live && rounds ? rounds.identify(live, d, anchor.replyTo, input.deliveryRef) : undefined;
+  const task = to === `orchestrator:${wsId}` ? versionedDelivery(sender)
+    : from === `orchestrator:${wsId}` || from === 'human' ? versionedDelivery(ctx.sessions.peek?.(to)) : undefined;
+  const scope = task ? task.origin.remoteScope ?? 'local' : remote ? source.remoteScope : input.meta?.deliveryScope;
+  const handoffDigest = evidence && input.kind === 'handoff' && (existing ? existing.meta?.digest :
+    d && live && rounds ? rounds.fold(live, d, binding) : ctx.workerDelivery?.shouldFoldHandoff(sender, wsId, to));
   const save = () => appendAgentMessageToStore(root, wsId, {
     ...(sender ? { sourceAgent: { sessionId: sender.id, name: sender.name, characterId: sender.subagentCharacterId } } : {}),
     id, from, to, kind: input.kind ?? 'notice', ...anchor,
-    meta: { ...input.meta, ...(handoffDigest ? { digest: true as const } : {}), ...(input.initialAssignment ? { initialAssignment: true as const } : {}),
+    meta: { ...input.meta, ...binding, ...(scope ? { deliveryScope: scope } : {}),
+      ...(handoffDigest ? { digest: true as const } : {}), ...(input.initialAssignment ? { initialAssignment: true as const } : {}),
       ...(input.interrupt ? { interrupt: true } : {}), ...(anchor.replyAskId ? { replyAskId: anchor.replyAskId } : {}) },
     ...(input.interrupt ? { interruption: 'pending' as const } : {}),
     text, ts: Date.now(), receipt: 'stored', subject: input.subject,
     fromName, toName: name
   }, {
+    validate: authorize,
     replyValidated: !!handle, reuseInitialAssignment: !!input.initialAssignment, resumePaused: !!input.idempotencyKey,
     ...(input.displaySink && { attachToTranscript: (entry, body) => {
       const letter = projectMailActivity(wsId, entry, body);
@@ -139,6 +185,21 @@ export async function deliverAgentMessage(ctx: AppContext, input: DeliverAgentMe
   const entry = await storeMailAtDeparture(ctx, preview, save,
     input.idempotencyKey ? () => hasAgentMessageInStore(wsId, id) : undefined);
   let semanticError: string | undefined;
+  if (d && live && rounds) {
+    if (measuringDelivery() && !existing) {
+      const meta = entry.meta;
+      const binding = !meta?.deliveryRound ? 'unbound' : meta.deliveryRound !== d.round ||
+        meta.deliveryRequirementsRef !== d.requirementsRef || meta.deliveryExecutionId !== d.execution?.turnId ||
+        d.review === 'passed' || d.review === 'stopped' ? 'superseded' : 'current';
+      measureDelivery({ kind: 'evidence', remote: !!d.origin.remote, handoff: entry.kind === 'handoff',
+        binding, folded: !!handoffDigest });
+    }
+    try { await rounds.savedEvidence(live, entry, !!existing); }
+    catch (error) {
+      semanticError = `信件已保存，交付索引待修复：${String(error)}`;
+      console.error('[mailbox]', semanticError);
+    }
+  }
   try {
     if (replyWorkspace && entry.replyTo && (entry.kind === 'answer' || entry.kind === 'handoff')) {
       await recordMailProcessing(replyWorkspace, entry.replyTo, {

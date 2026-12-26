@@ -140,6 +140,7 @@ fs.appendFileSync(${JSON.stringify(preparationTrace)},JSON.stringify({tag:proces
   service.git = gitService;
   service.get = id => structuredClone(rows.find(row => row.id === id));
   service.peek = id => rows.find(row => row.id === id);
+  service.integrationRepositories = SessionsService.prototype.integrationRepositories;
   service.captureIntegrationRefs = SessionsService.prototype.captureIntegrationRefs;
   service.operationConfirmation = async () => { throw new Error('integration must not confirm'); };
   const integrated = await SessionsService.prototype.integrateWorktree.call(service, session.id, { skipNpmInstall: true, skipTypecheck: true });

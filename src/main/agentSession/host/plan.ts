@@ -20,6 +20,7 @@ export function attachPlanCard(host: HostCore, entry: SessionEntry, msg: GuiChat
     }
   }
   msg.plan = plan;
+  if (entry.deliveryAuthority) msg.planDeliveryInputId = entry.deliveryAuthority.inputId;
   entry.planMessageId = msg.id;
   entry.modeController.planSteps = plan.steps.map((s) => ({ ...s }));
   persistEntry(host, entry, changed);

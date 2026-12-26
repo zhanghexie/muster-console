@@ -1,6 +1,22 @@
 /** Explicit modes and run filters are strict; other calls retain legacy target-based behavior. */
 export function validateObserveMode(args: Record<string, unknown>): void {
+  if (args.queueId !== undefined) {
+    if (typeof args.queueId !== 'string' || !args.queueId.trim() || (args.mode !== undefined && args.mode !== 'detail') ||
+        Object.keys(args).some(key => args[key] !== undefined && !['queueId', 'workspaceId', 'mode'].includes(key))) {
+      throw new Error('queueId selects an exact delegation. Only workspaceId and mode=detail may be supplied with it.');
+    }
+    return;
+  }
   const workflowRunId = args.workflowRunId;
+  const selected = String(args.sessionId ?? '').trim() || String(args.externalSessionId ?? '').trim();
+  const self = selected === 'scheduler' || selected.startsWith('orchestrator:');
+  if (args.deliveryCursor !== undefined && (!selected || self || typeof args.deliveryCursor !== 'string' ||
+      !/^(?:session|[1-9]\d{0,8}\.[a-f0-9]{64})$/.test(args.deliveryCursor)))
+    throw new Error('deliveryCursor requires the same Worker detail and a valid continuation.');
+  if (args.deliverySources !== undefined && (typeof args.deliverySources !== 'boolean' || !self) ||
+      args.sourceOffset !== undefined && (args.deliverySources !== true || !Number.isSafeInteger(args.sourceOffset) || Number(args.sourceOffset) < 0) ||
+      args.target !== undefined && (!selected || self || typeof args.target !== 'string' || !args.target.trim() || args.includeGit !== true))
+    throw new Error('Delivery sources require scheduler detail. A merge target requires Worker detail with includeGit=true.');
   if (workflowRunId !== undefined && (typeof workflowRunId !== 'string' || !workflowRunId.trim())) {
     throw new Error('workflowRunId must be a non-empty string.');
   }

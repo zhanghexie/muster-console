@@ -189,12 +189,13 @@ export function registerAgentSessionIpc(ctx: AppContext): void {
       }
     }
   );
-  handle('agentSession:abort', (_e, raw: ReturnType<typeof abortPayload>) => {
+  handle('agentSession:abort', async (_e, raw: ReturnType<typeof abortPayload>) => {
     if (!ctx.agentSessions) return;
     const args = typeof raw === 'string' ? { sessionId: raw, holdQueue: false } : raw;
     const id = String(args?.sessionId ?? '');
     cancelPreparingSends(id);
-    return ctx.agentSessions.abort(id, { holdQueue: args?.holdQueue === true });
+    const holdQueue = args?.holdQueue === true;
+    await Promise.all([!holdQueue && ctx.workerDelivery?.rounds.cancelExecution(id), ctx.agentSessions.abort(id, { holdQueue })]);
   });
   handle('agentSession:retry', (_e, sessionId: string, messageId?: string) => {
     const id = String(sessionId ?? '');

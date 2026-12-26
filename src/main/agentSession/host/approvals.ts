@@ -25,6 +25,7 @@ import {
 } from '../../../shared/planApproval';
 import type { HostCore, SessionEntry } from './internal';
 import { applySignal, log, persistEntry, syncEntry } from './base';
+import { approvalSignal } from '../../tasks/deliveryAuthority';
 
 const timedOutApproval: GuiApprovalDecision = { approved: false, timedOut: true, reason: HUMAN_RESPONSE_TIMEOUT_MESSAGE };
 
@@ -101,6 +102,13 @@ export function getPolicyState(
     const session=host.ctx.sessions.get(sessionId);
     return session&&isOpen(host,sessionId)?{mode:initialGuiWorkerMode(session),planExecuting:false,allowedPrompts:[]}:null;
   }
+  return approvalPolicy(entry);
+}
+
+export function approvalPolicy(entry: SessionEntry): { mode: GuiWorkerMode; planExecuting: boolean; allowedPrompts: string[] } {
+  if (entry.deliveryAuthority && !entry.deliveryAuthority.isCurrent()) {
+    return { mode: 'ask', planExecuting: false, allowedPrompts: [] };
+  }
   return {
     mode: entry.mode,
     planExecuting: entry.planExecuting,
@@ -165,10 +173,15 @@ export async function requestSubagentApproval(host: HostCore, parentSessionId: s
   if (!entry || entry.closed || entry.abortRequested || signal?.aborted || !host.ctx.sessions.get(parentSessionId)) {
     return { approved: false, reason: 'Parent session is closed or the request was cancelled' };
   }
+  const authority = entry.deliveryAuthority;
+  const cancelled = { approved: false, reason: t('审批请求已取消') };
+  if (authority && !authority.isCurrent()) return cancelled;
+  signal = approvalSignal(authority, signal);
   const human = (reason: string) => usesAutomaticPermissions(host, entry) || req.nativeChoices?.length === 0
     ? Promise.resolve(automaticApprovalDecision(req.nativeChoices))
     : requestSubagentHumanApproval(host, parentSessionId, { ...req, reason }, signal);
-  return req.nativeChoices ? human(req.reason ?? 'Native permission request') : authorizeWorkerOperation(host, entry, req, human);
+  const result = await (req.nativeChoices ? human(req.reason ?? 'Native permission request') : authorizeWorkerOperation(host, entry, req, human));
+  return authority && !authority.isCurrent() ? cancelled : result;
 }
 
 /** 拒绝某会话消息流里还挂着的子代理审批卡（close/clear 用） */
@@ -272,6 +285,15 @@ async function handlePlanApproval(
   // 取走即清）；allowedPrompts 即刻生效（decideToolCallPermission 的 shell 预授权面，
   // 严格匹配——等值/纯空白前缀，含元字符不命中）
   if (outcome.feedback) entry.planApprovedFeedback = outcome.feedback;
+  if (entry.deliveryAuthority) {
+    // Keep grants explicitly issued in unrelated, direct user conversations.
+    const prompts = entry.planDeliveryGrant?.prompts ?? new Set<string>();
+    for (const prompt of outcome.allowedPrompts ?? []) if (!entry.planAllowedPrompts.includes(prompt)) prompts.add(prompt);
+    entry.planDeliveryGrant = { authority: entry.deliveryAuthority, prompts, feedback: outcome.feedback };
+  } else if (entry.planDeliveryGrant) {
+    for (const prompt of outcome.allowedPrompts ?? []) entry.planDeliveryGrant.prompts.delete(prompt);
+    if (outcome.feedback) entry.planDeliveryGrant.feedback = undefined;
+  }
   if (outcome.allowedPrompts?.length) {
     const merged = [
       ...new Set([...entry.planAllowedPrompts, ...outcome.allowedPrompts])
@@ -320,6 +342,15 @@ export async function handleApprovalRequest(
   req: GuiApprovalRequest,
   signal?: AbortSignal,
   isCurrent?: () => boolean
+): Promise<GuiApprovalDecision> {
+  const authority = entry.deliveryAuthority;
+  const current = () => (!authority || authority.isCurrent()) && (!isCurrent || isCurrent());
+  const decision = await requestCurrentApproval(host, entry, req, approvalSignal(authority, signal), authority ? current : isCurrent);
+  return authority && !authority.isCurrent() ? { approved: false, reason: t('审批请求已取消') } : decision;
+}
+
+async function requestCurrentApproval(
+  host: HostCore, entry: SessionEntry, req: GuiApprovalRequest, signal?: AbortSignal, isCurrent?: () => boolean
 ): Promise<GuiApprovalDecision> {
   if (signal?.aborted || entry.closed || entry.abortRequested || (isCurrent && !isCurrent())) return { approved: false, reason: t('审批请求已取消') };
   if (req.nativeChoices) {
@@ -436,7 +467,10 @@ export function handleUserQuestionRequest(
   req: GuiUserQuestionRequest,
   signal?: AbortSignal
 ): Promise<GuiUserQuestionOutcome> {
-  return new Promise<GuiUserQuestionOutcome>((resolve) => {
+  const authority = req.approval ? entry.deliveryAuthority : undefined;
+  if (authority && !authority.isCurrent()) return Promise.resolve({ kind: 'aborted' });
+  signal = approvalSignal(authority, signal);
+  const pending = new Promise<GuiUserQuestionOutcome>((resolve) => {
     if (entry.closed || entry.abortRequested || signal?.aborted) {
       resolve({ kind: 'aborted' });
       return;
@@ -468,6 +502,7 @@ export function handleUserQuestionRequest(
     signal?.addEventListener('abort', cancel, { once: true });
     if (signal?.aborted) cancel();
   });
+  return authority ? pending.then(outcome => authority.isCurrent() ? outcome : { kind: 'aborted' }) : pending;
 }
 
 /** 渲染层作答/取消（IPC agentSession:respondUserQuestion）；返回是否命中挂起卡 */

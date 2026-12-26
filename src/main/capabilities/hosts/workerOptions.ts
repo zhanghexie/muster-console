@@ -9,6 +9,8 @@ import { cooldownFor } from '../../tasks/workerRoutingPolicy';
 import { currentAgentSessionId } from '../../agent/agentScope';
 import { guiMessageText, type GuiChatMessage } from '../../../shared/guiWorker';
 import { clipObservationText } from '../../../shared/sessionObservation';
+import { versionedDelivery, workerTaskMessageId } from '../../../shared/workerDelivery';
+import { isBoundDeliveryReader } from '../../tasks/deliveryRequirements';
 
 type OptionsInput = { mode?: 'tiers' | 'harnesses' | 'models' | 'native-settings'; harnessId?: string; surface?: 'gui' | 'cli'; q?: string;
   limit?: number; offset?: number; modelId?: string; providerId?: string; modelParameters?: Record<string, string>; reasoning?: string;
@@ -22,6 +24,11 @@ export const workerOptionsHost = {
     if (!session || session.archived || (session.workerRouting?.attempts.length ?? 0) < 2 || !ctx.agentSessions) {
       throw new WorkerOptionError('A current Worker handoff session is required.');
     }
+    const delivery = versionedDelivery(session);
+    if (delivery && !isBoundDeliveryReader(ctx, session)) throw new WorkerOptionError('Worker history is unavailable.');
+    const binding = delivery && { round: delivery.round, requirementsRef: delivery.requirementsRef,
+      deliveryRef: delivery.deliveryRef, inputId: delivery.origin.inputId,
+      ...(delivery.origin.inputId !== workerTaskMessageId(session.id) ? { supersededInitialTask: true } : {}) };
     const offset = (value: number | undefined): number | undefined => {
       if (value !== undefined && (!Number.isSafeInteger(value) || value < 0)) throw new WorkerOptionError('Invalid Worker history offset.');
       return value;
@@ -40,11 +47,11 @@ export const workerOptionsHost = {
       if (start > text.length) throw new WorkerOptionError('Worker history offset exceeds the body.');
       const end = start + 3500;
       const page = text.slice(start, end - Number(/[\uD800-\uDBFF]/.test(text[end - 1] ?? '') && /[\uDC00-\uDFFF]/.test(text[end] ?? '')));
-      return { messageId: message.id, role: message.role, text: page, totalChars: text.length,
+      return { ...(binding ? { currentDelivery: binding } : {}), messageId: message.id, role: message.role, text: page, totalChars: text.length,
         nextOffset: start + page.length < text.length ? start + page.length : null };
     }
     if (args.bodyOffset !== undefined) throw new WorkerOptionError('Worker history bodyOffset requires messageId.');
-    return { messages: history.messages.filter(message => !message.queued).map(message => ({
+    return { ...(binding ? { currentDelivery: binding } : {}), messages: history.messages.filter(message => !message.queued).map(message => ({
       messageId: message.id, role: message.role, ...clipObservationText(body(message), 450)
     })), nextBefore: history.hasEarlier ? history.before : null };
   },

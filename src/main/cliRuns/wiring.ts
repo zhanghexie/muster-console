@@ -62,6 +62,7 @@ export async function startCliRuns(ctx: AppContext, options: { directory: string
     delegate: async (run, taskId, input, onQueued) => {
       const isolation = requireSessionIsolation(input);
       const result = await runAsAgentWorkspace(run.workspaceId, () => runAsSchedulerTool(() => delegateTask(ctx, {
+        queueOwner: 'cli-run',
         workspaceId: run.workspaceId, creationKey: 'cli:' + taskId, task: String(input.task ?? ''),
         runtime: typeof input.runtime === 'string' ? input.runtime : undefined,
         name: typeof input.name === 'string' ? input.name : undefined,

@@ -22,7 +22,8 @@ type GuiPreparedHostTool = { ok: true; execute(): Promise<GuiHostToolResult> } |
 /** Shared policy, identity and parameter boundary for protocol adapters. */
 export function createGuiHostToolGateway(
   input: GatewayInput,
-  options?: { isCurrent?: () => boolean; captureImages?: boolean }
+  options?: { isCurrent?: () => boolean; captureImages?: boolean;
+    getDeliveryAuthority?(): import('../../tasks/deliveryAuthority').DeliveryAuthority | undefined }
 ): {
   invoke(name: string, args: unknown, call: GatewayCall): Promise<GuiHostToolResult>;
   prepare(name: string, args: unknown, call: GatewayCall): Promise<GuiPreparedHostTool>;
@@ -41,6 +42,7 @@ export function createGuiHostToolGateway(
   const hostClassOf = (id: string) => input.hostTools.find((tool) => tool.id === id)?.permissionClass ?? 'status';
   const prepare = async (name: string, args: unknown, call: GatewayCall): Promise<GuiPreparedHostTool> => {
       const turnId = input.getTurnId?.();
+      const deliveryAuthority = options?.getDeliveryAuthority?.();
       const desktopTurnId = call.desktopTurnSnapshot ? call.desktopTurnSnapshot.id : input.getDesktopTurnId?.();
       const current = (): boolean => !call.signal?.aborted && (options?.isCurrent?.() ?? true) &&
         (!input.getTurnId || (!!turnId && input.getTurnId() === turnId));
@@ -76,7 +78,9 @@ export function createGuiHostToolGateway(
             : 'Host tool denied by its resource policy.') };
         }
         assertToolArguments(tool.parameters, first.updatedInput, tool.id);
+        const needsAuthority = first.decision === 'prompt' || !['status', 'read'].includes(tool.permissionClass);
         if (first.decision === 'prompt') {
+          deliveryAuthority?.assertCurrent();
           const before = JSON.stringify(first.policy);
           const approvedInput = JSON.stringify(first.updatedInput);
           const approvalName = call.approvalName ?? tool.id;
@@ -88,6 +92,7 @@ export function createGuiHostToolGateway(
             ...(first.ruleReason ? { reason: first.ruleReason } : {})
           }, !input.nativePermissions && isPlanToolName(approvalName) ? undefined : call.signal);
           if (!decision.approved) return { ok: false, text: decision.reason ?? 'User denied the tool call.' };
+          deliveryAuthority?.assertCurrent();
           if (!current()) return { ok: false, text: 'The originating connection or request has closed.' };
           const fresh = evaluate();
           const unchanged = fresh.decision === first.decision && JSON.stringify(fresh.policy) === before;
@@ -111,10 +116,11 @@ export function createGuiHostToolGateway(
               return { ok: false, text: 'Tool permissions or parameters changed after preflight. Please retry.' };
             }
             assertToolArguments(tool.parameters, approvedInput, tool.id);
+            if (needsAuthority) deliveryAuthority?.assertCurrent();
             const execute = () => runWithToolInvocation({ sessionId: input.sessionId, toolCallId: call.id, turnId }, () => tool.execute(approvedInput, {
               sessionId: input.sessionId, cwd: input.cwd, signal: call.signal
             }));
-            const invoke = () => runOutsideSchedulerTool(() => turnId ? runAsGuiExecutionTurn({ sessionId: input.sessionId, turnId, isCurrent: current,
+            const invoke = () => runOutsideSchedulerTool(() => turnId ? runAsGuiExecutionTurn({ sessionId: input.sessionId, turnId, isCurrent: current, deliveryAuthority,
               ...(desktopTurnId ? { desktopTurnId, isDesktopCurrent: desktopCurrent } : {}) }, execute)
               : runOutsideGuiExecutionTurn(execute));
             const captured: { value: string; image?: DesktopCaptureImage; imageCurrent?: () => boolean } = options?.captureImages && isDesktopLookCall(tool.id, approvedInput)

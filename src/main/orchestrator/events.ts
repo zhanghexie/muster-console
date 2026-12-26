@@ -1,6 +1,13 @@
 import { WatcherLifetime } from '../watcherLifetime';
-import { createHash } from 'node:crypto';
-import { deliverAgentMessage } from '../messages/deliver';
+import { measureDelivery, measuringDelivery } from '../tasks/deliveryDiagnostics';
+import { agentMailIdForKey, deliverAgentMessage } from '../messages/deliver';
+import { readAgentMessageBody, readAgentMessageEntry } from '../metaAgent/messageStore';
+import { runOutsideAgentScope } from '../agent/agentScope';
+import { getWorkflowRuntime } from '../workflow/runtimeRef';
+import { boardStatusOfSession } from '../../shared/boardStatus';
+import { notifyTriggerOf } from '../../shared/notifyDecision';
+import { isSessionStallEligible } from '../../shared/sessionActivity';
+import { AlertOutbox, eventBatchKey, pendingAlertKey, type Alert, type AlertBatch, type FiredGuard } from './alertOutbox';
 /**
  * 调度事件泵（R1）：入队 + 合并窗口 flush；空闲才 inject（orchestrator.send 同管道）。
  * 守卫 tick（R3）复用同一队列。无 electron 类型依赖，便于离线测。
@@ -10,7 +17,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { NotifyFlipEvent } from '../notify/bus';
 import {
-  aggregateOrchEvents,
   clipOrchDetail,
   decideOrchFlush,
   enqueueOrchEvent,
@@ -27,6 +33,7 @@ import {
 } from '../../shared/notifyQueue';
 import {
   decidePolicyAction,
+  isPolicyFloorEvent,
   effectivePolicyGuards,
   effectivePolicyTiming,
   type PolicyDecision,
@@ -37,6 +44,7 @@ import {
   evaluateOrchGuards,
   guardKeysToClearOnActivity,
   guardKeysToClearOnPhase,
+  guardKeyScope,
   isOrchestratedWorker,
   mergeLastActivityOnLoad,
   ORCH_GUARD_DEFAULTS,
@@ -68,7 +76,7 @@ export type OrchPumpDeps = {
   guardsEnabled?: () => boolean;
   mergeWindowMs?: number;
   maxWaitMs?: number;
-  /** 守卫状态持久化目录（userData；缺省不持久化——纯内存，测试无盘跑）。 */
+  /** userData for the event-log outbox and guard activity. Missing only in memory fixtures. */
   guardStateDir?: string;
   /**
    * R-12 态势快照刷新缝：任务翻转 / 相位翻转 / flush 后回调（index 装配 →
@@ -149,6 +157,7 @@ export function noteWorkerRouteBlocked(opts: {
     sessionId: opts.sessionId,
     sessionName: opts.sessionName,
     extraKey: String(opts.attempt),
+    routeAttempt: opts.attempt,
     detail: clipOrchDetail(
       `Worker 投递暂停（attempt ${opts.attempt}，reason=${reason}）。` +
       (opts.retryInitialDelivery ? '修正配置后调用 host.sessions.recover({sessionId, retryInitialDelivery:true}) 重试原任务。' : '请检查上次尝试后再决定如何继续。') +
@@ -194,7 +203,16 @@ export class OrchestratorEventPump {
   private sending = new Set<string>();
   private closing = false;
   private readonly active = new Set<Promise<unknown>>();
-  /** 守卫状态持久化（O3）：fired/lastActivity 重启不丢；缺省 null=纯内存 */
+  /** The 40-row memory queue is reserved for ordinary wake events. */
+  private outbox?: AlertOutbox;
+  private readonly guardOrigins = new Map<string, FiredGuard>();
+  private readonly legacyFired = new Set<string>();
+  private readonly uncommitted = new Map<string, { event: Alert; wake: boolean }>();
+  private readonly resets = new Set<string>();
+  private retryTimer?: ReturnType<typeof setTimeout>;
+  private retryMs: number = ORCH_WAKE_DEFAULTS.busyRetryMs;
+  private unwatchConfig?: () => void;
+  private workspaceSignature = '';
   private guardStore: OrchestratorGuardStateStore | null = null;
   private guardLoaded = false;
   private taps = new Set<OrchEventTap>();
@@ -279,6 +297,10 @@ export class OrchestratorEventPump {
   start(): void {
     if (this.closing) throw new Error('Orchestrator event pump is stopping');
     this.stop();
+    if (this.guardStore) {
+      this.unwatchConfig = this.deps.ctx.config.onChanged?.(() => this.restoreAlerts());
+      this.restoreAlerts(true);
+    }
     const si: NonNullable<OrchPumpDeps['setInterval']> = this.deps.setInterval ?? setInterval;
     this.guardTimer = si(() => this.tickGuards(), ORCH_GUARD_DEFAULTS.tickMs);
     if (typeof this.guardTimer === 'object' && this.guardTimer && 'unref' in this.guardTimer) {
@@ -291,18 +313,30 @@ export class OrchestratorEventPump {
     const ci = this.deps.clearInterval ?? clearInterval;
     for (const id of this.flushTimer.values()) ct(id);
     this.flushTimer.clear();
+    this.unwatchConfig?.();
+    this.unwatchConfig = undefined;
+    if (this.retryTimer !== undefined) { ct(this.retryTimer); this.retryTimer = undefined; }
     if (this.guardTimer != null) {
       ci(this.guardTimer);
       this.guardTimer = null;
     }
   }
 
-  /** 测试用：当前队列快照 */
   stopAdmission(): void { this.closing = true; this.stop(); this.taps.clear(); }
-  async shutdown(): Promise<void> { this.stopAdmission(); await Promise.allSettled([...this.active]); }
+  async shutdown(): Promise<void> {
+    this.stopAdmission();
+    await Promise.allSettled([...this.active]);
+    if (this.uncommitted.size || this.resets.size) this.restoreAlerts(true);
+    this.outbox?.close();
+    this.outbox = undefined;
+  }
 
   peek(workspaceId: string): OrchEvent[] {
-    return [...(this.queues.get(workspaceId) ?? [])];
+    let important: OrchEvent[] = [];
+    try {
+      if (this.outbox) important = [...(this.outbox.batch(workspaceId)?.events ?? []), ...this.outbox.pending(workspaceId)];
+    } catch (err) { this.retryAlerts(err); }
+    return [...important, ...(this.queues.get(workspaceId) ?? [])].slice(0, ORCH_WAKE_DEFAULTS.maxEvents);
   }
 
   /** 测试用：顺带（digest）队列快照 */
@@ -339,6 +373,9 @@ export class OrchestratorEventPump {
     detail?: string;
     extraKey?: string;
     ts?: number;
+    guard?: Alert['guard'];
+    workflow?: Alert['workflow'];
+    routeAttempt?: number;
     /** 订阅策略判定用的附加字段（kind/sessionId/phase trigger 自动填） */
     view?: Omit<PolicyEventView, 'kind'>;
     /** 是否把事件算作该会话的活动（刷新心跳）；缺省 true，订阅事实传 false */
@@ -350,7 +387,7 @@ export class OrchestratorEventPump {
     if (!this.sessionEventAllowed(partial.kind, partial.sessionId, partial.extraKey)) return;
     const ts = partial.ts ?? this.now();
     const key = orchEventKey(partial.kind, ws, partial.sessionId, partial.extraKey);
-    const event: OrchEvent = {
+    const event: Alert = {
       id: randomUUID(),
       kind: partial.kind,
       workspaceId: ws,
@@ -358,7 +395,10 @@ export class OrchestratorEventPump {
       key,
       ...(partial.sessionId ? { sessionId: partial.sessionId } : {}),
       ...(partial.sessionName ? { sessionName: partial.sessionName } : {}),
-      ...(partial.detail ? { detail: partial.detail } : {})
+      ...(partial.detail ? { detail: clipOrchDetail(partial.detail) } : {}),
+      ...(partial.guard ? { guard: partial.guard } : {}),
+      ...(partial.workflow ? { workflow: partial.workflow } : {}),
+      ...(partial.routeAttempt != null ? { routeAttempt: partial.routeAttempt } : {})
     };
     if (partial.sessionId && partial.touchActivity !== false &&
         (partial.touchActivity === true || partial.kind === 'phase' || partial.kind === 'turn_end')) {
@@ -374,6 +414,26 @@ export class OrchestratorEventPump {
     this.tap(ws, view, partial.detail);
     // 订阅策略：内置默认下纯观测（commit / turn_end / phase→done）刷新活动但不入队
     const decision = this.decide(ws, view);
+    if (this.guardStore && (partial.guard || isPolicyFloorEvent(view))) {
+      // Policy, taps and activity belong to initial admission only. A retry only
+      // writes the original decision, including the guard's suppression identity.
+      if (partial.workflow || partial.routeAttempt != null) {
+        event.occurrence = JSON.stringify([key, partial.workflow?.askId]);
+      }
+      if (partial.kind === 'phase' && partial.extraKey === 'needs_you' && partial.sessionId) {
+        const phase = this.deps.ctx.sessions.get(partial.sessionId)?.phase;
+        if (phase?.value === 'needs_you') {
+          event.phaseSince = phase.ts;
+          event.occurrence = JSON.stringify([key, phase.ts]);
+        }
+      }
+      const pendingKey = pendingAlertKey(event);
+      const prior = this.uncommitted.get(pendingKey)?.event;
+      if (prior && prior.occurrence === event.occurrence) event.id = prior.id;
+      this.uncommitted.set(pendingKey, { event, wake: decision.action === 'wake' });
+      this.restoreAlerts();
+      if (decision.action === 'wake') return;
+    } else if (partial.guard) this.fireGuardKey(partial.guard.key, ts);
     if (decision.action === 'mute') return;
     if (decision.action === 'digest') {
       this.addDigest(ws, event);
@@ -398,7 +458,7 @@ export class OrchestratorEventPump {
     if (!s || !this.sessionEventAllowed('phase', s.id, trigger)) return;
     const ws = flip.workspaceId;
     const sid = flip.sessionId;
-    if (trigger === 'needs_you') this.needsYouSince.set(sid, flip.ts);
+    if (trigger === 'needs_you') this.needsYouSince.set(sid, s.phase?.value === 'needs_you' ? s.phase.ts ?? flip.ts : flip.ts);
     else this.needsYouSince.delete(sid);
     this.unfireGuardKeys(
       guardKeysToClearOnPhase(ws, sid, trigger === 'needs_you' ? 'needs_you' : 'idle')
@@ -420,11 +480,12 @@ export class OrchestratorEventPump {
    * 内置默认：问调度/失败/中断（属底线）与完成、触发被挡唤醒；启动、阶段、问用户（面板直答）只捎带。
    * 同 run 同 trigger 后到覆盖。
    */
-  enqueueWorkflow(workspaceId: string, e: { runId: string; trigger: string; detail: string }): void {
+  enqueueWorkflow(workspaceId: string, e: { runId: string; trigger: string; detail: string; askId?: string }): void {
     this.enqueue({
       kind: 'workflow',
       workspaceId,
       extraKey: `${e.runId}:${e.trigger}`,
+      workflow: { runId: e.runId, trigger: e.trigger, ...(e.askId ? { askId: e.askId } : {}) },
       detail: e.detail,
       touchActivity: false,
       view: { trigger: e.trigger }
@@ -539,6 +600,7 @@ export class OrchestratorEventPump {
       this.enqueue({
         kind: 'slot_free',
         workspaceId: ws,
+        guard: { key: slotFreeKey(ws), basis: 0 },
         detail: `并发位释放，排队 ${queued} / 活跃 ${active} / 上限 ${max}`
       });
     }
@@ -546,39 +608,57 @@ export class OrchestratorEventPump {
 
   tickGuards(): void {
     if (this.closing) return;
+    if (this.guardStore) this.restoreAlerts();
     if (!(this.deps.guardsEnabled?.() ?? ORCH_GUARD_DEFAULTS.enabled)) return;
     this.ensureGuardStateLoaded();
     const cfg = this.deps.ctx.config.get();
     const now = this.now();
     for (const ws of cfg.workspaces) {
       const workers = this.deps.ctx.sessions.listByWorkspace(ws.id).map((s) => {
-        if (s.archived || s.phase?.value === 'done') this.clearSessionGuards(ws.id, s.id);
+        if (s.archived || s.hidden || !isOrchestratedWorker(s) || s.phase?.value === 'done') this.clearSessionGuards(ws.id, s.id);
+        if (s.phase?.value !== 'needs_you') {
+          this.needsYouSince.delete(s.id);
+          this.unfireGuardKeys(guardKeysToClearOnPhase(ws.id, s.id, s.phase?.value));
+        }
         const ownActivity = lastActivityAt(sessionActivityParts(s));
         if (ownActivity !== undefined && ownActivity > (this.activity.get(s.id) ?? 0)) {
           this.touchActivity(ws.id, s.id, ownActivity);
           this.unfireGuardKeys(guardKeysToClearOnActivity(ws.id, s.id));
         }
-        return this.snapshotOf(s);
+        const snapshot = this.snapshotOf(s);
+        const heartbeat = guardKeysToClearOnActivity(ws.id, s.id);
+        if (!isSessionStallEligible(snapshot)) this.unfireGuardKeys(heartbeat);
+        const needsYouKey = orchEventKey('needs_you_stale', ws.id, s.id);
+        const waiting = this.guardOrigins.get(needsYouKey);
+        if (waiting && waiting.basis !== snapshot.needsYouSince) this.unfireGuardKeys([needsYouKey]);
+        return snapshot;
       });
+      const queuedDelegateCount = listDelegateQueue(ws.id).length;
+      const activeWorkers = activeWorkerCount(this.deps.ctx, ws.id);
+      const maxConcurrent = readMaxConcurrentWorkers(this.deps.ctx, ws.id);
+      if (maxConcurrent <= 0 || !queuedDelegateCount || activeWorkers >= maxConcurrent) this.unfireGuardKeys([slotFreeKey(ws.id)]);
       const thresholds = effectivePolicyGuards(this.policy(ws.id));
       const alerts = evaluateOrchGuards({
         now,
         workers,
-        queuedDelegateCount: listDelegateQueue(ws.id).length,
-        activeWorkers: activeWorkerCount(this.deps.ctx, ws.id),
-        maxConcurrent: readMaxConcurrentWorkers(this.deps.ctx, ws.id),
+        queuedDelegateCount, activeWorkers, maxConcurrent,
         workspaceId: ws.id,
         alreadyFired: this.fired,
         ...thresholds
       });
+      const byId = new Map(workers.map(worker => [worker.sessionId, worker]));
       for (const a of alerts) {
-        this.fireGuardKey(a.key, now);
+        if (this.uncommitted.has(a.key)) continue;
+        const worker = a.sessionId && byId.get(a.sessionId);
+        const basis = worker ? (a.kind === 'heartbeat_stale' ? worker.lastActivityAt : worker.needsYouSince) : 0;
         this.enqueue({
           kind: a.kind,
           workspaceId: a.workspaceId,
           sessionId: a.sessionId,
           sessionName: a.sessionName,
-          detail: a.detail,
+          detail: this.legacyFired.delete(a.key) ? '[legacy recheck] ' + a.detail : a.detail,
+          ts: now,
+          guard: { key: a.key, basis: basis ?? 0 },
           touchActivity: false,
           ...(a.sessionId ? { view: { orchestrated: true } } : {})
         });
@@ -590,13 +670,7 @@ export class OrchestratorEventPump {
   /** 调度回合刚结束：若窗口已到期立即尝试 flush */
   onOrchestratorIdle(workspaceId: string): void {
     if (this.closing) return;
-    const sch = nextOrchFlushDelay({
-      now: this.now(),
-      firstAt: this.firstAt.get(workspaceId) ?? null,
-      lastAt: this.lastAt.get(workspaceId) ?? null,
-      ...this.timingFor(workspaceId)
-    });
-    if (sch.delayMs === 0) void this.flush(workspaceId);
+    if (this.nextDelay(workspaceId) === 0) void this.flush(workspaceId);
     else this.schedule(workspaceId);
   }
 
@@ -637,28 +711,101 @@ export class OrchestratorEventPump {
     void workspaceId;
   }
 
-  // ------------------------------------------------------------------
-  // 守卫状态持久化（O3）：fired/lastActivity 内存为真源，每次实际变更落盘；
-  // 启动首次使用时读入（prune 无主 key；lastActivity 同 key 取 max 防回退）。
-  // ------------------------------------------------------------------
-
   private ensureGuardStateLoaded(): void {
     if (!this.guardStore || this.guardLoaded) return;
     this.guardLoaded = true;
     try {
       const state = this.guardStore.read();
-      const aliveWs = new Set(this.deps.ctx.config.get().workspaces.map((w) => w.id));
+      const config = this.deps.ctx.config.get();
+      const aliveWs = new Set([...config.workspaces, ...(config.closedWorkspaces ?? [])].map((w) => w.id));
       const aliveSids = new Set(this.deps.ctx.sessions.list().map((s) => s.id));
       const pruned = pruneGuardPersistState(state, aliveWs, aliveSids);
-      for (const [key, ts] of Object.entries(pruned.fired)) {
-        this.fired.add(key);
-        this.firedAt.set(key, ts);
-      }
+      // Older versions persisted "fired" before storing the message. A still
+      // active condition gets one migration recheck rather than silent loss.
+      if (this.guardStore.legacy) for (const key of Object.keys(pruned.fired)) this.legacyFired.add(key);
       const merged = mergeLastActivityOnLoad(pruned.lastActivity, this.activity);
       for (const [sid, ts] of Object.entries(merged)) this.activity.set(sid, ts);
     } catch (err) {
       console.error('[orch-events] guard state load failed（按空状态起步，宁可重报）', err);
     }
+  }
+
+  private retryAlerts(error: unknown): void {
+    if (this.retryTimer !== undefined) return;
+    console.error('[orch-events] alert storage unavailable, retaining pending work', error);
+    if (this.closing) return;
+    const st: NonNullable<OrchPumpDeps['setTimeout']> = this.deps.setTimeout ?? setTimeout;
+    this.retryTimer = st(() => {
+      this.retryTimer = undefined;
+      this.restoreAlerts(true);
+    }, this.retryMs);
+    this.retryTimer?.unref?.();
+    this.retryMs = Math.min(this.retryMs * 2, ORCH_GUARD_DEFAULTS.tickMs);
+  }
+
+  /** Rebuild only on boot or workspace membership changes. Normal admission
+   * writes one key without scanning prior mail, subscriptions or the event log. */
+  private restoreAlerts(force = false): void {
+    if (!this.guardStore || !this.deps.guardStateDir || this.retryTimer !== undefined) return;
+    try {
+      this.ensureGuardStateLoaded();
+      const config = this.deps.ctx.config.get();
+      const open = new Set(config.workspaces.map(ws => ws.id));
+      const closed = new Set(config.closedWorkspaces?.map(ws => ws.id));
+      const signature = JSON.stringify([[...open], [...closed]]);
+      const schedule = new Set<string>();
+      this.outbox ??= new AlertOutbox(this.deps.guardStateDir);
+      if (force || this.workspaceSignature !== signature) {
+        const saved = this.outbox.restore(new Set([...open, ...closed]), this.now());
+        this.workspaceSignature = signature;
+        for (const [ws, timer] of this.flushTimer) if (!open.has(ws)) {
+          (this.deps.clearTimeout ?? clearTimeout)(timer);
+          this.flushTimer.delete(ws);
+        }
+        for (const key of this.guardOrigins.keys()) {
+          const { workspaceId } = guardKeyScope(key);
+          if (workspaceId && !open.has(workspaceId) && !closed.has(workspaceId)) {
+            this.guardOrigins.delete(key);
+            this.fired.delete(key);
+            this.firedAt.delete(key);
+          }
+        }
+        for (const guard of saved.guards) {
+          if (this.resets.has(guard.key)) continue;
+          const { workspaceId, sessionId } = guardKeyScope(guard.key);
+          if (workspaceId && open.has(workspaceId) && sessionId && !this.deps.ctx.sessions.get(sessionId)) {
+            this.resets.add(guard.key);
+            continue;
+          }
+          this.guardOrigins.set(guard.key, guard);
+          this.fireGuardKey(guard.key, guard.at);
+          if (sessionId && guard.basis > 0 && guard.key.startsWith('heartbeat_stale:')) {
+            this.activity.set(sessionId, Math.max(this.activity.get(sessionId) ?? 0, guard.basis));
+          }
+        }
+        for (const ws of saved.workspaces) if (open.has(ws)) schedule.add(ws);
+      }
+      this.outbox.disarm([...this.resets]);
+      this.resets.clear();
+      for (const [key, { event, wake }] of this.uncommitted) {
+        if (!open.has(event.workspaceId) && !closed.has(event.workspaceId)) {
+          this.uncommitted.delete(key);
+          continue;
+        }
+        this.outbox.accept(event, wake);
+        this.uncommitted.delete(key);
+        if (event.guard) {
+          this.guardOrigins.set(key, { ...event.guard, id: event.id, at: event.ts });
+          this.fireGuardKey(key, event.ts);
+        }
+        if (wake && open.has(event.workspaceId)) schedule.add(event.workspaceId);
+      }
+      this.retryMs = ORCH_WAKE_DEFAULTS.busyRetryMs;
+      for (const ws of schedule) {
+        this.noteSituation(ws);
+        this.schedule(ws);
+      }
+    } catch (err) { this.retryAlerts(err); }
   }
 
   private fireGuardKey(key: string, ts: number): void {
@@ -670,12 +817,18 @@ export class OrchestratorEventPump {
   private unfireGuardKeys(keys: readonly string[]): void {
     let changed = false;
     for (const k of keys) {
+      if (this.uncommitted.get(k)?.event.guard) this.uncommitted.delete(k);
       if (this.fired.delete(k)) {
         this.firedAt.delete(k);
+        this.guardOrigins.delete(k);
+        if (this.guardStore) this.resets.add(k);
         changed = true;
       }
     }
-    if (changed) this.persistGuardState();
+    if (changed) {
+      this.restoreAlerts();
+      this.persistGuardState();
+    }
   }
 
   private persistGuardState(): void {
@@ -685,23 +838,32 @@ export class OrchestratorEventPump {
     for (const key of this.fired) fired[key] = this.firedAt.get(key) ?? this.now();
     const lastActivity: Record<string, number> = {};
     for (const [sid, ts] of this.activity) lastActivity[sid] = ts;
-    this.guardStore.write({ fired, lastActivity });
+    this.guardStore.write({ fired, lastActivity }, true);
   }
 
-  private schedule(workspaceId: string): void {
+  private nextDelay(workspaceId: string): number | null {
+    try {
+      const durable = this.outbox?.timing(workspaceId);
+      const first = this.firstAt.get(workspaceId);
+      const last = this.lastAt.get(workspaceId);
+      return nextOrchFlushDelay({
+        now: this.now(),
+        firstAt: durable ? Math.min(first ?? durable.firstAt, durable.firstAt) : first ?? null,
+        lastAt: durable ? Math.max(last ?? durable.lastAt, durable.lastAt) : last ?? null,
+        ...this.timingFor(workspaceId)
+      }).delayMs;
+    } catch (error) { this.retryAlerts(error); return null; }
+  }
+
+  private schedule(workspaceId: string, afterMs?: number): void {
     if (this.closing) return;
     const ct = this.deps.clearTimeout ?? clearTimeout;
     const st: NonNullable<OrchPumpDeps['setTimeout']> = this.deps.setTimeout ?? setTimeout;
     const prev = this.flushTimer.get(workspaceId);
-    if (prev) ct(prev);
-    const sch = nextOrchFlushDelay({
-      now: this.now(),
-      firstAt: this.firstAt.get(workspaceId) ?? null,
-      lastAt: this.lastAt.get(workspaceId) ?? null,
-      ...this.timingFor(workspaceId)
-    });
-    if (sch.delayMs == null) return;
-    const delay = Math.max(0, sch.delayMs);
+    if (prev !== undefined) { ct(prev); this.flushTimer.delete(workspaceId); }
+    if (this.guardStore && !this.deps.ctx.config.get().workspaces.some(ws => ws.id === workspaceId)) return;
+    const delay = afterMs ?? this.nextDelay(workspaceId);
+    if (delay == null) return;
     const id = st(() => {
       this.flushTimer.delete(workspaceId);
       void this.flush(workspaceId);
@@ -712,81 +874,190 @@ export class OrchestratorEventPump {
 
   flush(workspaceId: string): Promise<'skip' | 'hold' | 'send'> {
     if (this.closing) return Promise.resolve('skip');
-    const task = Promise.resolve().then(() => this.flushOwned(workspaceId));
+    const task = Promise.resolve().then(() => this.flushOwned(workspaceId)).catch(error => {
+      console.error('[orch-events] could not reconcile pending alerts', workspaceId, error);
+      this.schedule(workspaceId, ORCH_WAKE_DEFAULTS.busyRetryMs);
+      return 'hold' as const;
+    });
     this.active.add(task);
     void task.then(() => this.active.delete(task), () => this.active.delete(task));
     return task;
   }
 
+  /** No replay of enqueue, taps, policy hits or activity when validating a frozen alert. */
+  private validAlert(event: Alert): boolean {
+    const ws = event.workspaceId;
+    const { kind, sessionId } = event;
+    const trigger = kind === 'phase' ? event.key.split(':').at(-1) : undefined;
+    if (!this.sessionEventAllowed(kind, sessionId, trigger)) {
+      if (sessionId) this.clearSessionGuards(ws, sessionId);
+      return false;
+    }
+    const session = sessionId ? this.deps.ctx.sessions.get(sessionId) : undefined;
+    if (session?.workspaceId && session.workspaceId !== ws) return false;
+    if (event.guard && this.guardStore) {
+      const { key, basis } = event.guard;
+      if (this.guardOrigins.get(key)?.id !== event.id) return false;
+      let current = false;
+      if (kind === 'slot_free') {
+        const max = readMaxConcurrentWorkers(this.deps.ctx, ws);
+        current = max > 0 && listDelegateQueue(ws).length > 0 && activeWorkerCount(this.deps.ctx, ws) < max;
+      } else if (session) {
+        const snapshot = this.snapshotOf(session);
+        current = kind === 'needs_you_stale'
+          ? snapshot.phase === 'needs_you' && snapshot.needsYouSince === basis
+          : isSessionStallEligible(snapshot) && snapshot.lastActivityAt === basis;
+      }
+      if (!current) this.unfireGuardKeys([key]);
+      return current;
+    }
+    if (trigger === 'needs_you' && this.guardStore) {
+      if (!session) return false;
+      if (event.phaseSince !== undefined) {
+        return session.phase?.value === 'needs_you' && session.phase.ts === event.phaseSince;
+      }
+      return notifyTriggerOf(boardStatusOfSession(session, this.now())) === 'needs_you';
+    }
+    if (event.routeAttempt != null && this.guardStore) {
+      return session?.workerRouting?.phase === 'blocked' && session.workerRouting.attempts.at(-1)?.attempt === event.routeAttempt;
+    }
+    if (event.workflow?.trigger === 'ask' && event.workflow.askId) {
+      const runtime = getWorkflowRuntime();
+      if (!runtime) throw new Error('Workflow owner is not available to verify a pending question');
+      return runtime.hasPendingSchedulerQuestion(ws, event.workflow.runId, event.workflow.askId);
+    }
+    return true;
+  }
+
+  private storedBatch(ws: string, batch: AlertBatch): boolean {
+    const recipient = `orchestrator:${ws}`;
+    const id = agentMailIdForKey('host', recipient, batch.key);
+    const saved = readAgentMessageEntry(ws, id);
+    if (!saved) return false;
+    if (saved.from !== 'host' || saved.to !== recipient || saved.kind !== 'notice' ||
+        saved.receipt !== 'stored' || readAgentMessageBody('', ws, saved) !== batch.text.trim()) {
+      throw new Error('Orchestration mail conflicts with the sealed alert batch');
+    }
+    return true;
+  }
+
   private async flushOwned(workspaceId: string): Promise<'skip' | 'hold' | 'send'> {
     if (this.closing) return 'skip';
     if (this.sending.has(workspaceId)) return 'hold';
-    const keep = (event: OrchEvent): boolean => {
-      const allowed = this.sessionEventAllowed(event.kind, event.sessionId, event.kind === 'phase' ? event.key.split(':').at(-1) : undefined);
-      if (!allowed && event.sessionId) this.clearSessionGuards(workspaceId, event.sessionId);
-      return allowed;
-    };
-    const events = (this.queues.get(workspaceId) ?? []).filter(keep);
-    const digest = (this.digests.get(workspaceId) ?? []).filter(keep);
-    this.queues.set(workspaceId, events);
-    this.digests.set(workspaceId, digest);
-    const orch = this.deps.ctx.orchestrator;
-    const busy = !orch || orch.isBusy(workspaceId);
-    const decision = decideOrchFlush({
-      enabled: this.enabled(),
-      busy,
-      schedulerAwaitingAnswer: hasSchedulerPendingQuestion(this.deps.ctx, workspaceId),
-      events,
-      digest
-    });
-    if (decision.action === 'skip') {
-      if (decision.reason === 'empty') {
+    if (this.guardStore && !this.deps.ctx.config.get().workspaces.some(ws => ws.id === workspaceId)) return 'skip';
+
+    // Always reconcile first. Even a now-obsolete alert may have been saved
+    // before a crash between mailbox commit and the outbox acknowledgement.
+    const prior = this.outbox?.batch(workspaceId);
+    const pending = prior ? [] : this.outbox?.pending(workspaceId) ?? [];
+    const outstanding = prior?.events ?? pending;
+    if (measuringDelivery() && outstanding.length) {
+      const now = this.now();
+      measureDelivery({ kind: 'alerts', count: outstanding.length, sealed: !!prior,
+        oldestMs: outstanding.reduce((age, evt) => Math.max(age, now - evt.ts), 0) });
+    }
+    if (prior && this.storedBatch(workspaceId, prior)) {
+      this.outbox!.acknowledge(workspaceId, prior, this.now());
+      this.schedule(workspaceId);
+      this.noteSituation(workspaceId);
+      return 'skip';
+    }
+
+    const keep = (event: Alert) => this.validAlert(event);
+    const important = pending.filter(keep);
+    if (important.length !== pending.length) {
+      this.outbox!.seal(workspaceId, pending.filter(event => !important.includes(event)));
+    }
+    const ordinary = (this.queues.get(workspaceId) ?? []).filter(keep);
+    const events = prior ? prior.events.filter(keep)
+      : [...important, ...ordinary.slice(0, ORCH_WAKE_DEFAULTS.maxEvents - important.length)];
+    const digest = (prior?.digest ?? this.digests.get(workspaceId) ?? []).filter(keep);
+    this.queues.set(workspaceId, ordinary);
+    if (!prior) this.digests.set(workspaceId, digest);
+
+    if (!events.length) {
+      if (prior) {
+        this.outbox!.seal(workspaceId, [], undefined, prior.key);
+        for (const item of digest) this.addDigest(workspaceId, item);
+      } else {
         this.queues.delete(workspaceId);
         this.firstAt.delete(workspaceId);
         this.lastAt.delete(workspaceId);
       }
+      this.schedule(workspaceId);
       this.noteSituation(workspaceId);
       return 'skip';
     }
+    const orch = this.deps.ctx.orchestrator;
+    const decision = decideOrchFlush({
+      enabled: this.enabled(),
+      busy: !orch || orch.isBusy(workspaceId),
+      schedulerAwaitingAnswer: hasSchedulerPendingQuestion(this.deps.ctx, workspaceId),
+      events,
+      digest
+    });
+    if (decision.action === 'skip') return 'skip';
     if (decision.action === 'hold') {
-      const st: NonNullable<OrchPumpDeps['setTimeout']> = this.deps.setTimeout ?? setTimeout;
-      const prev = this.flushTimer.get(workspaceId);
-      if (prev) (this.deps.clearTimeout ?? clearTimeout)(prev);
-      const id = st(() => {
-        this.flushTimer.delete(workspaceId);
-        void this.flush(workspaceId);
-      }, decision.retryMs);
-      if (typeof id === 'object' && id && 'unref' in id) (id as NodeJS.Timeout).unref?.();
-      this.flushTimer.set(workspaceId, id);
+      this.schedule(workspaceId, decision.retryMs);
       return 'hold';
     }
+
+    // Never append new events to a batch whose first send might have succeeded.
+    // Only reseal after checking absence and finding expired members.
+    const unchanged = prior && prior.events.length === events.length && prior.digest.length === digest.length;
+    const batch: AlertBatch = unchanged ? prior : {
+      key: eventBatchKey(events, digest), text: decision.text, events, digest
+    };
+    const durable = !!prior || important.length > 0;
+    if (durable && !unchanged) this.outbox!.seal(workspaceId, important, batch, prior?.key);
+    if (!prior) {
+      const rest = ordinary.slice(events.length - important.length);
+      if (rest.length) this.queues.set(workspaceId, rest);
+      else {
+        this.queues.delete(workspaceId);
+        this.firstAt.delete(workspaceId);
+        this.lastAt.delete(workspaceId);
+      }
+      this.digests.delete(workspaceId);
+    }
     this.sending.add(workspaceId);
-    this.queues.delete(workspaceId);
-    this.digests.delete(workspaceId);
-    this.firstAt.delete(workspaceId);
-    this.lastAt.delete(workspaceId);
-    // 窗口已收口：同任务翻转链清空，下个窗口重新聚合（send 失败时随队列一并还原）
     try {
-      const text = decision.text || aggregateOrchEvents(events, digest);
-      if (!text) return 'skip';
-      if (!orch) return 'skip';
-      await deliverAgentMessage(this.deps.ctx, { from: 'host', to: 'scheduler', workspaceId, text, idempotencyKey: 'event-batch:' + createHash('sha256').update(JSON.stringify([events, digest])).digest('hex') });
+      const receipt = await runOutsideAgentScope(() => deliverAgentMessage(this.deps.ctx, {
+        from: 'host', to: 'scheduler', workspaceId, text: batch.text, idempotencyKey: batch.key,
+        // The mailbox serializes appends. Closing the workspace or resolving
+        // an alert while waiting for that queue must still cancel this write.
+        validate: durable ? () => {
+          if (!this.deps.ctx.config.get().workspaces.some(ws => ws.id === workspaceId) ||
+              !batch.events.every(keep) || !batch.digest.every(keep)) {
+            throw new Error('Orchestration alert changed before mailbox commit');
+          }
+        } : undefined
+      }));
+      if (durable) {
+        const to = `orchestrator:${workspaceId}`;
+        if (receipt.receipt !== 'stored' || receipt.mailboxWorkspaceId !== workspaceId || receipt.target !== to ||
+            receipt.messageId !== agentMailIdForKey('host', to, batch.key)) throw new Error('Unconfirmed alert mail receipt');
+        this.outbox!.acknowledge(workspaceId, batch, this.now());
+      }
+      this.schedule(workspaceId);
       return 'send';
     } catch (err) {
       console.error('[orch-events] flush failed', workspaceId, err);
-      const cur = this.queues.get(workspaceId) ?? [];
-      // F-02：还原队列过 enqueue 同款裁剪（丢最旧保 ORCH_WAKE_DEFAULTS.maxEvents），
-      // 与 digest 侧 slice(-ORCH_DIGEST_MAX) 对齐——持续失败 + 事件风暴下队列不得膨胀。
-      this.queues.set(workspaceId, [...events, ...cur].slice(-ORCH_WAKE_DEFAULTS.maxEvents));
-      if (digest.length) {
-        const curDigest = this.digests.get(workspaceId) ?? [];
-        this.digests.set(workspaceId, [...digest, ...curDigest].slice(-ORCH_DIGEST_MAX));
+      if (!durable) {
+        // Only memory-only batches need requeueing. A sealed batch is its own retry record.
+        const cur = this.queues.get(workspaceId) ?? [];
+        this.queues.set(workspaceId, [...events, ...cur].slice(-ORCH_WAKE_DEFAULTS.maxEvents));
+        if (digest.length) {
+          const curDigest = this.digests.get(workspaceId) ?? [];
+          this.digests.set(workspaceId, [...digest, ...curDigest].slice(-ORCH_DIGEST_MAX));
+        }
+        if (!this.firstAt.has(workspaceId) && events[0]) this.firstAt.set(workspaceId, events[0].ts);
+        if (!this.lastAt.has(workspaceId)) this.lastAt.set(workspaceId, this.now());
       }
-      if (!this.firstAt.has(workspaceId) && events[0]) this.firstAt.set(workspaceId, events[0].ts);
-      this.schedule(workspaceId);
+      this.schedule(workspaceId, ORCH_WAKE_DEFAULTS.busyRetryMs);
       return 'hold';
     } finally {
-      // R-12：flush 后（send 成功 / 失败还原 / 空文本 skip）发一次态势刷新信号
+      // R-12：flush 后无论成功或等待重试，通知态势写入器刷新队列快照。
       this.noteSituation(workspaceId);
       this.sending.delete(workspaceId);
     }

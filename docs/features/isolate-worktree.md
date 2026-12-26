@@ -61,6 +61,8 @@ Catalog `1.19.0`。在 Worker 白名单与 GUI `HOST_STATUS_TOOL_IDS`。CLI 经�
 
 ## 3. 调度：`sessions.integrate`
 
+[版本化 Worker](worker-delivery.md)由原调度通过 `host.sessions.observe({sessionId, includeGit:true, target?})` 预览，人工入口使用 `sessions:deliveryPreview`。逐仓核对源、目标和精确提交，带回 `deliveryRef`、`previewRef` 及必需判断。源改变会使当前核验失效，目标单独前移或换目标需重取预览。`requestIntegrate` 仍会先做原预提交检查，其请求信可独立进入待核验。工作树合入复用 `captureIntegrationRefs`、`bindApprovedIntegration`、原互斥和逐仓写前校验。
+
 Agent 入口仅允许当前工作区有可信绑定的调度执行，`sessionId` 必填；Worker 只通过 `sessions.requestIntegrate` 提交交付请求。调度核对任务交付、验证证据及维度门后自主决定合入，不使用本机工作区开关、权限档、`approval` 参数或合入确认弹窗。宿主仍严格检查当前调用身份、工作区、候选与目标 SHA、仓库状态和冲突。看板用户主动点击「通过并合入」或强制验收保留原确认与 Git 操作；两条入口不互相冒充。
 
 | 参数 | 说明 |
@@ -77,6 +79,8 @@ Agent 入口仅允许当前工作区有可信绑定的调度执行，`sessionId`
 合入失败可见性：看板用户主动合入和 Worker 请求本身失败仍按原入口显示失败提示。调度调用的详细失败、部分结果由工具回执和既有 `merge_blocked` 编排事件承载；不得把冲突或门禁失败当作成功，不静默放宽 Git 预检。
 
 ### 3.1 调度合入留痕
+
+版本化合入先严格登记在途操作。`finishIntegrate` 将提交、逐仓结果、警告和核验依据合并写入唯一验收记录，成功后才安排已有延时归档。部分完成、写入结果未知时保留原操作。重启仅以已登记的仓库和保存的 SHA 核对目标包含关系，不将可达性当成本次操作的归因，不复用旧批准重试。
 
 `sessions.integrate({ sessionId })` 成功后发送桌面通知，并在验收账本写入 `source=scheduler` 和可选交付说明。看板用户主动验收的确认和强制验收记录继续保留。
 

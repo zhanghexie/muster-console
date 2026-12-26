@@ -32,6 +32,7 @@ export type RuntimeDomainBindings = {
   disposeNodeRepl: () => void | Promise<void>;
   backgroundTasks: { shutdown(): void | Promise<void> };
   mailboxOwner: () => void | Promise<void>;
+  delegateQueue: Startable;
   applyExtensions: () => void | Promise<void>;
 };
 
@@ -169,4 +170,13 @@ export async function registerRuntimeDomains(bindings: RuntimeDomainBindings): P
   });
 
   await bindings.applyExtensions();
+  const queue = bindings.delegateQueue;
+  domains.register({
+    id: 'delegate-queue',
+    dependsOn: ['mailbox-admission', 'extensions'],
+    start: (_runtimeContext, scope) => {
+      scope.add(() => queue.shutdown());
+      queue.start();
+    }
+  });
 }

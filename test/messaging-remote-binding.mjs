@@ -10,6 +10,7 @@ const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'muster-remote-pairing-'));
 after(() => fs.rmSync(temp, { recursive: true, force: true }));
 const compile = createSharedCompiler(process.cwd(), path.join(temp, 'compiled'));
 const { RemoteBindingService } = await import(pathToFileURL(compile('main/messaging/remoteBindingService.ts')).href);
+const { messagingDeliveryScope } = await import(pathToFileURL(compile('main/messaging/sessionAuthority.ts')).href);
 let sequence = 0;
 function input(overrides = {}) {
   return { channelKey: 'weixin', botId: 'test-bot', conversationId: 'private-user', senderId: 'user',
@@ -37,6 +38,30 @@ async function pair(service, overrides = {}) {
   assert.match(result.text, /绑定成功/);
   return message;
 }
+
+test('remote delivery ownership follows one authenticated address, sender and pairing generation across restart', async () => {
+  const { service, file } = fixture();
+  const sender = await pair(service, { conversationId: 'group-a', conversationType: 'group', threadId: 'topic' });
+  const authorization = () => service.manage('weixin', 'remote.status', { botId: 'test-bot' }).value.boundUsers[0].id;
+  const generation = authorization();
+  const scope = messagingDeliveryScope(sender, generation);
+  assert.match(scope, /^[a-f0-9]{64}$/);
+  assert.equal(service.isRemoteDeliveryAuthorized(scope), true);
+  for (const change of [{ channelKey: 'telegram' }, { botId: 'another-account' }, { conversationId: 'group-b' },
+    { threadId: 'other' }, { senderId: 'other' }, { conversationType: 'direct' }]) {
+    assert.equal(service.isRemoteDeliveryAuthorized(messagingDeliveryScope({ ...sender, ...change }, generation)), false);
+  }
+  const restored = new RemoteBindingService({ file, dispatch: async () => assert.fail('checking scope must not dispatch') });
+  assert.equal(restored.isRemoteDeliveryAuthorized(scope), true);
+  restored.stopAdmission();
+  assert.equal(restored.isRemoteDeliveryAuthorized(scope), false);
+  assert.equal(service.manage('weixin', 'remote.revoke', { botId: 'test-bot', bindingId: generation }).ok, true);
+  assert.equal(service.isRemoteDeliveryAuthorized(scope), false);
+  await pair(service, { conversationId: 'group-a', conversationType: 'group', threadId: 'topic' });
+  assert.notEqual(authorization(), generation);
+  assert.equal(service.isRemoteDeliveryAuthorized(scope), false);
+  assert.equal(service.isRemoteDeliveryAuthorized(messagingDeliveryScope(sender, authorization())), true);
+});
 
 test('connected WeChat first message gives onboarding, pair persists, then uses the existing workbench', async () => {
   const { service, file, calls } = fixture();

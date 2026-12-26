@@ -17,7 +17,7 @@
 
 - **布局与工作台**：[虚拟屏](features/virtual-screen.md) · [专注模式](features/focus-mode.md) · [中央区分屏](features/center-split.md)（Windows 式 Snap、最多三格、网页式整屏显示、扩展 iframe） · [会话栏折叠](features/sessions-dock.md) · [面板栈](features/panel-history.md) · [UI 状态持久化](features/ui-state-persistence.md) · [命令面板](features/command-palette.md) · [统一搜索条](features/search-bar.md) · [快捷键](features/keybindings.md) · [菜单与悬浮提示](features/menus-and-tooltips.md) · [系统托盘](features/tray.md)
 - **会话与状态**：[会话模型](features/session-model.md) · [按线索找会话](features/session-search.md) · [通知系统](features/notification-system.md) · [全局看板](features/global-board.md) · [看板自由视图](features/board-free-view.md) · [连线建会话](features/free-canvas-create.md) · [看板状态](features/board-status.md) · [调度面板条目](features/scheduler-panel-entry.md) · [台前调度](features/scheduler-stage-manager.md) · [运行时状态流](features/runtime-status.md)（含自定义事件审核）
-- **终端与 Worker**：[终端控制与条件等待](features/terminal-control.md) · [Worker 拉起与简报](features/worker-inject.md) · [隔离 worktree](features/isolate-worktree.md) · [交验前置门](features/dimension-gates.md) · [Shell 环境与 Git Bash 兑底](features/shell-env.md) · [Runtime 可用性预检](features/runtime-preflight.md) · [文本实体识别](features/text-entity-recognition.md) · [大爆炸选词](features/selection-bang.md) · [node-repl 持久代码执行](features/node-repl.md)
+- **终端与 Worker**：[终端控制与条件等待](features/terminal-control.md) · [Worker 拉起与简报](features/worker-inject.md) · [Worker 交付与核验](features/worker-delivery.md) · [隔离 worktree](features/isolate-worktree.md) · [交验前置门](features/dimension-gates.md) · [Shell 环境与 Git Bash 兑底](features/shell-env.md) · [Runtime 可用性预检](features/runtime-preflight.md) · [文本实体识别](features/text-entity-recognition.md) · [大爆炸选词](features/selection-bang.md) · [node-repl 持久代码执行](features/node-repl.md)
 - **文件与 Git**：[右侧多标签、双顶栏与分屏](features/right-workspace-tabs.md) · [文件面板](features/files-panel.md) · [全格式预览](features/file-preview.md) · [Git 仓库树](features/git-repo-tree.md) · [Git 操作与同步反馈](features/git-operations.md) · [PR 验收闭环](features/pr-loop.md)
 - **加载反馈**：[品牌加载动效](features/brand-loading.md)
 - **运行诊断**：[运行监视器](features/process-monitor.md)（Electron/受管进程树、紧凑列表、CPU 条形图与手动 CPU/堆快照）
@@ -69,6 +69,7 @@
 | [features/scheduler-stage-manager.md](features/scheduler-stage-manager.md) | **台前调度**：中央焦点会话、左列实时缩略图和可打断的布局切换 |
 | [features/runtime-status.md](features/runtime-status.md) | **运行时状态流与事件订阅**：sessions.observe 查询现态，share.set 发布摘要；events 覆盖事实及注册来源，SQLite 保留 72 小时、按订阅位点重放与分页读取，支持邮箱通知和事件任务；自定义事件仍须审核 |
 | [features/worker-inject.md](features/worker-inject.md) | **Worker 拉起与简报**：首条引擎输入附加宿主说明；CLI 状态上报和工具发现；工作区旧宿主文档迁移 |
+| [features/worker-delivery.md](features/worker-delivery.md) | **Worker 交付与核验**　轮次关联、返工和要求更正、证据与人工判断、逐仓合入预览、中断恢复 |
 | [features/runtime-preflight.md](features/runtime-preflight.md) | **Runtime 可用性预检**：`sessions.create` 拉起前探测（pty=脚本+CLI 在 PATH；chat=driver 依赖 CLI/配置，不 spawn 引擎），不可用拒绝创建并附「差什么、怎么装」（`force:true` 强创逃生门）；`runtimes.preflight` 只读工具 + 设置页徽标/「检测」按钮；配套空转回合守卫（引擎无输出收口必标错误） |
 | [features/isolate-worktree.md](features/isolate-worktree.md) | **隔离 worktree（含多仓隔离组 R-18b）**：Worker 在树里干活；交付就绪后 `sessions.requestIntegrate` 通知调度，由绑定的调度核对交付证据后自主决定合入，成功通知与验收账本留痕，人工看板沿用原确认；主仓内有嵌套独立仓（UE 插件场景）时自动发现全部建「嵌套容器」（发现时校验 HEAD/对象健全性，残缺仓跳过告警、全残缺报错；`repoSet` 收窄 + 首次任务信提示），组级合入全或无预检 + 零改动仓过滤 + 逐仓对称 target |
 | [features/pr-loop.md](features/pr-loop.md) | **GitHub PR 审查**：Git 页配置和授权 GitHub App，创建 PR、查看 CI、回传 Worker、起草及确认发布。`host.github.run` 提供 Agent 入口，支持签名 Webhook 与可选 Actions 草稿。 |
@@ -188,6 +189,7 @@
 
 ## 方案与计划（plans/）
 
+- 调度改造 · [P0 交付版本、验收与重启恢复](plans/scheduler-delivery-and-recovery.md) · [P1 用户要求、验收条件与调度差量](plans/scheduler-requirements-and-deltas.md) · [MiniMax Bunny 对照调研](research/minimax-bunny-scheduling-2026-12-26.md)
 - [官网、README 与宣传片制作计划](plans/product-launch-media.md) · [录制与双语同步技能](../.agents/skills/muster-promo/SKILL.md) · [官网本地预览](../apps/website/README.md)
 - [Composer 引用与斜杠命令优化](plans/composer-mentions-and-commands.md)
 - [会话审阅、分叉、旁问和分屏命令](plans/composer-session-slash-commands.md)

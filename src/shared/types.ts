@@ -216,6 +216,9 @@ export interface TaskDelegateResult {
   notified: boolean;
   queued?: boolean;
   queueId?: string;
+  queueRevision?: number;
+  requestId?: string;
+  previousQueueId?: string;
   queuePosition?: number;
   maxConcurrentWorkers?: number;
   activeWorkers?: number;

@@ -5,6 +5,7 @@ import { executeTool, type ExecuteResult } from '../../capabilities/executor';
 import type { ProjectedHostDefinition } from '../../capabilities/catalog/hostProjection';
 import { executeProjectedScheduler } from '../../capabilities/projectedScheduler';
 import { runWithToolInvocation } from '../../runtimeKernel/toolInvocation';
+import { currentDeliveryTurn } from '../orchestrator/deliveryOrigin';
 import { runAsAgentWorkspace, runAsSchedulerTool } from '../agentScope';
 import { runAsExtensionSchedulerCaller } from '../../extensions/extensionToolCaller';
 import { executeWorkerHostAsk } from '../../agentSession/tools/workerHostAsk';
@@ -14,7 +15,12 @@ export function executeSchedulerCatalogTool(ctx: AppContext, projected: readonly
     signal?: AbortSignal; hidden?: TurnHiddenTools }): Promise<ExecuteResult> {
   const { workspace, callerId, callId, signal, hidden } = opts;
   const execute = (target: string, params: Record<string, unknown>) => executeTool(ctx, target, JSON.stringify(params), { signal });
-  return runAsAgentWorkspace(workspace.workspaceId, () => runWithToolInvocation({ sessionId: `orchestrator:${workspace.workspaceId}`, toolCallId: callId }, () =>
+  const turn = currentDeliveryTurn(workspace.workspaceId);
+  return runAsAgentWorkspace(workspace.workspaceId, () => runWithToolInvocation({
+    sessionId: `orchestrator:${workspace.workspaceId}`, toolCallId: callId,
+    ...(turn ? { turnId: turn.turnId, schedulerSessionId: turn.schedulerSessionId,
+      remote: turn.remote, remoteScope: turn.remoteScope, actionId: name } : {})
+  }, () =>
     runAsExtensionSchedulerCaller(workspace, callerId, () => runAsSchedulerTool(async () => {
       signal?.throwIfAborted();
       if (!projected.some(entry => entry.name === name)) return execute(name, (args ?? {}) as Record<string, unknown>);

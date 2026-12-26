@@ -1,8 +1,17 @@
 import { createHash } from 'node:crypto';
 import type { SessionMeta } from '../../shared/types';
-import type { MessagingAccountRef } from './contracts';
+import { conversationKey, type ConversationAddress, type MessagingAccountRef } from './contracts';
 
 export const MESSAGING_SESSION_OWNER = 'musterMessagingOwner';
+
+/** Stable only during a single verified pairing. Never pass account or sender IDs to a tool. */
+export function messagingDeliveryScope(source: ConversationAddress & {
+  senderId: string; conversationType: 'group' | 'direct';
+}, authorizationId: string): string {
+  return createHash('sha256').update(JSON.stringify([
+    'workbench-delivery-v1', conversationKey(source), source.conversationType, source.senderId, authorizationId
+  ])).digest('hex');
+}
 
 export function messagingSessionOwner(account: MessagingAccountRef): string {
   return createHash('sha256').update(JSON.stringify([account.channelKey, account.botId])).digest('hex');

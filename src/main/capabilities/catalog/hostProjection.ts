@@ -1,5 +1,6 @@
 import { projectHostToolRoster, type ProjectedHostTool } from '../../../shared/hostToolProjection';
 import { buildHostLlmRun } from './hostLlmRun';
+import { deliveryRefsProperty } from './delivery';
 import { HOST_ASK_DEF, HOST_SESSION_UPDATE_DEF } from './hostMerged';
 import type { ToolDef } from './types';
 
@@ -51,9 +52,10 @@ function reviewDefinition(source: ToolDef, sources: readonly string[]): ToolDef 
   }
   if (!sources.includes('sessions.completeAndArchive')) return source;
   return { ...source,
-    description: `${source.description} Batch targets are prevalidated atomically. Use sessionId for one target, or sessionIds with decision=processed for a batch.`,
+    description: `${source.description} Batch sessionIds require processed and prevalidation.`,
     parameters: { ...source.parameters, additionalProperties: false,
       properties: { ...source.parameters.properties,
+        deliveryRefs: deliveryRefsProperty,
         sessionIds: { type: 'array', minItems: 1, items: { type: 'string', minLength: 1 }, description: 'Batch targets, for processed only.' } },
       required: ['decision']
     }
@@ -86,6 +88,18 @@ export function projectHostDefinitions(
       entry.sources.includes('llm.quota')).def;
     else def = resolve(SCHEMA_SOURCE[entry.name] ?? entry.sources[0]);
     if (!def) throw new Error(`Missing schema for projected host tool: ${entry.name}`);
+    if (role === 'worker' && ['host.sessions.create', 'host.sessions.observe', 'host.mail.send'].includes(entry.name)) {
+      const properties = { ...def.parameters.properties };
+      for (const schedulerOnly of ['requirements', 'amendment', 'newDelivery', 'deliverySources', 'sourceOffset']) delete properties[schedulerOnly];
+      if (entry.name === 'host.sessions.observe') delete properties.target;
+      def = { ...def, parameters: { ...def.parameters, properties } };
+    }
+    if (entry.name === 'host.sessions.interrupt' && role === 'worker') {
+      const { queueId, queueRevision } = def.parameters.properties;
+      def = { ...def, description: 'Cancel or dismiss your own pending delegation using the current queue receipt.',
+        parameters: { type: 'object', additionalProperties: false, properties: { queueId, queueRevision },
+          required: ['queueId', 'queueRevision'] } };
+    }
     if (entry.name === 'host.sessions.review') def = reviewDefinition(def, entry.sources);
     return { ...entry, def: { ...def, name: entry.name } };
   });

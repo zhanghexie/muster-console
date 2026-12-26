@@ -1,5 +1,9 @@
 import type { AppContext } from '../../context';
 import { delegateTask } from '../../tasks/delegate';
+import { delegateCreationKey } from '../../tasks/delegateIdentity';
+import { saveRequirements, type RequirementInput } from '../../tasks/deliveryRequirements';
+import { currentDeliveryTurn } from '../../agent/orchestrator/deliveryOrigin';
+import { currentToolInvocation } from '../../runtimeKernel/toolInvocation';
 import { currentAgentSessionId, isSchedulerInvocation, runOutsideSchedulerTool } from '../../agent/agentScope';
 import { requireSessionIsolation, type SessionIsolation } from '../../../shared/sessionIsolation';
 import type { CliLaunchOptions } from '../../../shared/cliLaunchOptions';
@@ -38,6 +42,8 @@ export const createSessionWithTask = (
       thinking?: 'off' | 'low' | 'medium' | 'high' | 'max';
       select?: boolean | string;
       notifyOnCompletion?: boolean;
+      requirements?: RequirementInput;
+      previousQueueId?: string;
       /** 派子代理：父会话由宿主从调用者身份注入（模型无法伪造，见 tools.ts 的 asSubagent） */
       asSubagent?: boolean;
       /** 已停用（F-04）：出现即拒。角色由宿主轮选；显式角色仅剩内部可信路径（重试复用/队列重入直调 delegateTask） */
@@ -67,6 +73,7 @@ export const createSessionWithTask = (
       throw new Error('asSubagent 需要会话身份：请从 Worker 会话内调用（宿主从调用链注入父会话）');
     }
     const schedulerAssignment = isSchedulerInvocation() && !actorSessionId && !!args.task?.trim();
+    if (args.requirements !== undefined && !schedulerAssignment) throw new Error('Only a scheduler assignment accepts requirements.');
     if (schedulerAssignment && !target && !args.runtime?.trim()) {
       throw new Error(`Choose a Worker tier with target:{tierId}, or pass an exact targetRef. Configure tiers in ${WORKER_ROUTING_SETTINGS_LOCATION}.`);
     }
@@ -76,9 +83,21 @@ export const createSessionWithTask = (
     }
     const launch = () => {
       const source: SessionTargetInput = target ? workerReferenceSource(ctx, args, target) : args.inherit || useParentSource ? workerToolSource(ctx, args) : args;
+      const ws = source.workspaceId?.trim() || ctx.resolveBubbleWorkspaceId();
+      const turn = currentDeliveryTurn(ws) ?? currentToolInvocation();
+      if (schedulerAssignment && turn?.remote && !turn.remoteScope)
+        throw new Error('A current, authorized conversation is required to delegate remotely.');
+      const key = schedulerAssignment ? delegateCreationKey(ws) : undefined;
+      const requirements = args.requirements !== undefined ? saveRequirements(ctx, ws, key!, args.requirements) : undefined;
       return delegateTask(ctx, {
         task: args?.task ?? '',
-        ...(schedulerAssignment ? { extensionMeta: { workerCompletionNotice: args.notifyOnCompletion === false ? 'silent' : 'enabled' } } : {}),
+        ...(args.previousQueueId !== undefined ? { previousQueueId: args.previousQueueId } : {}),
+        ...(schedulerAssignment ? { creationKey: key, extensionMeta: {
+          workerCompletionNotice: args.notifyOnCompletion === false ? 'silent' : 'enabled',
+          ...(turn?.schedulerSessionId ? { deliveryBranch: turn.schedulerSessionId } : {}),
+          ...(turn?.remote ? { deliveryRemote: '1', deliveryRemoteScope: turn.remoteScope } : {}),
+          ...(requirements ? { deliveryRequirements: requirements.ref } : {})
+        } } : {}),
         force: args.force,
         modelParameters: args.modelParameters,
         runtime: args?.runtime,

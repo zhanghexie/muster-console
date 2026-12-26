@@ -1,6 +1,22 @@
 # 会话互感与状态观察
 
-sessions.observe 支持显式 mode=directory/detail：directory 只接受列表过滤与分页参数，detail 要求 sessionId/externalSessionId 并接受 Git/历史/facts 参数；显式模式混入另一模式的参数时报错。省略 mode 时，有目标读详情，无目标列目录。它是模型统一只读入口，GUI、PTY、ACP 与调度共用。目录含调度与子孙会话，默认排除归档和 Shell，保留退出态；不读全部历史或扫描 Git。列表项只在有值时返回 `cwd`、`worktreePath`、`worktreeBranch`、`externalSessionId`、`launchError` 和 `summary`，未知执行状态仍返回 `busy: null`。详情保留完整字段。默认 12 条、最多 20 条，按精简后的结果计算大小预算，以 nextOffset 翻页。
+`host.sessions.observe` 是 GUI、PTY、ACP 与调度共用的观察入口。`mode=directory` 只接受列表过滤与分页参数。`mode=detail` 以 `sessionId`、`externalSessionId` 或独立的 `queueId` 定位，省略模式时根据目标判断。目录含调度与子孙会话，默认排除归档和 Shell，保留退出态，不读全部历史或扫描 Git。列表项只在有值时返回 `cwd`、`worktreePath`、`worktreeBranch`、`externalSessionId`、`launchError` 和 `summary`。未知执行状态仍返回 `busy: null`。默认 12 条、最多 20 条，按精简后的结果计算大小预算，以 `nextOffset` 翻页。
+
+## 普通派活的交付详情
+
+历史普通派活没有交付版本时仍按原入口处理。仅同工作区的本地调度查看已收口的可处理对象时，详情可返回 `legacyDelivery.status=unbound` 与 `legacyDelivery.newDeliveryRef`。该引用只能用作明确新交付的 `deliveryRef`。查看本身不改写历史。
+
+目录对有权调用者附 `deliverySummary`，不访问 Git 或读取产物。原调度按 `sessionId` 查详情可见当前版本、有效要求、证据及缺项、上次结论和有权执行的动作。绑定的 Worker 可以查看自身有效要求。`delivery.requirementsMode` 用 `task-only` 表示只有任务说明，`structured` 表示已绑定要求。条件为空时没有逐项机检结论。`sessionId="scheduler"` 搭配 `deliverySources:true` 列当前可选的真实输入行。先过滤工作区、分支、远端授权范围，等待 Git 或历史返回后再核对版本与授权。
+
+检查可变文件快照或显式 `includeGit:true` 刷新源提交时，宿主只在证据变化后严格更新引用并撤销旧判断。不会发信、改阶段、唤醒或代为通过。合入前需以实际目标预览，检查 `deliveryPreview.candidate`，提交原样的 `deliveryRef` 和 `previewRef`。具体约束见[交付与核验](worker-delivery.md)。
+
+超过宿主单次结果上限时，[分页](../../src/main/sessions/deliveryPages.ts)返回 `deliveryItems` 并保留原字段、数组下标与完整证据。沿用原会话、`includeGit` 和 `target`，将 `nextDeliveryCursor` 作为 `deliveryCursor` 续读。末页才给合入预览引用，证据或预览变化则整组重读。单独查看会话历史和运行态可用 `deliveryCursor="session"`。
+
+## 排队中的委派
+
+单工作区目录有可见的[未决委派](worker-routing.md#已接受的排队委派)时，`queuedDelegations` 返回最多 6 条摘要，`queueTotal` 单独计数，按 `queueNextOffset` 继续传 `offset`。`host.sessions.observe({queueId})` 精确查询位置、修订、状态、启动阶段、已关联的会话、阻塞分类与下一步，可加工作区校验，不接受会话参数、Git、历史和事实。仅原 Worker、原工作区受权调度和有权用户能核对。IM 调度还需匹配原分支、操作者、账号与线程的授权摘要，授权失效时不恢复启动。
+
+`host.sessions.interrupt({queueId,queueRevision})` 按当前回执撤销未交接请求。`cancel` 在可能送达前可用，`dismiss` 仅停止追踪待核对或失败项。修订过期时返回 `conflict` 与当前回执。关联会话和隔离资源保留供核对，终端从不收到队列撤销信号。已明确停在未建资源阶段的委派，可用 `host.sessions.create` 指定 `previousQueueId` 并提交完整新要求，旧回执记录 `replacementRequestId`。有交付疑点时先核对原会话的原生历史和邮箱，明确拒收的路由任务仍走原 `host.sessions.recover` 路径。
 
 指定 sessionId 读取身份、进程/运行状态、note/share 摘要和最近已结束回复。scheduler 为调用方工作区调度，orchestrator:<workspaceId> 可明确指定；显式 workspaceId 必须与目标一致。phase 为看板状态，busy/lifecycle 为运行状态：phase=idle 可与 busy=true 并存，busy=null 是未知；busy 与回复状态也独立，回复结束不证明任务成功。缺完成依据的旧历史 status=unknown；PTY 保留 terminalTail，lastReply=null，不能把原始终端尾部当 AI 最终回复。
 

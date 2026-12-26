@@ -130,8 +130,13 @@ export class ResumeWaitService {
       const to = message.to === 'scheduler' ? `orchestrator:${workspaceId}` : message.to;
       if (wait.state !== 'armed' || c.kind !== 'mail' || wait.workspaceId !== workspaceId || to !== wait.owner ||
         (c.from && c.from !== message.from) || (c.replyTo && c.replyTo !== message.replyTo && c.replyTo !== message.meta?.replyAskId)) continue;
-      this.store.fire(wait.id, `mail:${message.id}`, JSON.stringify({ id: message.id, from: message.from,
-        subject: message.subject, preview: message.text.slice(0, 1000), replyTo: message.replyTo, ts: message.ts, untrusted: true }), this.env.now());
+      // A scheduler continuation can outlive the originating IM binding. Keep
+      // the wake, but let mail.read check the current actor before any preview.
+      const trigger = to === `orchestrator:${workspaceId}` && message.meta?.deliveryScope !== undefined
+        ? { mail: true, untrusted: true }
+        : { id: message.id, from: message.from, subject: message.subject, preview: message.text.slice(0, 1000),
+          replyTo: message.replyTo, ts: message.ts, untrusted: true };
+      this.store.fire(wait.id, `mail:${message.id}`, JSON.stringify(trigger), this.env.now());
     }
   }
 

@@ -10,6 +10,18 @@
 
 这段说明**不写 system prompt**（真源 `src/shared/schedulerBackgroundTurn.ts`）：早先它由 `schedulerPublication.ts` 的 `before_agent_start` 写进 `systemPromptOptions.sections['scheduler-background']`，每开一次后台回合就改一次 system 字节，provider 的前缀缓存（stable 段与此前历史）随之作废；后台巡检频繁时等于每回合全量重算。改走回合前缀后 system 在后台回合与普通回合之间逐字一致（`test/scheduler-worker-routing.mjs` 用真实 Pi SDK 对比两次请求的 system 字节）。说明只进本回合引擎文本，用户可见转写仍是原文；宿主不记状态，普通用户回合不注入，与其它回合前缀同口径——内容随该回合用户消息留在会话历史，压缩后即失（登记 `scheduler.turn-prefix.background-visibility`，survivesCompact=false）。`scheduler_publish` 的注册仍在扩展装配时静态完成，不随回合翻动工具面。用例见 `test/scheduler-worker-routing.mjs`、`test/scheduler-background-turn.mjs` 与 `test/e2e/scheduler-background.spec.ts`。
 
+## 当前调度分支的交付变化
+
+调度在已有的桌面消息、邮箱唤醒或本地宿主通知回合中按需附加 `scheduler.turn-prefix.delivery-delta`。已配对的工作台 IM 回合使用 `scheduler.turn-prefix.remote-delivery-delta`。只有来源能绑定当前工作区、调度分支和调用者授权的普通 Worker 与委派才参与。先按桌面或精确配对摘要过滤，再分页和计数。原请求身份不足或授权失效时整段省略。该规则只控制交付差量，共享会话原先的可见聊天历史仍按既有机制使用。详情按原授权从 `host.sessions.observe` 等入口读取。
+
+- `turnExecution.ts` 持有本回合的 `DeliveryDeltaTurn`。记忆读路径完成后，Pi 与外部 Harness 在选定实际连接、续聊凭据和宿主通知批次后才组装输入。后台可见性说明仍放在最前面。原始用户证据、界面消息、system 和记忆召回确认均保持独立。
+- `deliveryDigest.ts` 按需要人处理或结果不明的阻塞、要求变化、返工和必需检查、首次待验收与排队失败、已提示事项的明确收口排序。每次至多 8 个明细，含标记与省略计数最多 1,600 个 Unicode 码点。临近上下文上限时保留原输入和通知，剩余空间只能容纳计数时不确认任何一项。前缀只含可解析 ID、版本和有限类别，不放名称、问题正文、错误原文或路径。普通静默完工、无新证据的暂缓项和本轮已携带同一交付信的普通提醒不重复展开。
+- 工作台 IM 的 Pi 输入由 `remoteDeliveryDelta.ts` 在 `context` 钩子中投影。只有本回合精确匹配的用户消息副本能附加本次摘要。投影同时移除旧桌面输入的交付前缀，保留原始聊天记录。临时投影不提供续聊凭据，每轮只按自身授权轮转展示。外部 Harness 仅在同一进程、同一分支和配对下复用已确认的原生续聊凭据。
+- 桌面 Pi 要求本次首条用户消息内容匹配、在新写入的会话条目中可核对，并收到 `agent_settled`。宿主通知的 `custom_message` 只证明通知本身。外部 Harness 核对 `engine-input` 的输入和助手 ID、实际输入文本、发送结果、非取消的 `turn-complete` 及保存的续聊凭据。首次系统说明的回执不能替代交付前缀回执。
+- 原回合成功收口时，逐条重读本次实际展示的版本。已变化、只报数量、数据源暂不可用的条目均保留后续展示资格。取消、插话替换、切换分支或模型连接、压缩时重新建立上下文。无可靠回执的驱动只轮换展示有界概况。收到前缀不会自动验收、清信或向用户发布。
+
+索引和缓存边界见[调度记忆](scheduler-memory.md#调度读路径)。回归覆盖见 `test/scheduler-delivery-delta.mjs`、`test/host-notifications-pi.mjs`。
+
 ## 跟进、提醒与建议
 
 调度默认正文先让模型判断跟进是否已有归属。Worker 的任务和正常回信可以承接跟进；需要保存独立事项时使用手机待办。只约定一个提醒时间时直接设提醒。如果是已登记事项的定时复查，使用待办记录的 ID 设置关联提醒，取得真实回执才承诺复查时间。用户改期或取消时编辑原提醒。两次工具调用部分成功时，答复说明哪部分已经登记。具体参数随[应用技能](../../resources/skills/apps/SKILL.md)提供。[手机应用](agent-apps.md) · [一次性等待](resume-wait.md)

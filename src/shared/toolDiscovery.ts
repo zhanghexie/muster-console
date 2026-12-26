@@ -27,6 +27,7 @@ const WORKER_RESIDENT_TOOL_IDS: readonly string[] = [
   'feedback.propose', 'feedback.history', 'feedback.assess', 'feedback.withdraw',
   // Session communication (4)
   'sessions.create', 'terminal.create', 'sessions.message', 'sessions.readMessages', 'waitFor', 'sessions.setArchived',
+  'sessions.interrupt', // Only the authenticated Worker's own pending delegation, never a session target.
   ...WORKFLOW_OUTPUT_TOOL_IDS,
   // Session status (5)
   'sessions.setStatus', 'sessions.rename', 'sessions.requestIntegrate', 'sessions.isolate', 'ui.notify',

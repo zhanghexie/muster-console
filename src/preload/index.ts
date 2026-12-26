@@ -293,16 +293,13 @@ const api = {
       ipcRenderer.invoke('sessions:setArchived', id, archived, selectionHint, confirmed),
     setPhase: (id: string, phase: { value: 'idle' | 'needs_you' | 'done'; }) =>
       ipcRenderer.invoke('sessions:setPhase', id, phase),
-    markProcessed: (id: string, confirmed?: string[]) => ipcRenderer.invoke('sessions:markProcessed', id, confirmed),
-    completeAndArchive: (args: { sessionIds: string[]; workspaceId?: string; }) =>
+    markProcessed: (id: string, confirmed?: string[], deliveryRef?: string) =>
+      ipcRenderer.invoke('sessions:markProcessed', id, confirmed, deliveryRef),
+    completeAndArchive: (args: { sessionIds: string[]; workspaceId?: string; deliveryRefs?: Record<string, string> }) =>
       ipcRenderer.invoke('sessions:completeAndArchive', args),
-    review: (args: {
-      sessionId: string;
-      decision: 'passed' | 'rejected' | 'deferred' | 'processed';
-      note?: string;
-      /** R-14：维度门红灯时跳过门强制验收（验收账本留痕 dimension-gate-override） */
-      skipDimensionGate?: boolean;
-    }): Promise<{
+    deliveryPreview: forward<[args: import('../shared/deliveryReview').DeliveryPreviewRequest],
+      import('../shared/deliveryReview').DeliveryPreviewResult>('sessions:deliveryPreview', 1),
+    review: (args: import('../shared/deliveryReview').SessionReviewRequest): Promise<{
       ok: boolean;
       decision?: string;
       merged?: boolean;
@@ -338,9 +335,14 @@ const api = {
       handoverSupplement?: string;
       attachments?: ChatImageAttachment[];
       submissionId?: string;
+      previousQueueId?: string;
       reportWorktreeDiskSpace?: Report;
     }): Promise<import('../shared/worktreeStoragePolicy').WorktreeCreationResult<TaskDelegateResult, Report>> =>
       ipcRenderer.invoke('tasks:delegate', input),
+    observeDelegations: forward<[input: { workspaceId: string; queueId?: string }],
+      { delegations: import('../shared/delegation').DelegationReceipt[] }>('tasks:observeDelegations', 1),
+    cancelDelegation: forward<[input: { workspaceId: string; queueId: string; queueRevision: number }],
+      import('../shared/delegation').DelegationCancellation>('tasks:cancelDelegation', 1),
     recommendIsolate: noArgs<boolean>('sessions:recommendIsolate'),
     /** 新建任务预检：隔离推荐 + 主仓 dirty（null=git 不可用未知） */
     precheck: forward<[workspaceId?: string, rootId?: string, rootsRevision?: number], { isolate: boolean; dirty: boolean | null; }>('sessions:precheck', 3),

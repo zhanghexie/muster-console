@@ -57,6 +57,19 @@ try {
   assert.ok(!workerProjectedCatalog(tools, false).some(entry => entry.name === 'host.ask'));
   assert.throws(() => workerProjectedCatalog([tools[0], tools[0]], true), /Duplicate/);
   const pty = ptyProjectedCatalog(true);
+  const pending = { queueId: 'q', queueRevision: 7 };
+  for (const roster of [pty, workerPresetProjectedCatalog('gui-full', true), workerPresetProjectedCatalog('acp-subset', true),
+    extensionWorkerProjectedCatalog()]) {
+    const def = roster.find(entry => entry.name === 'host.sessions.interrupt').def;
+    assert.deepEqual(Object.keys(def.parameters.properties), ['queueId', 'queueRevision']);
+    assert.deepEqual(routeProjectedHostCall(roster, 'worker', def.name, pending).args, pending);
+    assert.throws(() => routeProjectedHostCall(roster, 'worker', def.name, { sessionId: 'victim' }));
+    assert.throws(() => routeProjectedHostCall(roster, 'worker', def.name, { ...pending, sessionId: 'victim' }));
+    assert.throws(() => routeProjectedHostCall(roster, 'worker', def.name, { queueId: 'q' }));
+  }
+  assert.deepEqual(routeProjectedHostCall(scheduler, 'scheduler', 'host.sessions.interrupt', pending).args, pending);
+  assert.equal(routeProjectedHostCall(scheduler, 'scheduler', 'host.sessions.interrupt', { sessionId: 's' }).args.sessionId, 's');
+  assert.equal(routeProjectedHostCall(scheduler, 'scheduler', 'host.sessions.observe', { queueId: 'q' }).args.queueId, 'q');
   const workflowPty = ptyProjectedCatalog(true, true);
   for (const id of ['workflow.submitOutput', 'workflow.readOutput']) {
     const name = `host.${id}`;

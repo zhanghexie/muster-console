@@ -1,9 +1,10 @@
 import { composerObjectReferences } from '../../../shared/composerObjectReferences';
 import { SCHEDULER_PUBLIC_MESSAGE_PREFIX } from '../../../shared/schedulerForeground';
 import { commitDisplayEdit } from './eventBus';
+import { runWithDeliveryOrigin } from './deliveryOrigin';
 import { publishSchedulerMessage } from './publishMessage';
 import { app } from 'electron';
-import { semanticOperationsFor } from '../../runtimeKernel/semanticOperations';
+import { SemanticOperations, semanticOperationsFor } from '../../runtimeKernel/semanticOperations';
 import { desktopTurnGrants } from '../../desktop/turnGrant';
 /**
  * 回合执行核心：assistant 占位 → runPiProvider 回合 → 收口计划（planOrchestratorTurnClose）
@@ -27,7 +28,8 @@ import { locateAbortedTurn } from '../../../shared/chatTurnRail';
 import { getModeController } from '../providers/modeExtension';
 import { runAsAgentWorkspace, runWithSchedulerDesktopTurnSource } from '../agentScope';
 import { composeReadPathTurnText } from './memoryInjection';
-import {clearRecall,finishRecall,piRecallEpoch} from '../../memory/recallDedup';
+import { DeliveryDeltaTurn } from './deliveryDelta';
+import { clearRecall, finishRecall, piRecallSnapshot } from '../../memory/recallDedup';
 import { expandWorkflowCommand, parseWorkflowCommand } from '../../../shared/workflowCommand';
 import { bindModeController, updatePlanCard } from './planModes';
 import { releaseTurnGate } from './turnGate';
@@ -248,6 +250,9 @@ async function runTurnOwned(
   const wfCmd = host || workbenchRemote ? null : parseWorkflowCommand(text);
   const engineText = wfCmd ? expandWorkflowCommand(wfCmd) : text;
   let releaseWorkspaceContext: (() => void) | undefined;
+  let deliveryDelta: DeliveryDeltaTurn | undefined;
+  let finalSnapshot: ReturnType<typeof piRecallSnapshot>;
+  let turnConfirmed = false;
   try {
     if (workbenchRemote?.signal.aborted) { assistant.aborted = true; return; }
     if (bucket.harnessCleanupFailed) throw new Error(bucket.harnessCleanupFailed);
@@ -267,6 +272,12 @@ async function runTurnOwned(
     if (assistant.aborted || schedulerIsClosing(o)) return;
     const turnText = await composeReadPathTurnText(o.ctx, bucket, wsId, checkedText, host, assistant.id);
     if (assistant.aborted || schedulerIsClosing(o)) return;
+    // An external CLI run or a paired IM turn has no grant to a local branch's
+    // status digest. A restored IM input keeps its host-generated ID on retry.
+    const local = !workbenchRemote && !messagingAssistantIdForUserMessage(cause) &&
+      (!host || !!notification || cause.startsWith('mailbox-wake-'));
+    const mailIds = local && host && cause.startsWith('mailbox-wake-')
+      ? SemanticOperations.activeCauses(o.ctx, `orchestrator:${wsId}`, 'mailbox.wake', cause) : [];
     // A fresh human turn supersedes its previous report. Background wakes preserve it.
     if (!host && !notification) o.ctx.schedulerStatus?.remove(wsId);
     if (!external) bindModeController(o, wsId);
@@ -337,17 +348,27 @@ async function runTurnOwned(
         // provider 的流式 delta/终态章都落新占位；未切分时回落本回合占位
         getAssistant: () => bucket.streamingAssistant ?? assistant
       };
-      return external ? runExternalHarness(o, bucket, external, { ...args, workspaceContext, inputId: causationId })
-        : runPiProvider(args);
+      const sourceId = host || notification ? undefined : workbenchRemote ? causationId : desktopInstructionId;
+      return runWithDeliveryOrigin(bucket, wsId, assistant.id,
+        sourceId, !!workbenchRemote || !!messagingAssistantIdForUserMessage(cause), () => {
+          deliveryDelta = new DeliveryDeltaTurn(o.ctx, bucket, workspaceContext, assistant.id,
+            local || !!workbenchRemote, images?.length, mailIds);
+          args.deliveryDelta = deliveryDelta;
+          return external ? runExternalHarness(o, bucket, external, { ...args, workspaceContext, inputId: causationId })
+            : runPiProvider(args);
+        }, { text: workbenchRemote ? text : args.originalUserText,
+              remoteScope: workbenchRemote?.remoteScope, remoteSignal: workbenchRemote?.signal });
     }));
     if (returningToCore && !assistant.error && !assistant.aborted) {
       if (!handedOverPiFile) throw new Error(t('未能保存调度的交接历史'));
       bucket.schedulerSession?.persistMetadata(bucket.api, handedOverPiFile, true);
       bucket.piSessionFile = handedOverPiFile;
     }
-    finishRecall(bucket,bucket.piSession,piRecallEpoch(bucket.piSession),assistant.id,!assistant.aborted&&!assistant.error&&bucket.streamingAssistant===assistant);
+    turnConfirmed = !assistant.aborted && !assistant.error && bucket.streamingAssistant === assistant && !schedulerIsClosing(o);
+    finalSnapshot = piRecallSnapshot(bucket.piSession);
+    finishRecall(bucket, bucket.piSession, finalSnapshot?.epoch, assistant.id, turnConfirmed);
   } catch (e) {
-    finishRecall(bucket,bucket.piSession,piRecallEpoch(bucket.piSession),assistant.id,false);
+    finishRecall(bucket, bucket.piSession, undefined, assistant.id, false);
     const msg = (e as Error).message;
     // 插话切分后错误章落当前占位（终态可见），未切分即本回合占位
     (bucket.streamingAssistant ?? assistant).error = msg;
@@ -372,6 +393,7 @@ async function runTurnOwned(
       toast: !assistant.schedulerBackground
     });
   } finally {
+    deliveryDelta?.finish(turnConfirmed, finalSnapshot);
     if (bucket.desktopExecution === desktopExecution) {
       bucket.desktopExecution = undefined;
       bucket.desktopPendingSteers = [];

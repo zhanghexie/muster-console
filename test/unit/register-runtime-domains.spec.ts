@@ -34,10 +34,14 @@ function bindings(domains: DomainRegistry, order: string[]) {
     stopMemoryCuratorsAndWait: noop,
     disposeNodeRepl: noop,
     backgroundTasks: { shutdown: noop },
-    mailboxOwner: noop,
+    mailboxOwner: vi.fn(() => { order.push('mailbox-stop'); }),
+    delegateQueue: {
+      start: vi.fn(() => { order.push('delegate-start'); }),
+      shutdown: vi.fn(async () => { await Promise.resolve(); order.push('delegate-stop'); })
+    },
     applyExtensions: vi.fn(async () => {
       order.push('extensions-applied');
-      domains.register({ id: 'extensions', dependsOn: ['background-tasks', 'mailbox-admission'], start: () => {} });
+      domains.register({ id: 'extensions', dependsOn: ['background-tasks', 'mailbox-admission'], start: () => { order.push('extensions-ready'); } });
     })
   };
 }
@@ -71,7 +75,8 @@ describe('registerRuntimeDomains', () => {
       'node-execution',
       'background-tasks',
       'mailbox-admission',
-      'extensions'
+      'extensions',
+      'delegate-queue'
     ]);
     expect(domains.list().find(domain => domain.id === 'scheduler-sessions')?.dependsOn).toEqual([
       'ipc:session',
@@ -81,12 +86,15 @@ describe('registerRuntimeDomains', () => {
     ]);
     expect(domains.list().find(domain => domain.id === 'messaging-admission')?.dependsOn).toEqual(['gui-sessions']);
 
+    expect(input.delegateQueue.start).not.toHaveBeenCalled();
     await domains.startAll();
+    expect(input.delegateQueue.start).toHaveBeenCalledOnce();
+    expect(order.indexOf('extensions-ready')).toBeLessThan(order.indexOf('delegate-start'));
     expect(order.indexOf('extensions-applied')).toBeGreaterThanOrEqual(0);
     expect(order.indexOf('extensions-applied')).toBeLessThan(order.indexOf('event-start'));
     await domains.dispose();
-    expect(order.slice(-6)).toEqual([
-      'messaging-start', 'messaging-admission-stop', 'gui-close', 'scheduler-close', 'phone-apps-stop', 'messaging-release'
+    expect(order.slice(-8)).toEqual([
+      'delegate-start', 'delegate-stop', 'mailbox-stop', 'messaging-admission-stop', 'gui-close', 'scheduler-close', 'phone-apps-stop', 'messaging-release'
     ]);
   });
 
@@ -99,6 +107,7 @@ describe('registerRuntimeDomains', () => {
     await registerRuntimeDomains(input);
 
     await expect(domains.startAll()).rejects.toBe(error);
+    expect(input.delegateQueue.start).not.toHaveBeenCalled();
 
     expect(order.slice(-6)).toEqual([
       'messaging-start', 'messaging-admission-stop', 'gui-close', 'scheduler-close', 'phone-apps-stop', 'messaging-release'

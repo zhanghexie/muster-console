@@ -28,7 +28,7 @@ function browserActor(ctx: AppContext, args?: { __browserOwner?: BrowserActor })
   return args?.__browserOwner ?? { workspaceId: ctx.resolveBubbleWorkspaceId() };
 }
 
-export const browserHost: Record<string, (ctx: AppContext, args: any, options?: { signal?: AbortSignal }) => unknown> = {
+export const browserHost: Record<string, (ctx: AppContext, args: any, options?: { signal?: AbortSignal; assertCurrent?: () => void }) => unknown> = {
   'browser.tabs': (ctx) => toolsFor(ctx).tabsList(),
   'browser.open': (ctx, args: { url?: string; __browserOwner?: BrowserActor }) =>
     toolsFor(ctx).open(args?.url, browserActor(ctx, args)),
@@ -126,11 +126,11 @@ export const browserHost: Record<string, (ctx: AppContext, args: any, options?: 
   'browser.upload': async (
     ctx,
     args: { tabId: string; target: string; files: string[]; workspaceId?: string },
-    options?: { signal?: AbortSignal }
+    options?: { signal?: AbortSignal; assertCurrent?: () => void }
   ) => {
     const scope = uploadScope(ctx, args?.workspaceId);
     const snapshot = await snapshotUploadFiles(args?.files, scope.cwd, scope.dirs);
-    const assertCurrent = () => { options?.signal?.throwIfAborted(); scope.assertCurrent(); };
+    const assertCurrent = () => { options?.signal?.throwIfAborted(); options?.assertCurrent?.(); scope.assertCurrent(); };
     let cleanupError: unknown;
     let result: unknown;
     try {
@@ -145,7 +145,7 @@ export const browserHost: Record<string, (ctx: AppContext, args: any, options?: 
             { dangerous: true, signal: options?.signal }
           ));
           if (!confirmed) throw new Error('File assignment was not authorized');
-          options?.signal?.throwIfAborted();
+          assertCurrent();
         });
     } finally {
       try { await snapshot.cleanup(); } catch (error) { cleanupError = error; console.warn('[browser] upload snapshot cleanup failed:', String(error)); }

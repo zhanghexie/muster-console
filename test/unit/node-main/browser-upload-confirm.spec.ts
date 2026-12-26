@@ -29,3 +29,12 @@ it('rechecks cancellation after confirmation and always releases snapshots', asy
   await expect(browserHost['browser.upload'](ctx, { tabId: 'tab', target: '#file', files: ['/allowed/a.txt'] }, { signal: controller.signal })).rejects.toThrow();
   expect(fixture.assigned).not.toHaveBeenCalled(); expect(fixture.cleanup).toHaveBeenCalledOnce();
 });
+it('rejects a superseded Worker approval before assigning files', async () => {
+  let current = true;
+  const ctx = { browser: {}, ui: { confirm: async () => { current = false; return { confirmed: true }; } } } as unknown as AppContext;
+  await expect(browserHost['browser.upload'](ctx, { tabId: 'tab', target: '#file', files: ['/allowed/a.txt'] }, {
+    assertCurrent() { if (!current) throw new Error('stale_delivery'); }
+  })).rejects.toThrow('stale_delivery');
+  expect(fixture.assigned).not.toHaveBeenCalled();
+  expect(fixture.cleanup).toHaveBeenCalledOnce();
+});

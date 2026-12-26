@@ -323,6 +323,8 @@ export interface GuiChatMessage {
   interactionHistory?: import('./humanInteraction').HumanInteraction[];
   /** plan 模式提取的计划卡（挂在提取到计划的 assistant 消息上；执行进度原地更新） */
   plan?: PlanCard;
+  /** Host input that authorized this Worker plan. No task text or reusable permission. */
+  planDeliveryInputId?: string;
   error?: string;
   aborted?: boolean;
   /** Host settlement time, after execution resources are released. Missing in legacy/interrupted history. */

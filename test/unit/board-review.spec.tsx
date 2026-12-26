@@ -2,7 +2,7 @@
  * 看板保留状态与会话入口；不显示专属快捷操作。
  */
 import React from 'react';
-import { act, render, screen, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { StoreProvider } from '../../src/renderer/src/store';
 import { BoardCard } from '../../src/renderer/src/panels/BoardCard';
@@ -13,6 +13,7 @@ import { currentApiMock } from './helpers/api-mock';
 import type { SessionMeta } from '../../src/shared/types';
 
 const WS = [{ id: 'ws-a', path: 'E:/demo/a', name: 'Alpha', openedAt: 1 }];
+const delivery = { assignmentId: 'worker:s', deliveryRef: 'round-2-v3', round: 2 };
 
 function sess(partial: Partial<SessionMeta> & Pick<SessionMeta, 'id' | 'name'>): SessionMeta {
   return {
@@ -122,6 +123,102 @@ describe('看板待验收（P12/R4）', () => {
     await user.pointer({ keys: '[MouseRight]', target: card! });
     await user.click(await screen.findByRole('menuitemcheckbox', { name: '标记完成并归档' }));
     expect(currentApiMock().mockOf('sessions.markProcessed')).toHaveBeenCalledWith('s-proc');
+  });
+
+  it('合入同时绑定菜单交付版本、预览仓库和逐项人工判断', async () => {
+    const user = userEvent.setup();
+    const mock = currentApiMock();
+    seed([sess({ id: 's', name: '多仓验收', worktreePath: 'tree', worktreeBranch: 'feat', workerDelivery: delivery })]);
+    mock.override('sessions.deliveryPreview', async () => ({
+      ok: true, round: 2, deliveryRef: delivery.deliveryRef, previewRef: 'git-v1',
+      candidate: ['engine', 'plugin'].map(name => ({ repository: name, name, source: 'feat',
+        sourceCommit: name + '-src', target: 'release', targetCommit: name + '-dst' })),
+      criteria: [{ id: 'a', description: '包含操作记录', kind: 'review', required: true }],
+      checks: [{ id: 'a', manual: true, required: true, status: 'unchecked' },
+        { id: 'b', required: false, status: 'fail', reason: 'literal-missing' }],
+      evidence: ['mail-one', 'mail-two']
+    }));
+    mock.override('sessions.review', async () => ({ ok: true }));
+    render(<StoreProvider><BoardPanel /></StoreProvider>);
+    const title = await screen.findByRole('button', { name: '多仓验收' });
+    await user.pointer({ keys: '[MouseRight]', target: title.closest('.board-card')! });
+    await user.click(await screen.findByRole('menuitemcheckbox', { name: '验收并合入' }));
+    const dialog = await screen.findByRole('dialog', { name: /第 2 轮交付/ });
+    expect(mock.mockOf('sessions.deliveryPreview')).toHaveBeenCalledWith({ sessionId: 's', deliveryRef: delivery.deliveryRef });
+    expect(dialog.textContent).toContain('feat@engine-src → release@engine-dst');
+    expect(dialog.textContent).toContain('feat@plugin-src → release@plugin-dst');
+    expect(dialog.textContent).toContain('建议项 · 检查未通过 · 缺少要求的文字');
+    expect(dialog.textContent).toContain('包含操作记录');
+    const accept = within(dialog).getByRole('button', { name: '验收并合入' });
+    await user.click(accept);
+    expect(mock.mockOf('sessions.review')).not.toHaveBeenCalled();
+    await user.click(within(dialog).getByLabelText('判断依据'));
+    await user.click(await screen.findByRole('option', { name: 'mail-two' }));
+    await user.type(within(dialog).getByLabelText('通过理由（必填）'), '记录完整');
+    await user.click(accept);
+    expect(mock.mockOf('sessions.review')).toHaveBeenCalledWith({
+      sessionId: 's', decision: 'passed', deliveryRef: 'round-2-v3', previewRef: 'git-v1',
+      judgments: [{ id: 'a', evidence: 'mail-two', reason: '记录完整' }]
+    });
+  });
+
+  it.each([
+    [{ deliveryRef: 'another-version' }, '交付版本已变化'],
+    [{ checks: [{ id: 'required', required: true, status: 'unchecked' }] }, '必需检查尚未全部通过'],
+    [{ canPass: false, block: 'candidate-changed' }, '交付版本已变化']
+  ] as const)('版本漂移或必需项未核实阻止提交 %o', async (override, message) => {
+    const user = userEvent.setup();
+    const mock = currentApiMock();
+    seed([sess({ id: 's', name: '版本漂移', workerDelivery: delivery })]);
+    mock.override('sessions.deliveryPreview', async () => ({
+      ok: true, round: 2, deliveryRef: delivery.deliveryRef, checks: [], evidence: [], ...override
+    }));
+    render(<StoreProvider><BoardPanel /></StoreProvider>);
+    const title = await screen.findByRole('button', { name: '版本漂移' });
+    await user.pointer({ keys: '[MouseRight]', target: title.closest('.board-card')! });
+    await user.click(await screen.findByRole('menuitemcheckbox', { name: '验收并归档' }));
+    expect((await screen.findByRole('alert')).textContent).toContain(message);
+    const accept = screen.getByRole('button', { name: '验收并归档' });
+    expect(accept.hasAttribute('disabled')).toBe(true);
+    await user.click(accept);
+    expect(mock.mockOf('sessions.review')).not.toHaveBeenCalled();
+  });
+
+  it('处理会话的二次中断确认沿用原始交付版本', async () => {
+    const user = userEvent.setup();
+    const mock = currentApiMock();
+    seed([sess({ id: 's', name: '已有交付', workerDelivery: delivery })]);
+    mock.override('sessions.markProcessed', async () => ({ archiveConfirmation: ['active-child'] }));
+    render(<StoreProvider><BoardPanel /></StoreProvider>);
+    const title = await screen.findByRole('button', { name: '已有交付' });
+    await user.pointer({ keys: '[MouseRight]', target: title.closest('.board-card')! });
+    await user.click(await screen.findByRole('menuitemcheckbox', { name: '标记完成并归档' }));
+    await user.click(await screen.findByRole('button', { name: '停止并归档' }));
+    await waitFor(() => expect(mock.mockOf('sessions.markProcessed').mock.calls).toEqual([
+      ['s', undefined, delivery.deliveryRef], ['s', ['active-child'], delivery.deliveryRef]
+    ]));
+  });
+
+  it('取消预览后迟到的响应不能重新打开确认或提交已失效的判断', async () => {
+    const user = userEvent.setup();
+    const mock = currentApiMock();
+    seed([sess({ id: 's', name: '取消预览', workerDelivery: delivery })]);
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    mock.override('sessions.deliveryPreview', async () => {
+      await pending;
+      return { ok: true, round: 2, deliveryRef: delivery.deliveryRef, checks: [], evidence: [] };
+    });
+    render(<StoreProvider><BoardPanel /></StoreProvider>);
+    const title = await screen.findByRole('button', { name: '取消预览' });
+    await user.pointer({ keys: '[MouseRight]', target: title.closest('.board-card')! });
+    await user.click(await screen.findByRole('menuitemcheckbox', { name: '验收并归档' }));
+    const dialog = await screen.findByRole('dialog', { name: '验收「取消预览」' });
+    expect(within(dialog).getByRole('button', { name: '验收并归档' }).hasAttribute('disabled')).toBe(true);
+    await user.click(within(dialog).getByRole('button', { name: '取消' }));
+    await act(async () => { release(); await pending; });
+    expect(screen.queryByRole('dialog', { name: /取消预览/ })).toBeNull();
+    expect(mock.mockOf('sessions.review')).not.toHaveBeenCalled();
   });
 
 });

@@ -75,8 +75,10 @@ test('停止、失败重试和清空重建后仍能发送，不调用旧扩展�
 
   await send('wait for local question');
   await expect.poll(model.requests).toBe(1);
-  await expect(panel.getByText('Local pending question', { exact: true })).toBeVisible();
-  await expect(panel.getByRole('button', { name: 'Continue local test', exact: true })).toBeVisible();
+  // The pending-question shortcut repeats the title. Verify the actual interactive question.
+  const question = panel.locator('.ac-uq');
+  await expect(question.getByText('Local pending question', { exact: true })).toBeVisible();
+  await expect(question.getByRole('button', { name: 'Continue local test', exact: true })).toBeVisible();
   await panel.getByRole('button', { name: '停止', exact: true }).click();
   await expect.poll(async () => (await history()).some(message => message.userQuestion?.status === 'aborted')).toBe(true);
   await idle();

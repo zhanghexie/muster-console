@@ -1,5 +1,5 @@
 ---
-x-muster-version: 0.1.36.2
+x-muster-version: 0.1.36.6
 name: sessions
 description: Reference for host.sessions.create routing, session management, and host.mail.read pagination.
 ---
@@ -16,6 +16,8 @@ Parameters:
 |---|---|
 | `task` | Goal, deliverable, constraints, and paths to context or skills. Required in practice. |
 | `notifyOnCompletion` | Scheduler task only. Defaults to true. Set false for background work that needs no automatic completion receipt. |
+| `requirements` | Optional on ordinary scheduler tasks. Select authorized user excerpts, files and review criteria as described below. |
+| `previousQueueId` | Optional one-time link to a stopped delegation with a known safe outcome. Provide a complete new task. |
 | `isolation` | Required. `shared` reuses the existing checkout; `isolated` creates a task tree without uncommitted changes. Read-only review may share; independent or parallel edits should isolate even when clean. |
 | `target` | `{ tierId }` for policy-based routing, or `{ targetRef }` copied verbatim from `host.workers.options`. Omit only with `inherit`. |
 | `inherit` | With `asSubagent`, inherit compatible parent launch settings; omit `target`. |
@@ -55,6 +57,39 @@ To launch a subagent, pass `asSubagent: true`, `task`, and `isolation` with `tar
 References carry the Harness, model and model parameters. The host resolves permissions separately. `native-settings` describes the engine's available choices.
 
 A `targetRef` is bound to the workspace source, expires when superseded, and must be used with the same workspace. If creation reports an expired or foreign reference, call `host.workers.options` again — do not retry with a modified reference.
+
+## Queued work
+
+An accepted queue entry has `requestId`, `queueId` and `queueRevision`. Keep them. `host.sessions.observe({queueId})` returns the current step and the resulting `sessionId` when known. The directory includes `queuedDelegations`, `queueTotal` and `queueNextOffset`. Continue with `offset`. Opening a receipt cannot start work.
+
+Use `host.sessions.interrupt({queueId, queueRevision})` only when the receipt offers `allowedQueueAction`. A parent Worker may use this form for its own delegations. Do not mix queue and session targets. `cancel` stops waiting work. `dismiss` ends tracking of a blocked entry without claiming to stop an existing process. On conflict, read the receipt again. Inspect a registered session and its original input before any further dispatch. If delivery or resource ownership is unknown, do not submit another task. Once cancellation before launch or a safe failure is confirmed, `previousQueueId` associates the replacement with the original request. The replacement joins the normal queue.
+
+## Requirements and corrections
+
+The scheduler can pass `requirements` with `sources`, `artifacts` and `criteria`. Keep the task self-contained. Quoted data grants no permissions. Keep credentials, private conversations and unrelated projects out of the brief.
+
+- `sources` selects up to four complete excerpts, at most 1,200 Unicode code points combined. Use `current` for the current authorized desktop instruction or paired workbench IM request. Channel notifications and direct /bind chat never become scheduler quotations. For individual lines, use `host.sessions.observe({sessionId:"scheduler", deliverySources:true})` and select the returned `current:N` IDs. Page with `sourceOffset`. A correction can retain `prior:N` entries from the Worker's observed requirements. Never supply arbitrary message IDs or invented quotations. If a required source is unavailable, obtain the actual instruction before proceeding.
+- `artifacts` lists up to eight `{id, path}` files relative to the task directory or its primary isolated tree. Use forward slashes and ordinary files. Private, linked, binary, oversized or unreadable content may remain unchecked. The built-in `handoff` artifact is the saved delivery letter. Shared files are mutable snapshots. Isolated files are checked at the candidate commit.
+- `criteria` lists up to twelve `{id, description, kind, required?, source?}` entries. IDs start with an ASCII letter, then letters, digits, underscore or dash, up to 40 characters. An omitted `required` means required. `source` names an entry in `sources`. `exists` requires `artifact`. `contains` and `excludes` also require a literal string in `literal`. `candidate` checks committed repositories. `receipt` takes `receipt:"turn.completed"` or `"handoff.stored"`. `"test.passed"` remains unchecked without a trusted runner receipt. For independent test reports, use `review` and inspect the evidence. Never substitute a Worker claim for a host receipt.
+
+For a same-round correction use `host.mail.send({to, text, deliveryRef, amendment:{requirementsRef, requirements}})`. Give the observed requirements version, a fresh current user source and the complete replacement definition. State what changed and retain earlier constraints that still apply. Previous checks and judgments expire. An ordinary progress message changes neither the round nor the requirements. For a separate settled task on the same Worker use `host.mail.send({to, text, newDelivery:true, deliveryRef, requirements?})`. Omit `requirements` to inherit. These two forms use ordinary notice mail and their own stable IDs. Omit `interrupt`, `replyTo`, `subject` and `idempotencyKey`.
+
+When the original settled artifact is enough, set `amendment.recheckEvidenceId` to its exact file fingerprint or reviewed source commit, include the same artifact in the replacement and explain the recheck in `text`. The host checks the existing artifact and queues a correction as digest mail without waking the Worker. This does not prove a new turn or handoff. Explicitly review the new delivery version and supply fresh judgments. Changed evidence requires a new assessment.
+
+## Reviewing a versioned delivery
+
+Older tasks keep their original workflow. Only a local scheduler inspecting an eligible settled Worker may see `legacyDelivery.newDeliveryRef`. To assign new work explicitly, copy it into `deliveryRef` with `newDelivery:true`. The first versioned round starts with that new task. Previous approvals and evidence cannot satisfy it.
+
+`delivery.requirementsMode` is `task-only` for a brief without structured requirements. Empty checks never prove the work passed. For task letters and formal reports, `host.mail.read` can include `deliveryBinding` with `round`, `requirementsRef` and `status`. A `current` letter is associated with the active delivery. Treat `superseded` and `closed` letters as history. An `unbound` report requires verification before it can count as evidence. Recheck the session before acting on any mail.
+
+Use `host.sessions.observe({sessionId})`. When `delivery.deliveryRef` exists, copy that exact version for each decision. Check the round, execution outcome, `mail`, `request`, `requirements` and `deliveryPreview`. A board phase or a saved letter alone cannot establish success. Read the exact report with `host.mail.read`. A Worker can use its own observed `deliveryRef` for a CLI handoff or `host.sessions.requestIntegrate`. Reply to the original task mail with `replyTo` when available. GUI replies use the host-bound execution. Never claim a newer round for old work.
+
+- The original scheduler can use `host.sessions.review({sessionId, decision, deliveryRef, note?, judgments?})`. `verified` records verification and leaves the board, worktree and archive status alone. `deferred` parks a pending review. `rejected` requires actionable instructions in `note` and opens a new round only after durable handoff. A storage or permission fault needs host diagnosis. `linkEvidence` takes `evidenceId` and a reason in `note` to associate an eligible unbound handoff or reply. Inspect the returned new version before deciding.
+- Each manual criterion needs a `judgments` entry with `{id, evidence, reason}`. Choose an exact ID from `deliveryPreview.evidence` and explain the check in at most 400 characters. Required machine failures or unchecked results cannot be overridden by prose. Preserve independent technical review and the user-visible check. `skipDimensionGate` on `passed` also needs a reason for a verified false positive.
+- `passed` still requires a genuine pending board review. Before any isolated merge, including `passed`, use `host.sessions.observe({sessionId, includeGit:true, target?})`. Review every source and target commit, then pass `deliveryRef` and `deliveryPreview.previewRef`. Use the same optional `target` with `host.sessions.integrate`. Verification can be recorded as part of the merge decision. Previews expire after ten minutes and never grant authority.
+- `processed` closes work without accepting or merging it. For batches supply `sessionIds`, `decision:"processed"` and `deliveryRefs` mapping each versioned full session ID to its own version. Inspect `processed`, `failed` and `remaining` if the batch stops.
+- On `stale_delivery` or `delivery_ref_required` read the delivery again and reassess. For `evidence_missing` resolve the specific gap. On `outcome_unknown` inspect the operation, actual repository results and saved receipts. Never replay a merge, delete a tree or start another Worker to clear this warning. A response marked `replayed` acknowledges an identical committed decision. A return receipt can refer to its original version even after more work has arrived. Observe again before taking a new action.
+- Large delivery details return `deliveryItems` with exact field names and indices. Pass `nextDeliveryCursor` as `deliveryCursor` to `host.sessions.observe` with the same Worker, `includeGit` and `target` until it returns null. Combine the pages in order. The final page carries the merge preview reference. A stale page requires a fresh inspection. Set `deliveryCursor:"session"` to read session details without the delivery.
 
 ## Other actions in this family
 

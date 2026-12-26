@@ -14,7 +14,7 @@ export type WorkbenchSchedulerResult =
 
 /** Host-only paired IM admission. The initiating caller owns the exact assistant result. */
 export async function sendWorkbenchRemote(scheduler: Scheduler, text: string, workspaceId: string, requestId: string,
-  signal: AbortSignal, isCurrent: () => boolean): Promise<WorkbenchSchedulerResult> {
+  signal: AbortSignal, isCurrent: () => boolean, remoteScope?: string): Promise<WorkbenchSchedulerResult> {
   if (schedulerIsClosing(scheduler) || signal.aborted || !isCurrent()) return { status: 'unavailable' };
   if (scheduler.isBusy(workspaceId)) return { status: 'busy' };
   const { userMessageId, assistantMessageId } = messagingTurnIdentity(requestId);
@@ -37,7 +37,7 @@ export async function sendWorkbenchRemote(scheduler: Scheduler, text: string, wo
       onAccepted: () => { accepted = true; },
       onSkipped: () => { skipped = true; },
       beforeStart: () => !signal.aborted && isCurrent(),
-      workbenchRemote: { assistantId: assistantMessageId, signal, settle: message => { settled = message; } }
+      workbenchRemote: { assistantId: assistantMessageId, signal, remoteScope, settle: message => { settled = message; } }
     });
   } catch {
     return { status: 'unknown' };

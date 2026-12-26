@@ -3,6 +3,7 @@ import { createHash, randomInt, randomUUID } from 'node:crypto';
 import { writeTextAtomicSync } from '../atomicJson';
 import type { WorkbenchRemoteInput, WorkbenchRemoteMethod, WorkbenchRemoteReply } from './messagingHost';
 import type { LogicalRemoteScope } from './logicalChannelService';
+import { messagingDeliveryScope } from './sessionAuthority';
 
 type Binding = {
   id: string; channelKey: string; botId: string; conversationId: string; threadId?: string;
@@ -62,6 +63,7 @@ function error(code: string, message: string) { return { ok: false as const, err
 /** Desktop-issued pairing. Transport login never grants authority to arbitrary message senders. */
 export class RemoteBindingService {
   private document?: Document;
+  private deliveryScopes?: { bindings: Binding[]; allowed: Set<string> };
   private readonly challenges = new Map<string, Challenge>();
   private readonly guidance = new Map<string, number>();
   private readonly seen = new Map<string, number>();
@@ -71,6 +73,16 @@ export class RemoteBindingService {
   constructor(private readonly options: Options) { this.now = options.now ?? Date.now; }
 
   stopAdmission(): void { this.admission.abort(); this.challenges.clear(); }
+
+  /** Recheck a queued delegation against the current pairing generation, including after restart. */
+  isRemoteDeliveryAuthorized(scope: string): boolean {
+    if (this.admission.signal.aborted || !/^[a-f0-9]{64}$/.test(scope)) return false;
+    const { bindings } = this.read();
+    if (this.deliveryScopes?.bindings !== bindings) {
+      this.deliveryScopes = { bindings, allowed: new Set(bindings.map(b => messagingDeliveryScope(b, b.id))) };
+    }
+    return this.deliveryScopes.allowed.has(scope);
+  }
 
   async manageAccount(channel: string, method: WorkbenchRemoteMethod, payload: unknown, signal: AbortSignal,
     snapshot: () => Promise<unknown>): Promise<unknown> {

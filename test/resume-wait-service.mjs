@@ -75,6 +75,17 @@ try {
   busy = false; await service.tick();
   assert.equal(store.get(late.id).state, 'consumed');
   assert.match(delivered.at(-1).content, /原文\n  下一步/);
+  assert.match(delivered.at(-1).content, /late reply/);
+  for (const to of ['scheduler', 'orchestrator:ws']) {
+    const wait = service.arm('orchestrator:ws', 'ws', { condition: { kind: 'mail' }, note: 'Check inbox' });
+    service.mail('ws', { to, id: 'private-mail', from: 'private-worker', subject: 'private-subject',
+      text: 'private-body', replyTo: 'private-reply', meta: { deliveryScope: 'private-group' }, ts: now });
+    assert.deepEqual(JSON.parse(store.get(wait.id).trigger), { mail: true, untrusted: true });
+    await service.tick();
+    assert.equal(store.get(wait.id).state, 'consumed');
+    assert.match(delivered.at(-1).content, /Check inbox/);
+    assert.doesNotMatch(delivered.at(-1).content, /private-/);
+  }
   const state = arm({ kind: 'session', sessionId: 'child', phase: 'needs_you' });
   service.session('child', 'idle', {});
   assert.equal(store.get(state.id).state, 'armed');

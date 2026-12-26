@@ -88,6 +88,7 @@ HTML `srcDoc` 保留不开放同源的沙箱，无法依赖父页 SameSite Cooki
 
 - **invoke**：默认按 `ns:method` 命名，shim 里 `CHANNEL_OVERRIDES` 存例外
   （`sessions.delegate→tasks:delegate`、
+  `sessions.observeDelegations→tasks:observeDelegations`、`sessions.cancelDelegation→tasks:cancelDelegation`、
   `agentSession.historyRange→agentSession:getHistoryRange`、
   `workspaces.listFiles→workspace:listFiles`、`app.bootWait→app:boot:wait`、
   `app.logDir→app:log-dir`、`usage.llmCall→usage:llm-call`）。多位置参数通道由

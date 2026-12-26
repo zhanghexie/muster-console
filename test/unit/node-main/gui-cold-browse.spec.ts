@@ -152,6 +152,22 @@ it('checks the active plan ID before changing a cold plan card', async () => {
   } finally { await chat.close(); }
 });
 
+it('rejects a restored Worker plan when the delivery was amended during review', async () => {
+  const chat = coldIpc([{ id: 'old-plan', role: 'assistant', ts: 4000, finishedAt: 4001, parts: [],
+    planDeliveryInputId: 'old-mail', plan: { active: true, markdown: 'Original plan', status: 'pending',
+      steps: [{ step: 1, text: 'Old step', completed: false }] } }]);
+  try {
+    chat.meta.guiMode = 'plan';
+    chat.meta.meta = { workerCompletionNotice: 'enabled' };
+    chat.meta.workerDelivery = { assignmentId: 'worker:' + chat.meta.id, origin: { inputId: 'new-mail', requestId: 'task' },
+      round: 1, revision: 5, review: 'working', requirementsRef: 'q2', deliveryRef: 'd5' };
+    const result = await chat.invoke('agentSession:planAction', { sessionId: chat.meta.id, action: 'execute', messageId: 'old-plan' });
+    expect(result).toMatchObject({ ok: false });
+    expect(startTurn).not.toHaveBeenCalled();
+    expect(chat.host.getHistoryRange(chat.meta.id, undefined, 1)?.messages[0]?.plan?.status).toBe('pending');
+  } finally { await chat.close(); }
+});
+
 it.each(['permissions', 'mode'])('persists cold %s changes without materialization', async change => {
   const chat = coldIpc();
   chat.meta.runtime = 'pi';

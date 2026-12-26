@@ -40,6 +40,7 @@ try {
   assert.equal(appendGuiHostContext('', context), context, 'image-only input has no leading separator');
   const text = buildGuiWorkerSystemPrompt(base);
   assert.ok(text.length < 2170, 'the first message stays compact with the host introduction, memory and reminders');
+  assert.doesNotMatch(text, /deliveryRef/, 'GUI execution is bound by the host without CLI instructions');
   assert.match(text, /^Muster Console opens or resumes your Harness session\. Your Harness makes model calls/);
   assert.match(text, /You are the Worker for this chat\. Your session ID in Muster is gui-session\./);
   const expertIntro = buildGuiWorkerSystemPrompt({ ...base, isExpertFriend: true });

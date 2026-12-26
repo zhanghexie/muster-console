@@ -21,7 +21,9 @@ import { getToolDef, resolveToolCallArgs } from '../../capabilities/catalog';
 import { schedulerProjectedCatalog } from '../../capabilities/catalog/projectedCatalog';
 import { serializeModelToolResult } from '../../capabilities/executor';
 import { hostToolPermissionClass } from '../../../shared/hostTools';
-import { currentToolInvocation } from '../../runtimeKernel/toolInvocation';
+import { currentToolInvocation, runOutsideToolInvocation } from '../../runtimeKernel/toolInvocation';
+import { captureDeliveryTurn } from './deliveryOrigin';
+import { isMessagingAssistantMessageId } from '../../messaging/sessionAuthority';
 import type { SchedulerHarnessCheckpoint } from '../../runtimeKernel/schedulerSqlite';
 import { workerCatalogEnvironment } from '../../tasks/workerRoutingCatalog';
 import { assertWorkspaceExecutionContextCurrent } from '../../workspaceExecutionContext';
@@ -38,7 +40,7 @@ import { dispatchHarness, schedulerDriverIdentity } from './harnessIdentity';
 import type { OrchestratorHost } from './internal';
 import type { WsAgentBucket } from './types';
 
-type NativeRunArgs = Pick<PiRunArgs, 'text' | 'assistant' | 'images' | 'onNotification' | 'notification' | 'onPublish' |
+type NativeRunArgs = Pick<PiRunArgs, 'text' | 'assistant' | 'images' | 'onNotification' | 'notification' | 'onPublish' | 'deliveryDelta' |
   'originalUserText' | 'emit' | 'literalText'> & { workspaceContext: WorkspaceExecutionContext; inputId?: string };
 
 function handoverHistoryTool(userData: string, id: string): GuiHostTool {
@@ -78,6 +80,7 @@ function schedulerTools(o: OrchestratorHost, args: NativeRunArgs, signal: AbortS
   authority: ReturnType<typeof createPromptAuthorityScope>): GuiHostTool[] {
   const projected = schedulerProjectedCatalog();
   const workspace = args.workspaceContext;
+  const withDelivery = captureDeliveryTurn(workspace.workspaceId);
   const tools: GuiHostTool[] = projected.map(({ name, def }) => ({
     id: name, label: name, description: def.description,
     parameters: (getToolDef(name) ?? def).parameters as Record<string, unknown>,
@@ -88,9 +91,12 @@ function schedulerTools(o: OrchestratorHost, args: NativeRunArgs, signal: AbortS
       const callId = currentToolInvocation()?.toolCallId ?? randomUUID();
       const parsed = resolveToolCallArgs(raw);
       if (!parsed.ok) return serializeModelToolResult({ ok: false, error: parsed.error }, name, raw);
-      const result = await authority.run(() => executeSchedulerCatalogTool(o.ctx, projected, name, parsed.args, {
-        workspace, callerId: `workspace:${workspace.workspaceId}`, callId, signal: toolSignal
-      }));
+      // The gateway has only the native call ID. Restore this scheduler's turn
+      // before creating the authenticated tool invocation for nested actions.
+      const result = await withDelivery(() => runOutsideToolInvocation(() =>
+        authority.run(() => executeSchedulerCatalogTool(o.ctx, projected, name, parsed.args, {
+          workspace, callerId: `workspace:${workspace.workspaceId}`, callId, signal: toolSignal
+        }))));
       return serializeModelToolResult(result, name, (parsed.args ?? {}) as Record<string, unknown>);
     }
   }));
@@ -169,6 +175,11 @@ export async function runExternalHarness(o: OrchestratorHost, bucket: WsAgentBuc
   let active = false;
   let newHandoverId: string | undefined;
   let receipt: SchedulerHarnessCheckpoint | undefined;
+  const remote = args.deliveryDelta?.remoteTurn || args.literalText;
+  const checkpoint = (value: SchedulerHarnessCheckpoint) => {
+    if (remote) args.deliveryDelta?.saveRemoteCheckpoint(value);
+    else bucket.schedulerSession?.setHarnessCheckpoint(value);
+  };
 
   try {
     batch = await delivery?.prepare() ?? null;
@@ -205,11 +216,12 @@ export async function runExternalHarness(o: OrchestratorHost, bucket: WsAgentBuc
     assertCurrent();
 
     const key = createHash('sha256').update(JSON.stringify([environment, workspace, selection, model, parameters])).digest('hex');
-    const saved = bucket.schedulerSession?.getHarnessCheckpoint();
+    const saved = remote ? args.deliveryDelta?.remoteCheckpoint() : bucket.schedulerSession?.getHarnessCheckpoint();
     const assistantAt = bucket.display.indexOf(args.assistant);
     let prior: ChatMessage | undefined;
     for (let index = assistantAt - 1; index >= 0; index--) {
       const message = bucket.display[index]!;
+      if (!remote && isMessagingAssistantMessageId(message.id)) continue;
       if (message.role === 'assistant' && !message.local && !message.id.startsWith(SCHEDULER_PUBLIC_MESSAGE_PREFIX)) {
         prior = message;
         break;
@@ -267,12 +279,11 @@ export async function runExternalHarness(o: OrchestratorHost, bucket: WsAgentBuc
     catch (error) {
       if (error instanceof ConnectionCleanupError) {
         bucket.harnessCleanupFailed = t('调度 Harness 回收失败，请重启工作台后重试：{{message}}', { message: redactSecrets(error.message, collectEnvSecrets(process.env)) });
-      } else if (resume && !signal.aborted) bucket.schedulerSession?.setHarnessCheckpoint({ key });
+      } else if (resume && !signal.aborted) checkpoint({ key });
       throw error;
     }
     assertCurrent();
     const native = connection;
-    const nativeText = [batch?.content, args.text].filter(Boolean).join('\n\n');
     const inputId = args.inputId || args.assistant.id;
     const expectedContext = systemPromptAppend ? firstGuiUserMessageContext(input) : '';
     let contextSubmitted = false;
@@ -280,6 +291,7 @@ export async function runExternalHarness(o: OrchestratorHost, bucket: WsAgentBuc
     const readTerminal = async () => {
       for await (const event of native.events) {
         if (signal.aborted) return;
+        if (submitted) args.deliveryDelta?.observeNative(event);
         if (event.type === 'resume-token') token = event.token;
         else if (event.type === 'engine-input') {
           if (expectedContext && event.identity.userMessageId === inputId && event.identity.assistantMessageId === args.assistant.id) {
@@ -302,12 +314,15 @@ export async function runExternalHarness(o: OrchestratorHost, bucket: WsAgentBuc
     });
     try {
       // Freeze the latest binding before a native submission that may leave side effects.
-      bucket.schedulerSession?.setHarnessCheckpoint({ key });
+      checkpoint({ key });
       active = true;
       const terminal = readTerminal();
       const send = Promise.resolve().then(() => {
         assertCurrent();
         delivery?.beforeSubmit?.();
+        const turnText = args.deliveryDelta?.prepareNative(args.text, key, inputId, resume, batch ?? undefined,
+          expectedContext.length) ?? args.text;
+        const nativeText = [batch?.content, turnText].filter(Boolean).join('\n\n');
         submitted = true;
         return native.send(nativeText || HOST_NOTIFICATION_TRIGGER, args.images, parameters, {
           userText: args.originalUserText, literalText: args.literalText,
@@ -347,7 +362,7 @@ export async function runExternalHarness(o: OrchestratorHost, bucket: WsAgentBuc
         });
         throw new Error(bucket.harnessCleanupFailed);
       }
-      if (receipt) bucket.schedulerSession?.setHarnessCheckpoint(receipt);
+      if (receipt) checkpoint(receipt);
       if (newHandoverId && !receipt) {
         await deleteSessionHandover(userData, newHandoverId).catch(error => console.warn('[scheduler Harness] handover cleanup failed', error));
       }

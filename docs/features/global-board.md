@@ -91,7 +91,16 @@ GUI 会话记录写失败时，状态列将会话卡移到「需要你」，卡�
 
 卡片显示共用会话行和可用的最新助手正文预览；状态列归属由文件夹标题或当前工作区过滤表达，不再重复显示工作区名。标题是可聚焦 button。验收摘要不常显短 ID、不重复标题和分支；summary 准确标为「说明」，label 不冒充测试证据，截断说明保留完整 title。相对时间与左侧会话列表一致，取 lastUsedAt（缺省 createdAt），由时间子组件刷新，不依赖 memo 卡片父级变化。
 
-需要你卡片点击后进入会话处理审批、提问或异常；不在卡片上提供通过、打回、搁置等快捷按钮。批量仅选待验收集合，后端再次校验，已退出且未闭环的会话仍需要处理。
+需要你卡片点击后进入会话处理审批、提问或异常。通过、打回、搁置没有卡片快捷按钮。右键菜单根据打开时的会话快照提供验收或维度门处理。已退出且未闭环的会话仍需要处理。
+
+### 人工验收与交付版本
+
+- 普通 Worker 带 `workerDelivery.deliveryRef` 时，选择验收先调用 `sessions:deliveryPreview({sessionId, deliveryRef})`。沿用 `AppConfirmDialog` 显示交付轮次、实际动作与逐项检查结果。无逐项条件时明确标注。隔离任务逐仓列出仓库、源分支及提交、目标分支及提交。预览尚未完成、版本不符、缺少合入预览引用时不能确认。取消后迟到的预览不会重开窗口。
+- 必需机检项失败或未核验时禁止通过，建议项单独提示。人工条件在同一确认框选择宿主列出的依据并填写理由。提交时只传条件 ID、依据引用和判断理由。强制跳过维度门另填原因，仍须满足其他必需项。
+- `sessions:review` 绑定预览时的交付引用，隔离合入额外传 `previewRef`。主进程在执行前复查资格、证据与候选，过期须重新打开验收。维度门打回沿用原有意见框，提交原交付版本。右键标记完成并归档通过 `sessions:markProcessed(id, confirmed, deliveryRef)`，中断确认沿用原版本。批量入口 `sessions:completeAndArchive` 支持按会话传 `deliveryRefs`，没有新增看板按钮。
+- 无交付版本的旧会话沿用原确认。自动核验不改变人工审批或看板列。界面没有主动轮询或预先扫描仓库。
+
+回归见 [看板验收](../../test/unit/board-review.spec.tsx)、[维度门](../../test/unit/board-dimension-gate.spec.tsx)、[真实桌面 IPC](../../test/e2e/global-board-status.spec.ts)。
 
 ## 2. 关键文件
 
@@ -104,6 +113,7 @@ GUI 会话记录写失败时，状态列将会话卡移到「需要你」，卡�
 | `src/renderer/src/panels/BoardPanel.tsx` | 状态分桶、工作区筛选和列内折叠分组；只订阅自由视图选项；异步失败可见 |
 | `src/renderer/src/panels/BoardColumnScroll.tsx` | 无可见滚动条的原生列内滚动；可聚焦且带列名称 |
 | `src/renderer/src/panels/BoardStatusTicker.tsx` / `boardClock.ts` | 两态共用数量摘要，无轮播与会话跳转；单一 5 秒时钟驱动时间与无信号边沿，关闭时仍有效 |
+| `src/renderer/src/components/boardAcceptance.tsx` / `src/shared/deliveryReview.ts` | 人工验收预览、判断表单、冻结交付与合入版本的 IPC 参数 |
 | `src/renderer/src/panels/BoardCard.tsx` | memo 卡片；复用会话行及归档按钮；待验收摘要 `review*` 原始值 prop；`needsUnread` |
 | `src/renderer/src/sessionJump.ts` | 跳转会话唯一入口 `jumpToSession` + `subscribeRevealNeedsRead`（主进程 reveal 已读兜底） |
 | `src/renderer/src/panels/needsReadStore.ts` | 「需要你」已读记录（模块级小 store + `useSyncExternalStore`）：`markNeedsRead` / `markNeedsUnread`（新边沿）/ `retainNeedsRead`（修剪）；落 `muster.needs-read.v1`；订阅方 GlobalBoard（探出）与 BoardPanel（底栏未读数 + 卡片/列头已读观感） |
@@ -129,7 +139,7 @@ Worker 会话复用原通道——store 的 `sessions` 本来就是全量（`ses
             → App：收回全局看板 + showTerminal()
 ```
 
-同工作区卡片跳过第一步。渲染层跳转（左栏 / 看板卡片 / 命令面板 / 回放）都走 `jumpToSession`；系统通知点击走 main `sessions.select` → reveal → StoreProvider 兜底。验收动作走 `sessions:review` / `sessions:markProcessed`。右键另有「标记已处理」。右键菜单（标记完成〔或取消完成标记〕 / 归档 / 强制重启 / 放弃 worktree / 删除〔仅归档态〕）走 `sessions:setPhase`（source=user）/ `setArchived`（未完成的隔离会话先弹归档确认，见 isolate-worktree.md）/ `respawn` / `close` / `discardWorktree`，与左栏同一套分流逻辑（`useArchiveFlow`）；卡片与左栏共用的归档按钮通过 `archiveFromCard` 查会话后分流。
+同工作区卡片跳过第一步。渲染层跳转（左栏 / 看板卡片 / 命令面板 / 回放）都走 `jumpToSession`；系统通知点击走 main `sessions.select` → reveal → StoreProvider 兜底。带版本的验收先读 `sessions:deliveryPreview`。决定通过 `sessions:review` 提交，右键「标记完成并归档」走 `sessions:markProcessed`。右键菜单（标记完成〔或取消完成标记〕 / 归档 / 强制重启 / 放弃 worktree / 删除〔仅归档态〕）走 `sessions:setPhase`（source=user）/ `setArchived`（未完成的隔离会话先弹归档确认，见 isolate-worktree.md）/ `respawn` / `close` / `discardWorktree`，与左栏同一套分流逻辑（`useArchiveFlow`）；卡片与左栏共用的归档按钮通过 `archiveFromCard` 查会话后分流。
 
 左上角热区已于 2026-09-25 移除（老是误触；旧实现是盖在窗口左上角的 no-drag L 形 + 驻留 280ms 自动展开，恢复参考 git 历史）。
 

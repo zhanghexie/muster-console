@@ -1,8 +1,15 @@
 import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
 import { compileApprovalMethods } from './helpers/approval-fixture.mjs';
+import { createTemporaryFixture } from './helpers/temporary-fixture.mjs';
+import { createSharedCompiler } from './helpers/shared-compile.mjs';
+await using fixture = createTemporaryFixture('muster-business-approval-');
+const compile = createSharedCompiler(process.cwd(), fixture.path);
+const { versionedDelivery } = await import(pathToFileURL(compile('shared/workerDelivery.ts')).href);
 const Gate = compileApprovalMethods('src/main/sessions.ts', 'SessionsService', [
   'deletePermanently', 'deleteSessions', 'integrateWorktree', 'assertArchiveAllowed', 'isExecuting'
 ], {
+  versionedDelivery,
   sessionSubtreePostOrder: (rows, id) => rows.filter(row => row.id === id),
   integrateSessionWorktree: async () => { merged++; return { merged: true }; },
   assertTaskWorktreeOperationIdle() {}, assertSingleWorktreeGroup() {}
@@ -43,4 +50,9 @@ await gate.deletePermanently(['s'], 'human'); assert.equal(deleted, 2);
 await gate.integrateWorktree('s', { targetBranch: 'main' }, 'human'); assert.equal(merged, 3);
 row.archived = false;
 await assert.rejects(gate.deletePermanently(['s'], 'human'), /Only archived/);
+row.meta = { workerCompletionNotice: 'enabled' };
+row.workerDelivery = { assignmentId: 'worker:s', round: 1, revision: 1, deliveryRef: 'current', review: 'pending',
+  origin: { requestId: 'original', inputId: 'worker-task-s' } };
+await assert.rejects(gate.integrateWorktree('s', {}, 'human'), /delivery_ref_required/);
+assert.equal(merged, 3, 'a versioned delivery cannot bypass its preview with the legacy integration call');
 console.log('ok session operation confirmation: refuse, missing channel, fingerprint drift and trusted human entry');

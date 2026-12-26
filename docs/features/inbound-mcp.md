@@ -122,6 +122,7 @@ CLI 可能过滤 MCP 子进程的环境变量，身份解析保留 PID 树回溯
 - `tools/call` 的 host 抛错或返回无效结果时，仍按原请求 id 回传有文本的 `isError` 工具结果；HTTP 200 中的 `{ok:false}` 同样标记错误。stdio 最外层异常回传 JSON-RPC 内部错误，通知不产生响应。该兜底覆盖明确失败路径，不承诺连接中断后仍可送达结果或具备重试幂等性。
 - 普通 `notifications/cancelled` 按 requestId 取消该工具的 AbortController，再传给 HTTP fetch 和共享宿主执行信号；请求结束清除注册，stdin 关闭或进程退出中止在途请求，已取消请求不回传晚到结果。相同在途 ID 明确拒绝，不覆盖别的请求。HTTP 只将未完成响应断线视为取消，正常正文结束不取消；网关关闭也中止在途等待。这是普通 MCP 请求/响应能力，不协商或依赖 Tasks 扩展；客户端未转发取消时仍受工具的有界超时保护。
 - 无原生 MCP 的 CLI 从首条简报取得 HTTP 入口。带会话 Bearer 对 `MUSTER_TOOL_URL` 发 GET 获得当前 Worker 工具 schema，POST 仍走同一权限投影和执行通道。
+- `POST /v1/tool` 在读取请求体前按 Bearer 绑定 Worker 的要求版本，旧的请求体令牌兼容路径在解析出身份后绑定。审批类 `host.ask` 和宿主确认框收到[明确更正](human-interactions.md#worker-要求更正)时取消等待。CLI 的下一次调用独立验证，宿主不推断外部终端已经采纳新要求。
 
 ## 5. 测试
 

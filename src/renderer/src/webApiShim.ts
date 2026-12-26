@@ -63,6 +63,8 @@ export function subscribeSessionStatusPush(listener: (p: SessionStatusPush) => v
 /** invoke 通道名不等于 ns:method 的例外（其余默认 ns:method） */
 const CHANNEL_OVERRIDES: Record<string, string> = {
   'sessions.delegate': 'tasks:delegate',
+  'sessions.observeDelegations': 'tasks:observeDelegations',
+  'sessions.cancelDelegation': 'tasks:cancelDelegation',
   'agentSession.historyRange': 'agentSession:getHistoryRange',
   'agentSession.listCodexModels': 'codex:listModels',
   'workspaces.listFiles': 'workspace:listFiles',

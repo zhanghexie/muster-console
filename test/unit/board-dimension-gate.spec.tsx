@@ -235,11 +235,38 @@ describe('BoardPanel 维度门红灯接线', () => {
     });
   });
 
-  it('打回弹窗预填红灯详情', async () => {
+  it('版本化强制验收要求覆盖理由并保留当前交付版本', async () => {
+    seed([sess({
+      id: 's-red', name: '版本红灯', orchestrated: true, dimensionGates: redGates,
+      phase: { value: 'needs_you', source: 'model', ts: 1 },
+      workerDelivery: { assignmentId: 'worker:s-red', deliveryRef: 'v1', round: 1 }
+    })]);
+    const mock = currentApiMock();
+    mock.override('sessions.deliveryPreview', async () => ({
+      ok: true, canPass: false, block: 'dimension-gate', deliveryRef: 'v1', round: 1, checks: [], evidence: []
+    }));
+    mock.override('sessions.review', async () => ({ ok: true }));
+    render(<StoreProvider><BoardPanel /></StoreProvider>);
+    const title = await screen.findByRole('button', { name: '版本红灯' });
+    fireEvent.contextMenu(title.closest('.board-card')!);
+    fireEvent.click(await screen.findByRole('menuitemcheckbox', { name: '强制验收（跳过维度门）' }));
+    const note = await screen.findByLabelText('跳过维度门的原因（必填）');
+    const confirm = screen.getByRole('button', { name: '强制验收（跳过维度门）' });
+    fireEvent.click(confirm);
+    expect(mock.mockOf('sessions.review')).not.toHaveBeenCalled();
+    fireEvent.change(note, { target: { value: '代码示例无需翻译' } });
+    fireEvent.click(confirm);
+    expect(mock.mockOf('sessions.review')).toHaveBeenCalledWith({
+      sessionId: 's-red', decision: 'passed', skipDimensionGate: true, deliveryRef: 'v1', note: '代码示例无需翻译'
+    });
+  });
+
+  it('打回弹窗预填红灯详情且只对打开时的交付发起返工', async () => {
     seed([
       sess({
         id: 's-red',
         name: '红灯会话',
+        workerDelivery: { assignmentId: 'worker:s-red', deliveryRef: 'version-for-rework', round: 3 },
         orchestrated: true,
         phase: { value: 'needs_you', source: 'model', ts: 1 },
         dimensionGates: redGates
@@ -262,5 +289,10 @@ describe('BoardPanel 维度门红灯接线', () => {
     fireEvent.click(document.getElementById('ctx-item-gate-reject')!);
     const note = await screen.findByLabelText('打回说明');
     expect((note as HTMLTextAreaElement).value).toContain('缺英文词条');
+    fireEvent.click(screen.getByRole('button', { name: '打回并继续改' }));
+    expect(currentApiMock().mockOf('sessions.review')).toHaveBeenCalledWith({
+      sessionId: 's-red', decision: 'rejected', deliveryRef: 'version-for-rework',
+      note: expect.stringContaining('缺英文词条')
+    });
   });
 });

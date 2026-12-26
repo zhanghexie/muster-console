@@ -1,10 +1,15 @@
 import { randomUUID } from 'node:crypto';
-import { HOST_NOTIFICATION_CUSTOM_TYPE, HOST_NOTIFICATION_TRIGGER, type HostNotificationDelivery } from '../../../shared/hostNotification';
+import { HOST_NOTIFICATION_CUSTOM_TYPE, HOST_NOTIFICATION_TRIGGER, type HostNotificationBatch, type HostNotificationDelivery } from '../../../shared/hostNotification';
 import type { PiSessionHandle } from '../../../shared/piEvents';
+
+export function notificationPrompt(text: string): string {
+  return `${HOST_NOTIFICATION_TRIGGER}\n${text}\n处理本次宿主事件。`;
+}
 
 /** Native PI input, with a separate safe transcript projection. Never passes through prompt templates. */
 export async function sendHostNotification(session: PiSessionHandle, delivery: HostNotificationDelivery,
-  show: (summary: string, id: string) => void, triggerTurn: boolean, prefix = ''): Promise<boolean> {
+  show: (summary: string, id: string) => void, triggerTurn: boolean,
+  prefix: string | ((batch: HostNotificationBatch) => string) = '', included?: (batch: HostNotificationBatch) => void): Promise<boolean> {
   const batch = await delivery.prepare();
   if (!batch) return false;
   if (!session.sendCustomMessage) throw new Error('当前 PI 不支持宿主事件输入，请更新工作台');
@@ -41,10 +46,12 @@ export async function sendHostNotification(session: PiSessionHandle, delivery: H
     if (!receipt) throw new Error('PI 未确认宿主事件已进入上下文，未记录成功');
     await receipt;
     consumed = true;
+    included?.(batch);
     show(batch.summary, id);
     // prompt owns authentication, compaction and before_agent_start mode hooks.
     // sendCustomMessage(triggerTurn:true) bypasses those SDK preflight hooks.
-    if (triggerTurn) await session.prompt(`${HOST_NOTIFICATION_TRIGGER}\n${prefix}\n处理本次宿主事件。`, { expandPromptTemplates: false });
+    if (triggerTurn) await session.prompt(notificationPrompt(typeof prefix === 'function' ? prefix(batch) : prefix),
+      { expandPromptTemplates: false });
     return true;
   } catch (error) {
     if (!consumed) await delivery.uncertain?.(batch, error);

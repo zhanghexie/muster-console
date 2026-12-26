@@ -11,7 +11,17 @@ export type ReviewDecision = 'passed' | 'rejected' | 'deferred' | 'processed';
 
 export interface AcceptanceRecord {
   at: number;
-  decision: ReviewDecision;
+  decision: ReviewDecision | 'verified' | 'linked' | 'superseded' | 'amended';
+  round?: number;
+  deliveryRef?: string;
+  requirementsRef?: string;
+  actor?: 'scheduler' | 'human';
+  operationId?: string;
+  evidence?: string[];
+  candidate?: import('./workerDelivery').DeliveryCandidate[];
+  warnings?: string[];
+  judgments?: import('./workerDelivery').DeliveryJudgment[];
+  results?: import('./workerDelivery').DeliveryRepositoryResult[];
   note?: string;
 }
 

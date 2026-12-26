@@ -106,6 +106,9 @@ export class SchedulerSessionAdapter {
   get revision(): number { return this.store.revision; }
   get forkSourceRevision(): number { return this.forkSourceRevisionValue; }
   get hasPersistedEvents(): boolean { return this.loadedFromStore; }
+  putRequirement(ref: string, definition: string): void { this.store.putRequirement(ref, definition); }
+  requirement(ref: string): string | undefined { return this.store.requirement(ref); }
+  deliverySource(id: string): ChatMessage | undefined { return this.store.deliverySource(id); }
   hasMessage(id: string): boolean { return this.lastMessage?.id === id || this.store.hasMessage(id); }
 
   private readMessage(id: string): ChatMessage | undefined {

@@ -67,6 +67,10 @@ const FOREGROUND = `(
 )`;
 
 const SCHEMA = `
+  CREATE TABLE IF NOT EXISTS scheduler_requirement (
+    ref TEXT PRIMARY KEY,
+    definition TEXT NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS scheduler_meta (
     key TEXT PRIMARY KEY,
     value TEXT
@@ -239,6 +243,23 @@ export class SchedulerSqliteStore {
 
   hasMessage(id: string): boolean {
     return !!this.db.prepare('SELECT 1 FROM scheduler_message WHERE id=?').get(id);
+  }
+
+  /** Branch-private definitions, never included in transcript projections, search, forks or revisions. */
+  putRequirement(ref: string, definition: string): void {
+    this.db.prepare('INSERT OR IGNORE INTO scheduler_requirement(ref,definition) VALUES(?,?)').run(ref, definition);
+    if (this.requirement(ref) !== definition) throw new Error('Conflicting delivery requirement identity');
+  }
+
+  requirement(ref: string): string | undefined {
+    return (this.db.prepare('SELECT definition FROM scheduler_requirement WHERE ref=?').get(ref) as
+      { definition: string } | undefined)?.definition;
+  }
+
+  deliverySource(id: string): ChatMessage | undefined {
+    const row = this.db.prepare(`SELECT * FROM scheduler_message WHERE id=? AND role='user' AND archived=0 AND ${FOREGROUND}`)
+      .get(id) as StoredMessage | undefined;
+    return row && this.readMessages([row], false)[0];
   }
 
   message(id: string): ChatMessage | undefined {
@@ -431,6 +452,7 @@ export class SchedulerSqliteStore {
   writeMessages(messages: readonly ChatMessage[], api: readonly unknown[], piSessionFile?: string, fork?: SchedulerSqliteSnapshot['fork']): number {
     return this.transaction(() => {
       this.db.exec('DELETE FROM scheduler_message');
+      if (!messages.length) this.db.exec('DELETE FROM scheduler_requirement');
       for (const [index, message] of messages.entries()) {
         this.insertMessage(isLegacyMailboxReply(message, messages[index - 1]) ? { ...message, schedulerBackground: true } : message);
       }

@@ -21,6 +21,13 @@ function findInitialAssignment(mailbox: AgentMessageLedgerEntry[], target: Sessi
       mail.id === agentMailIdForKey(mail.from, target.id, INITIAL_ASSIGNMENT_KEY));
 }
 
+/** Startup reconciliation is read-only. The mailbox owner handles wake admission after all queues have recovered. */
+export function hasStoredInitialAssignment(target: SessionMeta): boolean {
+  const workspaceId = target.workspaceId;
+  if (!workspaceId) return false;
+  return !!findInitialAssignment(mailboxEntries(workspaceId, { recipient: target.id }), target, 'host', workspaceId);
+}
+
 /** Resume a GUI assignment saved by a version that used mail for the first turn. */
 export function resumeLegacyGuiAssignment(ctx: AppContext, target: SessionMeta, workspaceId: string) {
   const workspace = ctx.workspaces.list().find(candidate => candidate.id === workspaceId);

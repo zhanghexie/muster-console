@@ -49,6 +49,8 @@
 
 ## 3. 其它与画布相关的创建选项
 
+[持久排队的委派](worker-routing.md#已接受的排队委派) 在开始创建前记录预留 ID。`createTerminal` 对带 `queueControl` 的请求走 `flushStrict`，在注册表提交后才发布会话并准备首条输入。`meta.creationKey` 与 `meta.delegateRequestHash` 绑定原请求，重启对账不会仅凭同名会话或终端退出记录重发任务。
+
 `CreateTerminalOptions`（仅主进程，不进 IPC）：
 
 - `activate?: boolean` — 缺省 true；hidden 时强制 false。Catalog `sessions.create` 的 `select` 映射到此字段（R8）

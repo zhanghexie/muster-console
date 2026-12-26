@@ -21,7 +21,9 @@ boundary('main/agent/orchestrator/nativeHarness.mjs', 'export const coreHandover
 boundary('main/agent/orchestrator/planModes.mjs','export const bindModeController=()=>{}; export const updatePlanCard=()=>{};');
 boundary('main/agent/orchestrator/turnGate.mjs','export const releaseTurnGate=()=>{};');
 boundary('main/agent/orchestrator/memoryInjection.mjs','export const composeReadPathTurnText=async(_ctx,_bucket,_id,text)=>text;');
-boundary('main/runtimeKernel/semanticOperations.mjs', 'export const semanticOperationsFor = () => ({ fact: async () => {} });');
+boundary('main/runtimeKernel/semanticOperations.mjs', `
+  export const SemanticOperations = { activeCauses: () => [] };
+  export const semanticOperationsFor = () => ({ fact: async () => {} });`);
 boundary('main/turnChanges/runtime.mjs','export const turnChanges=()=>({begin:()=>globalThis.__unexpectedSchedulerCapture()});');
 const {startTurn}=await import(pathToFileURL(entry));
 const {workspaceRootUsesFor}=await import(pathToFileURL(compile('main/workspaceRootUses.ts')));

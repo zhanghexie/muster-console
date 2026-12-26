@@ -1605,3 +1605,68 @@ g:hover .fc-arrow {
   white-space: nowrap;
   color: var(--fg-secondary);
 }
+
+.delivery-review .confirm-modal {
+  width: min(600px, calc(100vw - 32px));
+  min-width: 0;
+  max-height: calc(100dvh - 32px);
+  display: flex;
+  flex-direction: column;
+  overflow-wrap: anywhere;
+}
+.delivery-review .modal-head, .delivery-review .modal-actions { flex: none; }
+.delivery-review .confirm-detail {
+  margin: 0;
+  max-height: 22vh;
+  flex: none;
+  font-family: inherit;
+  white-space: pre-wrap;
+  word-break: normal;
+}
+.delivery-review-form {
+  min-height: 68px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0 4px 4px;
+  margin-top: 12px;
+  font-size: var(--font-control);
+  line-height: 1.5;
+}
+.delivery-review-form p, .delivery-review-error {
+  margin: 4px 0;
+  color: var(--fg-secondary);
+}
+.delivery-review-form [data-state="pass"] { color: var(--status-success-fg); }
+.delivery-review-form [data-state="fail"], .delivery-review-error { color: var(--status-danger-fg); }
+.delivery-review-repos {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  font-size: var(--font-caption);
+  white-space: pre-wrap;
+  user-select: text;
+}
+.delivery-review-repos li + li { margin-top: 8px; }
+.delivery-review-form fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
+.delivery-review-form > * + :is(fieldset, div) { margin-top: 16px; }
+.delivery-review-form legend { padding: 0; color: var(--fg-primary); font-weight: 500; }
+.delivery-review-form label { display: block; margin-block: 8px 4px; }
+.c-select-menu.delivery-review-evidence { z-index: calc(var(--z-confirm) + 3); }
+.delivery-review-form .c-select-trigger, .delivery-review-form textarea {
+  width: 100%;
+  min-width: 0;
+}
+.delivery-review-form textarea {
+  display: block;
+  font: inherit;
+  resize: vertical;
+  color: var(--fg-primary);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-control);
+  padding: 8px;
+  background: var(--surface-input);
+}
+.delivery-review-form textarea:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 1px;
+}

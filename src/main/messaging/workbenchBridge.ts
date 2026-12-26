@@ -10,7 +10,7 @@ import { t } from '../../shared/i18n';
 import { terminalHost } from '../capabilities/hosts/terminal';
 import { plainTextFromPtyBuffer } from '../detect/stripAnsi';
 import { isMessagingId, conversationKey, type ConversationAddress } from './contracts';
-import { messagingTurnIdentity } from './sessionAuthority';
+import { messagingDeliveryScope, messagingTurnIdentity } from './sessionAuthority';
 
 export type WorkbenchRemoteInput = ConversationAddress & Readonly<{
   messageId: string;
@@ -35,6 +35,7 @@ type RemoteRequest = {
 };
 type RemoteRoute = {
   authorizationId?: string;
+  remoteScope?: string;
   workspaceId?: string;
   boundSessionId?: string;
   schedulerSessionFile?: string;
@@ -83,10 +84,13 @@ export class WorkbenchMessagingHost {
         (input.conversationType !== 'direct' && !(input.conversationType === 'group' && input.addressed === true)) ||
         typeof input.text !== 'string' || input.text.length > 64 * 1024 || !input.text.trim()) return Promise.resolve(reply(''));
     const addressKey = conversationKey(input);
-    const routeKey = JSON.stringify([addressKey, input.senderId, input.authorizationId]);
+    const routeKey = JSON.stringify([addressKey, input.conversationType, input.senderId, input.authorizationId]);
     const eventKey = JSON.stringify([addressKey, input.messageId]);
     if (this.seen.has(eventKey)) return Promise.resolve(reply(''));
     const command = input.text.trim() === '/clear' ? { type: 'newSession' as const } : parseWorkbenchCommand(input.text);
+    // The command parser trims for recognition. A scheduler request is a
+    // literal source, including leading whitespace, line breaks and indentation.
+    if (command.type === 'plain') command.text = input.text;
     if (command.type !== 'stop' && this.inFlight.size >= MAX_REQUESTS) return Promise.resolve(reply(t('远程请求过多，请稍后再试。')));
     let route = this.routes.get(routeKey);
     if (!route) {
@@ -95,7 +99,8 @@ export class WorkbenchMessagingHost {
         if (!idle) return Promise.resolve(reply(t('远程会话过多，请稍后再试。')));
         this.routes.delete(idle[0]);
       }
-      route = { authorizationId: input.authorizationId, version: 0, requests: new Set() };
+      route = { authorizationId: input.authorizationId, version: 0, requests: new Set(),
+        remoteScope: input.authorizationId ? messagingDeliveryScope(input, input.authorizationId) : undefined };
     }
     if (command.type === 'plain' && route.requests.size >= MAX_REQUESTS_PER_CONVERSATION) {
       return Promise.resolve(reply(t('当前聊天排队消息过多，请稍后再试。')));
@@ -104,7 +109,10 @@ export class WorkbenchMessagingHost {
     this.routes.set(routeKey, route);
     this.seen.add(eventKey);
     if (this.seen.size > MAX_SEEN) this.seen.delete(this.seen.values().next().value!);
-    const requestId = createHash('sha256').update(eventKey).digest('hex');
+    // A transport event stays deduplicated across re-pairing. An old
+    // assistant result must never match a later generation after a restart.
+    const requestId = createHash('sha256').update(route.remoteScope
+      ? JSON.stringify([eventKey, route.remoteScope]) : eventKey).digest('hex');
     const signal = AbortSignal.any([this.closing.signal, ...(input.signal ? [input.signal] : [])]);
     const currentRoute = route;
     const request = Promise.resolve().then(async () => {
@@ -290,8 +298,8 @@ export class WorkbenchMessagingHost {
         if (!session) {
           return failed(t('绑定的工作会话已不存在，请用 /bind 重新选择或用 /unbind 返回调度。'));
         }
-        if (this.ctx.sessions.isChatRuntime(session.runtime)) return await this.workerTurn(wsId, session, text, requestId, request, turnSignal, current);
-        return await this.terminalTurn(wsId, session, text, request, turnSignal, current);
+        if (this.ctx.sessions.isChatRuntime(session.runtime)) return await this.workerTurn(wsId, session, text.trim(), requestId, request, turnSignal, current);
+        return await this.terminalTurn(wsId, session, text.trim(), request, turnSignal, current);
       }
       const orchestrator = this.ctx.orchestrator;
       const chosenSession = route.schedulerSessionFile;
@@ -301,7 +309,7 @@ export class WorkbenchMessagingHost {
       while (canSubmit() && orchestrator && Date.now() < deadline) {
         if (!orchestrator.isBusy(wsId)) {
           request.target = { kind: 'scheduler', id: wsId };
-          const result = await orchestrator.sendWorkbenchRemote(text, wsId, requestId, turnSignal, canSubmit);
+          const result = await orchestrator.sendWorkbenchRemote(text, wsId, requestId, turnSignal, canSubmit, route.remoteScope);
           if (turnSignal.aborted) return reply('');
           if (result.status === 'completed') return reply(formatDoneText(result.message));
           if (result.status === 'unknown') return failed(t('无法确认这条消息的调度结果，请在工作台核对。'), 'remote-result-unknown');

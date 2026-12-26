@@ -30,6 +30,7 @@ import {
   isDimensionGateRedSession
 } from '../../../shared/dimensionGates';
 import { BoardReviewDialog } from '../components/BoardReviewDialog';
+import { useBoardAcceptance } from '../components/boardAcceptance';
 import { FreeCanvas, type FreeCanvasHandle, type FreeCanvasItem } from './FreeCanvas';
 import {
   getFreeViewLayout,
@@ -272,10 +273,7 @@ export function BoardPanel({ onClose, onOpenWorkerSettings, active = true, workf
   const [rejectTarget, setRejectTarget] = useState<SessionMeta | null>(null);
   /** R-14：打回默认意见（红灯时预填维度门详情，随打回注入 Worker） */
   const [rejectDefaultNote, setRejectDefaultNote] = useState<string | undefined>();
-  /** R-14：红灯会话「强制验收（跳过维度门）」确认框目标 */
-  const [forceAccept, setForceAccept] = useState<SessionMeta | null>(null);
-  const [acceptTarget, setAcceptTarget] = useState<SessionMeta | null>(null);
-
+  const { requestAcceptance, acceptanceDialog } = useBoardAcceptance();
 
   const runtimeLabelOf = useCallback(
     (id?: string): string => (id && runtimes.find((r) => r.id === id)?.label) || id || 'Agent',
@@ -623,11 +621,6 @@ const renderCard = (item: CardItem): React.JSX.Element => {
   /** 卡片底部 / 右键：删除（后端仅对已归档会话放行） */
   const deleteFromCard = useCallback((sessionId: string): void => requestDelete([sessionId]), [requestDelete]);
 
-  const markProcessedFromCard = useCallback((sessionId: string): void => {
-    const session = scopedSessions.find(row => row.id === sessionId);
-    if (session) requestArchive(session, true, undefined, true);
-  }, [scopedSessions, requestArchive]);
-
   const openCtxMenu = useCallback((e: React.MouseEvent, s: SessionMeta): void => {
     e.preventDefault();
     e.stopPropagation();
@@ -935,16 +928,16 @@ const renderCard = (item: CardItem): React.JSX.Element => {
               const s = ctxMenu.session;
               markDoneFromCard(s.id);
             } else if (id === 'mark-processed') {
-              markProcessedFromCard(ctxMenu.sessionId);
+              requestArchive(ctxMenu.session, true, undefined, true);
             } else if (id === 'review-accept') {
-              setAcceptTarget(ctxMenu.session);
+              void requestAcceptance(ctxMenu.session);
             } else if (id === 'gate-reject') {
               // 打回默认意见预填红灯详情：Worker 第一时间知道被哪个维度挡下、缺什么
               const detail = dimensionGateDetailText(ctxMenu.session.dimensionGates);
               setRejectDefaultNote(detail || undefined);
               setRejectTarget(ctxMenu.session);
             } else if (id === 'gate-force') {
-              setForceAccept(ctxMenu.session);
+              void requestAcceptance(ctxMenu.session, true);
             } else if (id === 'archive') {
               requestArchive(ctxMenu.session, !ctxMenu.archived);
             } else if (id === 'respawn' || id === 'new-conversation') {
@@ -1065,7 +1058,9 @@ const renderCard = (item: CardItem): React.JSX.Element => {
       {archiveFlowNode}
       <BoardReviewDialog
         open={!!rejectTarget}
-        title={t('打回「{{name}}」', { name: rejectTarget?.name ?? '' })}
+        title={[t('打回「{{name}}」', { name: rejectTarget?.name ?? '' }),
+          rejectTarget?.workerDelivery?.round ? t('第 {{round}} 轮交付', { round: rejectTarget.workerDelivery.round }) : ''
+        ].filter(Boolean).join(' · ')}
         confirmLabel={t('打回并继续改')}
         defaultNote={rejectDefaultNote ?? t('请按验收意见继续修改')}
         onCancel={() => {
@@ -1078,60 +1073,18 @@ const renderCard = (item: CardItem): React.JSX.Element => {
           setRejectDefaultNote(undefined);
           if (!s) return;
           void window.api.sessions
-            .review({ sessionId: s.id, decision: 'rejected', note })
+            .review({ sessionId: s.id, decision: 'rejected', note,
+              ...(s.workerDelivery?.deliveryRef ? { deliveryRef: s.workerDelivery.deliveryRef } : {})
+            })
             .then((r) => {
-              if (r?.error) flashTip(r.error);
+              if (r?.ok === false) flashTip(r.error || r.message || t('验收失败，请重新核对交付。'));
             })
             .catch((err: unknown) => {
               flashTip(err instanceof Error ? err.message : String(err));
             });
         }}
       />
-      <AppConfirmDialog
-        open={!!acceptTarget}
-        title={t('验收「{{name}}」', { name: acceptTarget?.name ?? '' })}
-        detail={acceptTarget?.worktreePath && acceptTarget.worktreeBranch
-          ? t('合入隔离分支 {{branch}}，成功后安排归档。', { branch: acceptTarget.worktreeBranch })
-          : t('记录验收结果并归档会话。')}
-        confirmLabel={acceptTarget?.worktreePath && acceptTarget.worktreeBranch ? t('验收并合入') : t('验收并归档')}
-        focusCancel
-        onCancel={() => setAcceptTarget(null)}
-        onConfirm={() => {
-          if (!acceptTarget) return;
-          const { id } = acceptTarget;
-          setAcceptTarget(null);
-          void window.api.sessions.review({ sessionId: id, decision: 'passed' }).then(result => {
-            if (result?.ok === false && result.message) flashTip(result.message);
-          }).catch(reportError);
-        }}
-      />
-      <AppConfirmDialog
-        open={!!forceAccept}
-        title={t('强制验收「{{name}}」', { name: forceAccept?.name ?? '' })}
-        detail={t(
-          '维度门红灯：{{badge}}\n{{detail}}\n确认将跳过维度门按「验收通过」处理，并在验收账本留痕 dimension-gate-override。',
-          {
-            badge: forceAccept ? dimensionGateBadgeLabel(forceAccept.dimensionGates) : '',
-            detail: forceAccept ? dimensionGateDetailText(forceAccept.dimensionGates) : ''
-          }
-        )}
-        confirmLabel={t('强制验收（跳过维度门）')}
-        danger
-        onCancel={() => setForceAccept(null)}
-        onConfirm={() => {
-          const s = forceAccept;
-          setForceAccept(null);
-          if (!s) return;
-          void window.api.sessions
-            .review({ sessionId: s.id, decision: 'passed', skipDimensionGate: true })
-            .then((r) => {
-              if (r && r.ok === false && r.message) flashTip(r.message);
-            })
-            .catch((err: unknown) => {
-              flashTip(err instanceof Error ? err.message : String(err));
-            });
-        }}
-      />
+      {acceptanceDialog}
     </main>
   );
 }

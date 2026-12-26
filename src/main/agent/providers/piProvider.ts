@@ -1,7 +1,8 @@
 import { executeSchedulerCatalogTool } from './schedulerCatalogTool';
 import { desktopTurnGrants } from '../../desktop/turnGrant';
 import { desktopEngineDeliveryFromContext } from '../../desktop/globalEngineDelivery';
-import type { HostNotificationDelivery } from '../../../shared/hostNotification';
+import type { HostNotificationBatch, HostNotificationDelivery } from '../../../shared/hostNotification';
+import type { DeliveryDeltaTurn } from '../orchestrator/deliveryDelta';
 import { hostNotificationDelivery } from '../../messages/hostNotifications';
 import { sendHostNotification } from './hostNotification';
 import { app } from 'electron';
@@ -54,6 +55,7 @@ import { persistSchedulerConversation } from './schedulerPiStorage';
 import { isUiRenderToolName } from '../../../shared/uiArtifactLink';
 import { createSchedulerDirectoryExtension } from './directoryExtension';
 import { createSchedulerWorkerRoutingExtension } from './workerRoutingExtension';
+import { remoteDeliveryDeltaExtension, withRemoteDeliveryDelta } from './remoteDeliveryDelta';
 import { summarizeWorkerRoutingTiers } from '../../tasks/workerRouting';
 import { writeSchedulerForkFile } from './forkSessionFile';
 import { beginSchedulerWorkspaceContext, bindSchedulerSessionContext, captureSchedulerWorkspaceContext,
@@ -78,8 +80,10 @@ function emitPiContext(
   session: unknown,
   emit: (channel: string, payload: unknown) => void,
   fallbackModel: string
-): void {
-  emit('agent:context', snapshotPiContext(session as object, fallbackModel));
+): ReturnType<typeof snapshotPiContext> {
+  const usage = snapshotPiContext(session as object, fallbackModel);
+  emit('agent:context', usage);
+  return usage;
 }
 
 let piMod: PiModule | null = null;
@@ -155,6 +159,7 @@ export async function disposePiSessionResources(session: unknown, wsId?: string)
 }
 
 export interface PiRunArgs {
+  deliveryDelta?: DeliveryDeltaTurn;
   notification?: HostNotificationDelivery;
   onNotification?: (summary: string, id: string) => void;
   onPiEvent?: (event: PiAgentEvent) => void;
@@ -413,7 +418,8 @@ async function runPiTurn(
   turnKind: 'user' | 'headless' | 'host' = 'user',
   originalUserText?: string,
   notification?: { delivery: HostNotificationDelivery; show: (summary: string, id: string) => void },
-  literalText = false
+  literalText = false,
+  composeInput?: (batch?: HostNotificationBatch) => string
 ): Promise<void> {
   const abortKey = turnAbortKey(wsId);
   const ac = new AbortController();
@@ -449,8 +455,8 @@ async function runPiTurn(
     // 证据面（runAsNonUserTurn），污点跟踪保留，直写门保守拒绝。
     const run = (): Promise<unknown> =>
       Promise.race([
-        notification ? sendHostNotification(session, notification.delivery, notification.show, true, text)
-          : session.prompt(text, literalText ? { ...(piImages?.length ? { images: piImages } : {}), expandPromptTemplates: false }
+        notification ? sendHostNotification(session, notification.delivery, notification.show, true, composeInput ?? text)
+          : session.prompt(composeInput?.() ?? text, literalText ? { ...(piImages?.length ? { images: piImages } : {}), expandPromptTemplates: false }
             : piImages?.length ? { images: piImages } : undefined),
         settled
       ]);
@@ -605,6 +611,7 @@ async function createPiSession(
   // ask/plan 模式扩展：controller 按 wsId 常驻，session 重建后复用同一状态（无头任务不挂）
   if (!args.headless) {
     extensionFactories.push(schedulerPublicationExtension);
+    extensionFactories.push(remoteDeliveryDeltaExtension);
     extensionFactories.push(
       createModeExtensionFactory(ensureModeController(args.wsId, args.mode ?? 'default'), 'scheduler', tools => {
         modeTools = tools;
@@ -776,6 +783,7 @@ async function runScopedPiProvider(args: PiRunArgs, workspaceContext: WorkspaceE
       session = null;
     }
   }
+  let usage: ReturnType<typeof snapshotPiContext>;
   if (!session) {
     const created = await createPiSession(ctx, pi, {
       cwd,
@@ -794,27 +802,32 @@ async function runScopedPiProvider(args: PiRunArgs, workspaceContext: WorkspaceE
     session = created.session;
     setSession(session);
     args.onSessionCreated?.(created.sessionFile);
-    emitPiContext(session, emit, created.modelId);
+    usage = emitPiContext(session, emit, created.modelId);
   } else {
-    emitPiContext(session, emit, modelId);
+    usage = emitPiContext(session, emit, modelId);
   }
 
   const unsub = subscribePiTurn(session, args.getAssistant ?? (() => assistant), emit, modelId,
     event => {
       if (wsId) desktopTurnGrants.observePiMessage(`orchestrator:${wsId}`, event);
+      args.deliveryDelta?.observePi(event);
       args.onPiEvent?.(event);
     });
   try {
     assertWorkspaceExecutionContextCurrent(ctx.config.get(), workspaceContext);
     // Digest is consumed by the next real turn, without scheduling an extra loop.
+    let included: HostNotificationBatch | undefined;
     if (!args.notification && wsId && args.onNotification) {
-      await sendHostNotification(session, hostNotificationDelivery(ctx, wsId), args.onNotification, false);
+      await sendHostNotification(session, hostNotificationDelivery(ctx, wsId), args.onNotification, false, '',
+        batch => { included = batch; });
     }
     assertLlmConnectionCurrent(ctx, args.targetModel, llmIdentity);
     const activeSession = session;
-    await withSchedulerPublication(args.turnKind === 'host' ? args.onPublish : undefined, () =>
+    await withRemoteDeliveryDelta(args.deliveryDelta, () => withSchedulerPublication(args.turnKind === 'host' ? args.onPublish : undefined, () =>
       runPiTurn(activeSession, text, wsId, args.images, () => requestedThinking, args.turnKind ?? 'user', args.originalUserText,
-        args.notification ? { delivery: args.notification, show: args.onNotification ?? (() => {}) } : undefined, args.literalText));
+        args.notification ? { delivery: args.notification, show: args.onNotification ?? (() => {}) } : undefined, args.literalText,
+        batch => args.deliveryDelta?.preparePi(activeSession, text, batch ?? included, !!args.notification,
+          { tokens: usage.tokens, contextWindow: usage.contextWindow ?? 0 }) ?? text)));
   } finally {
     emitPiContext(session, emit, modelId);
     unsub();

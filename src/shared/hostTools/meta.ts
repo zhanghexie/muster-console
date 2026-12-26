@@ -136,7 +136,7 @@ const OBSERVE: HostToolMeta[] = [
   def('desktop.list', 'observe', 'read', NO_PRESETS, ACTOR),
   def('desktop.look', 'observe', 'read', NO_PRESETS, ACTOR),
   ...['desktop.act', 'desktop.sequence', 'desktop.focus', 'desktop.launch'].map(id => def(id, 'observe', 'edit', NO_PRESETS, ACTOR)),
-  def('sessions.observe', 'observe', 'read', ALL_PRESETS, { argsHint: 'sessionId? workspaceId? workflowRunId? includeArchived? limit? offset?' }),
+  def('sessions.observe', 'observe', 'read', ALL_PRESETS, { argsHint: 'sessionId? queueId? workspaceId? workflowRunId? includeArchived? limit? offset?' }),
   def('attachments.convert', 'observe', 'read', ALL_PRESETS, ACTOR),
   def('sessions.search', 'observe', 'read', ALL_PRESETS, {
     argsHint: 'path? commit? q? workspaceId? limit?'
@@ -177,6 +177,7 @@ const COMMUNICATION: HostToolMeta[] = [
   // 「任意 worker 可拉起另一 worker」就不成立。actor 绑定让 CLI/GUI 两侧都拿到
   // 调用链身份（模型目录里看不到 __actorSessionId，调用时由宿主强制注入）。
   def('sessions.create', 'communication', 'edit', ALL_PRESETS, ACTOR),
+  def('sessions.interrupt', 'communication', 'edit', ALL_PRESETS, { ...ACTOR, argsHint: 'queueId queueRevision' }),
   def('terminal.create', 'communication', 'edit', ALL_PRESETS, ACTOR),
   def('sessions.setArchived', 'communication', 'edit', ALL_PRESETS, ACTOR),
   def('sessions.message', 'communication', 'status', ALL_PRESETS, ACTOR),

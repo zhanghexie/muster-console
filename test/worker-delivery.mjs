@@ -20,7 +20,7 @@ const listener = () => () => {};
 const ctx = {
   sessions: {
     peek: id => sessions.get(id), get: id => sessions.get(id), list: () => [...sessions.values()],
-    onLifecycle: listener, onPhaseFlip: listener, isChatRuntime: () => true,
+    onLifecycle: listener, onPhaseFlip: listener, onSessionRemoved: listener, isChatRuntime: () => true,
     broadcastMessagesChanged() {},
     updateWorkerDelivery(id, assignmentId, update) {
       const session = sessions.get(id);

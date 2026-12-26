@@ -27,6 +27,12 @@ export const AGENT_MESSAGE_SCHEDULER_TARGET = 'scheduler';
  * 不开第二套存储——这些字段只是账本条目上的标注，提问/答复生命周期仍由派生视图计算。
  */
 export interface AgentMessageMeta {
+  /** Added by the host, never copied from model-provided mail arguments. */
+  deliveryRound?: number;
+  /** Host routing only. Removed from model-facing mailbox results. */
+  deliveryScope?: string;
+  deliveryExecutionId?: string;
+  deliveryRequirementsRef?: string;
   /** Host-created assignment for a GUI Worker. */
   initialAssignment?: true;
   /** Host-only event routing; model content is resolved at dispatch, not exposed as a letter. */
@@ -281,6 +287,13 @@ export function coerceAgentMessageMeta(v: unknown): AgentMessageMeta | undefined
   if (typeof v !== 'object' || v === null) return undefined;
   const o = v as Record<string, unknown>;
   const meta: AgentMessageMeta = {
+    ...(typeof o.deliveryScope === 'string' && /^(?:local|[a-f0-9]{64})$/.test(o.deliveryScope)
+      ? { deliveryScope: o.deliveryScope } : {}),
+    ...(clipMetaStr(o.deliveryExecutionId, 150) ? { deliveryExecutionId: clipMetaStr(o.deliveryExecutionId, 150) } : {}),
+    ...(typeof o.deliveryRound === 'number' && Number.isSafeInteger(o.deliveryRound) && o.deliveryRound > 0
+      ? { deliveryRound: o.deliveryRound } : {}),
+    ...(typeof o.deliveryRequirementsRef === 'string' && /^[a-f0-9]{64}$/.test(o.deliveryRequirementsRef)
+      ? { deliveryRequirementsRef: o.deliveryRequirementsRef } : {}),
     ...(o.initialAssignment === true ? { initialAssignment: true as const } : {}),
     ...(o.hostNotification && typeof o.hostNotification === 'object' && ['app', 'event'].includes((o.hostNotification as { kind: string }).kind)
       ? { hostNotification: { kind: (o.hostNotification as { kind: 'app' | 'event' }).kind,

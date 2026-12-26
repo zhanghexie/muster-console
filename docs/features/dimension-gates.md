@@ -33,6 +33,8 @@ Worker 报 `needs_you`（交验）时，宿主先对**本次交付的改动**跑
 
 ## 3. 触发与阻断语义
 
+对[版本化交付](worker-delivery.md)，宿主将检查绑定当前执行和要求。检查未决时阻止通过，结果回写前再核对归属，返工或更正后旧回调不能覆盖新一轮。原调度对现有产物显式复核时保留当前维度门。
+
 ```text
 Worker POST phase=needs_you（编排会话）
   → setPhase 落库后 fire-and-forget 跑门（冷却 20s 去重；红灯/无结果时冷却不生效——返工再报必须重查）
@@ -50,8 +52,8 @@ Worker POST phase=needs_you（编排会话）
 
 ## 4. 逃生门与留痕
 
-- **入口**：红灯会话卡片右键「强制验收（跳过维度门）」（danger 项）→ `AppConfirmDialog` 展示红灯徽标行 + 详情 + `dimension-gate-override` 留痕说明 → 确认调 `sessions.review {decision:'passed', skipDimensionGate:true}`。
-- **留痕**：验收账本（`SessionMeta.acceptanceLog`）追加 note 前缀 `dimension-gate-override：<红灯详情摘录>`；有隔离树的会话 integrate 自带的 passed 痕照记，override 痕另补一条（append-only 账本两行并存是预期）。
+- **入口**：红灯会话卡片右键「强制验收（跳过维度门）」（danger 项）→ `AppConfirmDialog` 展示红灯徽标行 + 详情 + `dimension-gate-override` 留痕说明 → 确认提交 `sessions.review` 的 `passed` 和 `skipDimensionGate:true`。版本化任务还需当前交付引用、人工覆盖原因和适用的合入预览。
+- **留痕**　版本化验收在同一条 `passed` 决定中写入 `dimension-gate-override`、红灯详情、理由和实际合入结果。该覆盖只作用于原维度门，不能跳过必需证据、真实待答或过期版本。旧式隔离会话保留合入和覆盖各自的记录。
 - **LLM 侧**：`sessions.review` 参数 `skipDimensionGate`（catalog 已描述）；确认框摘要（`reviewConfirmSummary`）在快照带红灯时显示「强制验收…跳过维度门…」头行，显式 skip 才出现留痕承诺行；按钮文案（`reviewConfirmAction`）红灯时为「强制验收（跳过维度门）」。
 
 ## 5. 调度语义教学（软机制）

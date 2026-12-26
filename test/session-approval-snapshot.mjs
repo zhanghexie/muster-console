@@ -12,13 +12,14 @@ try {
   const load = file => import(pathToFileURL(compile(file)).href);
   const { sessionSubtreePostOrder } = await load('shared/sessionTree.ts');
   const { sessionWorktreeGroups } = await load('shared/sessionWorktrees.ts');
+  const { versionedDelivery } = await load('shared/workerDelivery.ts');
   const { taskWorktreeOwnership } = await load('main/git/worktreeTaskOperation.ts');
   const { pathKey } = await load('main/pathKey.ts');
   let agentWorkspaceId = 'ws', merged = 0, deleted = 0, mergedOptions;
   const Gate = compileApprovalMethods('src/main/sessions.ts', 'SessionsService', [
-    'captureIntegrationRefs', 'integrateWorktree', 'deletePermanently', 'deleteSessions', 'buildDeletePreview', 'assertArchiveAllowed', 'isExecuting'
+    'integrationRepositories', 'captureIntegrationRefs', 'integrateWorktree', 'deletePermanently', 'deleteSessions', 'buildDeletePreview', 'assertArchiveAllowed', 'isExecuting'
   ], {
-    path, pathKey, sessionSubtreePostOrder, sessionWorktreeGroups, taskWorktreeOwnership,
+    path, pathKey, sessionSubtreePostOrder, sessionWorktreeGroups, taskWorktreeOwnership, versionedDelivery,
     currentAgentWorkspaceId: () => agentWorkspaceId,
     resolveDefaultBranch: async () => 'main',
     integrateSessionWorktree: async (_ctx, _id, options) => { options.approvedIntegration?.assertCurrent(); merged++; mergedOptions = options; return { merged: true }; },
