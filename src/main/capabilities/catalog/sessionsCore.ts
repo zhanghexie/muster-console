@@ -37,11 +37,11 @@ export const SESSIONS_CORE_TOOL_DEFS: ToolDef[] = [
     } }
   },
   { name: 'sessions.isolate', summary: "Preview or append isolated repos",
-    description: "Preview repo dirt/mappings; apply=true creates isolated trees. Worker target is host-bound; scheduler supplies sessionId. Keeps cwd, copies no uncommitted changes, cannot take over other task trees. New-directory permissions apply next connection; CLI must resume/reconnect.", dangerous: false,
+    description: "Preview repo changes/mappings. apply=true creates isolated trees. Host binds Worker target. Scheduler supplies sessionId. Keeps cwd, never copies uncommitted edits or takes over other task trees. New path permissions apply on reconnect or CLI resume.", dangerous: false,
     parameters: { type: 'object', required: ['isolationGroups'], properties: { ...sessionIdProp, isolationGroups: worktreeSelectionProperty, apply: { type: 'boolean' } } } },
   {
     name: 'sessions.create',
-    description: 'Create a Worker. Pass target from host.workers.options. A child of the calling Worker sets asSubagent with target or inherit. Isolated defaults to the cwd repo. Creation runs preflight. Queued or stored means pending. Parameters: ~/.muster/skills/sessions/SKILL.md.',
+    description: 'Create a Worker after preflight. Pass target from host.workers.options. For a child use asSubagent with target or inherit. Isolated defaults to the cwd repo. Queued or stored means pending. See ~/.muster/skills/sessions/SKILL.md.',
     dangerous: false,
     parameters: {
       type: 'object',
@@ -58,7 +58,7 @@ export const SESSIONS_CORE_TOOL_DEFS: ToolDef[] = [
           { type: 'object', required: ['targetRef'], properties: { targetRef: { type: 'string' } }, additionalProperties: false }
         ] },
         inherit: { type: 'boolean', description: 'With asSubagent: inherit compatible parent launch settings; omit target/overrides.' },
-        notifyOnCompletion: { type: 'boolean', description: 'Request one completion receipt (default true); false for background work.' },
+        notifyOnCompletion: { type: 'boolean', description: 'One completion receipt by default. Disable for background work.' },
         previousQueueId: { type: 'string', minLength: 1, description: 'Optional link to a stopped request with no delivery risk. Supply a complete new task and launch options.' },
         workspaceId: {
           type: 'string',
@@ -75,7 +75,7 @@ export const SESSIONS_CORE_TOOL_DEFS: ToolDef[] = [
         asSubagent: {
           type: 'boolean',
           description:
-            'Bind the caller as parent. Use inherit for the parent setup, targetRef for a specific Harness/model, or tierId for routing. Report to the parent with sessions.message.'
+            'Caller is parent. Use inherit for the parent setup, targetRef for a Harness/model or tierId for routing. Report to parent via sessions.message.'
         },
         select: {
           type: 'boolean',
@@ -90,7 +90,7 @@ export const SESSIONS_CORE_TOOL_DEFS: ToolDef[] = [
   {
     name: 'sessions.select',
     description:
-      "Select/resume a session. Other-workspace targets start in background; selection waits until that workspace opens. Exited CLI sessions resume their saved session.",
+      "Select a session or resume an exited CLI. Other workspaces start it in background and select it when opened.",
     dangerous: false,
     parameters: { type: 'object', properties: { ...sessionIdProp }, required: ['sessionId'] }
   },
@@ -98,7 +98,7 @@ export const SESSIONS_CORE_TOOL_DEFS: ToolDef[] = [
     name: 'sessions.recoverInterrupted',
     summary: "Resume an interrupted session",
     description:
-      "Recover an interrupted session. Scheduler: retryInitialDelivery after fixing a rejected first request. See ~/.muster/skills/sessions/SKILL.md.",
+      "Recover an interrupted session. See ~/.muster/skills/sessions/SKILL.md.",
     dangerous: false,
     parameters: {
       type: 'object',
@@ -107,7 +107,7 @@ export const SESSIONS_CORE_TOOL_DEFS: ToolDef[] = [
         retryInitialDelivery: {
           type: 'boolean',
           const: true,
-          description: 'Retry the original task in the same Core Worker session after a confirmed first-request rejection.'
+          description: 'Scheduler only. Fix the confirmed first-request rejection, then retry the original task in the same Core Worker session.'
         },
         select: {
           type: 'boolean',
@@ -119,7 +119,7 @@ export const SESSIONS_CORE_TOOL_DEFS: ToolDef[] = [
   },
   {
     name: 'sessions.interrupt',
-    description: "Stop a session turn, or cancel a pending delegation by queueId and current queueRevision. A queue target never interrupts a running Worker.",
+    description: "Stop a turn or cancel pending work by queueId and current queueRevision. Queue actions never stop running Workers.",
     dangerous: false,
     // Strict providers require a plain object. The host validates the mutually exclusive target forms.
     parameters: { type: 'object', additionalProperties: false, properties: { ...sessionIdProp, queueId: { type: 'string', minLength: 1 },
@@ -127,7 +127,7 @@ export const SESSIONS_CORE_TOOL_DEFS: ToolDef[] = [
   },
   {
     name: 'sessions.restartConversation',
-    description: "Restart a CLI conversation with a new external ID, discarding continuation context. GUI unsupported: create a new session.",
+    description: "Restart CLI with a new external ID and no prior context. For GUI, create a new session.",
     dangerous: true,
     confirmAction: '重开',
     parameters: { type: 'object', properties: { ...sessionIdProp }, required: ['sessionId'] }
@@ -228,7 +228,7 @@ export const SESSIONS_CORE_TOOL_DEFS: ToolDef[] = [
     name: 'sessions.search',
     summary: "Search session history",
     description:
-      "Search persisted transcripts/names/paths by intersecting path/commit/q (at least one). Current workspace by default; archived included, hidden excluded. Read context with sessions.observe(includeHistory=true).",
+      "Search saved transcripts/names/paths. Match all filters (path, commit or q required). Defaults to this workspace, includes archived, skips hidden. See sessions.observe(includeHistory=true).",
     dangerous: false,
     parameters: {
       type: 'object',

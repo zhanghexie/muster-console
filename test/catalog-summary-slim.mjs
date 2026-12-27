@@ -112,7 +112,7 @@ const { buildCatalogAppendix, buildMetaAgentAppendPrompt } = systemPrompt;
   const DEFAULT_DOMAIN_BUDGET = 5000;
   /** 超预算登记：理由 + 现值（现值即上限）。新增条目必须说明为什么不能下沉到技能文档。 */
   const OVERBUDGET_DOMAINS = new Map([
-    ['host.sessions', 12596, '保留创建、队列、交付版本、逐项判断与合入目标的可执行 schema，字段用法下沉至 sessions/SKILL.md'],
+    ['host.sessions', 12457, '保留创建、队列、交付目标、交付版本与逐项判断的可执行约束，字段用法见 sessions/SKILL.md'],
     ['host.events', 5385, '订阅/发布/审核/撤回同域，撤回与 purgeRetained 人工确认无法在不丢失正确性的前提下下沉']
   ]);
 
@@ -124,6 +124,11 @@ const { buildCatalogAppendix, buildMetaAgentAppendPrompt } = systemPrompt;
   };
 
   const entries = schedulerProjectedCatalog();
+  // Keep the executable delivery choices in both tools when trimming resident descriptions.
+  for (const name of ['host.sessions.create', 'host.mail.send']) {
+    const goal = entries.find(entry => entry.def.name === name)?.def.parameters.properties.deliveryGoal;
+    assert.deepEqual(goal?.enum, ['verify', 'human', 'integrate', 'human-integrate'], name);
+  }
   const groups = new Map();
   for (const entry of entries) {
     const parts = entry.def.name.split('.');
@@ -148,7 +153,7 @@ const { buildCatalogAppendix, buildMetaAgentAppendPrompt } = systemPrompt;
   }
   // 守卫自检：文案收紧后仍必须能拦住回退——登记域现值即上限（+1 字符即死），
   // 未登记域按默认档拦。防的是把上面这条断言改成恒真式的假绿。
-  assert.match(budgetViolation('host.sessions', groups.get('host.sessions') + 1) ?? '', /exceeds its 12596 budget/);
+  assert.match(budgetViolation('host.sessions', groups.get('host.sessions') + 1) ?? '', /exceeds its 12457 budget/);
   assert.match(budgetViolation('host.ui', DEFAULT_DOMAIN_BUDGET + 1) ?? '', /exceeds its 5000 budget/);
   // 登记值必须等于现值：涨或跌都要显式改数字，杜绝「旧上限内免费回涨」与登记腐烂。
   for (const [group, limit] of OVERBUDGET_DOMAINS) {
@@ -157,7 +162,7 @@ const { buildCatalogAppendix, buildMetaAgentAppendPrompt } = systemPrompt;
   }
   // 总量 ratchet：分域预算管单域，这一条管「每个域各涨一点」。改善总量后请下调该常量。
   // 值即现值（不留免费增长额度）：任一域的描述/参数再涨都会撞上。
-  const TOTAL_RATCHET = 55049;
+  const TOTAL_RATCHET = 54999;
   assert.ok(total <= TOTAL_RATCHET, `scheduler total ${total} exceeds ratchet ${TOTAL_RATCHET}; lower the constant when the catalog shrinks`);
 }
 
