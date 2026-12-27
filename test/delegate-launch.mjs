@@ -4,13 +4,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { mock } from 'node:test';
 import { build } from 'esbuild';
+import { compileFixtureTs } from './helpers/fixture-compiler.mjs';
 const root = process.cwd(), tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'delegate-launch-'));
-const require = createRequire(import.meta.url), ts = require('typescript'), Module = require('node:module');
+const require = createRequire(import.meta.url), Module = require('node:module');
 const originalLoad = Module._load, oldTs = require.extensions['.ts'];
-require.extensions['.ts'] = (mod, file) => mod._compile(ts.transpileModule(fs.readFileSync(file, 'utf8'), {
-  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true }, fileName: file
-}).outputText, file);
+require.extensions['.ts'] = compileFixtureTs;
 Module._load = function(name, parent) {
   if (name === 'electron') return { app: { getPath: () => tmp, getAppPath: () => tmp, isReady: () => true }, ipcMain: { on() {}, handle() {} } };
   if (parent?.filename === path.join(root, 'src/main/tasks/delegate.ts') && name === '../capabilities/hosts/chat') {
@@ -68,8 +68,28 @@ try {
   assert.equal(sessionObservation(live).launchError, 'runtime missing');
   assert.equal(live.initialPrompt, 'first assignment', 'failed creation still retains its launch input in this fixture');
   outcome = 'slow';
-  const slow = await run();
-  assert.equal(slow.status, 'starting', 'bounded startup reports pending instead of false success');
+  // Start advancing only once the real launch loop has queried the PTY.
+  const firstPoll = Promise.withResolvers();
+  const startedAt = Date.now();
+  const polls = [];
+  const check = mock.method(ctx.pty, 'isRunning', () => {
+    polls.push(Date.now() - startedAt);
+    firstPoll.resolve();
+    return false;
+  });
+  mock.timers.enable({ apis: ['Date', 'setTimeout'], now: startedAt });
+  try {
+    const pending = run();
+    await Promise.race([firstPoll.promise, pending.then(() => assert.fail('startup skipped polling'))]);
+    mock.timers.tick(7999);
+    await Promise.resolve(); // Let the poll schedule the final millisecond.
+    mock.timers.tick(1);
+    assert.equal((await pending).status, 'starting', 'bounded startup reports pending instead of false success');
+    assert.deepEqual(polls, [0, 7999, 8000], 'keep polling until the eight-second deadline');
+  } finally {
+    mock.timers.reset();
+    check.mock.restore();
+  }
   assert.equal(sessionObservation(live).processStatus, 'starting');
   assert.equal(rows.length, 3, 'slow startup never creates a duplicate');
   live.status = 'running'; live.lifecycle = 'working';
@@ -185,8 +205,192 @@ try {
   assert.equal(withFile.session.name, 'task.txt');
   assert.equal((await delegateTask(ctx, cliFiles)).session.id, withFile.session.id);
   assert.equal(readAgentMessageLedger(tmp, 'w').messages.some(mail => mail.to === withFile.session.id), false);
-  releaseLegacyWake();
-  console.log('delegate-launch: OK (direct GUI task, retained recovery and CLI startup)');
+  // Run actual admission -> frozen SQLite snapshot -> real create flow -> GUI semantic commit.
+  const dq = load('main/tasks/delegateQueue.ts');
+  const { DelegateRecovery } = load('main/tasks/delegateRecovery.ts');
+  const { createAgentTerminalSession } = load('main/sessions/createTerminal.ts');
+  const { resolveSessionTarget } = load('main/sessions/targets.ts');
+  const { runAsAgentSession } = load('main/agent/agentScope.ts');
+  guiOpen = true;
+  const waiting = Array.from({ length: 60 }, (_, i) => ({ id: 'busy-' + i, workspaceId: 'w',
+    type: 'terminal', lifecycle: 'working' }));
+  rows.push(...waiting);
+  let recovery = new DelegateRecovery(ctx, tmp), owner = dq.attachDelegateQueue(recovery);
+  const inspect = id => dq.observeQueuedDelegate(ctx, id, 'w', true);
+  const creationSteps = [];
+  const cliPrompts = [];
+  let beforeDispatch;
+  const terminal = {
+    sessions: rows, get: ctx.sessions.get, config: ctx.config, isChatRuntime: ctx.sessions.isChatRuntime,
+    runtimes: { get: () => ({ enabled: true }) }, applySelectDisplay: (_s, activate) => { assert.equal(activate, false); },
+    usageStats: null, broadcast() {}, persist() { assert.fail('queued Workers must use strict registration'); },
+    async persistStrict(validate, project, register) {
+      validate();
+      const session = project(rows).at(-1);
+      assert(!rows.includes(session));
+      assert.equal(recovery.store.find('w', session.meta.creationKey).step, 'creating');
+      creationSteps.push('register');
+      register();
+    },
+    async launchTerminal(session, mode, prompt, _fork, _intro, control) {
+      assert.equal(mode, 'start');
+      assert.equal(recovery.store.find('w', session.meta.creationKey).step, 'registered');
+      beforeDispatch?.(session.meta.creationKey);
+      if (control) {
+        control.submitting('pty');
+        cliPrompts.push(prompt);
+        creationSteps.push('pty');
+        control.delivered();
+      } else {
+        creationSteps.push('gui');
+      }
+      session.status = 'running';
+      session.lifecycle = 'idle';
+    }
+  };
+  ctx.sessions.createTerminal = async input => createAgentTerminalSession(terminal, input,
+    await resolveSessionTarget(cfg, input));
+  try {
+    const request = { task: 'queued GUI', runtime: 'pi', workspaceId: 'w', creationKey: 'desktop:queued',
+      desktopUserInstruction: true, force: true, isolate: false, notifyOrchestrator: false };
+    const [queued, same] = await Promise.all([delegateTask(ctx, request), delegateTask(ctx, request)]);
+    assert.equal(queued.status, 'queued');
+    assert.equal(queued.queueRevision, 1);
+    assert.equal(queued.queueId, same.queueId);
+    assert.equal((await delegateTask(ctx, request)).queueId, same.queueId);
+    await assert.rejects(delegateTask(ctx, { ...request, task: 'changed' }), /different input/);
+    const cliRequest = { ...request, runtime: 'fixture-cli', task: 'queued CLI', creationKey: 'desktop:pty' };
+    const queuedCli = await delegateTask(ctx, cliRequest);
+    const parent = guiChild.session;
+    const queuedChild = await runAsAgentSession(parent.id, () => delegateTask(ctx, { ...request,
+      task: 'queued child', desktopUserInstruction: false, parentSessionId: parent.id, creationKey: 'queued-child' }));
+    const childAvatar = recovery.store.restore(recovery.store.get(queuedChild.queueId), false).input.characterId;
+    assert.ok(childAvatar);
+    const sentBefore = sent.length;
+    await owner.shutdown();
+    rows.splice(rows.indexOf(waiting[0]), waiting.length);
+    recovery = new DelegateRecovery(ctx, tmp);
+    owner = dq.attachDelegateQueue(recovery);
+    owner.start();
+    await dq.drainDelegateQueue('w');
+    assert.deepEqual(creationSteps, ['register', 'gui', 'register', 'pty', 'register', 'gui']);
+    assert.deepEqual(cliPrompts, ['queued CLI']);
+    for (const result of [queued, queuedCli, queuedChild]) assert.equal(inspect(result.queueId).status, 'handedOff');
+    assert.equal(sent.length, sentBefore + 2);
+    assert.equal(sent.at(-1).opts.sourceAgent.sessionId, parent.id);
+    assert.equal(ctx.sessions.get(inspect(queuedChild.queueId).sessionId).subagentCharacterId, childAvatar);
+    assert.equal((await delegateTask(ctx, request)).session.id, inspect(queued.queueId).sessionId);
+    assert.equal((await delegateTask(ctx, cliRequest)).session.id, inspect(queuedCli.queueId).sessionId);
+    assert.equal(sent.length, sentBefore + 2);
+    assert.equal(creationSteps.length, 6, 'replaying a queued request does not create or deliver twice');
+
+    // Exercise the internal composed input. Public tools cannot mint an assignment origin or attach files by path.
+    const { SchedulerSessionAdapter } = load('main/runtimeKernel/schedulerSession.ts');
+    const { runWithDeliveryOrigin } = load('main/agent/orchestrator/deliveryOrigin.ts');
+    const { saveRequirements } = load('main/tasks/deliveryRequirements.ts');
+    const { DeliveryRounds } = load('main/tasks/deliveryRounds.ts');
+    const { DatabaseSync } = require('node:sqlite');
+    const { userDataStorage } = load('main/runtimeKernel/storageRootResolver.ts');
+    const openScheduler = () => new SchedulerSessionAdapter(tmp, 'w', { display: [], api: [] });
+    const bucket = { schedulerSession: openScheduler() };
+    ctx.orchestrator = { ensureBucket: () => bucket, isBusy: () => true };
+    const rounds = new DeliveryRounds(ctx);
+    ctx.sessions.commitDelivery = async (session, current, next, options) => {
+      assert.equal(session.workerDelivery, current);
+      options?.validate?.();
+      session.workerDelivery = next;
+    };
+    const line = 'Respect the requested offline scope.';
+    const body = 'Verified attachment body';
+    const instruction = id => ({ id, role: 'user', content: line + '\nUnselected text', createdAt: Date.now() });
+    const attachment = id => ({ id, name: 'scope.txt', mimeType: 'text/plain', data: Buffer.from(body).toString('base64') });
+    const submit = async (id, runtime) => {
+      const session = bucket.schedulerSession;
+      session.recordMessage(instruction(id));
+      return runAsSchedulerTool(() => runWithDeliveryOrigin(bucket, 'w', 'turn-' + id, id, false, async () => {
+        const requirements = saveRequirements(ctx, 'w', id, { sources: ['current:1'] });
+        const value = await delegateTask(ctx, { task: 'Read the attachment', runtime, workspaceId: 'w', force: true,
+          creationKey: id, isolate: false, select: false, notifyOrchestrator: false, attachments: [attachment(id)],
+          extensionMeta: { deliveryRequirements: requirements.ref, deliveryBranch: session.sessionId, workerCompletionNotice: 'enabled', deliveryGoal: 'human' } });
+        assert.equal(value.queued, true);
+        assert.ok(!JSON.stringify(recovery.store.restore(recovery.store.get(value.queueId), false)).includes(line));
+        return { ...value, ref: requirements.ref };
+      }));
+    };
+    const recover = async () => {
+      await owner.shutdown();
+      bucket.schedulerSession.close();
+      bucket.schedulerSession = openScheduler();
+      rows.splice(rows.indexOf(waiting[0]), waiting.length);
+      recovery = new DelegateRecovery(ctx, tmp);
+      owner = dq.attachDelegateQueue(recovery);
+      owner.start();
+      await dq.drainDelegateQueue('w');
+    };
+    try {
+      rows.push(...waiting);
+      const queuedGuiFile = await submit('file-gui', 'pi');
+      const queuedCliFile = await submit('file-cli', 'fixture-cli');
+      const lost = await submit('lost-cli', 'fixture-cli');
+      const altered = await submit('lost-gui', 'pi');
+      const db = new DatabaseSync(userDataStorage(tmp).file('event-log'));
+      try {
+        db.prepare('DELETE FROM delegate_queue_files WHERE queue_id=?').run(lost.queueId);
+        db.prepare('UPDATE delegate_queue_files SET bytes=? WHERE queue_id=?').run(Buffer.from('A'.repeat(body.length)), altered.queueId);
+      } finally { db.close(); }
+      await recover();
+      for (const item of [lost, altered]) {
+        assert.equal(inspect(item.queueId).issue, 'snapshot_unavailable');
+        assert.equal(inspect(item.queueId).sessionId, undefined);
+      }
+      for (const item of [queuedGuiFile, queuedCliFile]) {
+        const receipt = inspect(item.queueId);
+        assert.equal(receipt.status, 'handedOff');
+        const d = ctx.sessions.peek(receipt.sessionId).workerDelivery;
+        assert.equal(d.requirementsRef, item.ref);
+        assert.equal(d.goal, 'human', 'the declared review goal survives a queue restart for GUI and CLI');
+        assert.equal(ctx.sessions.peek(receipt.sessionId).meta?.deliveryGoal, undefined);
+        assert.equal(d.round, 1);
+      }
+      const taskGui = sent.find(message => message.sessionId === inspect(queuedGuiFile.queueId).sessionId && message.opts.workerTask);
+      assert.ok(taskGui);
+      assert.ok(taskGui.task.includes(body));
+      assert.ok(!taskGui.task.includes(line), 'requirement text stays out of the GUI transcript');
+      const guiBrief = await rounds.beginGui(taskGui.sessionId, taskGui.opts.messageId, 'reply', 'turn', false);
+      assert.ok(guiBrief.includes(line) && guiBrief.includes(queuedGuiFile.ref));
+      assert.ok(cliPrompts.at(-1).includes(body) && cliPrompts.at(-1).includes(line) && cliPrompts.at(-1).includes(queuedCliFile.ref));
+      assert.ok(!guiBrief.includes('Unselected text') && !cliPrompts.at(-1).includes('Unselected text'));
+      const dispatchCount = () => ({ gui: sent.filter(item => item.opts.workerTask).length, cli: cliPrompts.length });
+      const delivered = dispatchCount();
+
+      // The engine has not received anything at strict registration. A changed source must still stop first delivery.
+      rows.push(...waiting);
+      const changedGui = await submit('changed-gui', 'pi');
+      const changedCli = await submit('changed-cli', 'fixture-cli');
+      beforeDispatch = id => bucket.schedulerSession.recordMessage({ ...instruction(id), content: 'Updated by the user' });
+      await recover();
+      beforeDispatch = undefined;
+      for (const item of [changedGui, changedCli]) assert.equal(inspect(item.queueId).issue, 'binding_changed');
+      assert.deepEqual(dispatchCount(), delivered);
+
+      rows.push(...waiting);
+      const oldGui = await submit('fork-gui', 'pi');
+      const oldCli = await submit('fork-cli', 'fixture-cli');
+      const fork = await bucket.schedulerSession.prepareFork([], path.join(tmp, 'fresh-scheduler'));
+      fork.publishFork();
+      fork.close();
+      await recover();
+      for (const item of [oldGui, oldCli]) {
+        assert.equal(inspect(item.queueId).issue, 'binding_changed');
+        assert.equal(inspect(item.queueId).sessionId, undefined);
+      }
+      assert.deepEqual(dispatchCount(), delivered);
+    } finally {
+      await rounds.drain();
+      bucket.schedulerSession.close();
+    }
+  } finally { await owner.shutdown(); releaseLegacyWake(); }
+  console.log('delegate-launch: direct and queued GUI/CLI, attachments, pinned requirements and scheduler forks passed');
 } finally {
   for (const dispose of off) { dispose(); await dispose.drain(); }
   resetMessageStore?.();

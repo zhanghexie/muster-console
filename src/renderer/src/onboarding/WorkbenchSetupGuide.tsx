@@ -1,23 +1,23 @@
 import React, { useId, useLayoutEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { SettingsTabId } from '../../../shared/commandPalette';
-import { IconCheck, IconClose } from '../components/icons';
+import { IconCheck } from '../components/icons';
 import { usePresenceValue } from '../components/motion';
 import { useChordLabel } from '../keybindings/KeybindingHost';
 import { ResumeSetupLinks } from './ResumeSetupLinks';
 import { SetupCoachmark } from './SetupCoachmark';
+import type { PracticePhase } from './useVirtualScreenPractice';
 import type { DesktopSetup, SetupStep, WorkbenchSetupStep } from './setupProgress';
 
 const tourSteps = ['left', 'right', 'virtual', 'board', 'theme'] as const;
 
-export function WorkbenchSetupGuide({ setup, step, narrow, sidebarHidden, onGitPage, virtualScreenOpen, rightPanelOpen, boardOpen, onCloseBoard }: {
+export function WorkbenchSetupGuide({ setup, step, workspaceAtLimit, sidebarHidden, onGitPage, practice, boardOpen, onCloseBoard }: {
   setup: DesktopSetup;
   step: Exclude<WorkbenchSetupStep, 'finish'>;
-  narrow: boolean;
+  workspaceAtLimit?: boolean;
   sidebarHidden: boolean;
   onGitPage: boolean;
-  virtualScreenOpen: boolean;
-  rightPanelOpen: boolean;
+  practice: PracticePhase;
   boardOpen: boolean;
   onCloseBoard: () => void;
 }): React.JSX.Element {
@@ -33,7 +33,9 @@ export function WorkbenchSetupGuide({ setup, step, narrow, sidebarHidden, onGitP
       target: sidebarHidden ? revealTarget : 'workspace', title: t('在工作台创建工作区'),
       description: sidebarHidden
         ? onGitPage ? t('点击露出的工作区一侧，返回工作区。') : t('先打开左侧栏，再点击「工作区」旁的「＋」。')
-        : t('点击「工作区」旁的「＋」，选一个文件夹作为工作目录。')
+        : workspaceAtLimit ? t('工作区已达上限。关闭一个工作区后，就可以用这里的「＋」添加项目。')
+          : setup.hasWorkspace ? t('点击「工作区」旁的「＋」打开新建窗口。可以添加项目，也可以在窗口中选择「使用当前工作区」。')
+            : t('点击「工作区」旁的「＋」，选一个文件夹作为工作目录。')
     },
     session: {
       target: sidebarHidden ? revealTarget : 'session', title: t('打开第一条会话'),
@@ -50,14 +52,12 @@ export function WorkbenchSetupGuide({ setup, step, narrow, sidebarHidden, onGitP
       description: t('点击这里打开或收起右侧工具区。文件、Git 和浏览器都在这里。')
     },
     virtual: {
-      target: virtualScreenOpen ? 'virtual-screen' : 'right-sidebar', title: t('切换虚拟屏'),
-      description: narrow
-        ? t('宽窗口中可以体验虚拟屏。')
-        : virtualScreenOpen
-          ? t('点击露出的另一屏，在会话和工具之间切换。长按中间分隔条的把手，可以更改切屏方式。')
-          : rightPanelOpen
-            ? t('长按中间分隔条的把手，选择悬浮或点击切屏，再点击露出的另一屏。')
-            : t('先打开右侧栏，再点击露出的另一屏，在会话和工具之间切换。')
+      target: 'virtual-screen', title: t('切换虚拟屏'),
+      description: practice === 'outbound'
+        ? t('第 1 步，点击右侧露出的工具页，查看文件、Git 和浏览器。也可以按回车键切换。')
+        : practice === 'return'
+          ? t('第 2 步，点击左侧露出的会话页，回到工作区。也可以按回车键切换。')
+          : t('已完成往返切换。练习结束后会恢复原布局。平时可用顶栏右侧按钮展开工具页，长按分隔条调整切屏方式。')
     },
     board: {
       target: boardOpen ? 'global-board-views' : 'global-board', title: t('使用全局看板'),
@@ -77,13 +77,17 @@ export function WorkbenchSetupGuide({ setup, step, narrow, sidebarHidden, onGitP
     lockOutside allowBoardToggle={step === 'board'}
     focusTarget={step === 'board' && boardOpen ? '[aria-selected="true"]' : true}
     progress={tour ? t('工作台导览 · {{step}} / {{total}}', { step: position + 1, total: tourSteps.length }) : t('首次设置')}
-    onDismiss={() => { closeBoard(); setup.onPause(); }} dismissLabel={t('稍后继续')} actions={<>
+    actions={<>
       {step === 'workspace' && <button type="button" className="btn ghost" onClick={() => move('model')}>{t('上一步')}</button>}
+      {step === 'workspace' && setup.hasWorkspace && workspaceAtLimit && !sidebarHidden &&
+        <button type="button" className="btn primary" onClick={() => move('session')}>{t('使用当前工作区')}</button>}
       {step === 'session' && <button type="button" className="btn ghost" onClick={() => move('left')}>{t('稍后创建会话')}</button>}
       {tour && <>
         {position > 0 && <button type="button" className="btn ghost" onClick={() => move(tourSteps[position - 1])}>{t('上一步')}</button>}
-        <button type="button" className="btn ghost" onClick={() => move('finish')}>{t('跳过导览')}</button>
-        <button type="button" className="btn primary" onClick={() => move(tourSteps[position + 1] ?? 'finish')}>{t('下一步')}</button>
+        {step === 'board' && <button type="button" className="btn ghost" onClick={() => move('finish')}>{t('跳过剩余介绍')}</button>}
+        {step === 'virtual'
+          ? <button type="button" className="btn primary" disabled={practice !== 'complete'} onClick={setup.onVirtualPracticed}>{t('下一步')}</button>
+          : <button type="button" className="btn primary" onClick={() => move(tourSteps[position + 1] ?? 'finish')}>{t('下一步')}</button>}
       </>}
     </>}>
     <p>{content.description}</p>
@@ -118,13 +122,14 @@ export function SetupCompletion({ setup, onOpenSettings, onFinish, onReleased }:
   if (!value || !presence.mounted) return null;
   const deferred = value.deferred.filter(item => !(item === 'model' && value.configuredModel));
   if (!deferred.includes('remote')) deferred.push('remote');
-  return <dialog ref={dialog} className="setup-finish-dialog" aria-labelledby={headingId} {...presence.spread}
-    onCancel={event => { event.preventDefault(); setup?.onPause(); }}>
+  return <dialog ref={dialog} closedby="none" data-setup-lock="true" className="setup-finish-dialog" aria-labelledby={headingId} {...presence.spread}
+    onCancel={event => event.preventDefault()}>
     <div className="workbench-setup-guide mp-panel" {...presence.spread} ref={node => { if (node) node.inert = !setup; }}>
-      <button type="button" className="modal-close workbench-setup-close" aria-label={t('稍后继续')} onClick={value.onPause}><IconClose size={16} /></button>
       <div className="setup-finish-check"><IconCheck size={28} /></div>
       <h1 id={headingId} ref={heading} tabIndex={-1}>{t('准备就绪')}</h1>
       <ul className="setup-finish-results">
+        <li><IconCheck size={16} />{t('已检测本机工具')}</li>
+        <li><IconCheck size={16} />{t('已练习虚拟屏切换')}</li>
         {value.hasWorkspace && <li><IconCheck size={16} />{t('已创建工作区')}</li>}
         {value.hasSession && <li><IconCheck size={16} />{t('已打开第一条会话')}</li>}
         {value.configuredModel && <li><IconCheck size={16} />{t('已配置默认模型')}</li>}

@@ -15,6 +15,7 @@ import React, { useCallback, useLayoutEffect, useMemo, useRef, useState, useSync
 import { flushSync } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { t } from '../../shared/i18n';
+import { MAX_OPEN_WORKSPACES } from '../../shared/workspaceLimits';
 import { resolveWorkspaceId } from '../../shared/workspaceFallback';
 import { SessionsHotZone } from './components/SessionsHotZone';
 import { SessionsFloatSurface } from './components/SessionsFloatSurface';
@@ -44,6 +45,7 @@ import { TooltipHost } from './components/Tooltip';
 import { TextToolResultCard } from './components/TextToolResultCard';
 import { ErrorTip } from './components/ErrorTip';
 import { SetupCompletion, WorkbenchSetupGuide } from './onboarding/WorkbenchSetupGuide';
+import { useVirtualScreenPractice } from './onboarding/useVirtualScreenPractice';
 import type { DesktopSetup } from './onboarding/setupProgress';
 import {
   loadHSwitchMode,
@@ -328,7 +330,8 @@ function ChatAutoOpener(): null {
   return null;
 }
 
-export function App({ onWorkspaceClosePendingChange, setup }: {
+export function App({ onWorkspaceClosePendingChange, setup, onRestartSetup }: {
+  onRestartSetup?: () => void;
   onWorkspaceClosePendingChange?: (pending: boolean) => void;
   setup?: DesktopSetup;
 } = {}): React.JSX.Element {
@@ -441,8 +444,8 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
   const closeUtilityPanel = useCallback((): void => setUtilityPanel(null), []);
   const toggleGlobalBoard = useCallback((): void => {
     setProcessMonitorOpen(false);
-    setGlobalBoardOpen((v) => !v);
-  }, []);
+    if (!setup || setup.step === 'board') setGlobalBoardOpen((v) => !v);
+  }, [setup?.step]);
   const toggleProcessMonitor = useCallback((): void => {
     setGlobalBoardOpen(false);
     setProcessMonitorOpen((v) => !v);
@@ -450,8 +453,15 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
   const toggleLeftDrawer = useCallback((): void => setLeftDrawerOpen((v) => !v), []);
   const closeLeftDrawer = useCallback((): void => setLeftDrawerOpen(false), []);
   const toggleRightDrawer = useCallback((): void => setRightDrawerOpen((v) => !v), []);
-  const [hVs, setHVs] = useState(false);
-  const [hDock, setHDockState] = useState<HDock>('terminal');
+  // Practice uses the workbench strip itself. Keep it separate from the saved
+  // page and layout so restoring a page cannot count as a user's switch.
+  const setupStep = setup?.step;
+  const practicing = setupStep === 'virtual';
+  const practice = useVirtualScreenPractice(practicing, activeWorkspaceId);
+  const [workspaceVs, setHVs] = useState(false);
+  const [workspaceDock, setHDockState] = useState<HDock>('terminal');
+  const hVs = practicing || workspaceVs;
+  const hDock: HDock = practicing ? practice.page : workspaceDock;
   const hDockIntent = useRef<HDock>('terminal');
   const setHDock = useCallback((dock: HDock) => { hDockIntent.current = dock; setHDockState(dock); }, []);
   const saveWorkspacePage = useCallback((dock: HDock) => {
@@ -462,7 +472,8 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
   }, [activeWorkspaceId, wsFileWorkspaceId, flashTip, t]);
   const historyReadyWorkspace = wsFileReady && wsFileWorkspaceId === activeWorkspaceId ? wsFileWorkspaceId : null;
   /** 专注模式：藏左栏会话列，会话与 Git 页并肩恒满全宽（虚拟屏临时退出） */
-  const [focusMode, setFocusMode] = useState(false);
+  const [workspaceFocus, setFocusMode] = useState(false);
+  const focusMode = !practicing && workspaceFocus;
   const [focusRatio, setFocusRatio] = useState(FOCUS_RATIO_DEFAULT);
   /** 进入专注前的虚拟屏页位和占比（内存级，不落盘）：重新启用虚拟屏时恢复；跨工作区切换即失效
    *  （各工作区布局以各自 workspace.json 为准，专注期间从不改写它们） */
@@ -470,14 +481,13 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
     current: null as { hDock: HDock; termRatio: number; gitRatio: number } | null
   }));
   /** 窄屏（手机/窄分屏，≤820px）：左右栏改悬浮抽屉（responsive.css），默认收起 */
-  const narrow = useMediaQuery('(max-width: 820px)');
+  const compactWindow = useMediaQuery('(max-width: 820px)');
+  const narrow = compactWindow && !practicing;
   const [leftDrawerOpen, setLeftDrawerOpen] = useScopedState([narrow], false);
   const [rightDrawerOpen, setRightDrawerOpen] = useScopedState([narrow], false);
   /** 会话栏显隐（全局偏好 localStorage）：展开=文档流占位；折叠=不占布局，
    *  可经右上角开关或左缘热区速览唤回。与专注模式完全解耦 */
   const [sessionsOpen, setSessionsOpen] = useState(() => loadSessionsOpen());
-  const activeSetup = setup?.paused ? undefined : setup;
-  const setupStep = activeSetup?.step;
   const focusAfterSetup = useRef(false);
   /** 工作区栈槽位（LeftPanel 底部）：AgentFloat 的胶囊栈 portal 挂进来，
    *  栈随侧边栏同生共死（速览悬停胶囊=悬停面板、显隐不再靠绑定类豁免）。
@@ -490,7 +500,7 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
   useDocumentClass('is-narrow', narrow);
   /** 会话栏以文档流形态生效：展开 + 宽屏（窄屏布局归抽屉管，列常挂载为抽屉）。
    *  与专注解耦——专注不改会话栏显隐 */
-  const sessionsInFlow = sessionsOpen && !narrow;
+  const sessionsInFlow = sessionsOpen && !compactWindow;
   /** 折叠态（宽屏）：会话栏不占布局，左缘热区可速览唤回 */
   const sessionsHidden = !sessionsOpen && !narrow;
   /** Git 页（侧工具区）首用标记：首次成为激活态（Git 主态，或虚拟屏打开使 Git 页
@@ -511,8 +521,10 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
   const [hBtnAlong, setHBtnAlong] = useState(0.5);
   const [hSwitchMode, setHSwitchMode] = useState<HSwitchMode>(() => loadHSwitchMode());
   /** 横向虚拟屏两主态页占比（长按按钮左右拖跟手调节，各落 workspace.json） */
-  const [termRatio, setTermRatio] = useState(TERM_RATIO_DEFAULT);
-  const [gitRatio, setGitRatio] = useState(GIT_RATIO_DEFAULT);
+  const [workspaceTermRatio, setTermRatio] = useState(TERM_RATIO_DEFAULT);
+  const [workspaceGitRatio, setGitRatio] = useState(GIT_RATIO_DEFAULT);
+  const termRatio = practicing ? TERM_RATIO_DEFAULT : workspaceTermRatio;
+  const gitRatio = practicing ? GIT_RATIO_DEFAULT : workspaceGitRatio;
   /** 左栏宽度全局共享；旧工作区宽度仅在首次水合时迁移一次。 */
   const { width: leftColW, setWidth: setLeftColW, commit: commitLeftColW } = useGlobalSidebarWidth(
     cfg.leftColumnWidth, wsFileReady && wsFileWorkspaceId === activeWorkspaceId
@@ -870,6 +882,7 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
    *  iframe（扩展面板/HTML 预览）内容区的中键进不了宿主文档，由 guest 侧
    *  中继脚本（panelRelay.ts，协议层/srcDoc 注入）postMessage 回来补触发。 */
   const canToggleBoard = (): boolean => {
+    if (setupStep && setupStep !== 'board') return false;
     const lock = getSetupInteractionLock();
     return !lock || lock.dataset.setupAllowBoard === 'true';
   };
@@ -1692,9 +1705,10 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
 
   const [stripEl, setStripEl] = useState<HTMLDivElement | null>(null);
   const hasPeekPage = hVs && !narrow && !focusMode && !switching && !wsTransit;
+  const activatePage = practicing ? practice.show : { terminal: showTerminal, git: showGit };
   usePageActivation(stripEl, {
-    hDock, narrow, suppressUntil: suppressPageClickUntilRef, clickHSwitch, armHSwitch, clearHTimer,
-    show: { terminal: showTerminal, git: showGit }
+    hDock, narrow, suppressUntil: suppressPageClickUntilRef, clickHSwitch, clearHTimer,
+    armHSwitch: practicing ? clearHTimer : armHSwitch, show: activatePage
   });
 
   useSideDockRequests(({ dock }) => {
@@ -1987,13 +2001,13 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
           className="h-page workspace-page"
           data-h-page="terminal"
           data-h-peek={hasPeekPage && hDock === 'git' ? '' : undefined}
-          data-setup-target={activeSetup && virtualScreenOpen && hDock === 'git' ? 'virtual-screen' : undefined}
-          tabIndex={activeSetup && virtualScreenOpen && hDock === 'git' ? 0 : undefined}
-          aria-label={activeSetup && virtualScreenOpen && hDock === 'git' ? t('切到会话页') : undefined}
+          data-setup-target={setup && virtualScreenOpen && hDock === 'git' ? 'virtual-screen' : undefined}
+          tabIndex={setup && virtualScreenOpen && hDock === 'git' ? 0 : undefined}
+          aria-label={setup && virtualScreenOpen && hDock === 'git' ? t('切到会话页') : undefined}
           onKeyDown={event => {
             if (event.target !== event.currentTarget || event.currentTarget.tabIndex !== 0 || !['Enter', ' '].includes(event.key)) return;
             event.preventDefault();
-            showTerminal();
+            if (!event.repeat) activatePage.terminal();
           }}
           style={{ width: workspacePageW }}
         >
@@ -2099,13 +2113,13 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
           className={`h-page git-page${narrow && rightDrawerOpen ? ' is-drawer-open' : ''}`}
           data-h-page="git"
           data-h-peek={hasPeekPage && hDock === 'terminal' ? '' : undefined}
-          data-setup-target={activeSetup && virtualScreenOpen && hDock === 'terminal' ? 'virtual-screen' : undefined}
-          tabIndex={activeSetup && virtualScreenOpen && hDock === 'terminal' ? 0 : undefined}
-          aria-label={activeSetup && virtualScreenOpen && hDock === 'terminal' ? t('切到工具页') : undefined}
+          data-setup-target={setup && virtualScreenOpen && hDock === 'terminal' ? 'virtual-screen' : undefined}
+          tabIndex={setup && virtualScreenOpen && hDock === 'terminal' ? 0 : undefined}
+          aria-label={setup && virtualScreenOpen && hDock === 'terminal' ? t('切到工具页') : undefined}
           onKeyDown={event => {
             if (event.target !== event.currentTarget || event.currentTarget.tabIndex !== 0 || !['Enter', ' '].includes(event.key)) return;
             event.preventDefault();
-            showGit();
+            if (!event.repeat) activatePage.git();
           }}
           style={{ width: Math.max(gitPageW, hVs ? 1 : 0) }}
         >
@@ -2156,6 +2170,7 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
           stackInline={narrow}
           requireWorkspace={isWebGateway()}
           guideNewWorkspace={setupStep === 'workspace'}
+          onUseCurrentWorkspace={setup?.step === 'workspace' && setup.hasWorkspace ? () => setup.move('session') : undefined}
           backdropBlur={sidebarVisible && !agentOnGitPage}
           onOverviewOpenChange={setSchedulerOverviewOpen}
           onShowScheduler={ensureWorkspaceVisible}
@@ -2186,7 +2201,6 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
           if (!tab) openSetupSettings('theme');
           else openSettings(tab, item);
         } : openSettings}
-        onResumeSetup={setup?.paused ? setup.onResume : undefined}
         globalBoardOpen={globalBoardOpen}
         onToggleGlobalBoard={toggleGlobalBoard}
         processMonitorOpen={processMonitorOpen}
@@ -2342,6 +2356,14 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
             presentation={settingsPresence.mounted ? 'modal' : 'embedded'}
             active={settingsPresence.mounted || settingsVisible || settingsRightShown}
             setupGuide={settingsPresence.mounted ? setupSettings ?? undefined : undefined}
+            onRestartSetup={onRestartSetup ? () => {
+              setGlobalBoardOpen(false);
+              setProcessMonitorOpen(false);
+              setLeftDrawerOpen(false);
+              setRightDrawerOpen(false);
+              ensureWorkspaceVisible();
+              onRestartSetup();
+            } : undefined}
             modalShell={settingsPresence.mounted ? appShell : undefined}
             onReady={setSettingsReady}
             onDirtyChange={setSettingsDirty}
@@ -2359,25 +2381,26 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
         </React.Suspense>
         </SettingsSurfacePortal>
       ) : null}
-      {!settingsCoverGuide && activeSetup && (setupStep === 'tools' || setupStep === 'model') && <React.Suspense fallback={null}>
-        <FirstRun step={setupStep} modelReady={activeSetup.configuredModel} notice={activeSetup.notice}
-          onAdvanceTools={skipped => activeSetup.move('model', { step: 'tools', skipped })}
-          onBack={() => activeSetup.move('tools')}
-          onSkipModel={() => activeSetup.move('workspace', { step: 'model', skipped: !activeSetup.configuredModel })}
-          onOpenModelSettings={() => openSetupSettings('model')} onDismiss={activeSetup.onPause} />
-      </React.Suspense>}
-      {!settingsCoverGuide && activeSetup && guideStep && (!globalBoardOpen || guideStep === 'board') && <WorkbenchSetupGuide key={guideStep} setup={activeSetup} step={guideStep}
-        narrow={narrow} sidebarHidden={guideSidebarHidden} onGitPage={agentOnGitPage}
-        virtualScreenOpen={virtualScreenOpen} rightPanelOpen={rightPanelOpen}
+      {!settingsCoverGuide && setup && (setupStep === 'tools' || setupStep === 'model') && (
+        <FirstRun step={setupStep} modelReady={setup.configuredModel} notice={setup.notice}
+          onAdvanceTools={setup.onToolsChecked}
+          onBack={() => setup.move('tools')}
+          onSkipModel={() => setup.move('workspace', { step: 'model', skipped: !setup.configuredModel })}
+          onRestoreFromAccount={() => { setSetupSettings('model'); openSettings('accountSync'); }}
+          onOpenModelSettings={() => openSetupSettings('model')} />
+      )}
+      {!settingsCoverGuide && setup && guideStep && (!globalBoardOpen || guideStep === 'board') && <WorkbenchSetupGuide key={guideStep} setup={setup} step={guideStep}
+        workspaceAtLimit={workspaces.length >= MAX_OPEN_WORKSPACES}
+        sidebarHidden={guideSidebarHidden} onGitPage={agentOnGitPage} practice={practice.phase}
         boardOpen={globalBoardOpen} onCloseBoard={() => setGlobalBoardOpen(false)} />}
-      <SetupCompletion setup={!settingsCoverGuide && setupStep === 'finish' ? activeSetup : undefined}
+      <SetupCompletion setup={!settingsCoverGuide && setupStep === 'finish' ? setup : undefined}
         onOpenSettings={(tab, item) => tab === 'agent' ? openSetupSettings('model') : openSettings(tab, item)}
         onReleased={focusCompletedSetup} onFinish={() => {
           ensureWorkspaceVisible();
           setLeftDrawerOpen(false);
           setRightDrawerOpen(false);
           focusAfterSetup.current = true;
-          activeSetup?.move('done');
+          setup?.move('done');
         }} />
       <ConfirmDialog request={confirms[0] ?? null} />
       <ExtensionUiDialogLazy request={dialogs[0] ?? null} onRespond={respondDialog} />

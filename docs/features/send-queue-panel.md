@@ -164,7 +164,11 @@ ok=false）；调度面 `chat:send` 恒回受理成功（队满走 notify 弃置
   调度自动续发通过同一个 ID 的 `agent:message` 更新转写与排队面板，逐条出列。
   当前回合失败时，尚未派发的消息继续等待。
 - **Pi 插话何时生效**。内置 Muster Core 和调度的 `steer()` 先将消息加入 Pi 的插话队列。Pi 等当前
-  模型输出及其发起的整批工具结束，在下一次模型请求中带上插话。工作台在收到入队回执时就将用户
+  模型输出及其发起的整批工具结束，在下一次模型请求中带上插话。两端默认使用 `steeringMode: "all"`。
+  Pi 读取插话队列时会按到达顺序一次取走所有待处理消息，每条保留独立的用户消息和转写。
+  已经发出的请求不能追加新指令。第一条插话仍要等本次输出和工具结束，之后的连续补充可以少等几轮。
+  普通排队消息继续在当前回合结束后逐条发送。显式设置 `one-at-a-time` 的 Pi 会话沿用逐条投递。
+  工作台在收到入队回执时就将用户
   消息加入转写、切分 assistant 占位，原请求与工具此时仍可继续运行，后续事件落在新的 assistant
   占位。这个时间差在长推理或慢工具期间尤其明显。渲染定位见 `locateStreamingAssistantIndex`。
 - **已知竞态（与 GUI 会话同类 TOCTOU）**：若引擎恰在 `await steer` 解析与切分之间
@@ -187,7 +191,9 @@ ok=false）；调度面 `chat:send` 恒回受理成功（队满走 notify 弃置
 `test/unit/composer-solid-layout.spec.tsx` 覆盖菜单/键盘/焦点、拖拽排序与跨组、真实输入壳接线、
 取回消息保留草稿与图片；原队列图片、失败回滚、最小化和回复建议用例继续覆盖既有语义。
 `test/unit/composer-keyboard-send.spec.tsx` 覆盖快捷键分流、附件与输入法优先级、兜底取消和受理后保留新草稿。
-`test/e2e/scheduler-send-queue.spec.ts` 用隔离 Electron 和本机模型夹具覆盖自动续发、失败保留、队列行立即插话和 Enter 直接插话。
+`test/e2e/scheduler-send-queue.spec.ts` 用隔离 Electron 和本机模型夹具检查调度工具参数、自动续发和失败保留，
+并验证队列行「立即」和直接回车的两条插话在下一次请求中依序到达，普通排队消息随后单独发送。
+`test/gui-pi-worker-delivery.mjs` 通过真实 Worker 进程和本机 HTTP 服务核对两条插话只触发一次后续模型请求。
 `test/e2e/gui-enter-steer-fallback.spec.ts` 用本地 ACP 夹具验证不支持插话时打开弹窗、取消保留草稿和已有队列。
 组件和主进程回归覆盖迟到页及持久化删除失败。
 

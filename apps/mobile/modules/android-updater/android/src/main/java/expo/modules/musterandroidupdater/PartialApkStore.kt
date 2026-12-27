@@ -34,7 +34,11 @@ internal class PartialApkStore(private val directory: File) {
     // Invalidate the prior ETag before any bytes from a different response can
     // occupy the partial. A process death between these steps cannot mix them.
     reset()
-    if (etag == null) return
+    if (etag != null) recordValidator(identity, etag)
+  }
+
+  // A delta can begin with local blocks before its first network response.
+  fun recordValidator(identity: ApkDownloadIdentity, etag: String) {
     if (strongApkEtag(etag) != etag) throw UpdateRejected("更新服务返回了无效的安装包标识。")
     try {
       FileOutputStream(temporary).use { output ->

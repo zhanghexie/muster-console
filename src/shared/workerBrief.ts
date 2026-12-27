@@ -36,6 +36,7 @@ function hostGuidance(rules?: AgentRule[]): string[] {
     'Use host_sessions_setStatus or POST JSON to MUSTER_STATUS_URL. ' +
       SESSION_PHASE_GUIDANCE + ' ' + SESSION_PHASE_LABELS + ' For needs_you within 60s of turn start, add reason.',
     'host.mail.send: ' + WORKER_MAIL_GUIDANCE + ' ' + workerWaitGuidance('host.waitFor'),
+    'For versioned handoffs or integration requests, pass your deliveryRef from host.sessions.observe.',
     'If isolated: ' + WORKER_ISOLATION_GUIDANCE + ' Call host.sessions.requestIntegrate when ready.',
     buildWorkerMemoryGuidance(id => id === 'host.memory.remember' ? undefined : id),
     buildVisualOutputGuidance('terminal', 'host.ui.render'),

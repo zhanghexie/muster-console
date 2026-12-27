@@ -34,7 +34,9 @@ Cloudflare 目录读取或校验失败时，默认中心改从 `raw.githubuserco
 
 `MUSTER_EXTENSION_CENTER_URL` 可以覆盖目录地址，适用于同源静态 HTTPS、自建 GitHub 中心或本地 `file:` 测试目录。自建私有中心可用 `MUSTER_EXTENSION_CENTER_GITHUB_TOKEN` 通过 Contents API 认证。主进程在启动时消费该变量，Bearer 头只发往索引同所有者的 GitHub Contents API，Cloudflare 和 GitHub Raw 使用匿名请求。所有远程请求拒绝重定向。设置 `MUSTER_EXTENSION_CENTER_LOCAL=1` 使用内置目录。详情页支持展示发布者、仓库、主页、许可、更新说明、README、更新时间和同源截图。
 
-`extensionCenter:list` IPC 返回目录来源与扩展列表。列表工具栏和扩展详情显示主进程实际选用的来源，区分 Cloudflare、GitHub、自定义远程目录、本地文件目录与内置目录。使用上次成功的缓存时保留原目录来源，回退到日报时显示内置目录。
+桌面和 Web 使用[同一组请求编码](ipc-contract.md#桌面与-web-共用的请求)。`extensionCenter:list` 接收是否强制刷新（默认 `false`），返回目录来源与扩展列表。`extensionCenter:install` 与 `extensionCenter:uninstall` 接收单个 `{ packageKey }`，由主进程校验包标识后执行。
+
+列表工具栏和扩展详情显示主进程实际选用的来源，区分 Cloudflare、GitHub、自定义远程目录、本地文件目录与内置目录。使用上次成功的缓存时保留原目录来源，回退到日报时显示内置目录。
 
 索引 release 可带 `category`，支持 `creative`、`reading`、`productivity`、`games`。列表按分类分组并在同一内容列中对齐，缺失或未知分类归到「其他」。
 

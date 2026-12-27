@@ -1,23 +1,37 @@
-# 看板状态（两种主动上报与宿主空闲判定）
+# 看板状态与下一步
 
-> 状态：实现说明（2026-10-05：执行事实与输出置信度分开；旧读屏结果失效；退出/归档/待处理统一）。
-> 代码主入口：推导 `src/shared/boardStatus.ts`、写入 `src/main/sessions.ts`、协议 `src/main/protocol/statusBody.ts` + `shellApi.ts`、LLM 门控 `src/shared/screenClassify.ts`
-> 关联：全局看板 `global-board.md`（分区展示侧）；hooks 安装 `src/main/runtime/builtins/scripts/*.mjs`；CLI Worker 的上报说明随首条简报投递
+[全局看板](global-board.md)、左栏、手机网页版和原生端快照对同一份工作会话事实调用 [nextBoardItem](../../src/shared/boardNext.ts)。用户看到的分组、状态和计数按需计算。主进程继续保存原始执行信号、交付版本和决定记录。运行时判断、能力授权、自动化触发仍各走原来的检查，界面摘要不能授权任何决定。
+
+## 展示规则
+
+| 人要找的内容 | 判断和出处 |
+| --- | --- |
+| 等你处理 | GUI、子代理、终端的有效请求按截止时间和请求时间排序，一个会话只取最紧急的一项，并显示其余项数。授权和回答分别使用 `approval`、`question`。显式等待终端输入、可恢复的写入故障、阻塞路由和未完成退出也有明确入口。有效交验排在阻塞执行的请求之后 |
+| 进行中 | 在途执行、排队、启动、等接手、等待输出、前置检查、待核验、待调度处理、补做和合入。只有实际运行用动态执行图标。桌面看板、左栏和手机端统一将 `stored` 显示为「待调度处理」，表示本轮交接已有记录，仍需独立的核验开始信号才能显示「核验中」 |
+| 最近结果 | 最近七天的有效回复、调度核验、人工验收或逐仓合入。只有本次人工通过或完整合入回执使用绿色。仅有模型声明、用户手工标记分别显示中性的「已报完成，未核验」「手动标记」 |
+| 需核对 | 启动超时无信号、失败的交付回合、未确认或冲突的回执、无法确定的操作、部分合入。概览单列提示行，点开逐项核对。不会因未读、静默或断网推断失败 |
+| 其他会话与归档 | 未开始的空会话、主动延后、取消、停止跟踪和过期的未归档结果归其他会话。归档独立可查，近期已验收或已合入的归档成果仍在最近结果出现一次。历史记录缺少依据时不补推成功 |
+
+**判定顺序。** 先核对未过期的真人请求、确实需要恢复的写入故障和终端等待。未决操作及新在途执行覆盖旧成果。完成记录要匹配当前轮次、要求和当时被决定的版本，合入还要核对操作、目标数量、逐仓身份和可用的提交信息。重启为 `needs_you` 生成的接续快照不会把原验收变成故障。前置门运行时显示检查中，红灯仍在进行中。明确报交验但必需条件失败、缺证或尚未交付时显示「需决定如何处理」，只能核对或返工。详见 [Worker 交付](worker-delivery.md)。
+
+**读取边界。** `SessionsService.project` 投影 `boardRequests`、`boardGatePending` 和 `boardVerifyingSince`。它们不作为重启后的活跃证明。队列通过 `boardQueues` 汇总已接收且尚未登记的顶层任务，每工作区只传数量和最早时间。列表渲染不读聊天历史、Git、磁盘或邮箱。GUI 在已有历史写入、恢复或读取末页时记录最近完整回复的 ID 和结束时间（`boardReply`），只看当前输入后的可见成功回复。新输入、失败、取消和清空会撤下该结果。仅 `boardReplyPreview` 有文字不能算作完成。[回复摘要](../../src/shared/boardReplyPreview.ts)从末尾跨文本片段读取最多 2048 个 UTF-16 码元，保留末句最多 240 个码点。分句避开行内代码、强调和链接里的标点，末尾是代码围栏时优先展示最后一行代码。新的用户输入和纯图片回复会截断向前查找的正文预览，即使末页很短也不拿上一页的旧文字描述当前结果。原生端首次读取尚未打开的会话末页时，从主进程重新取一次已补记的状态，标题和下一次列表快照使用同一条回执。手机调度摘要只取本条可见内容。当前问题只展示允许手机处理的简短题面，桌面专属请求不传预览。
+
+**一致性。** [协议摘要](../../packages/mobile-protocol/board.ts)定义状态词、排序、色调和旧端降级。[调度对话](../../src/shared/schedulerBoard.ts)根据活跃提问、忙碌态和最近一条可见消息独立归类。它在手机可见，在桌面不作为工作会话重复计数。桌面、网页共享五秒时钟，侧栏和计数仅在请求、启动宽限或活动信号跨过有效期时刷新。
 
 ---
 
-## 1. 两套通道，禁止再混
+## 1. 运行与交付信号
 
-看板列只认三个**定死** phase：`idle`（空闲、不等人）/ `needs_you`（下一步在人，**含做完等验收**）/ `done`（已闭环、人不需要再看）。「工作中」由 GUI 实际回合、未结束 shell、近期 hook 或 pty 输出推出；仅有静默输出时显示 `quiet`（等待输出），不推断空闲，不让模型用自由文案驱动列。
+`phase` 的三个值继续与旧客户端兼容。它表达上报或手动操作，直接影响旧运行态和通知触发。看板再结合交付和请求判断谁需要行动。
 
 | 通道 | 字段 | 谁写 | 作用 |
 |------|------|------|------|
-| 看板 phase | `SessionMeta.phase`（`value` + `source: model\|llm\|user` + `ts`） | 模型上报 `needs_you` / `done`、宿主 LLM 读屏兜底，或用户右键「标记完成」（source=user） | 推导「空闲 / 需要你 / 已完成」列 |
-| 胶囊 | `liveStatus.label`（+ 可选 summary / kind 着色） | 模型经 `sessions.setStatus` 的 note 或 HTTP label/note 自由填写，最多10个Unicode字符；无预设词表 | 左栏胶囊文案，**不改列** |
+| 运行阶段 | `SessionMeta.phase`（`value` + `source: model\|llm\|user` + `ts`） | 模型、宿主读屏或用户 | `idle`、`needs_you`、`done` 分别表达空闲、要求关注和声明完成 |
+| 进度 | `liveStatus.label`、`summary`、`kind` | `sessions.setStatus` 或 CLI HTTP，标签最多 10 个 Unicode 码点 | 为进度摘要与详情提供补充，不能替换当前状态 |
 | 通知 / 桌面气泡 | `ui.notify` | Worker / 调度 | 通知历史 + 桌面气泡 |
 | hook activity | `SessionMeta.activity` | hooks 脚本 / GUI 宿主 | 第一档：`active` / `idle` / `waiting_input` / `blocked` |
 
-模型上报的**工具面只有一个**：`sessions.setStatus`（GUI Worker 进程内 / 调度经 Catalog），`phase` 与 `note` 至少传一个——一次调用同时更新看板列和胶囊；省略 `note` 时宿主按 `phase` 补默认胶囊（needs_you→等验收/waiting、done→已完成/done），粘性规则拦下 phase 写入时不补默认（不冲掉用户语境）。CLI Worker 的 HTTP 上报同样要求`phase` / `label`（或别名 `note`）至少其一。`liveStatus.kind` **退出推导**（旧 `{kind:"done"}` 兼容期仍折成 `phase=done`；HOST 新文案不再教 `kind`）。`summary`（可选长说明）仅 HTTP body 可带——合并时工具面有意不带此参数（取舍记录：`note` 已承担 Worker 侧说明职责，host 内部写入路径不受影响）。
+模型上报的**工具面只有一个**：`sessions.setStatus`（GUI Worker 进程内 / 调度经 Catalog），`phase` 与 `note` 至少传一个——一次调用可更新原始阶段和进度；省略 `note` 时宿主按 `phase` 补默认胶囊（needs_you→等验收/waiting、done→已完成/done），粘性规则拦下 phase 写入时不补默认（不冲掉用户语境）。CLI Worker 的 HTTP 上报同样要求`phase` / `label`（或别名 `note`）至少其一。`liveStatus.kind` **退出推导**（旧 `{kind:"done"}` 兼容期仍折成 `phase=done`；HOST 新文案不再教 `kind`）。`summary`（可选长说明）仅 HTTP body 可带——合并时工具面有意不带此参数（取舍记录：`note` 已承担 Worker 侧说明职责，host 内部写入路径不受影响）。
 
 **调度自身的状态通道**（v2.5）：调度落盘会话不是 `SessionMeta`，没有 `statusToken`。`sessions.setStatus` 在调用链是调度、且未传 `sessionId` / `externalSessionId` / `statusToken` 时，解析为合成 id `orchestrator:<workspaceId>`，写入独立的 `scheduler-status.json`（按工作区）。显式传 Worker `sessionId` 仍改该 Worker（调度代报 Worker 的老路径不变）。防呆：
 
@@ -29,19 +43,19 @@
 
 内置 CLI 走同一管道：spawn 已注入 `MUSTER_STATUS_URL`；Worker 按首条简报中的方式上报。没有 hook 合法，退化为模型上报 → LLM 读屏。
 
-**验收入口**：通过看板卡片及右键菜单处理，分别走 `sessions.markProcessed` / `sessions.review`（decision + note）；GUI 会话输入框不再显示 needs_you 操作栏。输入框中的模型建议只用于编辑回复，详见 [suggestion-capsules.md](suggestion-capsules.md)。
+**验收入口**见[全局看板](global-board.md#人工验收与交付版本)。审核走 `sessions.review`，仅收尾走 `sessions.markProcessed`。GUI 输入框中的模型建议只用于编辑回复，详见 [suggestion-capsules.md](suggestion-capsules.md)。
 
-**交验前置门**（R-14，详见 [dimension-gates.md](dimension-gates.md)）：编排会话报 needs_you 时宿主先跑机械维度门（i18n/动画），**红灯的会话不进「需要你」列**（卡片留工作列带徽标，`sessions.review` passed 同步硬阻断）；逃生门=看板右键「强制验收（跳过维度门）」+ 验收账本 `dimension-gate-override` 留痕。手工会话不进门，人验即终局。
+**交验前置门**（R-14，详见 [dimension-gates.md](dimension-gates.md)）：编排会话报 needs_you 时宿主先跑机械维度门（i18n/动画），**红灯的会话不进「等你处理」列**（卡片留工作列带徽标，`sessions.review` passed 同步硬阻断）；逃生门=看板右键「强制验收（跳过维度门）」+ 验收账本 `dimension-gate-override` 留痕。手工会话不进门，人验即终局。
 
 ---
 
-## 2. 推导优先级（读时，仍不落显示态）
+## 2. 底层运行态的推导优先级
 
-`deriveBoardStatus` / `boardStatusOfSession`：
+`deriveBoardStatus` / `boardStatusOfSession` 用于运行控制、通知触发和展示推导的输入。
 
 ```text
 未恢复 dormant → 保留 phase=done/needs_you，否则 idle
-  → 进程 exited → done（已闭环）或 error（未闭环）
+  → 进程 exited → done（已有完成标记）或 error
   → hook blocked / waiting_input（粘性等待）
   → phase=done
   → scheduled
@@ -55,17 +69,15 @@
 
 要点：
 
-- **phase=done 盖过进程 exited**：已合入/已闭环的会话不因 GUI 闲置退出或 pty 退出而灰化、不进归档列。左栏/看板图标走 `sessionDisplayStatus`（**只有 `archived=true` 才按 exited 灰化**）；列归属走 `sessionBoardColumn`（归档列只收 `archived`）。
-- **未完成的退出进需要你列**（error），覆盖残留 blocked/waiting；提供查看会话入口，不给验收。只有 archived 才进归档列。
-- **运行中的 hook 卡住态优先**：Claude `PermissionRequest` → `needs_you`。`UserPromptSubmit` / Cursor `beforeSubmitPrompt` → working，并清掉上一轮 `done`。
-- **`done` 只属于模型（或 LLM 兜底），且盖过工具链 hook active**：Cursor 每条 shell / `preToolUse` 都会报 `active`；若 active 盖过 done，Worker 刚 `POST phase=done` 就会被 `afterShellExecution` 打回「工作中」。hook 的 idle **不覆盖** 已完成（否则 Claude Stop 会把看板「已完成」打回空闲）。新一轮用户提问（`user-prompt-submit` / `gui-turn-start`）或显式启动新的任务回合（`clearDonePhase`）才清掉 `done`。
+- `phase=done` 可盖过退出和普通工具 hook。上报完成的 HTTP 请求本身也可能触发 shell 信号。hook 的 idle 不清完成声明，新的用户回合和明确的新任务会清掉旧阶段及搁置标记。
+- 进程退出、用户手动标记、真实在途执行和请求在展示层各有独立含义。普通未完成退出提示恢复，已交付的待核验版本继续按证据判断，已归档项不会产生待答请求。
 - **用户手动标记（source=user）最高权威**：普通模型/LLM 状态信号不能覆盖用户完成标记。用户可右键取消；实际新回合会撤销完成标记并保留验收账本。
 - 输出启发式保留：750ms 内恢复输出进入 working；无执行事实且 working 静默满 30s 降为 quiet。明确 idle/stop 才判空闲。GUI 宿主回合与 `shell-start/end` 在途工具不按 5 分钟过期；无 id 的旧 shell hook 使用配对计数，Stop 清空执行事实。重启清执行事实，并用 runtimeStartedAt 重新计算无信号宽限。
-- 用户开启新回合时清掉所有旧 `done`，以及非 `user` 来源的旧 `idle` / `needs_you`。人工输入提前解除模型的 `needs_you` 时一并清理旧胶囊和验收延后标记。GUI 宿主收信提醒只更新时间和执行状态，保留看板阶段和胶囊。activity、phase、lifecycle 一次性发布，连续同 lifecycle 的信号也广播。
+- 用户开启新回合时清掉所有旧 `done`，以及非 `user` 来源的旧 `idle` / `needs_you`。手动设置的 `needs_you` 会在执行中临时让位给实际工作，结束后恢复为「待验收」，由人工解除或处理。新回复本身不能代替这次决定。人工输入提前解除模型的 `needs_you` 时一并清理旧胶囊和验收延后标记。GUI 宿主收信提醒只更新时间和执行状态，保留看板阶段和胶囊。activity、phase、lifecycle 一次性发布，连续同 lifecycle 的信号也广播。
 
 ---
 
-GUI 会话的事实日志写入故障优先显示为「需要你」列的错误，卡片显示存储原因与处理建议。有写入故障的会话暂停待验收。故障解除后按原状态信号重新推导运行、审批和验收状态。详见 [GUI 事件写入故障](runtime-status.md#gui-会话事件写入故障)。
+GUI 会话的事实日志写入故障优先显示为「等你处理」中的恢复项，卡片显示存储原因与处理建议。有写入故障的会话暂停待验收。故障解除后按原状态信号重新推导运行、审批和验收状态。详见 [GUI 事件写入故障](runtime-status.md#gui-会话事件写入故障)。
 
 ## 3. 模型上报（第二档）
 
@@ -84,7 +96,7 @@ HTTP 上报示例
 ```
 
 - 工具和 HTTP 都只接受模型主动上报 `needs_you` 和 `done`。`phase=idle` 会报错，已保存的旧 `idle` 仍可读取。宿主 hook 继续使用 `activity=idle`。
-- 只带 `label`（或别名 `note`）时**只改胶囊**，不改列。
+- 只带 `label`（或别名 `note`）时只更新进度。
 - 模型文案去除首尾空白后按Unicode码点计数，最多10个；工具schema标明maxLength=10，工具和HTTP入口共用normalizeModelStatusLabel，超长明确报错且不写phase、不消耗通知预算，不静默截断。emoji不按UTF-16拆成两个字符；组合字符按码点分别计数。
 - 不再生成或消费statusVocabulary：sessions.create参数、工作区默认配置和任务简报均无建议词表；旧工作区JSON中的遗留字段不读取，也不为此改写用户文件。省略note时仍按phase补宿主默认胶囊，hooks只报activity，生命周期推导不变。
 - 旧 body `{kind:"done"}` 兼容折成 `phase=done`。
@@ -128,11 +140,13 @@ HTTP 上报示例
 
 | 文件 | 职责 |
 |------|------|
-| `src/shared/boardStatus.ts` | 读时推导；`kind` 不参与 |
+| `src/shared/boardStatus.ts` | 底层活动、退出、阶段与信号置信度 |
+| `src/shared/boardNext.ts`、`packages/mobile-protocol/board.ts` | 工作会话的分组、状态、排序和安全摘要 |
+| `src/shared/schedulerBoard.ts` | 手机版调度对话的请求与回复判断 |
 | `src/shared/screenClassify.ts` | LLM 门控纯函数（hash / 宽限 / 失效） |
 | `src/main/sessions.ts` | `applyActivitySignal` / `setPhase` / `setLiveStatus` / `clearDonePhase` / `markProcessed` / `recordAcceptance` / `integrateWorktree`（成功后 phase=done、延迟归档） / 廉价轮询 + LLM |
-| `src/shared/boardReview.ts` | 需要你列过滤、待验收快照、打回简报、acceptanceLog 截断 |
-| `src/main/capabilities/hosts/sessions.ts` | `sessions.completeAndArchive`（done+归档）· `sessions.review`（passed/rejected/deferred/processed） |
+| `src/shared/boardReview.ts` | 验收动作资格、探出条过滤、打回简报和验收日志截断 |
+| `src/main/capabilities/hosts/sessions.ts`、`src/main/tasks/deliveryDecisions.ts` | 审核、验收、合入、返工及停止跟踪 |
 | `src/shared/confirmDialog.ts` | 危险确认门摘要：`sessions.review` 按本次 decision 写清动作/后果/按钮，查会话快照展示隔离树与备注 |
 | `src/main/sessions/screenClassifyLlm.ts` | 非流式 chat/completions |
 | `src/main/protocol/statusBody.ts` | `phase` / `label`（别名 `note`）/ `activity`；`kind=done` 兼容 |
@@ -146,11 +160,11 @@ HTTP 上报示例
 | `src/shared/workerBrief.ts` | CLI 首条简报和状态上报说明 |
 | `src/main/runtime/builtins/scripts/cursor-cli.mjs` 等 | allocate 时装 hooks（claude-code/.claude/settings.local.json、cursor-cli/.cursor/hooks.json、codex/.codex/hooks.json、gemini/.gemini/settings.json 的 BeforeAgent/AfterAgent；Gemini 恢复旧会话也补装；OpenCode 无 hooks，改由脚本内 monitor 轮询 /session/status 上报，见 §4）；`_agent-hook.mjs` 上报 |
 
-左栏工作会话胶囊在未读时画 `liveStatus.label`，阅读后隐藏；右键标记未读或新状态到达后恢复（见 notification-system.md）。列/圆点只走 `deriveBoardStatus`。推导态翻转（→needs_you 类 / done / error 且源可信）会进推送决策与通知总线（见 notification-system.md §2.5）。
+左栏读取后仍保留正在执行、等待核验、需要答复或有异常的状态。结果、空闲等已读项仅收起胶囊，悬停可以查看。通知总线用原始翻转做去重，用当前展示状态生成推送，见 [通知系统](notification-system.md)。
 
-## 7. 需要你与验收资格
+## 7. 等你处理与验收资格
 
-`boardReview.ts` 统一区分 approval / question / review / failure / no_signal。blocked 打开审批，waiting_input 与未回答的 decision/blocked ask 继续对话；phase=needs_you 且没有上述等待事实才走验收。notice 只作风险说明。红灯仅挡交付验收，不隐藏审批和异常。主进程 review 的 passed/rejected 重验资格，completeAndArchive 整批预检；显式手工标记/归档仍是独立操作。模型只报 needs_you 而不提供其他结构化事实时，仍按现有待验收约定处理，不根据自由文案猜原因。
+`boardReview.ts` 分开判断验收资格与探出提醒。问题和授权优先，等待用户操作也可能只是终端提示。主进程收到 `passed`、`rejected` 或批量归档时重新校验。缺少必需依据不能用跳过维度门放行。已读只影响未读数，搁置才会移出当前待验收。
 
 ## 8. 已知边界
 
@@ -165,7 +179,7 @@ HTTP 上报示例
 
 > 依据 campaign-intent-drafts/D04-D05.md 草案定稿（用户 2026-10-26「不抽查直接定稿」）；歧义点处置：22 项卡片决策＋长尾按草案推荐，明细见专项账本「意图定稿决策」节。
 
-- 为谁/什么场景：看板列归属与左栏状态的唯一事实推导链——hook activity（第一档）→模型上报 `sessions.setStatus`（第二档，工具面唯一入口）→LLM 读屏（第三档绝望兜底，不跑 Worker 不进对话）；「工作中/quiet」由执行事实推导，模型不得用自由文案驱动列。
+- 本节保留执行信号的设计依据。当前会话展示还依赖请求、交付、操作和结果记录，规则见本文开头。
 - 为什么这样设计：phase 三值定死+胶囊自由文案（≤10 字码点计数，超长明确报错不静默截断）分离——列的严肃性与表达力分开；粘性规则全部来自真实噪声教训（Cursor preToolUse/shell 会打回 done、Claude Stop 会把已完成打回空闲→「done 只属于模型/LLM 兜底且盖过 hook active」；用户手标 source=user 最高权威）；LLM 读屏五重门控（仍在跑/前两档失效/内容变了/45s 节流+全局单飞/结果返回后重验代次）防扫描风暴；调度走 `orchestrator:<workspaceId>` 合成 id 独立通道不建 SessionMeta（防模型编造造卡、防呆已核）；无 hook 合法（无 hook 时退化为模型上报→读屏）。
 - 明确不做：不学 AO 把 shell 执行映射 needs_you；无 TOML 热路径扫屏（cursor.toml 留着不删防误读，blocked 改由 hook/模型/LLM 兜底）；仅静默输出只显 quiet 不推断空闲；codex hooks 信任门是引擎侧行为宿主不代劳；hooks best-effort（宿主未起/端口变化直接放行）；调度 needs_you 不弹系统桌面通知（decideNotify reason=scheduler，Worker 照旧）。
 - 歧义点：LLM 读屏第三档是长期保留还是过渡方案：A=长期保留（hooks 永远是 best-effort——codex 信任门、Cursor stop print 模式不开火、部分内置 CLI 无 hook，兜底有真实需求；review 把门控失效当缺陷、把兜底存在当正常路径）／B=过渡方案（hooks 覆盖改善后退役，review 关注收敛节奏）。推荐 A。

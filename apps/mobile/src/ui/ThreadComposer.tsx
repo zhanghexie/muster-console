@@ -1,21 +1,23 @@
-import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { ActivityIndicator, Keyboard, Pressable, StyleSheet, TextInput, View } from 'react-native';
+import { useEffect, useImperativeHandle, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { ActivityIndicator, Keyboard, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { t } from '../i18n';
 import { attachmentIssue, pickAttachments, type AttachmentSource } from '../attachments';
-import { MOBILE_DRAFT_TEXT_LIMIT, type MobileModel, type MobileOpenThread } from '../model';
+import { MOBILE_DRAFT_TEXT_LIMIT, UnconfirmedActionError, type MobileModel, type MobileOpenThread } from '../model';
 import { AttachmentTray, ComposerAction, DraftAttachments, ModelChooser } from './ComposerTools';
 import { FrostedBackdrop, FrostedSurface } from './FrostedSurface';
-import { MobileKeyboardArea } from './MobileKeyboardArea';
-import { Glyph, Notice, errorText } from './Primitives';
+import { MobileKeyboardArea, useMobileKeyboardVisible } from './MobileKeyboardArea';
+import { Button, Glyph, Notice, errorText } from './Primitives';
+import { useTemporaryNotice } from './useTemporaryNotice';
 import { inputColors, layout, type MobileColors } from './theme';
 
+export type InsertQuote = (text: string) => void;
 export type ThreadOverlayBack = (commit?: boolean) => boolean;
 
 const composerRadius = 22;
 const initialComposerHeight = 65;
 
 export function ThreadComposer({ children, colors, model, thread, available, connecting, initialDraft, rememberDraft, dismissOverlay,
-  error, setError, onSent, requests }: {
+  error, setError, onSent, requests, answering, quote }: {
   children: (bottomClearance: number) => ReactNode;
   colors: MobileColors;
   model: MobileModel;
@@ -25,20 +27,33 @@ export function ThreadComposer({ children, colors, model, thread, available, con
   initialDraft: string;
   rememberDraft: (value: string) => void;
   dismissOverlay?: RefObject<ThreadOverlayBack | undefined>;
+  quote?: RefObject<InsertQuote | undefined>;
   error: string;
   setError: (value: string) => void;
   onSent: () => void;
-  requests?: (availableHeight: number) => ReactNode;
+  answering?: boolean;
+  requests?: (availableHeight: number, composing: boolean, resume: () => void, received: boolean) => ReactNode;
 }) {
   const [editedDraft, setDraft] = useState<string>();
   const draftReady = thread.attachmentDraftReady !== false;
   const draft = draftReady ? (editedDraft ?? initialDraft) : '';
+  const input = useRef<TextInput>(null);
+  const [quotePrefix, setQuotePrefix] = useState('');
+  const prefix = quotePrefix && draft.startsWith(quotePrefix) ? quotePrefix : '';
+  const body = draft.slice(prefix.length);
+  const [sendFailure, setSendFailure] = useState<{ text: string; attachments: string; unconfirmed: boolean; message: string }>();
+  const [checking, setChecking] = useState(false);
+  const [receipt, showReceipt] = useTemporaryNotice<object>(1800);
   const [sending, setSending] = useState(false);
   const [picking, setPicking] = useState(false);
   const [menu, setMenu] = useState<'models' | 'attachments'>();
   const [changingModel, setChangingModel] = useState<string>();
   const [modelError, setModelError] = useState('');
   const [bottomClearance, setBottomClearance] = useState(initialComposerHeight);
+  const keyboardVisible = useMobileKeyboardVisible();
+  const [composing, setComposing] = useState(false);
+  const hideMessage = answering && keyboardVisible && !composing;
+  const [shellHeight, setShellHeight] = useState(initialComposerHeight);
   const [availableHeight, setAvailableHeight] = useState(0);
   const backdrop = useRef<View>(null);
   const holdDraft = useRef<{ text: string } | undefined>(undefined);
@@ -57,11 +72,13 @@ export function ThreadComposer({ children, colors, model, thread, available, con
   const canAddFiles = !!limits && attachments.length < limits.maxFiles;
   const acceptsImages = selectedModel?.acceptsImages !== false;
   const attachmentError = attachments.length && limits ? attachmentIssue(attachments, limits, acceptsImages) : undefined;
-  const composerError = error || thread.attachmentDraftError || thread.draftSaveError || attachmentError;
-  const busy = sending || picking || !!changingModel;
+  const fileIds = attachments.map(file => file.id).join(',');
+  const failure = sendFailure?.text === draft && sendFailure.attachments === fileIds ? sendFailure : undefined;
+  const composerError = error || failure?.message || thread.attachmentDraftError || thread.draftSaveError || attachmentError;
+  const busy = sending || checking || picking || !!changingModel;
   const toolsDisabled = !canSend || busy;
   const canWaitToSendText = connecting && !attachments.length && !!thread.data?.canSend;
-  const sendReady = draftReady && (canSend || canWaitToSendText) && !busy && !attachmentError && !!(draft.trim() || attachments.length);
+  const sendReady = !failure?.unconfirmed && draftReady && (canSend || canWaitToSendText) && !busy && !attachmentError && !!(body.trim() || attachments.length);
   const chooserOpen = menu === 'models' && hasModels;
   const trayOpen = menu === 'attachments' && hasAttachments;
 
@@ -81,9 +98,43 @@ export function ThreadComposer({ children, colors, model, thread, available, con
   }, [chooserOpen, trayOpen, dismissOverlay]);
 
   function updateDraft(value: string) {
+    setSendFailure(undefined);
     holdDraft.current = { text: value };
     setDraft(value);
     rememberDraft(value);
+  }
+
+  useImperativeHandle(quote, () => (source: string) => {
+    if (!canSend || !draftReady || busy) return;
+    const quoteText = source.trim().replace(/\s+/g, ' ');
+    const excerpt = Array.from(quoteText.slice(0, 520)).slice(0, 260).join('');
+    const next = '> ' + excerpt + (excerpt.length < quoteText.length ? '…' : '') + '\n\n';
+    const value = next + body;
+    if (value.length > MOBILE_DRAFT_TEXT_LIMIT) {
+      setError(t('草稿已接近字数上限，请缩短后再引用。'));
+      return;
+    }
+    setError('');
+    setQuotePrefix(next);
+    updateDraft(value);
+    requestAnimationFrame(() => { if (attached.current) input.current?.focus(); });
+  });
+
+  async function checkReceipt() {
+    if (!failure?.unconfirmed || !available || busy) return;
+    setChecking(true);
+    try {
+      setError('');
+      await model.refresh(thread.ref);
+      if (!attached.current) return;
+      onSent();
+      setSendFailure(current => current === failure ? { ...current, unconfirmed: false,
+        message: t('请核对最新消息，确认未送达后再重试。') } : current);
+    } catch (reason) {
+      if (attached.current) setError(errorText(reason, t('请检查设备连接后再试。')));
+    } finally {
+      if (attached.current) setChecking(false);
+    }
   }
 
   function showModels() {
@@ -93,7 +144,7 @@ export function ThreadComposer({ children, colors, model, thread, available, con
   }
 
   function toggleTray() {
-    if (!trayOpen) Keyboard.dismiss();
+    if (!trayOpen) { Keyboard.dismiss(); setComposing(true); }
     setMenu(trayOpen ? undefined : 'attachments');
   }
 
@@ -163,11 +214,13 @@ export function ThreadComposer({ children, colors, model, thread, available, con
     // An enabled Pressable can release after a route change. Let the
     // controller settle that text send using its bounded handover wait.
     const canSubmit = attachments.length ? canSend : !!thread.data?.canSend;
-    if (!draftReady || isSending.current || isPicking.current || isChangingModel.current || !canSubmit || attachmentError ||
+    if (!draftReady || checking || failure?.unconfirmed || isSending.current || isPicking.current || isChangingModel.current || !canSubmit || attachmentError ||
         (!text && !attachments.length)) return;
     setError('');
     setMenu(undefined);
+    setSendFailure(undefined);
     isSending.current = true;
+    showReceipt(undefined);
     setSending(true);
     try {
       if (attachments.length) await model.send(thread.ref, text, attachments);
@@ -175,12 +228,20 @@ export function ThreadComposer({ children, colors, model, thread, available, con
       if (attached.current) {
         if (holdDraft.current === submitted) {
           holdDraft.current = undefined;
+          setQuotePrefix('');
           setDraft(undefined);
         }
+        // A fast idle refresh can already have superseded the transport
+        // receipt. Only the fulfilled send (never a reload) confirms it.
+        showReceipt({});
         onSent();
       }
     } catch (failure) {
-      if (attached.current) setError(errorText(failure, t('未能发送消息，草稿已保留。')));
+      if (attached.current) {
+        const message = errorText(failure, t('未能发送消息，草稿已保留。'));
+        if (holdDraft.current !== submitted) setError(message);
+        else setSendFailure({ text: sentDraft, attachments: fileIds, unconfirmed: failure instanceof UnconfirmedActionError, message });
+      }
     } finally {
       isSending.current = false;
       if (attached.current) setSending(false);
@@ -196,22 +257,44 @@ export function ThreadComposer({ children, colors, model, thread, available, con
           </FrostedBackdrop>
           <View testID="composer-dock" pointerEvents="box-none" style={styles.area}
             onLayout={event => setBottomClearance(Math.ceil(event.nativeEvent.layout.height))}>
-            {composerError ? <Notice colors={colors} text={composerError} error /> : null}
-            {requests?.(availableHeight)}
+            {sending ? <Notice colors={colors} text={attachments.length ? t('正在发送附件') : t('发送中…')} /> : null}
+            {composerError ? <View style={styles.delivery}>
+              <View style={layout.fill}><Notice colors={colors} text={composerError} error /></View>
+              {failure ? <Button kind="secondary" colors={colors} testID={failure.unconfirmed ? 'verify-send' : 'retry-send'}
+                busy={checking} disabled={failure.unconfirmed ? !available || busy || model.refreshing : !sendReady}
+                label={failure.unconfirmed ? t('核对会话') : t('重试')} onPress={() => { void (failure.unconfirmed ? checkReceipt() : send()); }} /> : null}
+            </View> : null}
+            {requests?.(availableHeight ? Math.max(1, availableHeight - shellHeight) : 0, composing, () => {
+              Keyboard.dismiss();
+              setMenu(undefined);
+              setComposing(false);
+            }, !!receipt && !composerError && !sending)}
             <View testID="composer-shell" pointerEvents="box-none"
-              style={[styles.shell, layout.hairline, layout.navigation, { borderColor: colors.line }]}>
+              onLayout={({ nativeEvent }) => {
+                // Keep the last measured clearance for the feed while answering.
+                if (nativeEvent.layout.height > 0) setShellHeight(Math.ceil(nativeEvent.layout.height));
+              }}
+              style={[styles.shell, layout.hairline, layout.navigation, { borderColor: colors.line }, hideMessage && styles.hidden]}>
               <FrostedSurface backdrop={backdrop} colors={colors} radius={composerRadius} />
+              {prefix ? <View testID="composer-quote" style={[styles.quoted, { backgroundColor: colors.raised }]}>
+                <Glyph name="return-up-back-outline" color={colors.secondary} size={16} />
+                <Text style={[styles.quoteText, { color: colors.secondary }]} numberOfLines={2}>{prefix.slice(2).trim()}</Text>
+                <Pressable testID="remove-quote" accessibilityRole="button" accessibilityLabel={t('移除引用')} style={styles.send}
+                  onPress={() => { setQuotePrefix(''); updateDraft(body); }}>
+                  <Glyph name="close-outline" color={colors.text} size={21} />
+                </Pressable>
+              </View> : null}
               <DraftAttachments colors={colors} attachments={attachments} disabled={sending || picking} remove={id => { void removeAttachment(id); }} />
               <View style={styles.inputRow}>
                 {hasModels ? <ComposerAction colors={colors} label={t('切换模型，{{name}}', { name: selectedModel?.label ?? t('默认模型') })} icon="hardware-chip-outline"
                   testID="composer-model" onPress={showModels} disabled={toolsDisabled} expanded={chooserOpen} /> : null}
-                <TextInput testID="composer-input" accessibilityLabel={t('消息')} value={draft} onChangeText={updateDraft} maxLength={MOBILE_DRAFT_TEXT_LIMIT}
+                <TextInput ref={input} testID="composer-input" accessibilityLabel={t('消息')} value={body} onChangeText={value => updateDraft(prefix + value)} maxLength={MOBILE_DRAFT_TEXT_LIMIT - prefix.length}
                   {...inputColors(colors)}
                   underlineColorAndroid="transparent"
-                  onFocus={() => { if (trayOpen) setMenu(undefined); }}
+                  onFocus={() => { setComposing(true); if (trayOpen) setMenu(undefined); }}
                   placeholder={available ? (thread.data && !canSend ? t('只读会话') : t('输入消息')) : t('连接设备后发送')} placeholderTextColor={colors.secondary}
                   multiline scrollEnabled editable={canSend && draftReady} autoCorrect={false} autoCapitalize="sentences"
-                  style={[styles.input, { color: colors.text }]} />
+                  style={[styles.input, { color: colors.text }, availableHeight > 0 && { maxHeight: Math.max(52, Math.min(134, availableHeight * 0.24)) }]} />
                 {hasAttachments ? <ComposerAction colors={colors} label={trayOpen ? t('关闭附件') : t('添加附件')} icon={trayOpen ? 'close' : 'add'}
                   testID="composer-add-attachment" onPress={toggleTray} expanded={trayOpen}
                   disabled={!trayOpen && (!draftReady || toolsDisabled || !canAddFiles)}
@@ -237,7 +320,11 @@ export function ThreadComposer({ children, colors, model, thread, available, con
 }
 
 const styles = StyleSheet.create({
+  quoted: { flexDirection: 'row', gap: 7, paddingLeft: 10, borderRadius: 14, alignItems: 'center' },
+  quoteText: { flex: 1, fontSize: 13, lineHeight: 18, paddingVertical: 6 },
+  delivery: { flexDirection: 'row', alignItems: 'center', gap: 7 },
   area: { position: 'absolute', bottom: 0, left: 0, right: 0, paddingHorizontal: 11, paddingVertical: 5, gap: 6 },
+  hidden: { display: 'none' },
   shell: { borderRadius: composerRadius, padding: 5, gap: 3 },
   inputRow: { flexDirection: 'row', alignItems: 'flex-end', gap: 2 },
   input: { flex: 1, minWidth: 0, minHeight: 44, maxHeight: 134, paddingHorizontal: 8, paddingVertical: 10, fontSize: 16, lineHeight: 23, textAlignVertical: 'top' },

@@ -4,12 +4,13 @@
  * 只读工作区集合（增删是桌面端职责）；下拉由浏览器原生刷新兜底，状态本身实时推送。
  */
 import React, { useMemo } from 'react';
+import { MarkdownPreview } from '../../components/MarkdownBody';
 import { workspaceAvatarImageSrc, workspaceIconUrl } from '../../workspaceIcons';
 import { useTranslation } from 'react-i18next';
 import { formatRelativeTime } from '../../../../shared/relativeTime';
 import { useSessionStore, useWorkspaceStore } from '../../store';
 import { listableSession, sessionZone } from '../sessionStatus';
-import { workspaceNeedsYouCount } from '../../../../shared/schedulerStatus';
+import { useBoardClock } from '../../panels/boardClock';
 import type { SessionMeta } from '../../../../shared/types';
 
 export function WorkspaceListPage(props: {
@@ -18,17 +19,17 @@ export function WorkspaceListPage(props: {
 }): React.JSX.Element {
   const { t } = useTranslation();
   const { workspaces } = useWorkspaceStore();
-  const { sessions } = useSessionStore();
+  const { sessions, boardQueues = [] } = useSessionStore();
+  const now = useBoardClock();
 
   const cards = useMemo(() => {
     return workspaces
       .map((w) => {
         const own = sessions.filter((s) => listableSession(s) && (s.workspaceId ?? '') === w.id);
-        const needs = workspaceNeedsYouCount({
-          sessions,
-          workspaceId: w.id
-        });
-        const working = own.filter((s) => sessionZone(s) === 'working').length;
+        const zones = own.map(s => sessionZone(s, now));
+        const needs = zones.filter(group => group === 'needsYou').length;
+        const queue = boardQueues.find(q => q.workspaceId === w.id);
+        const working = zones.filter(group => group === 'working').length + (queue?.queued ?? 0) + (queue?.starting ?? 0);
         const last = own.reduce<SessionMeta | null>(
           (acc, s) =>
             !acc || (s.lastUsedAt ?? s.createdAt) > (acc.lastUsedAt ?? acc.createdAt) ? s : acc,
@@ -42,7 +43,7 @@ export function WorkspaceListPage(props: {
         const bt = b.last?.lastUsedAt ?? b.last?.createdAt ?? b.ws.openedAt;
         return bt - at;
       });
-  }, [workspaces, sessions]);
+  }, [workspaces, sessions, boardQueues, now]);
 
   return (
     <div className="ma-page-body ma-ws-list">
@@ -69,13 +70,13 @@ export function WorkspaceListPage(props: {
                 <span className="ma-ws-name">{ws.name}</span>
                 <span className="ma-ws-sub">
                   {last
-                    ? `${last.name} · ${formatRelativeTime(last.lastUsedAt ?? last.createdAt)}`
+                    ? <><MarkdownPreview text={last.name} /> · {formatRelativeTime(last.lastUsedAt ?? last.createdAt)}</>
                     : t('暂无会话')}
                 </span>
               </span>
               <span className="ma-ws-badges">
-                {needs > 0 ? <span className="ma-badge needs">{t('需要你 {{n}}', { n: needs })}</span> : null}
-                {working > 0 ? <span className="ma-badge work">{t('工作中 {{n}}', { n: working })}</span> : null}
+                {needs > 0 ? <span className="ma-badge needs">{t('等你处理 {{n}}', { n: needs })}</span> : null}
+                {working > 0 ? <span className="ma-badge work">{t('进行中 {{n}}', { n: working })}</span> : null}
               </span>
             </button>
           ))

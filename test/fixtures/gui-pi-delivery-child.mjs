@@ -1,7 +1,8 @@
 /** Controlled IPC peer with the real Pi AgentSession, tool adapter and receipt tracker. */
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { AssistantMessageEventStream, Type } from '@earendil-works/pi-ai';
+import { AssistantMessageEventStream } from '@earendil-works/pi-ai';
+import { Type } from 'typebox';
 import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent';
 
 const pending = new Map();

@@ -34,9 +34,10 @@ export type CodexThreadItem = { id: string } & (
   | { type: 'command_execution'; command: string; aggregated_output?: string; exit_code?: number | null; status: ItemStatus }
   | { type: 'file_change'; changes: CodexFileChange[]; status: ItemStatus }
   | { type: 'mcp_tool_call'; server: string; tool: string; arguments: unknown; status: ItemStatus;
-      result?: { content?: unknown[]; structured_content?: unknown; structuredContent?: unknown };
+      result?: { content?: unknown[]; structured_content?: unknown; structuredContent?: unknown; isError?: boolean };
       error?: { message?: string } }
   | { type: 'web_search'; query: string }
+  | { type: 'read_image'; path: string; status: ItemStatus }
   | { type: 'image_generation'; status: ItemStatus; revisedPrompt?: string; savedPath?: string; generationId?: string;
       result?: string; failure?: string }
   | { type: 'todo_list'; items: Array<{ text: string; completed: boolean }> }

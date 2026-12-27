@@ -172,7 +172,9 @@ const byWs = p.collectGotoHits(ws, sessions, 'Beta', 'w1', null);
 assert.ok(byWs.workspaces.some((h) => h.id === 'w2'));
 assert.ok(byWs.sessions.some((h) => h.id === 's2'));
 
-assert.equal(p.SETTINGS_TABS.length, 14);
+assert.equal(p.SETTINGS_TABS.length, 15);
+assert.ok(p.SETTINGS_TABS.some(tab => tab.id === 'accountSync' && tab.group === 'connect'));
+assert.ok(p.collectSettingsHits('恢复码').some(hit => hit.tab === 'accountSync'));
 assert.ok(p.SETTINGS_TABS.some(tab => tab.id === 'channels' && tab.group === 'connect'));
 assert.equal(p.normalizeSettingsTab('channels'), 'channels');
 assert.equal(p.normalizeSettingsTab('feishu'), 'remoteAccess');

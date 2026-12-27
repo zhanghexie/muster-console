@@ -43,7 +43,7 @@ const TOOL_NAMES = catalog.TOOL_DEFS.map(t=>t.name);
   ]) {
     assert.ok(catalog[k] !== undefined, `公开导出 ${k} 存在`);
   }
-  assert.equal(catalog.CATALOG_VERSION,'1.65.0');
+  assert.equal(catalog.CATALOG_VERSION,'1.66.0');
   assert.equal(catalog.getToolDef('sessions.create').parameters.properties.task.type,'string');
   assert.equal(catalog.getToolDef('sessions.create').parameters.properties.locks,undefined);
 }

@@ -12,11 +12,12 @@ export type HomeTabStageProps = {
   selected: MobileTab;
   enabled: boolean;
   select: (tab: MobileTab) => void;
+  reselect?: (tab: MobileTab) => void;
   pages: Record<MobileTab, ReactNode>;
   renderNavigation: Navigation;
 };
 
-export function HomeTabStage({ selected, enabled, select, pages, renderNavigation }: HomeTabStageProps) {
+export function HomeTabStage({ selected, enabled, select, reselect, pages, renderNavigation }: HomeTabStageProps) {
   const { width: windowWidth } = useWindowDimensions();
   const [measuredWidth, setMeasuredWidth] = useState(0);
   const width = Math.max(1, measuredWidth || windowWidth);
@@ -61,6 +62,7 @@ export function HomeTabStage({ selected, enabled, select, pages, renderNavigatio
   }, [enabled, goTo, index, reduced, width]);
 
   function choose(tab: MobileTab) {
+    if (tab === selected && !dragging.current) reselect?.(tab);
     if (tab === selected && dragging.current) goTo(index, !reduced);
     dragging.current = false;
     select(tab);
@@ -78,7 +80,10 @@ export function HomeTabStage({ selected, enabled, select, pages, renderNavigatio
     const delta = nativeEvent.contentOffset.x - index * width;
     const direction = Math.sign(delta);
     const distance = Math.abs(delta);
-    const next = distance >= Math.min(96, width * 0.25)
+    const velocity = (nativeEvent.velocity?.x ?? 0) * direction;
+    const projected = ((nativeEvent.targetContentOffset?.x ?? index * width) - index * width) * direction;
+    const flick = distance >= Math.min(48, width * 0.14) && (velocity > 0.8 || (velocity > 0 && projected >= width / 2));
+    const next = flick || (distance >= Math.min(96, width * 0.25) && velocity > -0.5)
       ? Math.max(0, Math.min(lastIndex, index + direction)) : index;
     if (next === index) goTo(index, !reduced);
     else select(order[next]);

@@ -46,6 +46,21 @@ const pane = (id: string): HTMLElement =>
   document.querySelector(`.settings-tabpane[data-settings-item="${id}"]`) as HTMLElement;
 
 describe('整窗设置页', () => {
+  it('通用页可以重新开始引导，未保存草稿时不可离开', async () => {
+    const user = userEvent.setup();
+    const onRestartSetup = vi.fn();
+    const { onClose } = renderPage({ onRestartSetup });
+    const restart = await screen.findByRole<HTMLButtonElement>('button', { name: '重新开始新手引导' });
+    await user.click(screen.getByRole('checkbox', { name: '任务运行时阻止休眠' }));
+    expect(restart.disabled).toBe(true);
+    await user.click(restart);
+    expect(onRestartSetup).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: '撤销' }));
+    await user.click(await screen.findByRole('button', { name: '重新开始新手引导' }));
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(onRestartSetup).toHaveBeenCalledOnce();
+  });
+
   it('设置实例移动到另一工作面后保留未保存草稿与表单 DOM', async () => {
     const user = userEvent.setup();
     const first = document.createElement('div'), second = document.createElement('div');

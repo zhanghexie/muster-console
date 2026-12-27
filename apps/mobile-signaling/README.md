@@ -6,7 +6,7 @@ Cloudflare Worker 路由手机的 HTTPS 协商请求和桌面的 WSS 注册。�
 
 ## 本地验证
 
-在仓库中进入 `apps/mobile-signaling`，使用 Node 22.12 或更高版本。
+在仓库中进入 `apps/mobile-signaling`，使用 Node 22.19 或更高版本。
 
 ```sh
 npm ci

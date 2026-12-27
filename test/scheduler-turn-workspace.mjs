@@ -20,6 +20,9 @@ const boundaryFromReal = (rel, code) => {
 };
 boundary('main/agent/providers/piProvider.mjs', 'export const abortPiTurn = () => {}; export const disposePiSessionResources = async () => {}; export const runPiProvider = args => globalThis.__schedulerFixtureRun(args);');
 boundaryFromReal('main/agent/providers/modeExtension.mjs', 'export const getModeController = () => globalThis.__schedulerFixtureMode;');
+boundaryFromReal('main/capabilities/executor.mjs', `
+  import { currentToolInvocation } from '../runtimeKernel/toolInvocation.mjs';
+  export const executeTool = () => ({ ok: true, result: currentToolInvocation() });`);
 boundary('main/agent/orchestrator/planModes.mjs', 'export const bindModeController = () => {}; export const updatePlanCard = () => {};');
 boundary('main/agent/orchestrator/turnGate.mjs', 'export const releaseTurnGate = () => {};');
 boundary('main/agent/orchestrator/memoryInjection.mjs', 'export const composeReadPathTurnText = (...args) => globalThis.__schedulerFixtureRecall(...args);');
@@ -81,6 +84,72 @@ try {
   assert.equal(received.controlRoot, a); assert.equal(received.rootsRevision, 1);
   assert.equal(workspaceRootUsesFor(config).list('ws').length, 0); assert.equal(bucket.busy, false);
 
+  // Exercise the real scheduler turn boundary with a deterministic provider receipt.
+  const worker = { workspaceId: 'ws', id: 'w1', meta: { workerCompletionNotice: 'enabled' },
+    workerDelivery: { assignmentId: 'worker:w1', round: 1, revision: 1, deliveryRef: 'v1', review: 'pending',
+      origin: { schedulerSessionId: 'branch' }, mail: { messageId: 'formal-letter' } } };
+  o.ctx.sessions = { schedulerDeliveryPage: () => ({ rows: [worker] }), peek: () => worker };
+  bucket.schedulerSession = { sessionId: 'branch', getHarnessCheckpoint() {} };
+  const history = [], engineInputs = [];
+  const pi = { sessionManager: { getEntries: () => history } };
+  globalThis.__schedulerFixtureRecall = async (_ctx, _bucket, _ws, text) => 'recall ' + text;
+  globalThis.__schedulerFixtureRun = args => {
+    args.setSession(pi);
+    const text = args.deliveryDelta.preparePi(pi, args.text);
+    engineInputs.push([args.originalUserText, text]);
+    const message = { role: 'user', content: text };
+    args.deliveryDelta.observePi({ type: 'message_end', message });
+    history.push({ type: 'message', message });
+    args.deliveryDelta.observePi({ type: 'agent_settled' });
+  };
+  const { semanticOperationsFor } = await import(pathToFileURL(compile('main/runtimeKernel/semanticOperations.ts')));
+  const journal = semanticOperationsFor(o.ctx, 'orchestrator:ws', temp);
+  const wake = 'mailbox-wake-exact';
+  await journal.run('mailbox.wake', wake, ['formal-letter'], async () => {
+    await startTurn(o, bucket, 'ws', 'check mailbox', undefined, true, undefined, undefined, wake);
+    return true;
+  }, Boolean);
+  await startTurn(o, bucket, 'ws', 'original request');
+  await startTurn(o, bucket, 'ws', 'next request');
+  assert.deepEqual(engineInputs[0], [undefined, 'recall check mailbox'], 'this formal letter is already the cause of the wake');
+  assert.equal(engineInputs[1][0], 'original request');
+  assert.match(engineInputs[1][1], /sessionId=w1 R1\/V1[\s\S]*recall original request$/);
+  assert.deepEqual(engineInputs[2], ['next request', 'recall next request'], 'successful receipt is reused in the next turn');
+  assert.ok(!JSON.stringify(bucket.display).includes('delivery-delta'));
+  const { executeSchedulerCatalogTool } = await import(pathToFileURL(compile('main/agent/providers/schedulerCatalogTool.ts')));
+  let remoteInput, toolIdentity;
+  globalThis.__schedulerFixtureRun = async args => {
+    remoteInput = [args.originalUserText, args.deliveryDelta.preparePi(pi, args.text)];
+    toolIdentity = (await executeSchedulerCatalogTool(o.ctx, [], 'fixture-tool', { remoteScope: 'forged' },
+      { workspace: args.workspaceContext, callerId: 'fixture', callId: 'actual-call' })).result;
+  };
+  const pairing = 'a'.repeat(64);
+  await startTurn(o, bucket, 'ws', 'remote task', undefined, false, undefined, undefined, 'remote-message',
+    { remoteScope: pairing, assistantId: 'remote-assistant', signal: new AbortController().signal, settle() {} });
+  assert.deepEqual(remoteInput, [undefined, 'recall remote task']);
+  assert.equal(toolIdentity.remoteScope, pairing);
+  assert.equal(toolIdentity.remote, true);
+  assert.equal(toolIdentity.schedulerSessionId, 'branch');
+  assert.equal(toolIdentity.turnId, 'remote-assistant');
+  assert.ok(!JSON.stringify(bucket.display).includes(pairing));
+  const { messagingTurnIdentity } = await import(pathToFileURL(compile('main/messaging/sessionAuthority.ts')));
+  const { currentDeliveryTurn, deliveryDigest } = await import(pathToFileURL(compile('main/agent/orchestrator/deliveryOrigin.ts')));
+  const identity = messagingTurnIdentity('paired-request');
+  const literal = '  Never publish.\r\nOnly show the report to me.  ';
+  let observed;
+  globalThis.__schedulerFixtureRun = async args => {
+    assert.equal(args.originalUserText, undefined, 'paired input grants no desktop identity');
+    observed = currentDeliveryTurn('ws');
+  };
+  await startTurn(o, bucket, 'ws', literal, undefined, false, undefined, undefined, identity.userMessageId,
+    { remoteScope: pairing, assistantId: identity.assistantMessageId, signal: new AbortController().signal, settle() {} });
+  assert.equal(observed.userInputId, identity.userMessageId);
+  assert.equal(observed.userInputDigest, deliveryDigest(literal), 'pin pre-injection text, never the engine prefix');
+  assert.equal(observed.remoteScope, pairing);
+  assert.ok(!JSON.stringify(bucket.display).includes(pairing));
+  delete bucket.schedulerSession;
+  bucket.piSession = null;
+
   bucket.display = [
     { id: 'human', role: 'user', content: 'OLDER HUMAN REQUEST MUST NOT REPLAY', createdAt: 1 },
     { id: 'human-done', role: 'assistant', content: 'done', createdAt: 2 },
@@ -139,6 +208,8 @@ try {
   try { assert.equal(reloaded.snapshot().display[1].turnChanges.state, 'error', 'restart sanitation is itself durable'); }
   finally { reloaded.close(); }
   assert.ok(events.some(e => e.activityId === 'scheduler:ws' && e.workspaceId === 'ws'), '调度回合记录实际工作区的活跃会话');
+  // Wait for the turn's asynchronous facts before removing the log directory.
+  await journal.fact('fixture.finished', 'finish', [], {});
   console.log('scheduler-turn-workspace: recall waits, cleanup, immutable roots, live capture identity and interrupted restore passed');
 } finally {
   delete globalThis.__schedulerFixtureRecall; delete globalThis.__schedulerFixtureRun; delete globalThis.__schedulerFixtureMode;

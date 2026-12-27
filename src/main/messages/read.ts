@@ -1,11 +1,15 @@
 import { normalizeMailboxOffsets } from '../../shared/sessionToolArgs';
 import type { AppContext } from '../context';
-import { isSchedulerInvocation } from '../agent/agentScope';
+import { currentAgentWorkspaceId, isSchedulerInvocation } from '../agent/agentScope';
+import { currentDeliveryTurn, deliveryDigest } from '../agent/orchestrator/deliveryOrigin';
+import { versionedDelivery } from '../../shared/workerDelivery';
+import { isBoundDeliveryReader } from '../tasks/deliveryRequirements';
+import { currentToolInvocation } from '../runtimeKernel/toolInvocation';
 import { clipObservationText } from '../../shared/sessionObservation';
 import { mailboxEntries, readAgentMessageEntry, readAgentMessageBody, markAgentMessagesReadInStore, persistAgentMessageSourceAgentInStore } from '../metaAgent/messageStore';
 import { canonicalMailboxId, mailboxStores } from './deliver';
 import { receiveMailbox } from './receive';
-import { mailboxSender, type ReadMailboxArgs } from './mailbox';
+import { mailDeliveryBinding, mailboxSender, type ReadMailboxArgs } from './mailbox';
 import { isHostNotification } from '../../shared/hostNotification';
 import { initialAssignmentStatus, isAgentMessageId, publicMailWakeReceipt } from '../../shared/agentMessage';
 import type { MailBodyRef } from '../../shared/mailActivity';
@@ -34,6 +38,30 @@ export async function readMailbox(ctx: AppContext, args: ReadMailboxArgs,
   const scheduler = actor.hostView && isSchedulerInvocation();
   const id = scheduler ? `orchestrator:${actor.workspaceId}` : actor.id;
   const hostView = actor.hostView && !scheduler;
+  const workspace = currentAgentWorkspaceId() ?? actor.workspaceId;
+  const turn = actor.hostView ? currentDeliveryTurn(workspace) : undefined;
+  const call = actor.hostView ? currentToolInvocation() : undefined;
+  const remote = turn?.remote || call?.remote;
+  const deliveryScope = remote ? (turn ?? call)?.remoteScope : undefined;
+  const worker = !actor.hostView ? ctx.sessions?.peek?.(id) : undefined;
+  const delegation = versionedDelivery(worker);
+  const authorize = () => {
+    if (signal?.aborted) throw new Error('收信已取消');
+    // A different /bind chat with the same Worker must not gain the original conversation's mailbox.
+    if (worker && delegation?.origin.remote && (!isBoundDeliveryReader(ctx, worker) ||
+        ctx.sessions.peek(id) !== worker || versionedDelivery(worker)?.origin.inputId !== delegation.origin.inputId))
+      throw new Error('远程收信授权已失效，请重新绑定后重试。');
+    if (remote && (!scheduler || !deliveryScope || !/^[a-f0-9]{64}$/.test(deliveryScope) || workspace !== actor.workspaceId ||
+        turn && currentDeliveryTurn(workspace) !== turn ||
+        call && (call.sessionId !== id || call.remoteScope !== deliveryScope) ||
+        !ctx.isRemoteDeliveryAuthorized?.(deliveryScope))) {
+      throw new Error('远程收信授权已失效，请重新绑定后重试。');
+    }
+  };
+  authorize();
+  const cursorOwner = remote ? deliveryDigest(['remote-mail-v1', id, deliveryScope,
+    (turn ?? call)?.schedulerSessionId]) : delegation?.origin.remote ?
+    deliveryDigest(['remote-worker-mail-v1', id, delegation.origin.remoteScope, delegation.origin.inputId]) : undefined;
   const snapshot = (positions?: Record<string, number>) => mailboxStores(ctx, hostView ? actor.workspaceId : args.mailboxWorkspaceId)
     .filter(w => (!args.mailboxWorkspaceId || w.workspaceId === args.mailboxWorkspaceId) &&
       // hostView 的可见面本就只有自身工作区（下方终过滤），无需读取其余工作区账本（F-04 扫描域收敛）
@@ -41,13 +69,18 @@ export async function readMailbox(ctx: AppContext, args: ReadMailboxArgs,
     .flatMap(w => {
       if (args.messageId) {
         const message = readAgentMessageEntry(w.workspaceId, args.messageId);
-        return message ? [{ ...w, message }] : [];
+        return message && (!remote || message.meta?.deliveryScope === deliveryScope) ? [{ ...w, message }] : [];
       }
-      return mailboxEntries(w.workspaceId, {
+      const entries = mailboxEntries(w.workspaceId, {
         ...(hostView ? {} : args.box === 'sent' ? { sender: id } : { recipient: id }),
-        unread: !positions && args.unreadOnly,
-        after: positions?.[w.workspaceId]
-      }).map(message => ({ ...w, message }));
+        ...(remote ? { deliveryScope } : { unread: !positions && args.unreadOnly, after: positions?.[w.workspaceId] })
+      });
+      // Cursor positions are visible to the caller. Use only the authorized mailbox's
+      // sequence, including earlier read letters so that body replay remains stable.
+      const visible = remote ? entries.filter(m => m.meta?.deliveryScope === deliveryScope && !isHostNotification(m))
+        .map((message, index) => ({ ...message, sequence: index + 1 }))
+        .filter(m => !m.read || m.sequence > (positions?.[w.workspaceId] ?? 0)) : entries;
+      return visible.map(message => ({ ...w, message }));
     })
     .filter(({ message }) => !isHostNotification(message))
     .filter(({ workspaceId, message: m }) => hostView ? workspaceId === actor.workspaceId
@@ -67,7 +100,9 @@ export async function readMailbox(ctx: AppContext, args: ReadMailboxArgs,
     if (page.truncated && /[\uD800-\uDBFF]$/.test(page.text)) page.text = page.text.slice(0, -1);
     if (!page.text && body.length) throw new Error('length 不足以读取一个完整字符');
     if (!hostView && canonicalMailboxId(message.to, workspaceId) === id && !message.read) {
+      authorize();
       await markAgentMessagesReadInStore(root, workspaceId, [message.id], signal);
+      authorize();
       const updated = readAgentMessageEntry(workspaceId, message.id)!;
       message.read = updated.read; message.readAt = updated.readAt;
       ctx.sessions.broadcastMessagesChanged();
@@ -79,9 +114,13 @@ export async function readMailbox(ctx: AppContext, args: ReadMailboxArgs,
       try { await persistAgentMessageSourceAgentInStore(root, workspaceId, message.id, backfill); }
       catch (error) { console.warn('[read] sourceAgent 回填固化失败，回落按读取时现状', error); }
     }
-    const { initialAssignmentReceipt: _assignment, wakePaused: _paused, wakeDeferred: _deferred, wakeAtIdle: _atIdle,
+    authorize();
+    const { meta, sequence, initialAssignmentReceipt: _assignment, wakePaused: _paused, wakeDeferred: _deferred, wakeAtIdle: _atIdle,
       wakeError: _error, wakeUncertain: _uncertain, notifiedAt: _notified, deliveryMethod: _delivery, ...publicMessage } = message;
-    return { ...publicMessage, ...publicMailWakeReceipt(message), initialAssignment: initialAssignmentStatus(message),
+    const { deliveryScope: _scope, ...publicMeta } = meta ?? {};
+    return { ...publicMessage, ...mailDeliveryBinding(ctx, workspaceId, message), ...(!remote && sequence !== undefined ? { sequence } : {}),
+      ...(Object.keys(publicMeta).length ? { meta: publicMeta } : {}),
+      ...publicMailWakeReceipt(message), initialAssignment: initialAssignmentStatus(message),
       sourceAgent: backfill, mailboxWorkspaceId: workspaceId, text: page.text,
       totalChars: body.length, offset, nextOffset: offset + page.text.length < body.length ? offset + page.text.length : null,
       truncated: offset > 0 || page.truncated, read: message.read, readAt: message.readAt ?? null };
@@ -90,7 +129,8 @@ export async function readMailbox(ctx: AppContext, args: ReadMailboxArgs,
   if (box !== 'inbox' && box !== 'sent') throw new Error('box 必须为 inbox 或 sent');
   args = { ...args, includeBody: args.includeBody ?? box === 'inbox', unreadOnly: args.unreadOnly ?? box === 'inbox' };
   if ((args.includeBody !== false && box === 'inbox') || args.includeBody || args.cursor !== undefined) {
-    return receiveMailbox(ctx, args, { id: hostView ? `host:${actor.workspaceId}` : id, hostView, workspaceId: actor.workspaceId }, snapshot, signal);
+    return receiveMailbox(ctx, args, { id: hostView ? `host:${actor.workspaceId}` : id, hostView,
+      workspaceId: actor.workspaceId, cursorOwner, authorize }, snapshot, signal);
   }
   const entries = snapshot();
   const rows = entries.filter(({ workspaceId, message: m }) => hostView || (box === 'sent' ? m.from === id : canonicalMailboxId(m.to, workspaceId) === id))
@@ -105,7 +145,7 @@ export async function readMailbox(ctx: AppContext, args: ReadMailboxArgs,
       subject: m.subject, kind: m.kind, replyTo: m.replyTo, askId: m.meta?.askId,
       preview: clipObservationText(m.text, 160).text, ts: m.ts, receipt: m.receipt, read: m.read,
       readAt: m.readAt ?? null, ...(!m.read ? { notifiedAt: m.notifiedAt ?? null } : {}),
-      ...publicMailWakeReceipt(m),
+      ...publicMailWakeReceipt(m), ...mailDeliveryBinding(ctx, workspaceId, m),
       initialAssignment: initialAssignmentStatus(m),
       ...(m.interruption ? { interruption: m.interruption } : {}),
       totalChars: m.bodyChars ?? m.text.length, mailboxWorkspaceId: workspaceId };

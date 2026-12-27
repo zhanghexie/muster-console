@@ -51,6 +51,16 @@ export interface InjectionSource {
 }
 
 export const INJECTION_REGISTRY: readonly InjectionSource[] = [
+  { id: 'scheduler.turn-prefix.remote-delivery-delta', target: 'scheduler', channel: 'turn-prefix', mode: 'conditional', survivesCompact: false,
+    note: '受权工作台 IM 回合只附加同一来源的可见交付变化。Pi 按请求临时加入上下文，不写入共享历史。src/main/agent/orchestrator/deliveryDelta.ts' },
+  { id: 'scheduler.turn-prefix.delivery-delta', target: 'scheduler', channel: 'turn-prefix', mode: 'conditional', survivesCompact: false,
+    note: '调度在已有回合接收当前授权范围内的交付变化。仅确认实际进入上下文的版本，切换上下文后重建。src/main/agent/orchestrator/turnExecution.ts' },
+  { id: 'worker.turn-prefix.delivery-requirements', target: 'worker', channel: 'turn-prefix', mode: 'conditional', survivesCompact: false,
+    note: '普通委派在首信、返工和更正时携带宿主核对的必要原句和有效验收条件，不授予额外权限。src/main/tasks/deliveryRequirements.ts' },
+  { id: 'both.tool-result.delivery-evidence', target: 'both', channel: 'tool-result', mode: 'conditional', survivesCompact: false,
+    note: '按调用身份和交付版本返回本次要求、证据、核验结果及信件是否仍有效。src/main/capabilities/hosts/sessions.ts + src/main/messages/mailbox.ts' },
+  { id: 'scheduler.event-wake.delivery-receipt', target: 'scheduler', channel: 'event-wake', mode: 'conditional', survivesCompact: false,
+    note: '宿主按普通派活轮次保存交付回执。正式交付信或合入请求已送达时不重复通知。src/main/tasks/workerDelivery.ts' },
   { id: 'both.tool-schema.expert-friends', target: 'both', channel: 'tool-schema', mode: 'conditional', survivesCompact: true,
     note: '主调度与专家朋友使用各自的专家工具目录。调用说明指向 ~/.muster/skills/experts/SKILL.md，专家工具依可信会话身份确定范围。src/main/capabilities/catalog/experts.ts。' },
   { id: 'worker.system.expert-friend-role', target: 'worker', channel: 'system', mode: 'conditional', survivesCompact: true,

@@ -17,7 +17,6 @@ type MenuKey = 'sandbox' | null;
 
 interface Props {
   onOpenSettings: (tab?: SettingsTab, focusItem?: string) => void;
-  onResumeSetup?: () => void;
   globalBoardOpen: boolean;
   onToggleGlobalBoard: () => void;
   processMonitorOpen?: boolean;
@@ -38,7 +37,6 @@ interface Props {
 
 function ChromeBarInner({
   onOpenSettings,
-  onResumeSetup,
   globalBoardOpen,
   onToggleGlobalBoard,
   processMonitorOpen = false,
@@ -323,8 +321,6 @@ function ChromeBarInner({
       ) : null}
 
       <ExtensionChromeActions />
-
-      {onResumeSetup && <button type="button" className="chrome-menu-btn" onClick={onResumeSetup}>{t('继续新手引导')}</button>}
 
       <div className="chrome-drag" />
 

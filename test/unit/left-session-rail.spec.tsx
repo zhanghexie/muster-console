@@ -26,7 +26,11 @@ function setup(overrides: Partial<SessionMeta> = {}, withBoard = false): Session
   return session;
 }
 
-beforeEach(() => resetNeedsReadForTest());
+beforeEach(() => {
+  resetNeedsReadForTest();
+  vi.stubGlobal('matchMedia', (media: string) => ({ media, matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+});
+afterEach(() => vi.unstubAllGlobals());
 async function menu(): Promise<HTMLElement> {
   const name = await screen.findByText('测试会话');
   const row = name.closest('.session-item') as HTMLElement;
@@ -45,7 +49,7 @@ describe('实际会话行更多入口', () => {
       fireEvent.mouseEnter(row);
       await screen.findByRole('dialog', { name: '会话详情' });
       act(() => currentApiMock().emit('sessions:changed', {
-        sessions: [{ ...session, liveStatus: { label: '继续处理', ts: 2 } }], activeId: session.id
+        sessions: [{ ...session, liveStatus: { label: '已完成', summary: '继续处理', ts: 2 } }], activeId: session.id
       }));
       fireEvent.scroll(transcript);
       await waitFor(() => expect(within(screen.getByRole('dialog', { name: '会话详情' })).getByText('继续处理')).toBeTruthy());
@@ -192,13 +196,13 @@ describe('实际会话行更多入口', () => {
     } finally { vi.useRealTimers(); }
   });
 
-  it('已读胶囊仅在悬浮条目时显示，移开隐藏且不改变已读', async () => {
-    setup();
+  it('已读空闲胶囊仅在悬浮条目时显示，移开隐藏且不改变已读', async () => {
+    setup({ activity: undefined });
     const row = (await screen.findByText('测试会话')).closest('.session-item') as HTMLElement;
     act(() => markNeedsRead('s-a'));
     expect(row.querySelector('.session-rail-status')).toBeNull();
     fireEvent.mouseEnter(row);
-    expect(row.querySelector('.session-rail-status')?.textContent).toBe('检查输入交互');
+    expect(row.querySelector('.session-rail-status')?.textContent).toBe('空闲');
     expect(isNeedsRead('s-a')).toBe(true);
     fireEvent.mouseLeave(row);
     expect(row.querySelector('.session-rail-status')).toBeNull();
@@ -206,7 +210,7 @@ describe('实际会话行更多入口', () => {
     expect(currentApiMock().mockOf('sessions.select')).not.toHaveBeenCalled();
   });
 
-  it.each(['idle', 'needs_you', 'done'] as const)('工作会话 %s：阅读隐藏胶囊，右键标记未读恢复，下一次阅读再隐藏', async phase => {
+  it.each(['idle', 'done'] as const)('工作会话 %s：阅读隐藏胶囊，右键标记未读恢复，下一次阅读再隐藏', async phase => {
     setup({ phase: { value: phase, source: 'model', ts: 1 }, activity: undefined }, true);
     const name = await screen.findByText('测试会话');
     const row = name.closest('.session-item') as HTMLElement;
@@ -217,11 +221,54 @@ describe('实际会话行更多入口', () => {
     const selects = currentApiMock().mockOf('sessions.select').mock.calls.length;
     fireEvent.contextMenu(row);
     fireEvent.click(await screen.findByText('标记未读'));
-    await waitFor(() => expect(row.querySelector('.session-rail-status')?.textContent).toBe('检查输入交互'));
+    await waitFor(() => expect(row.querySelector('.session-rail-status')?.textContent).toBe(phase === 'idle' ? '空闲' : '已报完成，未核验'));
     expect(isNeedsRead('s-a')).toBe(false);
     expect(currentApiMock().mockOf('sessions.select')).toHaveBeenCalledTimes(selects);
     fireEvent.click(row);
     await waitFor(() => expect(row.querySelector('.session-rail-status')).toBeNull());
+  });
+
+  it('交接已记录时左栏与看板统一显示待调度处理', async () => {
+    const now = Date.now();
+    setup({ activity: undefined, liveStatus: undefined, meta: { workerCompletionNotice: 'enabled' },
+      workerDelivery: { assignmentId: 'worker:s-a', round: 1, revision: 1, deliveryRef: 'd1', review: 'pending',
+        origin: { inputId: 'i', requestId: 'r' }, mail: { messageId: 'm', mailboxWorkspaceId: 'ws-a', storedAt: now } } });
+    const row = (await screen.findByText('测试会话')).closest('.session-item')!;
+    expect(row.querySelector('.session-rail-status')?.textContent).toBe('待调度处理');
+  });
+
+  it('阅读不隐藏待决事项，进度改写不重置已读，新问题重新提醒', async () => {
+    const session = setup({ activity: undefined, boardRequests: [{ id: 'q1', kind: 'question', since: 100 }] }, true);
+    const row = (await screen.findByText('测试会话')).closest('.session-item') as HTMLElement;
+    const status = () => row.querySelector('.session-rail-status')?.textContent;
+    fireEvent.click(row);
+    await waitFor(() => expect(isNeedsRead('s-a')).toBe(true));
+    expect(status()).toBe('待答复');
+    const update = (next: typeof session) => act(() => currentApiMock().emit('sessions:changed', { sessions: [next], activeId: session.id }));
+    update({ ...session, liveStatus: { label: '全部完成', kind: 'done', ts: 200 } });
+    expect(isNeedsRead('s-a')).toBe(true);
+    update({ ...session, boardRequests: [{ id: 'q2', kind: 'question', since: 200 }] });
+    expect(isNeedsRead('s-a')).toBe(false);
+    expect(status()).toBe('待答复');
+    update({ ...session, boardRequests: [{ id: 'a', kind: 'approval', since: 200 }] });
+    expect(status()).toBe('待授权');
+  });
+
+  it('无人广播时，到期的请求自动让位给下一项，不让左栏卡住', async () => {
+    vi.useFakeTimers();
+    try {
+      const now = Date.now();
+      setup({ activity: undefined, boardRequests: [{ id: 'now', kind: 'question', deadlineAt: now + 1200 },
+        { id: 'after', kind: 'approval', deadlineAt: now + 18000 }] });
+      await act(async () => { await vi.advanceTimersByTimeAsync(20); });
+      const row = screen.getByText('测试会话').closest('.session-item') as HTMLElement;
+      const status = () => row.querySelector('.session-rail-status')?.textContent;
+      expect(status()).toBe('待答复');
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+      expect(status()).toBe('待授权');
+      await act(async () => { await vi.advanceTimersByTimeAsync(15000); });
+      expect(status()).toBe('空闲');
+    } finally { vi.useRealTimers(); }
   });
 
   it('已读胶囊在新状态出现时恢复，普通会话快照刷新不恢复', async () => {
@@ -232,14 +279,18 @@ describe('实际会话行更多入口', () => {
     act(() => currentApiMock().emit('sessions:changed', { sessions: [{ ...session, lastUsedAt: 42 }], activeId: session.id }));
     expect(row.querySelector('.session-rail-status')).toBeNull();
     act(() => currentApiMock().emit('sessions:changed', { sessions: [{ ...session, liveStatus: { label: '等待验收', kind: 'waiting', ts: 2 } }], activeId: session.id }));
-    await waitFor(() => expect(row.querySelector('.session-rail-status')?.textContent).toBe('等待验收'));
+    expect(row.querySelector('.session-rail-status')).toBeNull();
+    act(() => currentApiMock().emit('sessions:changed', { sessions: [{ ...session,
+      phase: { value: 'needs_you', source: 'model', ts: 2 } }], activeId: session.id }));
+    await waitFor(() => expect(row.querySelector('.session-rail-status')?.textContent).toBe('待验收'));
   });
 
-  it('主进程 reveal 标记已读也隐藏胶囊', async () => {
+  it('主进程 reveal 清已读提醒并保留当前执行状态', async () => {
     setup();
     const row = (await screen.findByText('测试会话')).closest('.session-item') as HTMLElement;
     act(() => currentApiMock().emit('sessions:reveal', { sessionId: 's-a' }));
-    await waitFor(() => expect(row.querySelector('.session-rail-status')).toBeNull());
+    await waitFor(() => expect(isNeedsRead('s-a')).toBe(true));
+    expect(row.querySelector('.session-rail-status')?.textContent).toBe('执行中');
   });
 
   it('普通终端不隐藏状态，也不提供工作会话的标记未读菜单', async () => {
@@ -270,7 +321,7 @@ describe('实际会话行更多入口', () => {
     expect(input.selectionEnd).toBe(input.value.length);
     expect(row.querySelector('.session-rail-status')).toBeNull();
     fireEvent.keyDown(input, { key: 'Escape' });
-    expect(row.querySelector('.session-rail-status')?.textContent).toBe('检查输入交互');
+    expect(row.querySelector('.session-rail-status')?.textContent).toBe('执行中');
     expect(currentApiMock().mockOf('sessions.rename')).not.toHaveBeenCalled();
   });
   it('置顶仍走原有 API', async () => {

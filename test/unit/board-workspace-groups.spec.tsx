@@ -37,41 +37,46 @@ it('空看板使用内容自适应空态，不继承侧栏固定高度的会话�
   expect(view.container.querySelector('[data-zone="working"]')?.contains(empty)).toBe(true);
 });
 
-it('按列和工作区分组，折叠独立且切换过滤后保留；单区仍显示文件夹', async () => {
+it('概览跨区排序，其他会话按工作区分组，折叠独立且切换过滤后保留；单区仍显示文件夹', async () => {
   const user = userEvent.setup();
   const mock = currentApiMock();
   mock.override('workspaces.list', () => Promise.resolve({ workspaces, activeWorkspaceId: 'a' }));
   mock.override('config.get', () => Promise.resolve({ workspaces, activeWorkspaceId: 'a', locale: 'zh-CN' }));
   mock.override('sessions.list', () => Promise.resolve({ activeId: null, sessions: [
     session('one', 'Alpha 工作', 'a', { lifecycle: 'working' }),
+    session('six', 'Alpha 空闲', 'a'),
     session('two', 'Beta 空闲', 'b'),
     session('three', 'Alpha 待验收', 'a', { phase: { value: 'needs_you', source: 'model', ts: 1 } }),
     session('four', 'Beta 归档', 'b', { archived: true, status: 'exited', lifecycle: 'exited' }),
     session('five', '无归属会话', undefined)
   ] }));
   const view = render(<StoreProvider><BoardPanel /></StoreProvider>);
+  await screen.findByRole('button', { name: 'Alpha 工作' });
+  const needs = view.container.querySelector<HTMLElement>('[data-zone="needsYou"]')!;
+  expect(within(needs).getByText('Alpha')).toBeTruthy();
+  expect(needs.textContent).toContain('Alpha 待验收');
+  expect(view.container.querySelector('[data-zone="working"]')?.textContent).not.toContain('Beta 空闲');
+  await user.click(screen.getByRole('button', { name: /^归档 / }));
+  const archive = view.container.querySelector<HTMLElement>('[data-zone="archived"]')!;
+  expect(within(archive).getByRole('button', { name: /^Beta · \d+$/ })).toBeTruthy();
+  expect(archive.textContent).toContain('Beta 归档');
+  await user.click(screen.getByRole('button', { name: /^其他会话/ }));
   const work = await waitFor(() => {
-    const column = view.container.querySelector<HTMLElement>('[data-zone="working"]');
+    const column = view.container.querySelector<HTMLElement>('[data-zone="other"]');
     expect(column?.textContent).toContain('Beta 空闲');
-    expect(column?.querySelector('.board-workspace-group')?.textContent).toContain('Alpha 工作');
+    expect(column?.querySelector('.board-workspace-group')?.textContent).toContain('Alpha 空闲');
     return column!;
   }, { timeout: 5000 });
   const alpha = within(work).getByRole('button', { name: /^Alpha · \d+$/ });
   const beta = within(work).getByRole('button', { name: /^Beta · \d+$/ });
   const alphaGroup = alpha.closest('.board-workspace-group')!;
   const betaGroup = beta.closest('.board-workspace-group')!;
-  expect(alphaGroup.textContent).toContain('Alpha 工作');
+  expect(alphaGroup.textContent).toContain('Alpha 空闲');
   expect(alphaGroup.querySelector('.board-sched-card')).toBeNull();
   expect(betaGroup.textContent).toContain('Beta 空闲');
-  expect(betaGroup.textContent).not.toContain('Alpha 工作');
+  expect(betaGroup.textContent).not.toContain('Alpha 空闲');
   expect(within(work).getByRole('button', { name: /^未归属 · \d+$/ })).toBeTruthy();
   expect(alphaGroup.querySelector('.board-card-ws')).toBeNull();
-  const needs = view.container.querySelector<HTMLElement>('[data-zone="needsYou"]')!;
-  expect(within(needs).getByRole('button', { name: /^Alpha · \d+$/ })).toBeTruthy();
-  expect(needs.textContent).toContain('Alpha 待验收');
-  const archive = view.container.querySelector<HTMLElement>('[data-zone="archived"]')!;
-  expect(within(archive).getByRole('button', { name: /^Beta · \d+$/ })).toBeTruthy();
-  expect(archive.textContent).toContain('Beta 归档');
   await user.click(alpha);
   expect(alpha.getAttribute('aria-expanded')).toBe('false');
   const body = document.getElementById(alpha.getAttribute('aria-controls')!)!;
@@ -82,7 +87,7 @@ it('按列和工作区分组，折叠独立且切换过滤后保留；单区仍�
   expect(alpha.getAttribute('aria-expanded')).toBe('true');
   expect(body.hasAttribute('inert')).toBe(false);
   await user.click(alpha);
-  await waitFor(() => expect(body.textContent).not.toContain('Alpha 工作'));
+  await waitFor(() => expect(body.textContent).not.toContain('Alpha 空闲'));
   const filterButton = screen.getByRole('button', { name: '过滤' });
   await user.click(filterButton);
   const filter = await screen.findByRole('dialog', { name: '过滤' });
@@ -98,7 +103,7 @@ it('按列和工作区分组，折叠独立且切换过滤后保留；单区仍�
   // The filter preserves the group's collapse state. Open it to verify the card.
   await user.click(filteredAlpha);
   await waitFor(() => {
-    expect(work.textContent).toContain('Alpha 工作');
+    expect(work.textContent).toContain('Alpha 空闲');
     expect(work.textContent).not.toContain('Beta 空闲');
   }, { timeout: 5000 });
   await user.click(filteredAlpha);
@@ -142,13 +147,14 @@ it('当前工作区筛选随切换更新会话与代办，且保留画布落点'
   await waitFor(() => expect(canvasIds()).toEqual(allIds));
   const positions = structuredClone(getFreeViewLayout().nodes);
 
+  await user.click(status.getByRole('button', { name: /^其他会话/ }));
   const filterButton = screen.getByRole('button', { name: '过滤' });
   await user.click(filterButton);
   const menu = within(await screen.findByRole('dialog', { name: '过滤' }));
   const current = menu.getByRole('button', { name: '当前工作区' });
   await user.click(current);
   expect(status.getByText('Alpha 会话')).toBeTruthy();
-  expect(status.getByText('Alpha 代办')).toBeTruthy();
+  expect(status.getByRole('button', { name: /^代办 1/ })).toBeTruthy();
   expect(status.queryByText('Beta 会话')).toBeNull();
   expect(status.queryByText('Beta 代办')).toBeNull();
 
@@ -156,7 +162,7 @@ it('当前工作区筛选随切换更新会话与代办，且保留画布落点'
   expect(status.queryByText('Alpha 会话')).toBeNull();
   expect(status.queryByText('Alpha 代办')).toBeNull();
   expect(status.getByText('Beta 会话')).toBeTruthy();
-  expect(status.getByText('Beta 代办')).toBeTruthy();
+  expect(canvasIds()).toEqual(['session:b', 'todo:b']);
   expect(current.getAttribute('aria-pressed')).toBe('true');
   expect(menu.getByRole<HTMLInputElement>('checkbox', { name: 'Alpha' }).checked).toBe(false);
   expect(menu.getByRole<HTMLInputElement>('checkbox', { name: 'Beta' }).checked).toBe(true);
@@ -167,6 +173,9 @@ it('当前工作区筛选随切换更新会话与代办，且保留画布落点'
     });
   });
 
+  await user.click(status.getByRole('button', { name: /^代办 / }));
+  expect(await status.findByText('Beta 代办')).toBeTruthy();
+  expect(status.queryByText('Alpha 代办')).toBeNull();
   await user.click(screen.getByRole('tab', { name: '自由' }));
   expect(canvasIds()).toEqual(['session:b', 'todo:b']);
   act(() => mock.emit('workspaces:changed', { workspaces, activeWorkspaceId: 'a' }));
@@ -193,6 +202,7 @@ it('显式多选不会随当前工作区变动，手选单区也不显示为跟�
   ] }));
   const view = render(<StoreProvider><BoardPanel /></StoreProvider>);
   const status = within(view.container.querySelector<HTMLElement>('.board-status-body')!);
+  await user.click(status.getByRole('button', { name: /^其他会话/ }));
   await status.findByText('无归属会话');
   const filterButton = screen.getByRole('button', { name: '过滤' });
   await user.click(filterButton);
@@ -236,9 +246,9 @@ it('过滤菜单可独立多选面板，并保留工作区与面板快捷入口'
   archived.focus();
   await user.keyboard(' ');
   expect(archived.checked).toBe(false);
-  expect(document.querySelector('[data-zone="archived"]')).toBeNull();
+  expect(document.querySelector('[data-scope="archived"]')).toBeNull();
   await user.click(within(menu).getByRole('button', { name: '全选面板' }));
-  expect(document.querySelector('[data-zone="archived"]')).toBeTruthy();
+  expect(document.querySelector('[data-scope="archived"]')).toBeTruthy();
   expect(archived.checked).toBe(true);
 });
 
@@ -259,6 +269,7 @@ it('工作流会话与旧运行关联均从状态列和自由视图排除', asyn
   const view = render(<StoreProvider><BoardPanel workflowSessionIds={new Set(['workflow-retained'])} /></StoreProvider>);
   const status = within(view.container.querySelector<HTMLElement>('.board-status-body')!);
   const canvasIds = () => Array.from(view.container.querySelectorAll('[data-cnode]'), node => node.getAttribute('data-cnode')).sort();
+  await user.click(status.getByRole('button', { name: /^其他会话/ }));
   await status.findByText('普通编排会话');
   expect(status.queryByText('Alpha 工作流')).toBeNull();
   expect(status.queryByText('已归档工作流会话')).toBeNull();

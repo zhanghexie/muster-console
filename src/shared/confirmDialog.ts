@@ -1,4 +1,5 @@
 import { t } from './i18n';
+import { deliveryCandidateLine } from './deliveryReview';
 import { formatRelativeTime } from './relativeTime';
 import type { CloseBatchPlan, ConfirmSessionSnapshot } from './sessionCloseBatch';
 import type { PermissionGateOptions, PermissionOptionKind, PermissionScope } from './permissionOption';
@@ -161,6 +162,7 @@ export function humanizeConfirmArgs(
 export function formatConfirmSessionContext(s: ConfirmSessionSnapshot): string {
   const title = s.name?.trim() || s.id;
   const lines = [t('「{{name}}」', { name: title })];
+  if (s.delivery?.round) lines.push(t('第 {{round}} 轮交付', { round: s.delivery.round }));
   const wt = (s.worktreePath || '').trim();
   const cwd = (s.cwd || '').trim();
   if (wt) lines.push(t('隔离树: {{path}}', { path: wt }));
@@ -306,6 +308,7 @@ export function reviewConfirmAction(
   session?: ConfirmSessionSnapshot
 ): string {
   const d = args.decision;
+  if (d === 'verified') return t('记录核验结果');
   if (d === 'rejected') return t('打回重做');
   if (d === 'deferred') return t('搁置');
   if (d === 'processed') return t('标记已处理');
@@ -326,8 +329,10 @@ export function reviewConfirmIntent(
   }
   const name = reviewSessionTitle(args, session);
   const d = args.decision;
+  if (d === 'verified') return t('核验「{{name}}」的交付', { name });
   if (d === 'passed') {
     if (sessionHasIsolateTree(session)) {
+      if (session?.delivery) return t('验收「{{name}}」并合入已预览的提交', { name });
       return t('验收通过「{{name}}」并合入 main', { name });
     }
     if (session) return t('验收通过「{{name}}」并标记已处理', { name });
@@ -363,12 +368,16 @@ function formatReviewConfirmSummary(
   const name = reviewSessionTitle(args, session);
   const d = args.decision;
   let head: string;
-  if (d === 'passed') {
+  if (d === 'verified') {
+    head = t('核验「{{name}}」的交付，保留当前看板状态和工作树。', { name });
+  } else if (d === 'passed') {
     if (session?.dimensionGateRed) {
       head = t('强制验收「{{name}}」：跳过维度门（{{gate}}）并按验收通过处理', {
         name,
         gate: session.dimensionGateRed
       });
+    } else if (session?.delivery && sessionHasIsolateTree(session)) {
+      head = t('验收「{{name}}」并合入已预览的提交', { name });
     } else if (sessionHasIsolateTree(session)) {
       head = t('验收通过「{{name}}」：将合入 main 并结任务 done', { name });
     } else if (session) {
@@ -394,7 +403,12 @@ function formatReviewConfirmSummary(
     session?.dimensionGateRed && d === 'passed' && args.skipDimensionGate === true
       ? t('将跳过维度门强制验收，验收账本留痕 dimension-gate-override')
       : '';
-  return [head, ctx, noteLine, gateLine].filter(Boolean).join('\n');
+  const candidate = d === 'passed' && sessionHasIsolateTree(session) && session?.delivery
+    ? session.delivery.deliveryRef === args.deliveryRef && session.delivery.candidate?.length
+      ? session.delivery.candidate.map(deliveryCandidateLine).join('\n')
+      : t('交付版本已变化或缺少合入候选，请重新预览。')
+    : '';
+  return [head, ctx, candidate, noteLine, gateLine].filter(Boolean).join('\n');
 }
 
 export function runtimeConfirmSummary(

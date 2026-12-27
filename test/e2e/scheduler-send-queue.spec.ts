@@ -30,9 +30,18 @@ test('长对话里自动续发和立即插话都出列，失败时保留等待�
   adapter.close();
   let app: ElectronApplication | undefined;
   const held: ServerResponse[] = [];
+  const requests: Array<{
+    messages: Array<{ role: string; content: unknown }>;
+    tools: Array<{ function: { name: string; parameters: unknown } }>;
+  }> = [];
   const model = createServer((req, res) => {
-    req.on('end', () => held.push(res));
-    req.resume();
+    let body = '';
+    req.setEncoding('utf8');
+    req.on('data', chunk => { body += chunk; });
+    req.on('end', () => {
+      requests.push(JSON.parse(body));
+      held.push(res);
+    });
   });
   await new Promise<void>(resolve => model.listen(0, '127.0.0.1', resolve));
   try {
@@ -68,6 +77,13 @@ test('长对话里自动续发和立即插话都出列，失败时保留等待�
     const second = '第二条自动发送';
     await submit('先占住当前回合');
     await requested(1);
+    // The SDK can keep running after an extension failed to register its tools.
+    for (const name of ['host_scheduler_policy_get', 'host_config_get', 'host_instances_list']) {
+      const tool = requests[0]!.tools.find(item => item.function.name === name);
+      expect(tool?.function.parameters, name).toMatchObject({
+        type: 'object', properties: { arguments_json: { type: 'string' } }
+      });
+    }
     await submit(first, 'Control+Enter');
     await submit(second, 'Control+Enter');
     await expect(count).toHaveText('2');
@@ -137,6 +153,18 @@ test('长对话里自动续发和立即插话都出列，失败时保留等待�
     await transcript(directCorrection).scrollIntoViewIfNeeded();
     await panel.screenshot({ path: info.outputPath('enter-steered-queue.png'), animations: 'disabled' });
     finish(held[3]!, '新的当前回合完成。');
+    await requested(5);
+    const userInputs = requests[4]!.messages.filter(m => m.role === 'user').map(m => JSON.stringify(m.content));
+    expect(userInputs.filter(text => text.includes(correction) || text.includes(directCorrection))).toEqual([
+      expect.stringContaining(correction), expect.stringContaining(directCorrection)
+    ]);
+    expect(userInputs.join('')).not.toContain('当前回合失败时继续保留这条');
+    finish(held[4]!, '已按两条补充要求完成。');
+    await requested(6);
+    expect(JSON.stringify(requests[5]!.messages.at(-1)?.content)).toContain('当前回合失败时继续保留这条');
+    finish(held[5]!, '排队任务已处理。');
+    await expect(panel.getByRole('button', { name: '停止', exact: true })).toHaveCount(0);
+    expect(requests).toHaveLength(6);
   } finally {
     model.closeAllConnections();
     await new Promise<void>(resolve => model.close(() => resolve()));

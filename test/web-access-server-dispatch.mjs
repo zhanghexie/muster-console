@@ -38,9 +38,10 @@ require.extensions['.ts'] = (module, filename) => {
 
 const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'web-access-dispatch-'));
 const closeOwnerCalls = [];
+const desktopHandlers = new Map();
 const fakeElectron = {
   app: { getPath: () => fixture, getAppPath: () => root, isReady: () => true },
-  ipcMain: Object.assign(new EventEmitter(), { handle() {} })
+  ipcMain: Object.assign(new EventEmitter(), { handle(id, fn) { desktopHandlers.set(id, fn); } })
 };
 fakeElectron.ipcMain.on('pty:input', (...args) => sentChannels.push(['pty:input', args]));
 const overrides = new Map([
@@ -68,7 +69,7 @@ Module._load = function (request, parent, isMain) {
   return originalLoad.apply(this, arguments);
 };
 const { WebAccessServer } = require(path.join(root, 'src/main/webAccess/server.ts'));
-const { handle, ipcCaller } = require(path.join(root, 'src/main/ipc/handle.ts'));
+const { handle, ipcCaller, isDesktopMainFrame } = require(path.join(root, 'src/main/ipc/handle.ts'));
 
 // 全局 unhandledRejection 侦测：任何逃逸（还原修复的形态）立即失败退出，
 // 不被顶层 await 的评估 rejection 静默吞掉（否则 exit 0 掩盖红）
@@ -115,6 +116,21 @@ const ok = (name) => {
   passed++;
   console.log(`  ✓ ${name}`);
 };
+
+{
+  handle('test:local-question', event => isDesktopMainFrame(event));
+  const check = desktopHandlers.get('test:local-question');
+  const sender = { id: 7, mainFrame: {}, isDestroyed: () => false };
+  assert.equal(await check({ sender, senderFrame: sender.mainFrame }), true);
+  assert.equal(await check({ sender, senderFrame: {} }), false);
+  assert.equal(await check({ sender }), false);
+  send(JSON.stringify({ t: 'invoke', id: 23, channel: 'test:local-question', args: [{ local: true }] }));
+  await settle();
+  const reply = JSON.parse(ws.sent.at(-1));
+  assert.equal(reply.id, 23);
+  assert.equal(reply.result, false);
+  ok('本机专属问答仅认可桌面主框架，Web 参数不能指定应答来源');
+}
 
 // ── 畸形帧全家桶：静默丢弃、无 rejection、不僵死 ──
 {
@@ -197,6 +213,11 @@ const ok = (name) => {
     error: '内置浏览器仅在 Muster 桌面应用中可用。请在桌面应用中继续此操作。' });
   assert.equal(browserOpens, 0);
   ok('网页端的宿主浏览器调用被拒绝，并返回桌面操作指引');
+  for (const [channel, action] of [['uiWidget:action', 'copy'], ['uiWidget:session-action', 'openUrl']]) {
+    const result = await deny(24, channel, ['card', { type: action }]);
+    assert.equal(result.ok, false);
+    assert.match(result.error, /桌面应用.*卡片/, 'unavailable card actions must tell the user how to continue');
+  }
 }
 {
   // 未鉴权连接：仍被 4001 拒绝，且不发任何帧

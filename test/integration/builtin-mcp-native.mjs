@@ -31,8 +31,8 @@ const seeds = JSON.parse(fs.readFileSync(path.join(root, 'src/main/runtime/built
 const write = (filename, value) => { fs.mkdirSync(path.dirname(filename), { recursive: true }); fs.writeFileSync(filename, typeof value === 'string' ? value : JSON.stringify(value, null, 2)); };
 const reports = [];
 const requested = process.argv.slice(2).length ? process.argv.slice(2) : ['kimi', 'pi', 'mimo'];
-const installed = (packageName, bin) => {
-  const directory = path.join(root, '.tmp/builtin-mcp-tools/node_modules', packageName);
+const installed = (packageName, bin, modules = '.tmp/builtin-mcp-tools/node_modules') => {
+  const directory = path.join(root, modules, packageName);
   const pkg = JSON.parse(fs.readFileSync(path.join(directory, 'package.json')));
   return { command: process.execPath, args: [path.join(directory, typeof pkg.bin === 'string' ? pkg.bin : pkg.bin[bin])], version: pkg.version };
 };
@@ -179,7 +179,7 @@ child.stdout.pipe(process.stdout);process.stdin.on('end',()=>child.stdin.end());
       const isOmp = id.startsWith('omp');
       write(path.join(env.PI_CODING_AGENT_DIR, 'models.json'), { providers: { fixture: { baseUrl: baseURL, api: 'openai-completions', apiKey: 'fixture-local-only', models: [{ id: 'fixture', contextWindow: 128000, maxTokens: 4096 }] } } });
       env.MUSTER_INBOUND_MCP_LAUNCH = JSON.stringify(launch);
-      const pkg = !isOmp ? { command: process.execPath, args: [path.join(root, 'node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js')], version: '1.4.0' } : installed('@oh-my-pi/pi-coding-agent', 'omp');
+      const pkg = !isOmp ? installed('@earendil-works/pi-coding-agent', 'pi', 'node_modules') : installed('@oh-my-pi/pi-coding-agent', 'omp');
       command = isOmp ? path.join(root, '.tmp/mcp-native-binaries/bun/package/bin/bun.exe') : pkg.command;
       let extension = path.join(root, 'src/main/runtime/builtins/scripts/_pi-host-mcp.mjs');
       if (id.endsWith('-gui')) {

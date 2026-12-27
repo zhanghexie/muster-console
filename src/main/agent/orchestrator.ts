@@ -386,8 +386,8 @@ export class Orchestrator implements OrchestratorHost {
     await trackSchedulerWork(this, () => sendPipeline.send(this, text, workspaceId, images, opts));
   }
 
-  sendWorkbenchRemote(text: string, workspaceId: string, requestId: string, signal: AbortSignal, isCurrent: () => boolean) {
-    return workbenchRemote.sendWorkbenchRemote(this, text, workspaceId, requestId, signal, isCurrent);
+  sendWorkbenchRemote(text: string, workspaceId: string, requestId: string, signal: AbortSignal, isCurrent: () => boolean, remoteScope?: string) {
+    return workbenchRemote.sendWorkbenchRemote(this, text, workspaceId, requestId, signal, isCurrent, remoteScope);
   }
 
   /** 撤回一条排队消息（busy 期间发送、尚未轮到执行的） */

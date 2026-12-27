@@ -23,12 +23,15 @@ it('状态/归档列、自由视图数据和数量均排除子孙，切工作区
   mock.override('config.get', () => Promise.resolve({ workspaces, activeWorkspaceId: 'w', locale: 'zh-CN' }));
   mock.override('sessions.list', () => Promise.resolve({ sessions, activeId: '父会话' }));
   const view = render(<StoreProvider><BoardPanel onClose={() => {}} /></StoreProvider>);
+  fireEvent.click(screen.getByRole('button', { name: /^其他会话/ }));
   await waitFor(() => expect(view.container.querySelector('.board-status-body')?.textContent).toContain('父会话'));
   for (const text of ['子会话', '孙会话', '归档子会话']) expect(view.container.textContent).not.toContain(text);
   expect(view.container.querySelector('.board-ticker')?.textContent).not.toMatch(/[1-9].*待处理/);
   expect(canvas.latest?.items.map(item => item.id).sort()).toEqual(['其他顶层', '父会话'].sort());
   expect(canvas.latest?.aliveIds?.slice().sort()).toEqual(['其他顶层', '父会话'].sort());
   expect(Object.keys(canvas.latest?.zones ?? {}).sort()).toEqual(['其他顶层', '父会话'].sort());
+  fireEvent.click(screen.getByRole('button', { name: /^归档 / }));
+  expect(view.container.querySelector('[data-zone="archived"] .board-column-count')?.textContent).toBe('0');
   fireEvent.click(screen.getByRole('tab', { name: '自由' }));
   expect(canvas.latest?.active).toBe(true);
   fireEvent.click(screen.getByRole('button', { name: '过滤' }));

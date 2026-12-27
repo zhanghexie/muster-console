@@ -59,5 +59,5 @@ SubscriptionPolicyStore 按 mtime/size 缓存，外部修改下一次读取生�
 
 - 为谁/什么场景：用户控制调度对事件的唤醒姿态（wake/digest/mute）；`scheduler.policy.get/set` 仅调度调用链可用，用户也可直接编辑工作区固定管理根的 `.muster/scheduler/subscription-policy.json`。
 - 为什么这样设计：用户规则按序首中、优先于内置规则；底线事件（Worker 等人/出错/等人超时/回合网络失败/合入受阻/维度门红灯/工作流待答失败中断）即使用户写 mute 也按 wake——「静音不能吞掉必须响应的异常」；digest≠丢弃（排本次投递外的下一次）；默认集只播种一次、退订后不自动复活（用户主权）；写入原子替换+改前改后历史+原因+通知用户，有非法字段整次拒写不做半截生效；按 mtime/size 缓存、外部修改下次读取生效。
-- 明确不做：无独立设置页（文件+调度工具是全部编辑面）；策略文件不随 Git 同步；旧共享任务字段（task_flip/to/from/actorRole/taskId、needs_review_stale）不接受也不自动迁移、旧文件不删；命中计数内存态重启清零；归并队列内存态不保证跨重启恢复。
+- 明确不做：无独立设置页（文件+调度工具是全部编辑面）；策略文件不随 Git 同步；旧共享任务字段（task_flip/to/from/actorRole/taskId、needs_review_stale）不接受也不自动迁移、旧文件不删；命中计数内存态重启清零；[重要告警](orchestrator-events.md#归并与重要告警恢复)与实际唤醒的守卫由宿主持久化至存信确认，其余独立归并项仍为内存态。
 - 歧义点：无设置 UI 是终态还是待补？A=终态（订阅是 AI 自治面，调度工具是主要编辑口，文件是用户兜底；review 不把缺 UI 当 finding）／B=排期补设置页（易用性向，与 agent-rules 的设置 UI 对齐）。推荐 A。

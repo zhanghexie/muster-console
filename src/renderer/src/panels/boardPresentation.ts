@@ -1,9 +1,10 @@
 /**
- * 看板语义 → 视觉映射（学 AO session-presentation.ts：语义层与视觉层集中在一张表）。
- * 状态文案 / 状态图标 / 分区色调全部查这一张表；图标形与色在 StatusIcon.tsx，新增状态两处同步。
+ * 原始运行态图标的配色、终端兜底文案和分组标题。
+ * 工作会话显示 boardStateText 的具体结论，不从图标反推状态。
  */
 import { t } from '../../../shared/i18n';
-import type { BoardStatus, BoardZone } from '../../../shared/boardStatus';
+import type { BoardStatus } from '../../../shared/boardStatus';
+import type { BoardGroup } from '../../../shared/boardNext';
 
 export interface BoardStatusVisual {
   /** 状态图标旁的文案 */
@@ -32,9 +33,11 @@ export interface BoardZoneVisual {
   headClass: string;
 }
 
-export const BOARD_ZONE_PRESENTATION: Record<BoardZone, BoardZoneVisual> = {
+export const BOARD_ZONE_PRESENTATION: Record<BoardGroup, BoardZoneVisual> = {
   working: { get label() { return t('进行中'); }, headClass: 'board-head-working' },
-  needsYou: { get label() { return t('需要你'); }, headClass: 'board-head-needs-you' },
-  done: { get label() { return t('已完成'); }, headClass: 'board-head-done' },
+  needsYou: { get label() { return t('等你处理'); }, headClass: 'board-head-needs-you' },
+  done: { get label() { return t('最近结果'); }, headClass: 'board-head-done' },
+  other: { get label() { return t('其他会话'); }, headClass: 'board-head-archived' },
+  attention: { get label() { return t('需核对'); }, headClass: 'board-head-attention' },
   archived: { get label() { return t('归档'); }, headClass: 'board-head-archived' }
 };

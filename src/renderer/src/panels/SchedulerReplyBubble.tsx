@@ -2,6 +2,7 @@ import React, { useCallback, useMemo, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import type { ChatMessage } from '../../../shared/types';
+import { MarkdownPreview } from '../components/MarkdownBody';
 import { schedulerReplyPreview, type SchedulerReplyPreview } from '../../../shared/boardReplyPreview';
 import { ensureOrchestratorHistory, getOrchestratorSurface } from '../chatSurface/orchestratorSurface';
 import { MOTION, usePresence } from '../components/motion';
@@ -103,7 +104,7 @@ export function SchedulerReplyPreviewCard({
       onMouseLeave={onClose}
       onClick={onOpen}
     >
-      <span className="agent-scheduler-reply-preview-text">{text}</span>
+      <span className="agent-scheduler-reply-preview-text"><MarkdownPreview text={text} /></span>
     </div>,
     document.body
   );

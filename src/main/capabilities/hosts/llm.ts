@@ -16,7 +16,11 @@ import {
   type LlmThinkingFormat
 } from '../../../shared/types';
 import { DEFAULT_LLM_CONFIG } from '../../config';
-import { selectProbeModelHint, testLlmConnection } from '../../agent/openaiClient';
+import { googleThinkingModelId } from '../../../shared/googleThinking';
+import { isRequestFields, isThinkingFields, mergeRequestFields, type RequestFields } from '../../../shared/modelRequestFields';
+import { getConfiguredCoreReasoning, primePiCatalogSnapshot } from '../../agent/piConfigSync';
+import { googleProbeThinkingConfig } from '../../agent/piReasoning';
+import { googleGenerateUrl, selectProbeModelHint, testLlmConnection } from '../../agent/openaiClient';
 import { chatCompletionOutputLimit, fetchChatCompletion, redactLlmKey } from '../../agent/openaiChatCompletions';
 import { providerSessionHeaders } from '../../agent/providerSessionHeaders';
 import { computeLlmQuota, normalizeQuotaWindowMs, type QuotaSample } from '../../../shared/llmQuota';
@@ -68,6 +72,9 @@ function toPublicProvider(p: LlmProviderConfig) {
       id: m.id,
       name: m.name ?? m.id,
       reasoning: m.reasoning === true,
+      ...(m.requestFields ? { requestFields: m.requestFields } : {}),
+      ...(m.thinkingFields ? { thinkingFields: m.thinkingFields } : {}),
+      ...(m.googleThinkingModel ? { googleThinkingModel: m.googleThinkingModel } : {}),
       ...(typeof m.multimodal === 'boolean' ? { multimodal: m.multimodal } : {}),
       ...(m.attachments ? { attachments: m.attachments } : {}),
       ...(m.contextWindow ? { contextWindow: m.contextWindow } : {}),
@@ -161,10 +168,19 @@ function upsertProviderInto(
         const mid = usableLlmModelId(m?.id);
         if (!mid) return null;
         const old = cur?.models.find(model => model.id === mid);
+        const googleThinkingModel = m.googleThinkingModel === undefined ? old?.googleThinkingModel : googleThinkingModelId(m.googleThinkingModel);
+        if (m.googleThinkingModel != null && !googleThinkingModel) throw new Error('Invalid googleThinkingModel');
+        const requestFields = m.requestFields === undefined ? old?.requestFields : m.requestFields;
+        const thinkingFields = m.thinkingFields === undefined ? old?.thinkingFields : m.thinkingFields;
+        if (requestFields != null && !isRequestFields(requestFields)) throw new Error('Invalid requestFields');
+        if (thinkingFields != null && !isThinkingFields(thinkingFields)) throw new Error('Invalid thinkingFields');
         return {
           id: mid,
           ...(typeof m?.name === 'string' && m.name.trim() ? { name: m.name.trim() } : {}),
           ...(m.reasoning === true ? { reasoning: true } : {}),
+          ...(requestFields ? { requestFields } : {}),
+          ...(thinkingFields ? { thinkingFields } : {}),
+          ...(googleThinkingModel ? { googleThinkingModel } : {}),
           multimodal: typeof m.multimodal === 'boolean' ? m.multimodal : old?.multimodal,
           ...(typeof m.multimodal === 'boolean' || old?.multimodalExplicit ? { multimodalExplicit: true } : {}),
           attachments: mergeModelAttachmentPolicy(m.attachments, old?.attachments),
@@ -312,7 +328,7 @@ export const llmHost = {
     };
   },
 
-  'llm.testConnection': (
+  'llm.testConnection': async (
     ctx: AppContext,
     args: {
       providerId?: string;
@@ -331,23 +347,47 @@ export const llmHost = {
     let apiKey = typeof args?.apiKey === 'string' ? args.apiKey.trim() : '';
     let api = typeof args?.api === 'string' ? args.api.trim() : '';
     let model = usableLlmModelId(args?.model);
+    let stored: LlmProviderConfig | undefined;
     if (providerId) {
       const llm = ctx.config.get().llm;
       const provider = llm?.providers.find((p) => p.id === providerId);
       if (!provider) throw new Error(t('服务商不存在') + `: ${providerId}`);
+      stored = provider;
       baseUrl = baseUrl || provider.baseUrl;
-      if (!apiKey || apiKey === LLM_API_KEY_MASK) apiKey = provider.apiKey;
-      api = api || provider.api || 'openai-completions';
+      if (!apiKey || apiKey === LLM_API_KEY_MASK) {
+        if (ctx.config.modelKeysProtected && baseUrl !== provider.baseUrl) {
+          throw new Error(t('密钥或服务商地址已更改，请刷新设置或重新填写 API Key。'));
+        }
+        apiKey = provider.apiKey;
+      }
+      api = api || provider.api || (/^google(?:_\d+)?$/.test(provider.id) && /^https:\/\/generativelanguage\.googleapis\.com\/v1beta\/?$/.test(baseUrl)
+        ? 'google-generative-ai' : 'openai-completions');
       model ??= configuredLlmModel(provider, llm?.activeProviderId === providerId ? llm.activeModelId : undefined)?.id;
     } else if (!baseUrl) {
       throw new Error(t('需要 providerId 或 baseUrl'));
     }
+    const target = stored?.models.find(m => m.id === model);
     if (args?.thinkingProbe && typeof args.thinkingProbe === 'object') {
       if (!model) throw new Error(selectProbeModelHint());
-      return probeThinking(baseUrl, apiKey, api || 'openai-completions', model, args.thinkingProbe);
+      if (target?.thinkingFields) {
+        const probe = args.thinkingProbe;
+        const level = probe.thinking === 'disabled' ? 'off' : probe.effort?.trim().toLowerCase() || 'on';
+        if (!Object.hasOwn(target.thinkingFields, level)) throw new Error(t('当前模型不支持该思考档'));
+        return probeThinking(baseUrl, apiKey, api || 'openai-completions', model, { prompt: probe.prompt },
+          undefined, target.requestFields, target.thinkingFields[level]);
+      }
+      if (api === 'google-generative-ai') {
+        const provider: LlmProviderConfig = { ...(stored ?? { id: 'draft', name: 'draft', models: [] }), baseUrl, apiKey, api };
+        const configured = provider.models.find(m => m.id === model) ?? { id: model };
+        const probe = args.thinkingProbe;
+        await primePiCatalogSnapshot();
+        const binding = getConfiguredCoreReasoning(ctx.coreReasoningCatalog?.snapshot, provider, configured);
+        return probeThinking(baseUrl, apiKey, api, configured.id, probe, googleProbeThinkingConfig(binding, probe), target?.requestFields);
+      }
+      return probeThinking(baseUrl, apiKey, api || 'openai-completions', model, args.thinkingProbe, undefined, target?.requestFields);
     }
     return testLlmConnection({
-      baseUrl,
+      baseUrl, requestFields: target?.requestFields,
       apiKey,
       ...(model ? { model } : {}),
       ...(api ? { api: api as LlmProviderConfig['api'] } : {})
@@ -392,14 +432,17 @@ async function probeThinking(
   apiKey: string,
   api: string,
   model: string,
-  probe: { effort?: string; thinking?: string; prompt?: string }
+  probe: { effort?: string; thinking?: string; prompt?: string },
+  googleConfig?: Record<string, unknown>,
+  fixed?: RequestFields, level?: RequestFields
 ): Promise<Record<string, unknown>> {
+  const google = api === 'google-generative-ai';
   const responsesStyle = api === 'openai-responses' || api === 'azure-openai-responses';
-  if (api !== 'openai-completions' && !responsesStyle) {
-    throw new Error(t('思考探针仅支持 openai-completions / openai-responses 协议'));
+  if (api !== 'openai-completions' && !responsesStyle && !google) {
+    throw new Error(t('当前协议不支持思考探针'));
   }
   const base = baseUrl.trim().replace(/\/+$/, '');
-  const url = responsesStyle ? `${base}/responses` : `${base}/chat/completions`;
+  const url = google ? googleGenerateUrl(base, model) : responsesStyle ? `${base}/responses` : `${base}/chat/completions`;
   const prompt = probe.prompt?.trim() || PROBE_PROMPT_DEFAULT;
   const extra: Record<string, unknown> = {};
   if (probe.effort?.trim()) {
@@ -409,7 +452,8 @@ async function probeThinking(
   if (probe.thinking === 'enabled' || probe.thinking === 'disabled') {
     extra.thinking = { type: probe.thinking };
   }
-  const body = responsesStyle
+  const body = google ? { contents: [{ role: 'user', parts: [{ text: prompt }] }],
+    generationConfig: { maxOutputTokens: PROBE_MAX_TOKENS, thinkingConfig: googleConfig } } : responsesStyle
     ? { model, input: prompt, max_output_tokens: PROBE_MAX_TOKENS, ...extra }
     : { model, messages: [{ role: 'user', content: prompt }], ...chatCompletionOutputLimit(base, PROBE_MAX_TOKENS), ...extra };
 
@@ -420,10 +464,12 @@ async function probeThinking(
       method: 'POST',
       signal: controller.signal,
       // opencode.ai 系缺 `x-opencode-session` 会被服务端 400，其它供应商不加
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}`, ...providerSessionHeaders(base) },
-      body: JSON.stringify(body)
+      ...(google ? { redirect: 'error' as const } : {}),
+      headers: { 'Content-Type': 'application/json', ...(google ? { 'x-goog-api-key': apiKey } : { Authorization: `Bearer ${apiKey}` }),
+        ...providerSessionHeaders(base) },
+      body: JSON.stringify(mergeRequestFields(body, fixed, level))
     };
-    const { response: res, errorBody } = responsesStyle ? { response: await fetch(url, init), errorBody: undefined }
+    const { response: res, errorBody } = responsesStyle || google ? { response: await fetch(url, init), errorBody: undefined }
       : await fetchChatCompletion(url, init);
     const text = errorBody ?? await res.text();
     if (!res.ok) {
@@ -431,7 +477,13 @@ async function probeThinking(
     }
     let usage: Record<string, Record<string, unknown>> = {};
     try {
-      usage = (JSON.parse(text)?.usage ?? {}) as typeof usage;
+      const parsed = JSON.parse(text);
+      if (google) {
+        const { thoughtsTokenCount, candidatesTokenCount } = parsed?.usageMetadata ?? {};
+        return { ok: true, status: res.status, ...(typeof thoughtsTokenCount === 'number' ? { reasoningTokens: thoughtsTokenCount } : {}),
+          ...(typeof candidatesTokenCount === 'number' ? { outputTokens: candidatesTokenCount } : {}) };
+      }
+      usage = (parsed?.usage ?? {}) as typeof usage;
     } catch {
       /* usage 缺失不阻塞探测结果 */
     }

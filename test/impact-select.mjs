@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { dailyReport, dailySelection, dailyUnitPlan } from './helpers/profiles.mjs';
+import { dailyReport, dailySelection, dailyUnitPlan, testProfiles } from './helpers/profiles.mjs';
 import { buildImpactGraph, needsRendererSuite, selectAffected, selectUnitSpecs } from './helpers/impact.mjs';
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
@@ -47,6 +47,10 @@ const { deps, alwaysRun } = graph;
   assert.ok(adopt, 'git-hunk-adopt.mjs 应解析出闭包（它用 compile(...) 字面量入口）');
   assert.ok(adopt.has('src/main/git/adopt.ts'), '闭包应含直接入口 adopt.ts');
   assert.ok(adopt.has('src/shared/gitAdopt.ts'), '闭包应沿相对 import 递归到 shared/gitAdopt.ts');
+  assert.ok(deps.get('delivery-checks.mjs')?.has('src/main/tasks/deliveryReturn.ts'),
+    'delivery-checks must reach the return path through helpers/delivery-fixture.mjs');
+  assert.ok(graph.direct.get('browser-run-tool.mjs')?.has('src/main/agentSession/tools/catalogHostTools.ts'),
+    'the read() wrapper must identify the catalog tool registration as a direct entry');
 
   console.log(`ok: 依赖闭包解析（${deps.size}/${files.length}，alwaysRun ${alwaysRun.size}）`);
 }
@@ -181,20 +185,55 @@ const { deps, alwaysRun } = graph;
 for (const [file, spec] of [
   ['src/main/chatHistorySearch.ts', 'node-main/chat-history-search.spec.ts'],
   ['src/main/agentSession/host/eventWriteFault.ts', 'node-main/gui-cold-browse.spec.ts'],
+  ['src/main/turnChanges/ipc.ts', 'web-ipc-transport.spec.ts'],
+  ['src/main/ipc/extensions.ts', 'web-ipc-transport.spec.ts'],
+  ['src/shared/ipcRequests.ts', 'web-ipc-transport.spec.ts'],
   ['src/shared/agentSessionIpc.ts', 'agent-session-transport.spec.ts']
 ]) {
   const plan = dailyUnitPlan(root, [file], selectUnitSpecs(root, [file], 'affected'));
   assert.ok(plan.files?.includes('test/unit/' + spec), file + ' should select ' + spec);
 }
+const profiles = testProfiles(root, files);
+const daily = changed => dailySelection(root, files, changed,
+  (dir, names, paths) => selectAffected(dir, names, paths, graph), profiles);
+const critical = [
+  ['src/shared/boardNext.ts', ['board-next.mjs']],
+  ['src/main/tasks/deliveryReturn.ts', ['delivery-board.mjs', 'delivery-checks.mjs']],
+  ['src/main/tasks/deliveryRounds.ts', ['delivery-board.mjs', 'delivery-rounds.mjs', 'delivery-gui-binding.mjs']]
+];
+for (const [source, tests] of critical) {
+  const single = daily([source]);
+  for (const test of tests) assert.ok(single.required.includes(test), source + ' must retain ' + test);
+  assert.ok(single.selected.length <= 16);
+}
+const unrelated = daily(['src/shared/chatTime.ts']);
+assert.deepEqual(unrelated.required, [], 'unrelated changes should not acquire the regression set');
+const ipcPaths = ['src/main/turnChanges/ipc.ts', 'src/main/ipc/extensions.ts', 'src/shared/webApiPacking.ts',
+  'src/preload/index.ts', 'src/renderer/src/webApiShim.ts'];
+const ipc = dailyUnitPlan(root, ipcPaths, selectUnitSpecs(root, ipcPaths, 'affected'));
+for (const spec of ['agent-session-transport', 'web-ipc-transport', 'extensions-ipc',
+  'node-main/turn-snapshot-retention-ipc', 'node-main/turn-changes-ipc-i18n']) {
+  assert.ok(ipc.files.includes('test/unit/' + spec + '.spec.ts'), 'mixed IPC edits lost ' + spec);
+}
+assert.ok(ipc.files.length <= 6, 'the mixed IPC sample fits the normal spec quota');
+assert.ok(daily(['src/main/ipc/accessPolicy.ts']).required.includes('web-access-server-dispatch.mjs'));
+assert.ok(daily(['src/main/agentSession/tools/catalogHostTools.ts']).required.includes('browser-run-tool.mjs'));
 const crowded = files.filter(name => name.startsWith('agent-')).slice(0, 24).map(name => 'test/' + name);
-const batch = dailySelection(root, files, ['package.json', 'src/main/sessions.ts', ...crowded], selectAffected);
+const batch = daily(['package.json', 'src/main/sessions.ts', ...critical.map(([source]) => source), ...crowded]);
+for (const [, tests] of critical) {
+  for (const test of tests) assert.ok(batch.selected.includes(test), 'crowded selection lost ' + test);
+}
+assert.equal(new Set(batch.selected).size, batch.selected.length, 'overlapping checks must run once');
 assert.ok(batch.selected.includes('sessions-workspace-isolation.mjs'));
 assert.ok(batch.selected.includes('session-launch-recovery.mjs'));
 const editedSpecs = ['confirm-dialog', 'motion-presence', 'agent-right-panel-control', 'panel-right-reveal',
   'gui-host-error-i18n', 'ws-stack-collapse'].map(name => 'test/unit/' + name + '.spec.tsx');
-const touched = ['src/main/agentSession/host/eventWriteFault.ts', ...editedSpecs, 'test/e2e/smoke.spec.ts'];
+const touched = ['src/main/agentSession/host/eventWriteFault.ts', 'src/preload/index.ts', ...editedSpecs, 'test/e2e/smoke.spec.ts'];
 const unit = dailyUnitPlan(root, touched, selectUnitSpecs(root, touched, 'affected'));
 for (const spec of [...editedSpecs, 'test/unit/node-main/gui-cold-browse.spec.ts']) assert.ok(unit.files.includes(spec), spec);
+for (const name of ['agent-session-transport', 'web-ipc-transport']) {
+  assert.ok(unit.files.includes('test/unit/' + name + '.spec.ts'), 'a full spec quota must retain ' + name);
+}
 const report = dailyReport(touched, batch, batch.selected, unit.files);
 assert.match(report, /plan only/);
 assert.match(report, /gui-cold-browse.spec.ts/);

@@ -2,6 +2,12 @@
 
 这些文章记录公开项目、工具和方案的对比，以及对 Muster Console 的设计启发。实现现状见[文档总索引](../README.md)。
 
+- [多 Agent 看板与交付状态（2026-12-26）](agent-board-status-2026-12-26.md) — 从人要接手的动作、自动核验和交付证据比较七款产品，另附手机审查参考与[分组建议](../plans/implemented/board-status-redesign.md)。
+
+- [MiniMax Bunny 与 Muster 调度机制对照（2026-12-26）](minimax-bunny-scheduling-2026-12-26.md) — 对照公开源码和技术报告，复现同一 Worker 返工后的回执与告警合并期间重启，给出验收、恢复和通知策略建议。
+
+- [Pi 1.10.0 升级与插话复测（2026-12-19）](pi-upgrade-steering-2026-12-19.md) — 1.8.0 之后的变化、连续插话时机、调度工具注册与设置兼容性。
+
 - [DeepSeek Harness Computer Use 迁移可行性（2026-12-10）](deepseek-harness-computer-use-2026-12-10.md) — Windows 驱动真机对照、后台点击路由和跨平台适配边界。
 
 - [Claude Code 斜杠命令与 Muster 接入建议（2026-12-07）](claude-code-slash-commands-2026-12-07.md) — 对照现有会话能力，比较审阅、上下文、分叉、后台任务及旁问命令。

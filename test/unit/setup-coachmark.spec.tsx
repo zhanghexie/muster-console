@@ -1,6 +1,7 @@
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { SetupCoachmark } from '../../src/renderer/src/onboarding/SetupCoachmark';
+import { useVirtualScreenPractice } from '../../src/renderer/src/onboarding/useVirtualScreenPractice';
 import { WorkbenchSetupGuide } from '../../src/renderer/src/onboarding/WorkbenchSetupGuide';
 import { KeybindingProvider, useKeybindings } from '../../src/renderer/src/keybindings/KeybindingHost';
 import { isInsideOverlay } from '../../src/renderer/src/keybindings/overlayStack';
@@ -130,9 +131,52 @@ describe('SetupCoachmark', () => {
     expect(anchor.getAttribute('aria-describedby')).toBe('existing');
   });
 
+  it('requires a real workspace and an explicit round trip before allowing the tour to continue', () => {
+    const move = vi.fn(), complete = vi.fn();
+    function Guide({ step, workspaceId, atLimit }: { step: 'workspace' | 'left' | 'virtual'; workspaceId: string | null; atLimit?: boolean }) {
+      const practice = useVirtualScreenPractice(step === 'virtual', workspaceId);
+      return <>
+        <button data-anchor="" data-setup-target="workspace">建区</button>
+        <button data-anchor="" data-setup-target="left-sidebar">左栏</button>
+        <button data-anchor="" data-setup-target="virtual-screen" onClick={practice.show[practice.page === 'git' ? 'terminal' : 'git']}>
+          {practice.page === 'git' ? '去会话' : '去工具'}
+        </button>
+        <WorkbenchSetupGuide step={step} workspaceAtLimit={atLimit} setup={{ step, hasWorkspace: !!workspaceId, hasSession: false,
+          deferred: [], configuredModel: false, move, onToolsChecked: vi.fn(), onVirtualPracticed: complete, onModelReturn: vi.fn() }}
+          sidebarHidden={false} onGitPage={practice.page === 'git'} practice={practice.phase}
+          boardOpen={false} onCloseBoard={vi.fn()} />
+      </>;
+    }
+    const view = render(<Guide step="workspace" workspaceId={null} />);
+    expect(screen.queryByText('使用当前工作区')).toBeNull();
+    expect(screen.queryByText('下一步')).toBeNull();
+    expect(screen.queryByText(/跳过/)).toBeNull();
+    expect(screen.queryByRole('button', { name: '稍后继续' })).toBeNull();
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+    expect(move).not.toHaveBeenCalled();
+    view.rerender(<Guide step="workspace" workspaceId="ws" />);
+    expect(screen.queryByRole('button', { name: '使用当前工作区' })).toBeNull();
+    view.rerender(<Guide step="workspace" workspaceId="ws" atLimit />);
+    fireEvent.click(screen.getByRole('button', { name: '使用当前工作区' }));
+    expect(move).toHaveBeenCalledWith('session');
+    view.rerender(<Guide step="left" workspaceId="ws" />);
+    expect(screen.queryByText(/跳过/)).toBeNull();
+    view.rerender(<Guide step="virtual" workspaceId="ws" />);
+    const next = () => screen.getByRole<HTMLButtonElement>('button', { name: '下一步' });
+    expect(next().disabled).toBe(true);
+    fireEvent.click(screen.getByText('去工具'));
+    expect(next().disabled).toBe(true);
+    view.rerender(<Guide step="virtual" workspaceId="different" />);
+    expect(screen.getByText('去工具')).toBeTruthy();
+    fireEvent.click(screen.getByText('去工具'));
+    fireEvent.click(screen.getByText('去会话'));
+    expect(next().disabled).toBe(false);
+    fireEvent.click(next());
+    expect(complete).toHaveBeenCalledOnce();
+  });
+
   it('describes the middle button and current shortcut, then moves to the real board tabs', async () => {
     const move = vi.fn();
-    const pause = vi.fn();
     let rebind: (chord: string | null) => Promise<void>;
     function Harness(): React.JSX.Element {
       const [boardOpen, setBoardOpen] = React.useState(false);
@@ -145,8 +189,8 @@ describe('SetupCoachmark', () => {
           <button role="tab" aria-selected="false">自由</button>
         </div>}
         <WorkbenchSetupGuide step="board" setup={{ step: 'board', hasWorkspace: true, hasSession: true,
-          deferred: [], configuredModel: false, move, onPause: pause, onResume: vi.fn(), onModelReturn: vi.fn() }}
-          narrow={false} sidebarHidden={false} onGitPage={false} virtualScreenOpen={false} rightPanelOpen={false}
+          deferred: [], configuredModel: false, move, onToolsChecked: vi.fn(), onVirtualPracticed: vi.fn(), onModelReturn: vi.fn() }}
+          sidebarHidden={false} onGitPage={false} practice="complete"
           boardOpen={boardOpen} onCloseBoard={() => setBoardOpen(false)} />
       </>;
     }

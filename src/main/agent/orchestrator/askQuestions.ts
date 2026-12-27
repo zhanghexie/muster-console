@@ -63,7 +63,7 @@ export function requestUserQuestion(
     const cancel = () => settle({ kind: signal?.reason === HUMAN_RESPONSE_TIMEOUT_MESSAGE ? 'timedOut' : 'aborted' });
     const stopTimer = scheduleHumanResponseDeadline(deadlineAt, () => settle({ kind: 'timedOut' }));
     signal?.addEventListener('abort', cancel, { once: true });
-    o.pendingAsks.set(wsId, { questionId, since, deadlineAt, localOnly: mapped.localOnly, resolve,
+    o.pendingAsks.set(wsId, { questionId, since, deadlineAt, approval: mapped.approval, localOnly: mapped.localOnly, resolve,
       dispose() { stopTimer(); signal?.removeEventListener('abort', cancel); } });
     o.emit('agent:message', { ...assistant, workspaceId: wsId });
     o.persistBucket(wsId);
@@ -106,7 +106,8 @@ export function getHumanWait(o: OrchestratorHost, workspaceId?: string): Orchest
   const wsId = workspaceId ?? o.workspaceId;
   const p = o.pendingAsks.get(wsId);
   if (!p) return null;
-  return { workspaceId: wsId, reason: 'askQuestion', questionId: p.questionId, since: p.since };
+  return { workspaceId: wsId, reason: 'askQuestion', questionId: p.questionId, since: p.since,
+    deadlineAt: p.deadlineAt, ...(p.approval ? { approval: true } : {}), ...(p.localOnly ? { localOnly: true } : {}) };
 }
 
 export function abortPendingAsk(o: OrchestratorHost, wsId: string, reason?: 'superseded'): void {

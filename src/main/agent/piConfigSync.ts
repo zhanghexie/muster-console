@@ -1,5 +1,7 @@
 import fs from 'node:fs';
+import { piProviderDigest } from './piRuntimeCredentials';
 import path from 'node:path';
+import { googleApiBaseUrl, googleThinkingModelId } from '../../shared/googleThinking';
 import { GUI_THINKING_LEVELS, type GuiThinkingLevel } from '../../shared/thinkingLevels';
 import type { AppConfig, LlmConfig, LlmModelConfig, LlmProviderConfig, OpenAIConfig } from '../../shared/types';
 import { LLM_API_PROTOCOLS } from '../../shared/types';
@@ -7,7 +9,7 @@ import { detectGitBashPath } from '../shell/profiles';
 import { writeTextAtomicSync } from '../atomicJson';
 import { coreReasoningMatchesEndpoint, findCoreReasoning, findProviderReasoning, findPublishedReasoning, localOllamaUrl,
   providerReasoningBaseUrl, type CoreReasoningBinding, type CoreReasoningCatalog, type ProviderReasoningTarget } from './coreReasoningCatalog';
-import { piDefaultThinkingLevel, piThinkingLevels, projectPiReasoningModel, type PiReasoningModel, type PiReasoningShard } from './piReasoningCatalog';
+import { googleThinkingControls, piDefaultThinkingLevel, piThinkingLevels, projectPiReasoningModel, type PiReasoningModel, type PiReasoningShard } from './piReasoningCatalog';
 
 export const PROVIDER_ID = 'muster';
 
@@ -159,6 +161,7 @@ export interface PiSyncResult {
   modelId: string;
   agentDir: string;
   providers: string[];
+  providerDigests?: Record<string, string>;
   providerDefaultOutput?: Array<{ provider: string; id: string }>;
 }
 
@@ -354,6 +357,7 @@ export async function piReasoningSources(getConfig: () => AppConfig) {
   const local: Array<{ providerId: string; baseUrl: string; modelId: string }> = [];
   for (const provider of extractLlmProviders(getConfig()).providers) {
     if (provider.enabled === false) continue;
+    if (provider.api === 'google-generative-ai' && piNative.has('google')) ids.add('google');
     if (piProviderPresetId(provider.id) === 'ollama' && (!provider.api || provider.api === 'openai-completions') && localOllamaUrl(provider.baseUrl.trim())) {
       for (const model of provider.models) local.push({ providerId: provider.id, baseUrl: provider.baseUrl, modelId: model.id });
     }
@@ -366,14 +370,30 @@ export async function piReasoningSources(getConfig: () => AppConfig) {
   return { providers: [...ids], generatedAt: piGeneratedAt, local };
 }
 
+function configuredApiBase(input: string, api: string) {
+  const base = input.trim().replace(/\/+$/, '');
+  if (['openai-completions', 'openai-responses', 'azure-openai-responses'].includes(api)) return normalizePiBaseUrl(base);
+  if (api === 'google-generative-ai') return googleApiBaseUrl(base);
+  if (api === 'anthropic-messages') return normalizeAnthropicBaseUrl(base);
+  return base;
+}
+
 export function getConfiguredCoreReasoning(catalog: CoreReasoningCatalog | undefined,
   provider: LlmProviderConfig, model: LlmModelConfig): CoreReasoningBinding | undefined {
   const route = configuredPiModelRoute(provider, model.id);
   const protocol = route?.api ?? provider.api ?? 'openai-completions';
-  const baseUrl = route?.baseUrl ?? provider.baseUrl;
+  const baseUrl = route?.baseUrl ?? (protocol === 'google-generative-ai' ? googleApiBaseUrl(provider.baseUrl) : provider.baseUrl);
+  if (model.thinkingFields) {
+    return { providerId: provider.id, baseUrl: route?.baseUrl ?? configuredApiBase(provider.baseUrl, protocol), protocol, modelId: model.id,
+      reasoning: { effort: Object.keys(model.thinkingFields), canDisable: false },
+      native: { thinkingFields: model.thinkingFields } };
+  }
   const published = findCoreReasoning(catalog, { id: provider.id, baseUrl }, protocol, model.id);
   if (published) return published;
-  if (userPiThinkingMap(provider)) return; // Existing explicitly configured mappings retain their semantics.
+  const google = protocol === 'google-generative-ai' || protocol === 'google-vertex';
+  const template = protocol === 'google-generative-ai' && !route ? googleThinkingModelId(model.googleThinkingModel) : undefined;
+  const manual = userPiThinkingMap(provider);
+  if (manual && !google) return; // Existing explicitly configured mappings retain their semantics.
   const local = catalog?.local?.find(entry => entry.providerId === provider.id && coreReasoningMatchesEndpoint(entry, baseUrl, protocol, model.id));
   if (local) return local;
   const extra = findPublishedReasoning(catalog?.extra, { id: provider.id, baseUrl }, protocol, model.id);
@@ -402,6 +422,20 @@ export function getConfiguredCoreReasoning(catalog: CoreReasoningCatalog | undef
       return entry ? [entry] : [];
     });
     if (aliases.length === 1) [exact] = aliases;
+  }
+  if (google) {
+    // A relay inherits only the Google wire controls. Keep its model ID, URL, auth and all other capabilities.
+    const id = template ?? model.id.replace(/^(?:models|google)\//, '');
+    const bundled = piNative.get('google')?.get(id);
+    if (protocol === 'google-generative-ai' && googleThinkingModelId(id) && (template || !exact)) {
+      const source = [catalog?.pi?.google?.[id], bundled, catalog?.publishedPi?.google?.[id]].find(row =>
+        row?.api === protocol && row.reasoning && googleApiBaseUrl(row.baseUrl) === 'https://generativelanguage.googleapis.com/v1beta');
+      if (!source && template) return;
+      exact = source;
+    }
+    const controls = googleThinkingControls(id, exact, bundled, template ? null : manual);
+    if (controls) return { providerId: provider.id, baseUrl, protocol, modelId: model.id, ...controls };
+    if (manual) return;
   }
   if (!exact?.reasoning) return;
   const levels = piThinkingLevels(exact);
@@ -441,6 +475,8 @@ export function getConfiguredPiThinkingLevels(
   provider: LlmProviderConfig,
   model: LlmModelConfig
 ): GuiThinkingLevel[] | null {
+  // Google manual mappings are filtered against the model's wire format above.
+  if (provider.api === 'google-generative-ai') return null;
   const catalog = getPiCatalogModel(provider.id, model.id);
   const explicitModel = provider.models.find((item) => item.id === model.id);
   if (!(explicitModel?.reasoning ?? catalog?.reasoning ?? model.reasoning)) return [];
@@ -449,7 +485,7 @@ export function getConfiguredPiThinkingLevels(
 }
 
 /**
- * 把工作台 LLM 服务商与模型同步到 Muster Core 的 models.json 和 auth.json，供 Pi SDK 使用。
+ * 同步 Core 模型元数据并清除旧版托管凭据。SDK 凭据按连接在内存中提供。
  * 支持多 Provider 与多 Model 同时注册，支持 Pi SDK 无缝按 ID 调用任一模型。
  */
 export function syncPiConfigFromApp(
@@ -475,9 +511,13 @@ export function syncPiConfigFromApp(
     };
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
-      console.error('[piConfigSync] models.json 读取/解析失败，跳过本次同步以保护外部手工配置:', (err as Error).message);
+      console.error('[piConfigSync] models.json 读取/解析失败，跳过本次同步以保护外部手工配置。');
       return { providerId: activeProviderId, modelId: activeModelId, agentDir: dir, providers: [] };
     }
+  }
+  if (!existingModels || typeof existingModels !== 'object' || Array.isArray(existingModels) ||
+      existingModels.providers !== undefined && (!existingModels.providers || typeof existingModels.providers !== 'object' || Array.isArray(existingModels.providers))) {
+    return { providerId: activeProviderId, modelId: activeModelId, agentDir: dir, providers: [] };
   }
   const mergedProviders: Record<string, unknown> = { ...(existingModels.providers || {}) };
 
@@ -487,20 +527,25 @@ export function syncPiConfigFromApp(
     auth = JSON.parse(fs.readFileSync(authPath, 'utf-8')) as Record<string, unknown>;
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
-      console.error('[piConfigSync] auth.json 读取/解析失败，跳过本次同步以保护外部手工配置:', (err as Error).message);
+      console.error('[piConfigSync] auth.json 读取/解析失败，跳过本次同步以保护外部手工配置。');
       return { providerId: activeProviderId, modelId: activeModelId, agentDir: dir, providers: [] };
     }
   }
 
+  if (!auth || typeof auth !== 'object' || Array.isArray(auth)) {
+    return { providerId: activeProviderId, modelId: activeModelId, agentDir: dir, providers: [] };
+  }
   for (const p of providers) {
-    if (p.enabled === false || !p.models?.length || !p.baseUrl?.trim()) continue;
     const provId = p.id.trim() || PROVIDER_ID;
+    if (Object.hasOwn(Object.prototype, provId)) continue;
+    // Include disabled and currently empty providers when retiring legacy Key copies.
+    const old = mergedProviders[provId];
+    if (old && typeof old === 'object') delete (old as Record<string, unknown>).apiKey;
+    if ((auth[provId] as { type?: string } | undefined)?.type === 'api_key') delete auth[provId];
+    if (p.enabled === false || !p.models?.length || !p.baseUrl?.trim()) continue;
     const apiProtocol = p.api || 'openai-completions';
     // Native protocols keep their own path (for example Gemini's /v1beta).
-    let baseUrl = p.baseUrl.trim().replace(/\/+$/, '');
-    if (['openai-completions', 'openai-responses', 'azure-openai-responses'].includes(apiProtocol)) baseUrl = normalizePiBaseUrl(baseUrl);
-    if (apiProtocol === 'anthropic-messages') baseUrl = normalizeAnthropicBaseUrl(baseUrl);
-    const apiKey = p.apiKey?.trim() ?? '';
+    const baseUrl = configuredApiBase(p.baseUrl, apiProtocol);
     syncedProviderIds.push(provId);
 
     const isXiaomi =
@@ -592,7 +637,6 @@ export function syncPiConfigFromApp(
         // Preserve per-model endpoints (one provider can mix native protocols).
         ...(accountEndpoint && catalogMeta?.id !== 'cloudflare-ai-gateway' ? { baseUrl: accountEndpoint } :
           !verifiedCatalogEndpoint || !piNative.get(provId)?.size ? { baseUrl } : {}),
-        apiKey: apiKey || 'missing',
         authHeader: true,
         ...(Object.keys(userCompat).length ? { compat: userCompat } : {}),
         ...(offCatalog.length ? { models: offCatalog } : {}),
@@ -618,15 +662,10 @@ export function syncPiConfigFromApp(
       mergedProviders[provId] = {
         baseUrl,
         api: apiProtocol,
-        apiKey: apiKey || 'missing',
         authHeader: true,
         ...(Object.keys(compat).length ? { compat } : {}),
         models: modelsList
       };
-    }
-
-    if (apiKey) {
-      auth[provId] = { type: 'api_key', key: apiKey };
     }
   }
 
@@ -642,6 +681,7 @@ export function syncPiConfigFromApp(
     modelId: activeModelId,
     agentDir: dir,
     ...(providerDefaultOutput.length ? { providerDefaultOutput } : {}),
+    providerDigests: Object.fromEntries(syncedProviderIds.map(id => [id, piProviderDigest(mergedProviders[id])])),
     providers: syncedProviderIds
   };
 }

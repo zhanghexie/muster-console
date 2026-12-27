@@ -55,16 +55,19 @@ try {
   assert.equal(sync(official).compat, undefined, 'catalog model compatibility must remain inherited');
   assert.deepEqual(sync({ ...official, compat: { supportsDeveloperRole: false } }).compat, { supportsDeveloperRole: false });
   assert.equal(await role({ ...official, baseUrl: provider.baseUrl }), 'system', 'a catalog id on a different endpoint is still a custom gateway');
-  const catalogProvider = builtinProviders().find(meta => meta.baseUrl && getBuiltinModels(meta.id).some(model =>
-    model.api === 'openai-completions' && model.reasoning && model.compat?.supportsDeveloperRole === false));
-  assert.ok(catalogProvider, 'fixture needs a real catalog provider with a declared system-role model');
+  // Pi 1.6+ defaults Groq to system in the request builder. The catalog no
+  // longer has to repeat supportsDeveloperRole: false on each reasoning model.
+  const catalogProvider = builtinProviders().find(meta => meta.id === 'groq');
+  assert.ok(catalogProvider?.baseUrl, 'fixture requires the official Groq endpoint');
   const catalogModel = getBuiltinModels(catalogProvider.id).find(model =>
-    model.api === 'openai-completions' && model.reasoning && model.compat?.supportsDeveloperRole === false);
+    model.api === 'openai-completions' && model.reasoning && model.baseUrl === catalogProvider.baseUrl);
+  assert.ok(catalogModel, 'fixture requires a real Groq reasoning model');
   setPiCatalogSnapshot({ [catalogProvider.id]: { [catalogModel.id]: catalogModel } },
     [{ id: catalogProvider.id, name: catalogProvider.id, baseUrl: catalogProvider.baseUrl, authMethods: ['apiKey'] }]);
   const realOfficial = { ...provider, id: catalogProvider.id, baseUrl: catalogProvider.baseUrl,
     models: [{ id: catalogModel.id, reasoning: true }] };
-  assert.equal(await role(realOfficial), 'system', 'the real runtime inherits the catalog model compatibility');
+  assert.equal(sync(realOfficial).compat?.supportsDeveloperRole, undefined, 'inherit the official model default');
+  assert.equal(await role(realOfficial), 'system', 'the real runtime sends system instructions to Groq');
   assert.equal(await role({ ...realOfficial, compat: { supportsDeveloperRole: true } }), 'developer', 'explicit provider settings override catalog defaults');
   assert.equal(await role({ ...realOfficial, models: [{ id: 'unlisted-model', reasoning: true }] }), 'system', 'an unlisted model has no declared developer-role capability');
   assert.equal(await role({ ...realOfficial, models: [{ id: 'unlisted-model', reasoning: true }], compat: { supportsDeveloperRole: true } }), 'developer');

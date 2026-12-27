@@ -6,7 +6,9 @@ import { getBuiltinModels, getBuiltinProviders } from '@earendil-works/pi-ai/pro
 // Models.dev is MIT licensed. Import only declared controls for a supported wire format.
 const upstream = 'https://models.opencode.ai/experimental/v2.0/api.json?type=chat';
 const modelsDevSource = 'https://github.com/anomalyco/models.dev/tree/dev/providers/';
-const piSource = 'https://github.com/earendil-works/pi/tree/v1.4.0/packages/ai';
+const piPackage = new URL('../package.json', import.meta.resolve('@earendil-works/pi-ai'));
+const piVersion = JSON.parse(await fs.readFile(piPackage, 'utf8')).version;
+const piSource = `https://github.com/earendil-works/pi/tree/v${piVersion}/packages/ai`;
 const safeEffort = /^[a-z][a-z0-9_-]{0,127}$/;
 const excludedValues = new Set(['on', 'off', 'none', 'default']);
 const gatewayIds = new Set(['opencode', 'opencode-go', 'ollama-cloud']);
@@ -149,7 +151,7 @@ export function buildModelReasoningCatalog(modelsDev, revision,
   for (const row of verifiedOverrides) put(row);
   for (const row of officialCapabilities) putCapability(row, true);
   return { schemaVersion: 2, revision, pi, models: [...models.values()], capabilities: [...capabilities.values()], sources: [
-    'https://github.com/earendil-works/pi/blob/v1.4.0/LICENSE', 'https://github.com/anomalyco/models.dev/blob/dev/LICENSE', upstream
+    `https://github.com/earendil-works/pi/blob/v${piVersion}/LICENSE`, 'https://github.com/anomalyco/models.dev/blob/dev/LICENSE', upstream
   ] };
 }
 

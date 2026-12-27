@@ -22,6 +22,7 @@ import type { WebAccessServer } from './webAccess/server';
 export interface AppContext {
   messaging?: import('../shared/messaging').MessagingService;
   messagingChannels?: import('./messaging/logicalChannelService').LogicalChannelService;
+  isRemoteDeliveryAuthorized?: (scope: string) => boolean;
   runtimeKernel?: import('./runtimeKernel/kernelContracts').RuntimeKernel<import('./ipc/handle').IpcHandler>;
   sessionLogs?: import('./runtimeKernel/sessionManager').SessionLogFactory;
   feedback?: import('./feedback/service').FeedbackService;

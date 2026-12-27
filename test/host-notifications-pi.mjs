@@ -11,8 +11,15 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'host-notifications-pi-'));
 let session;
 try {
   const target = path.join(tmp, 'delivery.mjs');
-  await build({ entryPoints: ['src/main/agent/providers/hostNotification.ts'], outfile: target, bundle: true, platform: 'node', format: 'esm', logLevel: 'silent' });
-  const { sendHostNotification } = await import(pathToFileURL(target));
+  await build({ stdin: { contents: `
+      export * from './src/main/agent/providers/hostNotification.ts';
+      export * from './src/main/agent/providers/remoteDeliveryDelta.ts';
+      export * from './src/main/agent/orchestrator/deliveryOrigin.ts';
+      export * from './src/main/messaging/sessionAuthority.ts';
+      export * from './src/main/agent/orchestrator/deliveryDelta.ts';`, resolveDir: process.cwd() },
+    outfile: target, bundle: true, platform: 'node', format: 'esm', logLevel: 'silent' });
+  const { sendHostNotification, DeliveryDeltaTurn, remoteDeliveryDeltaExtension, withRemoteDeliveryDelta,
+    runWithDeliveryOrigin, messagingTurnIdentity } = await import(pathToFileURL(target));
   const runtime = await ModelRuntime.create({ authPath: path.join(tmp, 'auth.json'), modelsPath: null, modelsStorePath: path.join(tmp, 'models-cache'), allowModelNetwork: false, refreshOnCreate: false });
   runtime.registerProvider('host-test', { api: 'openai-completions', baseUrl: 'http://127.0.0.1:9', apiKey: 'offline-test-key',
     models: [{ id: 'fixture', name: 'Fixture', reasoning: false, input: ['text'], contextWindow: 16000, maxTokens: 512, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] });
@@ -31,16 +38,27 @@ try {
   const settings = SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false } });
   const loader = new DefaultResourceLoader({ cwd: tmp, agentDir: tmp, settingsManager: settings,
     noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
-    systemPrompt: 'Offline host event fixture.', extensionFactories: [api => api.on('before_agent_start', () => { preflight++; })] });
+    systemPrompt: 'Offline host event fixture.', extensionFactories: [
+      remoteDeliveryDeltaExtension, api => api.on('before_agent_start', () => { preflight++; })
+    ] });
   await loader.reload();
   const manager = SessionManager.create(tmp, path.join(tmp, 'sessions'));
   ({ session } = await createAgentSession({ cwd: tmp, agentDir: tmp, resourceLoader: loader, settingsManager: settings,
     modelRuntime: runtime, model, tools: [], sessionManager: manager, thinkingLevel: 'off' }));
   let consumed = 0, started = 0;
   const visible = [], payload = '模型专用：三个 RSS 条目的正文与可执行参数。';
+  const worker = { id: 'worker-pi', workspaceId: 'w', meta: { workerCompletionNotice: 'enabled' },
+    workerDelivery: { assignmentId: 'worker:worker-pi', round: 1, revision: 7, review: 'pending', deliveryRef: 'delivery-7',
+      origin: { schedulerSessionId: 'branch' } } };
+  const ctx = { sessions: { peek: () => worker, schedulerDeliveryPage: () => ({ rows: [worker] }) } };
+  const bucket = { piSession: session, schedulerSession: { sessionId: 'branch' }, streamingAssistant: { id: 'a' } };
+  const delta = new DeliveryDeltaTurn(ctx, bucket, { workspaceId: 'w' }, 'a', true);
+  const unsubscribeDelta = session.subscribe(e => delta.observePi(e));
   await sendHostNotification(session, { prepare: () => ({ ids: ['event'], content: payload, summary: '收到 3 条 RSS 更新' }), accepted: () => { consumed++; },
     started: batch => { assert.equal(consumed, 1); assert.deepEqual(batch.ids, ['event']); started++; } },
-    summary => visible.push(summary), true, '当前任务：关注 API 兼容性。');
+    summary => visible.push(summary), true, batch => delta.preparePi(session, '当前任务：关注 API 兼容性。', batch, true));
+  unsubscribeDelta();
+  delta.finish(true);
   assert.equal(preflight, 1, 'real before_agent_start hook still runs');
   assert.equal(consumed, 1);
   assert.equal(started, 1, 'receipt is raised only when the real Pi agent turn starts');
@@ -48,11 +66,57 @@ try {
   assert.equal(inputs.length, 1, 'one model request, no mailbox-reading turn');
   assert.ok(JSON.stringify(inputs[0]).includes(payload), 'actual model stream receives event data');
   assert.ok(JSON.stringify(inputs[0]).includes('关注 API 兼容性'));
+  assert.match(JSON.stringify(inputs[0]), /sessionId=worker-pi R1\/V7/);
+  bucket.streamingAssistant = { id: 'b' };
+  const next = new DeliveryDeltaTurn(ctx, bucket, { workspaceId: 'w' }, 'b', true);
+  assert.equal(next.preparePi(session, '下一回合'), '下一回合', 'real Pi persisted and settled the user prefix');
+  next.finish(false);
   const reopened = SessionManager.open(manager.getSessionFile(), path.join(tmp, 'sessions'));
   const entry = reopened.getEntries().find(e => e.type === 'custom_message' && e.customType === 'muster.host-notification');
   assert.equal(entry.display, false);
   assert.equal(entry.content, payload);
   assert.equal(entry.details.summary, visible[0]);
+  // Reuse one real Pi conversation, including its persisted desktop prefix.
+  // Paired requests may see only their own transient delivery hints.
+  const a = 'a'.repeat(64), b = 'b'.repeat(64);
+  const paired = (id, remoteScope) => ({ ...worker, id,
+    workerDelivery: { ...worker.workerDelivery, assignmentId: 'worker:' + id,
+      origin: { schedulerSessionId: 'branch', remote: true, remoteScope } } });
+  const roster = [worker, paired('room-A-worker', a), paired('room-B-worker', b)];
+  ctx.sessions.schedulerDeliveryPage = () => ({ rows: roster });
+  ctx.isRemoteDeliveryAuthorized = scope => scope === a || scope === b;
+  const im = async (scope, text) => {
+    const { userMessageId, assistantMessageId } = messagingTurnIdentity(text);
+    bucket.workbenchRemoteAssistantId = assistantMessageId;
+    bucket.streamingAssistant = { id: assistantMessageId };
+    await runWithDeliveryOrigin(bucket, 'w', assistantMessageId, userMessageId, true, async () => {
+      const turn = new DeliveryDeltaTurn(ctx, bucket, { workspaceId: 'w' }, assistantMessageId, true);
+      const off = session.subscribe(e => turn.observePi(e));
+      try {
+        const raw = turn.preparePi(session, text);
+        assert.equal(raw, text);
+        await withRemoteDeliveryDelta(turn, () => session.prompt(raw, { expandPromptTemplates: false }));
+      } finally { off(); }
+      turn.finish(true);
+    }, { text, remoteScope: scope, remoteSignal: new AbortController().signal });
+    delete bucket.workbenchRemoteAssistantId;
+    const context = inputs.at(-1);
+    assert.doesNotMatch(JSON.stringify(context.messages.filter(m => m.role === 'system')), /muster:delivery-delta/);
+    return JSON.stringify(context.messages);
+  };
+  const roomA = await im(a, 'first IM');
+  assert.match(roomA, /sessionId=room-A-worker/);
+  assert.doesNotMatch(roomA, /room-B-worker|sessionId=worker-pi/);
+  assert.match(await im(a, 'same IM'), /sessionId=room-A-worker/, 'transient context grants no durable receipt');
+  const roomB = await im(b, 'second IM');
+  assert.match(roomB, /sessionId=room-B-worker/);
+  assert.doesNotMatch(roomB, /room-A-worker|sessionId=worker-pi/);
+  assert.doesNotMatch(await im(undefined, 'unknown origin'), /muster:delivery-delta/);
+  await session.prompt('back on desktop');
+  assert.doesNotMatch(JSON.stringify(inputs.at(-1)), /room-[AB]-worker/);
+  assert.doesNotMatch(JSON.stringify(manager.getEntries()), /room-[AB]-worker/);
+  assert.match(JSON.stringify(manager.getEntries()), /first IM/);
+  assert.match(JSON.stringify(manager.getEntries()), /sessionId=worker-pi/, 'desktop transcript was never mutated');
   const interjectTarget = path.join(tmp, 'interject.mjs');
   await build({ entryPoints: ['src/main/agentSession/piInterject.ts'], outfile: interjectTarget, bundle: true, platform: 'node', format: 'esm', logLevel: 'silent' });
   const { interjectHostNotification } = await import(pathToFileURL(interjectTarget));

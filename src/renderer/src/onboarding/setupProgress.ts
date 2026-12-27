@@ -5,15 +5,18 @@ export const SETUP_STEPS = ['tools', 'model', 'workspace', 'session', 'left', 'r
 export type SetupStep = typeof SETUP_STEPS[number];
 export type SetupProgress = SetupStep | 'done';
 export type WorkbenchSetupStep = Exclude<SetupStep, 'tools' | 'model'>;
-const DEFERABLE_STEPS = ['tools', 'model', 'remote'] as const;
+const DEFERABLE_STEPS = ['model', 'remote'] as const;
 export type DeferredSetupStep = typeof DEFERABLE_STEPS[number];
 export interface SetupState {
   step: SetupProgress;
   deferred: DeferredSetupStep[];
-  paused?: true;
+  toolsChecked?: true;
+  virtualPracticed?: true;
+  /** Only a workspace available before this lesson can be reused explicitly. */
+  existingWorkspaceId?: string;
 }
 export type MoveSetup = (step: SetupProgress, outcome?: { step: DeferredSetupStep; skipped: boolean }) => void;
-export interface DesktopSetup extends Omit<SetupState, 'step'> {
+export interface DesktopSetup extends Pick<SetupState, 'deferred'> {
   step: SetupStep;
   hasWorkspace: boolean;
   hasSession: boolean;
@@ -21,8 +24,8 @@ export interface DesktopSetup extends Omit<SetupState, 'step'> {
   modelSettingsItem?: string;
   notice?: string;
   move: MoveSetup;
-  onPause: () => void;
-  onResume: () => void;
+  onToolsChecked: () => void;
+  onVirtualPracticed: () => void;
   onModelReturn: () => Promise<void>;
 }
 
@@ -33,9 +36,15 @@ function setupStep(value: unknown): SetupProgress | undefined {
   return value === 'done' ? value : SETUP_STEPS.find(step => step === value);
 }
 
-export function reconcileSetupStep(step: SetupProgress, hasWorkspace: boolean, hasSession: boolean): SetupProgress {
-  if (step === 'tools' || step === 'model' || step === 'done') return step;
-  if (!hasWorkspace) return 'workspace';
+export function reconcileSetupStep(record: SetupState | null, workspaceId: string | null, hasSession: boolean): SetupProgress {
+  // Only an explicit completion is grandfathered. Old, partially finished guides
+  // could skip the scan, pause indefinitely, or reach finish without switching.
+  if (record?.step === 'done') return 'done';
+  if (!record?.toolsChecked) return 'tools';
+  const { step } = record;
+  if (step === 'tools' || step === 'model') return step;
+  if (!workspaceId || (step === 'workspace' && record.existingWorkspaceId === workspaceId)) return 'workspace';
+  if (!record.virtualPracticed && (step === 'board' || step === 'theme' || step === 'finish')) return 'virtual';
   return step === 'workspace' || step === 'session' ? (hasSession ? 'left' : 'session') : step;
 }
 
@@ -60,7 +69,12 @@ export function readSetupProgress(): SetupState | null {
     const step = setupStep(saved?.step);
     if (!step) return null;
     const deferred = Array.isArray(saved?.deferred) ? DEFERABLE_STEPS.filter(item => saved.deferred?.includes(item)) : [];
-    return step !== 'done' && saved?.paused === true ? { step, deferred, paused: true } : { step, deferred };
+    return {
+      step, deferred,
+      ...(saved?.toolsChecked === true && { toolsChecked: true }),
+      ...(saved?.virtualPracticed === true && { virtualPracticed: true }),
+      ...(typeof saved?.existingWorkspaceId === 'string' && { existingWorkspaceId: saved.existingWorkspaceId })
+    };
   } catch {
     return null;
   }

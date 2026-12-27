@@ -1,0 +1,25 @@
+.account-sync { font-size: var(--font-ui); color: var(--fg-primary); overflow-wrap: anywhere; }
+.account-form { max-width: 540px; }
+.account-focal:focus { outline: none; }
+.account-controls { margin: 0; padding: 0; border: 0; min-width: 0; position: relative; }
+.account-view { min-width: 0; }
+.account-view[aria-hidden="true"] { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.account-line, .account-actions, .account-confirm { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.account-line .s-input { flex: 1 1 150px; min-width: 0; }
+.account-line .btn[aria-pressed="true"] { background: var(--interaction-selected); color: var(--fg-selected-primary); border-color: var(--border-focus); }
+.account-actions, .account-confirm { margin-top: 16px; }
+.account-confirm { cursor: pointer; flex-wrap: nowrap; }
+.account-confirm input { flex: none; }
+.account-note, .account-banner { line-height: 1.6; margin: 12px 0; color: var(--fg-secondary); }
+.account-banner { margin-top: 0; background: var(--interaction-hover); padding: 10px 12px; border-radius: var(--radius-control); color: var(--fg-primary); }
+.account-sync .account-danger { color: var(--status-danger-fg); }
+.account-sync .account-code { display: block; max-width: 100%; margin-bottom: 12px; padding: 12px; border: 1px solid var(--border-subtle); border-radius: var(--radius-control); user-select: all; font-family: var(--font-mono); font-size: var(--font-ui); line-height: 1.65; overflow-wrap: anywhere; }
+.account-sync .s-row.is-stacked .s-row-r { flex-direction: row; align-items: center; flex-wrap: wrap; gap: 8px; }
+.account-sync .s-row.is-stacked .s-row-r .s-input { flex: 1 1 240px; }
+.account-sync .s-row.is-stacked .s-row-r .account-code { margin: 0; }
+.account-sync .s-row-d strong { font-weight: 500; color: var(--fg-primary); }
+@container settings-content (max-width: 500px) {
+  .account-sync .s-sec-h { flex-direction: column; align-items: flex-start; }
+  .account-sync .s-row:has(.btn):not(:has(.s-switch)) { flex-direction: column; align-items: stretch; gap: 8px; }
+  .account-sync .s-row:has(.btn):not(:has(.s-switch)) .s-row-r { justify-content: flex-start; max-width: 100%; }
+}

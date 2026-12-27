@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fork } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
-import { Type } from '@earendil-works/pi-ai';
+import { Type } from 'typebox';
 import { createSharedCompiler } from './helpers/shared-compile.mjs';
 import { inShard } from './helpers/shard.mjs';
 import { removeWorkspaceFixture } from './helpers/workspace-fixture.mjs';

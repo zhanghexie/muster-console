@@ -1,4 +1,6 @@
-import React, { useCallback, useId, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { definitionLayout, type Direction } from './workflowDefinitionLayout';
+import { useElementSize } from '../hooks/useElementSize';
 import { useDomEvent } from '../hooks/useDomEvent';
 import { IconBranch, IconChat, IconCheckSquare, IconClock, IconFile, IconFolderOpen, IconFork, IconLayers, IconPuzzle, IconRefresh, IconTerminal, IconWorkflow, IconWrench } from '../components/icons';
 import './WorkflowGraphCanvas.css';
@@ -42,7 +44,7 @@ export function graphEdgeState(graph: WorkflowGraphSnapshot, edge: WorkflowGraph
   return graphEdgeSelected(edge, source) ? 'selected' : 'skipped';
 }
 
-function conditionLabel(edge: WorkflowGraphEdge): string | undefined {
+export function conditionLabel(edge: WorkflowGraphEdge): string | undefined {
   if (!edge.condition) return edge.when === 'failure' ? t('失败') : undefined;
   const { path, equals } = edge.condition;
   if (path === 'matched' && typeof equals === 'boolean') return equals ? t('满足') : t('不满足');
@@ -82,7 +84,7 @@ type CanvasSource = { graph: WorkflowGraphSnapshot; topology?: never; configurat
   | { graph?: never; topology: WorkflowDefinitionTopology; configurationId: string; zoom: number; onZoom: (zoom: number) => void };
 
 export function WorkflowGraphCanvas({ graph, topology, configurationId, selectedId, onSelect, onNavigate, workerSessions,
-  onOpenSession, sessionClickScope, zoom = 1, onZoom, initialScroll, onScroll, locateRequest, toolbarSummary, children }: CanvasSource & {
+  onOpenSession, sessionClickScope, zoom = 1, onZoom, initialScroll, onScroll, locateRequest, toolbarSummary, inspector, inspectorWidth = 360, children }: CanvasSource & {
   selectedId: string; onSelect: (id: string) => void;
   onNavigate?: (id: string) => void;
   workerSessions?: ReadonlyMap<string, string>;
@@ -93,9 +95,13 @@ export function WorkflowGraphCanvas({ graph, topology, configurationId, selected
   locateRequest?: { nodeId: string };
   children?: React.ReactNode;
   toolbarSummary?: React.ReactNode;
+  inspector?: 'general' | 'objects' | null;
+  inspectorWidth?: number;
 }): React.JSX.Element {
   const marker = useId().replace(/:/g, '');
   const fixedScale = !!graph;
+  const [frame, size] = useElementSize<HTMLDivElement>();
+  const [direction, setDirection] = useState<Direction>();
   const definition = graph?.definition ?? topology!;
   const title = topology ? t('工作流结构') : t('执行地图');
   const roles = useMemo(() => new Map(definition.roles?.map(role => [role.id, role.name])), [definition.roles]);
@@ -138,7 +144,7 @@ export function WorkflowGraphCanvas({ graph, topology, configurationId, selected
   }, [fixedScale]);
   const scaleAt = (element: HTMLDivElement, factor: number, anchor: Point, destination = anchor) => {
     if (!onZoom) return;
-    const current = pendingZoom.current ?? { zoom, left: element.scrollLeft - PAN_MARGIN, top: element.scrollTop - PAN_MARGIN };
+    const current = pendingZoom.current ?? { zoom, left: element.scrollLeft - planeX(zoom), top: element.scrollTop - planeY(zoom) };
     const bounds = element.getBoundingClientRect();
     const offset = { x: bounds.left + element.clientLeft, y: bounds.top + element.clientTop };
     const next = clampZoom(current.zoom * factor);
@@ -147,8 +153,8 @@ export function WorkflowGraphCanvas({ graph, topology, configurationId, selected
     const top = (current.top + anchor.y - offset.y) * ratio - (destination.y - offset.y);
     if (next === zoom) {
       pendingZoom.current = null;
-      element.scrollLeft = left + PAN_MARGIN;
-      element.scrollTop = top + PAN_MARGIN;
+      element.scrollLeft = left + planeX(zoom);
+      element.scrollTop = top + planeY(zoom);
     } else {
       pendingZoom.current = { zoom: next, left, top };
     }
@@ -225,8 +231,9 @@ export function WorkflowGraphCanvas({ graph, topology, configurationId, selected
   const selectedIndex = Math.max(0, visible.findIndex(item => item.node.id === visibleSelected));
   const pageCount = Math.max(1, Math.ceil(visible.length / 80));
   const pageIndex = Math.min(pageCount - 1, page.selectedId === selectedId ? page.index : Math.floor(selectedIndex / 80));
-  const { layout, positions, width, height, paths } = useMemo(() => {
+  const { layout, positions, width, height, paths, nodeWidth, nodeHeight, vertical, compact } = useMemo(() => {
     const layout = visible.slice(pageIndex * 80, (pageIndex + 1) * 80);
+    if (!fixedScale) return definitionLayout(layout, edges, size, direction);
     const positions = new Map(layout.map(item => [item.node.id, item]));
     const paths = edges.flatMap((edge, index) => {
       const from = representatives.get(edge.from) ?? edge.from;
@@ -234,12 +241,41 @@ export function WorkflowGraphCanvas({ graph, topology, configurationId, selected
       const a = positions.get(from), b = positions.get(to);
       if (!a || !b || from === to) return [];
       const x = a.x + 204, y = a.y + 44, endY = b.y + 44, mid = (x + b.x) / 2;
-      return [{ edge, index, x, y, endX: b.x, endY, mid }];
+      return [{ edge, index, d: `M ${x} ${y} C ${mid} ${y}, ${mid} ${endY}, ${b.x} ${endY}`, mid, labelY: (y + endY) / 2 - 7 }];
     });
     const width = Math.max(480, ...layout.map(item => item.x + 224));
     const height = Math.max(240, ...layout.map(item => item.y + 112));
-    return { layout, positions, width, height, paths };
-  }, [edges, pageIndex, representatives, visible]);
+    return { layout, positions, width, height, paths, nodeWidth: 204, nodeHeight: 88, vertical: false, compact: false };
+  }, [edges, pageIndex, representatives, visible, fixedScale, size, direction]);
+  const inset = inspector && (size?.width ?? 0) > inspectorWidth + 190 ? inspectorWidth + 16 : 0;
+  const usableWidth = (size?.width ?? 0) - inset;
+  const usableHeight = (size?.height ?? 0) - 48;
+  const planeX = (scale: number) => PAN_MARGIN + Math.max(0, Math.floor((usableWidth - width * scale) / 2));
+  const planeY = (scale: number) => PAN_MARGIN + Math.max(0, Math.floor((usableHeight - height * scale) / 2));
+  const savedView = useRef<{ left: number; top: number; zoom: number; vertical: boolean } | null>(null);
+  useLayoutEffect(() => {
+    const element = viewport.current;
+    if (!element || fixedScale || !size || overview) return;
+    if (!inspector) {
+      const previous = savedView.current;
+      if (previous && previous.zoom === zoom && previous.vertical === vertical) {
+        element.scrollLeft = previous.left;
+        element.scrollTop = previous.top;
+      }
+      savedView.current = null;
+      return;
+    }
+    savedView.current ??= { left: element.scrollLeft, top: element.scrollTop, zoom, vertical };
+    const selected = positions.get(selectedId);
+    if (inspector !== 'objects' || !selected || !inset) return;
+    const x = planeX(zoom) + selected.x * zoom, y = planeY(zoom) + selected.y * zoom;
+    if (x < element.scrollLeft || x + nodeWidth * zoom > element.scrollLeft + usableWidth) {
+      element.scrollLeft = x + (nodeWidth * zoom - usableWidth) / 2;
+    }
+    if (y < element.scrollTop || y + nodeHeight * zoom > element.scrollTop + usableHeight) {
+      element.scrollTop = y + (nodeHeight * zoom - usableHeight) / 2;
+    }
+  }, [inspector, inset, selectedId, positions, size, overview, vertical, fixedScale]);
   const revealNode = (element: HTMLElement) => {
     const scroller = viewport.current;
     if (fixedScale && scroller) {
@@ -263,31 +299,39 @@ export function WorkflowGraphCanvas({ graph, topology, configurationId, selected
   const fit = (entire: boolean): void => {
     const element = viewport.current;
     if (!onZoom || !element || !element.clientWidth || (entire && !element.clientHeight)) return;
-    const factor = Math.min(element.clientWidth / width, entire ? element.clientHeight / height : 1);
+    const factor = Math.min((element.clientWidth - inset) / width, entire ? (element.clientHeight - 48) / height : 1);
     onZoom(Math.min(1, Math.max(entire ? MIN_ZOOM : .25, Math.floor(factor * 100) / 100)));
     element.scrollLeft = PAN_MARGIN;
     element.scrollTop = PAN_MARGIN;
   };
-  const current = graph && ['waiting-input', 'blocked', 'failed', 'running'].map(status =>
+  const current = graph && ['waiting-input', 'failed', 'blocked', 'running'].map(status =>
     nodes.find(node => graph.nodes[node.id]?.status === status)).find(Boolean);
+  const currentStatus = current && graph?.nodes[current.id]?.status;
   const overviewPositions = overview ? new Map(fullLayout.map(item => [item.node.id, item])) : undefined;
-  return <section className={`workflow-graph-map${topology ? ' workflow-definition-topology' : ''}`} aria-label={title}>
-    <div className="workflow-graph-toolbar">
-      <div className="workflow-graph-toolbar-heading"><h3>{title}</h3>{toolbarSummary}</div>
+  return <section className={`workflow-graph-map${topology ? ' workflow-definition-topology' : ''}`} aria-label={title}
+    data-inspecting={inspector || undefined} {...(inspector && size && size.width <= 580 ? { inert: '' } : {})}>
+    <div className="workflow-graph-toolbar" style={inset ? { maxInlineSize: `calc(100% - ${inset + 20}px)` } : undefined}>
+      {fixedScale && <div className="workflow-graph-toolbar-heading"><h3>{title}</h3>{toolbarSummary}</div>}
       {pageCount > 1 && <><button type="button" className="bg-btn ghost" disabled={pageIndex === 0} onClick={() => switchPage(pageIndex - 1)}>{t('上一组节点')}</button><span>{pageIndex + 1} / {pageCount}</span><button type="button" className="bg-btn ghost" disabled={pageIndex + 1 === pageCount} onClick={() => switchPage(pageIndex + 1)}>{t('下一组节点')}</button></>}
-      {onZoom && <button type="button" className="bg-btn ghost" onClick={() => fit(false)}>{t('适配图宽')}</button>}
+      {onZoom && !overview && <button type="button" className="bg-btn ghost" onClick={() => {
+        setDirection(vertical ? 'horizontal' : 'vertical');
+        if (viewport.current) { viewport.current.scrollLeft = PAN_MARGIN; viewport.current.scrollTop = PAN_MARGIN; }
+      }}>{vertical ? t('横排') : t('竖排')}</button>}
+      {onZoom && !overview && <button type="button" className="bg-btn ghost" onClick={() => fit(false)}>{t('适配图宽')}</button>}
       {(onZoom || pageCount > 1) && <button type="button" className="bg-btn ghost" aria-pressed={pageCount > 1 ? overview : undefined} onClick={() => {
         if (pageCount > 1) setOverview(value => !value);
         else fit(true);
       }}>{t(overview ? '返回节点视图' : fixedScale ? '全图概览' : '适配整图')}</button>}
-      {onZoom ? <div className="workflow-graph-toolbar-zoom">
+      {onZoom && !overview ? <div className="workflow-graph-toolbar-zoom">
         <button className="bg-btn ghost" type="button" aria-label={t('缩小')} disabled={zoom <= MIN_ZOOM} onClick={() => onZoom(clampZoom(zoom - .1))}>−</button>
         <button className="bg-btn ghost" type="button" aria-label={t('重置缩放')} onClick={() => onZoom(1)}>{Math.round(zoom * 100)}%</button>
         <button className="bg-btn ghost" type="button" aria-label={t('放大')} disabled={zoom >= 1.5} onClick={() => onZoom(Math.min(1.5, zoom + .1))}>+</button>
       </div> : !overview && <span className="workflow-run-muted">100%</span>}
       {current && <button type="button" className="bg-btn ghost" onClick={() => {
-        prepareLocate(current.id); (onNavigate ?? onSelect)(current.id);
-      }}>{t('定位当前步骤')}</button>}
+        prepareLocate(current.id);
+        if (currentStatus === 'waiting-input' || currentStatus === 'failed') onSelect(current.id);
+        else (onNavigate ?? onSelect)(current.id);
+      }}>{currentStatus === 'waiting-input' ? t('定位待处理节点') : currentStatus === 'failed' ? t('定位失败节点') : t('定位当前步骤')}</button>}
       {newIds.size > 0 && <button type="button" className="bg-btn ghost" onClick={() => {
         const newest = [...newIds].at(-1)!;
         prepareLocate(newest); onSelect(newest);
@@ -299,7 +343,7 @@ export function WorkflowGraphCanvas({ graph, topology, configurationId, selected
         {id} · {members.length} · {groupStatuses.get(id)?.map(({ status, count }) => `${graphNodeStatus(status)} ${count}`).join(' / ')}
       </button>)}
     </div>}
-    <div className="workflow-graph-viewport-frame">
+    <div className="workflow-graph-viewport-frame" ref={fixedScale ? undefined : frame}>
     {overviewPositions && <svg className="workflow-graph-overview" role="img" aria-label={t('全图概览')}
       viewBox={`0 0 ${Math.max(...fullLayout.map(item => item.x + 224))} ${Math.max(...fullLayout.map(item => item.y + 112))}`}>
       {edges.map((edge, index) => {
@@ -366,29 +410,29 @@ export function WorkflowGraphCanvas({ graph, topology, configurationId, selected
       <div className="workflow-graph-scaled" ref={element => {
         const pending = pendingZoom.current;
         if (!element || !viewport.current || !pending || pending.zoom !== zoom) return;
-        viewport.current.scrollLeft = pending.left + PAN_MARGIN;
-        viewport.current.scrollTop = pending.top + PAN_MARGIN;
+        viewport.current.scrollLeft = pending.left + planeX(zoom);
+        viewport.current.scrollTop = pending.top + planeY(zoom);
         pendingZoom.current = null;
       }} style={{
-        width: fixedScale ? `calc(100% + ${width}px)` : `max(calc(100% + ${2 * PAN_MARGIN}px), ${width * zoom + 2 * PAN_MARGIN}px)`,
-        height: fixedScale ? `calc(100% + ${height}px)` : `max(calc(100% + ${2 * PAN_MARGIN}px), ${height * zoom + 2 * PAN_MARGIN}px)`
+        width: fixedScale ? `calc(100% + ${width}px)` : `max(calc(100% + ${2 * PAN_MARGIN}px), ${width * zoom + 2 * PAN_MARGIN + inset}px)`,
+        height: fixedScale ? `calc(100% + ${height}px)` : `max(calc(100% + ${2 * PAN_MARGIN}px), ${height * zoom + 2 * PAN_MARGIN + 48}px)`
       }}>
-        <div className="workflow-graph-plane" style={{ width, height,
-          left: fixedScale ? `calc((100% - ${width}px) / 2)` : PAN_MARGIN,
-          top: fixedScale ? `calc((100% - ${height}px) / 2)` : PAN_MARGIN,
+        <div className="workflow-graph-plane" data-orientation={vertical ? 'vertical' : 'horizontal'} data-compact={compact || undefined} style={{ width, height,
+          left: fixedScale ? `calc((100% - ${width}px) / 2)` : planeX(zoom),
+          top: fixedScale ? `calc((100% - ${height}px) / 2)` : planeY(zoom),
           transform: onZoom ? `scale(${zoom})` : undefined }}>
           <svg className="workflow-graph-edges" width={width} height={height} aria-hidden="true">
             <defs><marker id={marker} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="currentColor" /></marker></defs>
-            {paths.map(({ edge, index, x, y, endX, endY, mid }) => {
+            {paths.map(({ edge, index, d, mid, labelY }) => {
               const state = graph ? graphEdgeState(graph, edge) : undefined;
               const destination = graph?.nodes[edge.to];
               const traversed = state === 'selected' && !!(destination?.attempts.length || destination?.startedAt !== undefined);
               const label = conditionLabel(edge);
               return <g key={`${edge.from}-${edge.to}-${index}`} data-edge-state={state}
-                data-edge-traversed={traversed || undefined} data-edge-related={edge.from === selectedId || edge.to === selectedId || undefined}>
+                data-edge-traversed={traversed || undefined} data-edge-related={((fixedScale || inspector === 'objects') && (edge.from === selectedId || edge.to === selectedId)) || undefined}>
                 {state === 'selected' && !traversed && <title>{t('已选路径，目标尚未开始')}</title>}
-                <path d={`M ${x} ${y} C ${mid} ${y}, ${mid} ${endY}, ${endX} ${endY}`} markerEnd={`url(#${marker})`} />
-                {label && <text textAnchor="middle" x={mid} y={(y + endY) / 2 - 7}><title>{label}</title>{label.length > 22 ? `${label.slice(0, 21)}…` : label}</text>}
+                <path d={d} markerEnd={`url(#${marker})`} />
+                {label && <text textAnchor="middle" x={mid} y={labelY}><title>{label}</title>{label.length > 22 ? `${label.slice(0, 21)}…` : label}</text>}
               </g>;
             })}
           </svg>
@@ -420,7 +464,7 @@ export function WorkflowGraphCanvas({ graph, topology, configurationId, selected
               data-node-id={node.id} data-node-type={node.type} data-status={graph ? status : undefined}
               aria-selected={visibleSelected === node.id} aria-controls={visibleSelected === node.id ? configurationId : undefined}
               title={sessionId ? t('双击打开会话') : undefined}
-              tabIndex={visibleSelected === node.id || (!positions.has(visibleSelected) && index === 0) ? 0 : -1} style={{ left: x, top: y }} onClick={event => {
+              tabIndex={visibleSelected === node.id || (!positions.has(visibleSelected) && index === 0) ? 0 : -1} style={{ left: x, top: y, width: nodeWidth, height: nodeHeight }} onClick={event => {
                 if (event.detail === 1 && sessionId && (!('pointerType' in event.nativeEvent) || event.nativeEvent.pointerType === 'mouse')) {
                   firstWorkerClick.current = { nodeId: node.id, x: event.clientX, y: event.clientY };
                 }

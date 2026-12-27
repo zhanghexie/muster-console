@@ -20,6 +20,7 @@ export type ConfirmSessionSnapshot = {
   type?: string;
   /** R-14 维度门红灯一行摘要（如「维度门未过：多语言」）；无红灯缺省 */
   dimensionGateRed?: string;
+  delivery?: Pick<import('./workerDelivery').WorkerDeliveryState, 'round' | 'deliveryRef' | 'candidate'>;
 };
 
 export type CloseBatchRow = SessionQueryRow & {
@@ -72,6 +73,7 @@ export function sessionToConfirmSnapshot(s: {
   archived?: boolean;
   type?: string;
   dimensionGates?: import('./dimensionGates').DimensionGatesSnapshot;
+  workerDelivery?: import('./workerDelivery').WorkerDeliveryState;
 }): ConfirmSessionSnapshot {
   return {
     id: s.id,
@@ -85,6 +87,10 @@ export function sessionToConfirmSnapshot(s: {
     createdAt: s.createdAt,
     archived: s.archived,
     type: s.type,
+    ...(s.workerDelivery?.deliveryRef ? { delivery: {
+      round: s.workerDelivery.round, deliveryRef: s.workerDelivery.deliveryRef,
+      candidate: s.workerDelivery.candidate?.map(repo => ({ ...repo }))
+    } } : {}),
     ...(hasRedGate(s.dimensionGates)
       ? { dimensionGateRed: dimensionGateBadgeLabel(s.dimensionGates) }
       : {})

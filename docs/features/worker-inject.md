@@ -4,7 +4,9 @@
 
 调度派新任务时通过 `target: {tierId}` 选择工作区档位，或把用户通过 `/harness` 选定的 `target: {targetRef}` 原样转交宿主。Worker 为自己创建指定配置的子代理时同时传 `asSubagent: true`。档位可用成员由宿主按用户设置选择，精确引用校验完整配置与来源版本。已有会话可以继续通过邮箱接收任务。preflight 用于运行时诊断。完整目录通过只读 `host.workers.options` 获取。可在设置的 Agent / Harness 区添加候选。
 
-调度用 `sessions.create` 派出有任务的顶层 Worker 时默认期待完成回执，后台任务可传 `notifyOnCompletion: false`。已经保存的 `handoff` 邮件可直接作为回执。Worker 报「完成」并成功结束对应回合时，宿主按本次派活 ID 保存一条待验收通知。稍后寄来的同一任务交付邮件保留正文，随其他通知批次处理。工作流可选的回执随已发布的节点产物生成。邮件保存与回合失败、超时或取消分别记录。[会话邮箱](session-mailbox.md)
+调度用 `sessions.create` 派出有任务的普通顶层 Worker 时，在持久注册处绑定首信和第一轮交付。`requirements` 可选，GUI 在实际引擎发送前补入经复核的必要原句与检查项，CLI 在启动简报中携带。已排队任务在领取和首信提交前重新核对。切换模型仍在同轮，新的尝试会替代旧执行关联。详见[交付与核验](worker-delivery.md)与[排队恢复](worker-routing.md#已接受的排队委派)。
+
+默认期待完成回执。`notifyOnCompletion:false` 关闭合成通知，保留显式交付。已关联的 `handoff` 或合入请求可承担本轮通知。GUI 非人工报完成且对应回合成功收口后，宿主按派活 ID 和轮次补一封待核验通知。CLI 仅空闲不产生交付。工作流回执随已发布节点产物生成。[会话邮箱](session-mailbox.md)
 
 ## 管线
 
@@ -20,7 +22,7 @@ sessionsHost / 桌面新建任务 → tasks/delegate.delegateTask → 来源/仓
 
 新派活传 task、isolation 和 target。isolated 省略 isolationGroups 时只隔离 cwd 所属 Git 仓库，无法确定仓库时明确报错；显式 isolationGroups 要求每组给出 rootId、relativePath 和 repoSet（[] 表示仅主仓）。shared 不接受 isolationGroups，dispatch.run 的 isolated delegate 要求显式隔离组。宿主入队时固定来源和隔离范围，出队重验版本与物理身份。并发超限返回队列身份。带路由的会话在注册表写入事务中完成最终校验，提交前失败会回滚本次隔离资源。提交后的投递失败保留原会话 ID 供查验。
 
-兼容创建入口仍接受显式 runtime、模型、权限模式、Pi persona、ACP 产品预设和 CLI 启动选项。父子限同工作区，来源或 Harness 不兼容时清除继承的模型参数。Worker 可通过 `asSubagent: true, inherit: true` 继承当前父会话的兼容设置。「完全访问」的 Muster Core Worker 可以用 `asSubagent: true` 和精确引用在当前来源目录创建不同 Harness 的子会话。宿主提交前复核父会话和权限，目标适配器负责自己的启动权限。已有手工会话及 `creationKey` 恢复保留原 runtime，走原有生命周期。
+兼容创建入口仍接受显式 runtime、模型、权限模式、Pi persona、ACP 产品预设和 CLI 启动选项。父子限同工作区，来源或 Harness 不兼容时清除继承的模型参数。Worker 可通过 `asSubagent: true, inherit: true` 继承当前父会话的兼容设置。默认关闭「配置权限」时，各 Harness 的 Worker 都可以用 `asSubagent: true` 和精确引用或档位在当前来源目录创建不同 Harness 的子会话。宿主提交前复核父会话、来源和权限开关，目标适配器按自身自动策略启动。详见 [Worker 自动派活](worker-routing.md)。已有手工会话及 `creationKey` 恢复保留原 runtime，走原有生命周期。
 
 宿主确认旧回合停止且在途工具已结算后，可给同一逻辑 Worker 切换候选。替换回合携带有界的已知任务进度。首条任务消息、后续回复和工具结果可用 `host.workers.context({})` 查看，沿 `nextBefore` 继续向前分页；单条正文用 `{messageId, bodyOffset}` 和 `nextOffset`。工具只读当前切换后的 Worker 自己的转写。旧版首信和补充信仍从同一邮箱读取。交接保持原目录和父子归属。切到不同 Harness 需要用户在设置中授权目标候选，并由宿主确认实际权限。当前可授权 Codex GUI 候选接替顶层任务。
 
@@ -67,7 +69,7 @@ CLI Worker 的可信身份由进程启动投递：`MUSTER_HOST=1`、`MUSTER_SHEL
 
 `test/session-isolation-choice.mjs` 覆盖模型 schema、缺参/旧 auto/错误范围在访问上下文前拒绝、明确选择不读 dirty、队列选择及范围快照；`catalog-tool-schema.mjs` 验证真实模型参数校验；`catalog-public-surface.mjs` 验证真实创建处理器；`delegate-launch.mjs` 覆盖真实派活/邮箱恢复及既有隔离资源复用；`cli-runs.mjs` 验证非法选择不留下预留 Worker 或日志。`workflow-wiring.mjs` 和 `workflow-graph-integration.mjs` 验证图工作流派活和恢复。
 
-`test/worker-brief.mjs` 和 `test/gui-worker-prompt.mjs` 检查契约内容与任务组合；`test/delegate-launch.mjs` 覆盖 GUI 实际发送、来源、附件、长度及幂等回执，`test/prompt-tasks-manager.mjs` 覆盖定时 GUI 首信。`test/e2e/acp-tool-display.spec.ts` 通过 Electron 和 Qwen ACP 夹具验证首条任务气泡与实际引擎输入。`test/e2e/codex-model-menu.spec.ts` 用本地模型和 Codex app-server 夹具验证 Core Worker 创建隔离子会话，并核对 Codex 原生回合的工作树、模型、思考档与任务正文。`test/worker-routing.mjs` 覆盖权限变化，`test/session-task-worktree-create.mjs` 使用真实 Git 验证注册前拒绝时的回滚。`test/worker-initial-assignment.mjs` 和 `test/gui-host-lifecycle.mjs` 覆盖旧首信的正文续页、原生输入和回执。
+`test/worker-brief.mjs` 和 `test/gui-worker-prompt.mjs` 检查契约内容与任务组合；`test/delegate-launch.mjs` 覆盖 GUI 实际发送、来源、附件、长度及幂等回执，`test/prompt-tasks-manager.mjs` 覆盖定时 GUI 首信。`test/e2e/acp-tool-display.spec.ts` 通过 Electron 和 Qwen ACP 夹具验证首条任务气泡与实际引擎输入。`test/e2e/codex-model-menu.spec.ts` 用本地模型和 Codex app-server 夹具验证 Core Worker 创建隔离子会话，核对 Codex 原生回合的工作树、模型、思考档与任务正文，再由该 Codex 会话通过宿主工具网关选择 DeepSeek Flash、创建子代理并验证首条任务回执。`test/worker-routing.mjs` 覆盖 Codex、Claude、ACP 和 CLI 派给 DeepSeek Flash、按档位创建以及提交前权限和来源变化，`test/session-task-worktree-create.mjs` 使用真实 Git 验证注册前拒绝时的回滚。`test/worker-initial-assignment.mjs` 和 `test/gui-host-lifecycle.mjs` 覆盖旧首信的正文续页、原生输入和回执。
 
 worktree 创建/所有权、多仓来源/版本校验、真实文件碰撞及看板用户主动验收确认保留；调度核对交付后自主调用合入，见 [隔离 worktree](isolate-worktree.md)。父对子即时纠偏用 [邮箱 interrupt](session-mailbox.md)；其他低频管理从 [工具发现](tool-discovery.md) 查询。
 

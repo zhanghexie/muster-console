@@ -30,11 +30,13 @@ internal data class UpdateManifest(
   val sizeBytes: Long,
   val sha256: String,
   val apkPath: String,
+  val blockMap: ApkBlockMap? = null,
 ) {
   fun display(): Map<String, Any> = mapOf(
     "versionCode" to versionCode,
     "versionName" to versionName,
     "sizeBytes" to sizeBytes.toDouble(),
+    "hasBlockMap" to (blockMap != null),
   )
 }
 
@@ -97,7 +99,16 @@ internal fun parseVerifiedManifest(envelope: String, trust: PublicKey, signer: S
     bytes == null || bytes !in MIN_APK_BYTES..MAX_APK_BYTES || !HEX_SHA256.matches(digest)) {
     throw UpdateRejected(rejected)
   }
-  return UpdateManifest(version.toInt(), name, bytes, digest, path)
+  // Older clients ignore this extension. An unusable hint cannot prevent a
+  // verified full download or change its URL, identity or trust requirements.
+  val blockMap = payload.optJSONObject("blockMapV1")?.let { map ->
+    val blockBytes = map.opt("blockBytes").exactInteger() ?: return@let null
+    val hashes = map.opt("hashes") as? String ?: return@let null
+    if (!BASE64URL.matches(hashes)) return@let null
+    val raw = try { decode(hashes) } catch (_: UpdateRejected) { return@let null }
+    parseApkBlockMap(bytes, blockBytes, raw)
+  }
+  return UpdateManifest(version.toInt(), name, bytes, digest, path, blockMap)
 }
 
 private fun Any?.exactInteger(): Long? = when (this) {

@@ -10,6 +10,18 @@
 
 这段说明**不写 system prompt**（真源 `src/shared/schedulerBackgroundTurn.ts`）：早先它由 `schedulerPublication.ts` 的 `before_agent_start` 写进 `systemPromptOptions.sections['scheduler-background']`，每开一次后台回合就改一次 system 字节，provider 的前缀缓存（stable 段与此前历史）随之作废；后台巡检频繁时等于每回合全量重算。改走回合前缀后 system 在后台回合与普通回合之间逐字一致（`test/scheduler-worker-routing.mjs` 用真实 Pi SDK 对比两次请求的 system 字节）。说明只进本回合引擎文本，用户可见转写仍是原文；宿主不记状态，普通用户回合不注入，与其它回合前缀同口径——内容随该回合用户消息留在会话历史，压缩后即失（登记 `scheduler.turn-prefix.background-visibility`，survivesCompact=false）。`scheduler_publish` 的注册仍在扩展装配时静态完成，不随回合翻动工具面。用例见 `test/scheduler-worker-routing.mjs`、`test/scheduler-background-turn.mjs` 与 `test/e2e/scheduler-background.spec.ts`。
 
+## 当前调度分支的交付变化
+
+调度在已有的桌面消息、邮箱唤醒或本地宿主通知回合中按需附加 `scheduler.turn-prefix.delivery-delta`。已配对的工作台 IM 回合使用 `scheduler.turn-prefix.remote-delivery-delta`。只有来源能绑定当前工作区、调度分支和调用者授权的普通 Worker 与委派才参与。先按桌面或精确配对摘要过滤，再分页和计数。原请求身份不足或授权失效时整段省略。该规则只控制交付差量，共享会话原先的可见聊天历史仍按既有机制使用。详情按原授权从 `host.sessions.observe` 等入口读取。
+
+- `turnExecution.ts` 持有本回合的 `DeliveryDeltaTurn`。记忆读路径完成后，Pi 与外部 Harness 在选定实际连接、续聊凭据和宿主通知批次后才组装输入。后台可见性说明仍放在最前面。原始用户证据、界面消息、system 和记忆召回确认均保持独立。
+- `deliveryDigest.ts` 按需要人处理或结果不明的阻塞、要求变化、返工和必需检查、首次待验收与排队失败、已提示事项的明确收口排序。每次至多 8 个明细，含标记与省略计数最多 1,600 个 Unicode 码点。临近上下文上限时保留原输入和通知，剩余空间只能容纳计数时不确认任何一项。前缀只含可解析 ID、版本和有限类别，不放名称、问题正文、错误原文或路径。普通静默完工、无新证据的暂缓项和本轮已携带同一交付信的普通提醒不重复展开。
+- 工作台 IM 的 Pi 输入由 `remoteDeliveryDelta.ts` 在 `context` 钩子中投影。只有本回合精确匹配的用户消息副本能附加本次摘要。投影同时移除旧桌面输入的交付前缀，保留原始聊天记录。临时投影不提供续聊凭据，每轮只按自身授权轮转展示。外部 Harness 仅在同一进程、同一分支和配对下复用已确认的原生续聊凭据。
+- 桌面 Pi 要求本次首条用户消息内容匹配、在新写入的会话条目中可核对，并收到 `agent_settled`。宿主通知的 `custom_message` 只证明通知本身。外部 Harness 核对 `engine-input` 的输入和助手 ID、实际输入文本、发送结果、非取消的 `turn-complete` 及保存的续聊凭据。首次系统说明的回执不能替代交付前缀回执。
+- 原回合成功收口时，逐条重读本次实际展示的版本。已变化、只报数量、数据源暂不可用的条目均保留后续展示资格。取消、插话替换、切换分支或模型连接、压缩时重新建立上下文。无可靠回执的驱动只轮换展示有界概况。收到前缀不会自动验收、清信或向用户发布。
+
+索引和缓存边界见[调度记忆](scheduler-memory.md#调度读路径)。回归覆盖见 `test/scheduler-delivery-delta.mjs`、`test/host-notifications-pi.mjs`。
+
 ## 跟进、提醒与建议
 
 调度默认正文先让模型判断跟进是否已有归属。Worker 的任务和正常回信可以承接跟进；需要保存独立事项时使用手机待办。只约定一个提醒时间时直接设提醒。如果是已登记事项的定时复查，使用待办记录的 ID 设置关联提醒，取得真实回执才承诺复查时间。用户改期或取消时编辑原提醒。两次工具调用部分成功时，答复说明哪部分已经登记。具体参数随[应用技能](../../resources/skills/apps/SKILL.md)提供。[手机应用](agent-apps.md) · [一次性等待](resume-wait.md)
@@ -101,7 +113,7 @@ pi 落地（边界事实）: agent-session.js:754 把数组 \n\n join 成【单�
 
 目录事实注册为 A3 `scheduler.system.workspace-context`，按第三段 `workspace-context` 独立计量。`chat:context` 和设置页 `capabilities:get` 共用装配器：忙时展示当前操作快照，空闲展示下一轮目录范围，保留历史 cwd；不可用来源显示错误段，执行则拒绝。设置页 MCP 信息也按目标工作区解析。目录事实不把宿主协议正文复制进提示词。
 
-调度模型配置、资源加载器及 `createAgentSession.agentDir` 与 GUI Core 共用 `userData/muster-core`。技能目录经 `skillSources.ts` 共用快照内路径、物理去重和 SDK 同名恢复，原生目录使用限定名，详见 [skills.md](skills.md)。
+调度模型配置、资源加载器及 `createAgentSession.agentDir` 与 GUI Core 共用 `userData/muster-core`。调度的资源加载器和会话共用同一个 `SettingsManager`。加载设置后，若项目与全局均未指定 `steeringMode`，仅在内存中设为 `all`，让[连续插话](send-queue-panel.md)随下一次模型请求一起投递。技能目录经 `skillSources.ts` 共用快照内路径、物理去重和 SDK 同名恢复，原生目录使用限定名，详见 [skills.md](skills.md)。
 
 分叉同样在加载 SDK 前捕获原会话来源并登记全根占用，不覆盖交互调度预览。`forkSessionFile.ts` 在内存中用 SDK 解析、验证原档案，不改写原文件；新档案的 header、metadata 和种子均由 SDK 生成，以独占创建方式立即写入 JSONL。即使截点只有用户消息，也能在下一次模型回合前冷启动重开，不依赖 Pi 等待助手消息的延迟写盘。新 header 的 parentSession 指向原档案，缺失、变更或失效的来源明确拒绝。
 
@@ -117,7 +129,7 @@ catalogAppendixText 只讲常驻直调流程（run 入口动作词表与技能�
 
 发现层（tools.search/tools.call）已随 R5 退役：没有按需发现轮次，未注册能力即不可达。run 入口（browser.run 等）在 executor 内按 action 展开真实目标并经 runFactory 预检参数（可纠正英文错误），透传可信身份和取消；仅 Worker 可用的入口不对调度注册。旧目录、帮助、状态、直投、专用问答/汇报等重复模型入口及 handler 已删除；UI IPC 和扩展 SDK 原生接口保持独立。详见 [tool-discovery.md](tool-discovery.md)。
 
-有命名参数的常驻入口注册真实 schema，无参数入口保留 arguments_json 兼容；resolveToolCallArgs 统一解析旧字符串或命名字段。run 入口的 params 经 runFactory per-action 预检；危险确认参数、模式/路径、deny/ask/rewrite、动态工具信任门继续由原权限层在真实目标上执行，注册不构成授权。
+调度工具直接注册 JSON Schema，由 Pi 校验。有命名参数的入口使用目录中的参数定义，无命名参数的入口接受空对象或可选的 `arguments_json` 字符串。`resolveToolCallArgs` 统一解析旧字符串或命名字段。run 入口的 params 经 runFactory per-action 预检；危险确认参数、模式/路径、deny/ask/rewrite、动态工具信任门继续由原权限层在真实目标上执行，注册不构成授权。
 
 buildCatalogAppendix 的短指引用于调度提示词和设置页只读预览；hiddenTools 限制注册面。静态定义总数不等于向模型恒注入的 schema 数量。
 
@@ -184,7 +196,7 @@ buildCatalogAppendix 的短指引用于调度提示词和设置页只读预览�
 
 调度器使用 `src/main/agent/piMicrocompact.ts` 优先从 `sessionManager.buildSessionProjection()` 读取模型仍可见的轮询文本来估算节省量，旧 SDK 句柄回退到可用的条目接口。触发后执行 **`compactSession(wsId, 定向摘要指令)`**。`buildMicroCompactInstructions` 经 `safeCompactSession` 传入 Pi 的全会话压缩，要求旧轮询各留一行结论、每类最近 `micro.keepRecent` 条完整保留（缺省 5）、任务决策逐字保留。实际保留情况取决于摘要模型。
 
-2026-09-23 的 spike 确立了当时采用定向摘要的实现。现装 Pi 1.4.0 仍采用追加式转录，并已支持通过回合边界草案追加 `context_edit`，按原条目 ID 改变当前分支的模型可见内容。调度 Pi 已接入同源的局部摘录与跨代折叠，轮询候选按最新投影估算。[Core 上下文压缩](core-context-compression.md)。SDK 1.4.0 投影、重开与分叉实验
+2026-09-23 的 spike 确立了当时采用定向摘要的实现。内置 Pi 1.10.0 采用追加式转录，并已支持通过回合边界草案追加 `context_edit`，按原条目 ID 改变当前分支的模型可见内容。调度 Pi 已接入同源的局部摘录与跨代折叠，轮询候选按最新投影估算。[Core 上下文压缩](core-context-compression.md)。SDK 1.4.0 投影、重开与分叉实验
 
 ### 白名单（读类轮询，逐个评估）
 

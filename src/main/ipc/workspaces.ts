@@ -1,3 +1,4 @@
+import { invokeChannels, type preflightPayload } from '../../shared/ipcRequests';
 import path from 'node:path';
 import { app, shell } from 'electron';
 import { handle } from './handle';
@@ -16,6 +17,7 @@ import type {
 } from '../../shared/types';
 import { testLlmConnection } from '../agent/openaiClient';
 import { resolveLlmConfig } from '../config';
+import { forSettings, resolveSettingsPatch, resolveKey } from '../accountSync/protection';
 import { primePiCatalogSnapshot, getPiCatalogForUi, piPublicCatalogSource } from '../agent/piConfigSync';
 import { ProviderModelCatalogStore } from '../agent/providerModelCatalog';
 import type { ProviderModelCatalogRequest, ProviderModelCatalogResult } from '../../shared/providerModelCatalog';
@@ -107,7 +109,8 @@ export function registerWorkspaceIpc(
   handle('services:disable', (_e, serviceId: string) => ctx.tasks.disable(serviceId));
   handle('services:delete', (_e, serviceId: string) => ctx.tasks.delete(serviceId));
 
-  handle('config:get', () => ctx.config.get());
+  const settingsView = (cfg: AppConfig) => ctx.config.modelKeysProtected ? forSettings(cfg) : cfg;
+  handle('config:get', () => settingsView(ctx.config.get()));
   handle('config:waitingTips', () => readWaitingTips(app.getPath('userData'), app.isPackaged
     ? path.join(process.resourcesPath, 'waiting-tips.json')
     : path.resolve(__dirname, '../../resources/waiting-tips.json')));
@@ -139,10 +142,10 @@ export function registerWorkspaceIpc(
     const sessionConfig = (value: AppConfig) => JSON.stringify({ ...value, llm: undefined, openai: undefined });
     const previousSessionConfig = sessionConfig(current);
     if (patch.llm !== undefined && expectedLlm !== undefined &&
-        JSON.stringify(expectedLlm) !== JSON.stringify(ctx.config.get().llm ?? null)) {
+        JSON.stringify(expectedLlm) !== JSON.stringify(settingsView(ctx.config.get()).llm ?? null)) {
       throw new Error(t('模型配置已更新。请重新读取后再编辑。'));
     }
-    const next = ctx.config.update(patch);
+    const next = ctx.config.update(resolveSettingsPatch(ctx.config.get(), patch));
     if(patch.memoryConsolidation!==undefined)await refreshMemoryCurators(ctx);
     if (['llm', 'openai', 'cursor', 'claude', 'defaultRuntime', 'disabledAcpAgents'].some(key => Object.prototype.hasOwnProperty.call(patch, key))) {
       ctx.getWindow()?.webContents.send('runtimes:availabilityChanged', {});
@@ -165,12 +168,12 @@ export function registerWorkspaceIpc(
       applyLocaleSetting(next.locale, app.getLocale());
       ctx.getWindow()?.webContents.send('locale:changed', { locale: next.locale ?? 'system' });
     }
-    return next;
+    return settingsView(next);
   });
   handle(
     'config:testLlm',
-    (_e, provider: { baseUrl: string; apiKey: string; model?: string; api?: import('../../shared/types').LlmApiProtocol; }) =>
-      testLlmConnection(provider)
+    (_e, provider: Parameters<typeof testLlmConnection>[0]) =>
+      testLlmConnection({ ...provider, apiKey: resolveKey(ctx.config.get(), provider) })
   );
   // pi-ai 内置目录（添加供应商/模型徽章数据源）；首开设置页时 prime，目录模块不可用返回 null（UI 回落静态 preset）
   handle('config:piCatalog', async () => {
@@ -187,6 +190,7 @@ export function registerWorkspaceIpc(
     try {
       if (!provider || typeof provider.id !== 'string' || typeof provider.baseUrl !== 'string' || typeof provider.apiKey !== 'string'
         || (provider.api !== undefined && typeof provider.api !== 'string')) throw new Error(t('模型目录请求无效'));
+      provider = { ...provider, apiKey: resolveKey(ctx.config.get(), provider) };
       if (refresh === true) {
         await primePiCatalogSnapshot();
         const source = piPublicCatalogSource(provider);
@@ -262,7 +266,7 @@ export function registerWorkspaceIpc(
     }
   });
   // 可用性预检（只读，无确认门）：设置页徽标与「检测」按钮用
-  handle('runtimes:preflight', async (_e, args?: { id?: string; }) => {
+  handle(invokeChannels['runtimes.preflight'], async (_e, args?: ReturnType<typeof preflightPayload>) => {
     const id = typeof args?.id === 'string' ? args.id.trim() : '';
     try {
       if (id) {
@@ -493,7 +497,7 @@ export function registerWorkspaceIpc(
     }
     return { workspaceId, config: readWorkspaceFile(root) };
   });
-  handle('workspaceFile:get-for-workspace', (_e, workspaceId: string): WorkspaceFileGetResult => {
+  handle(invokeChannels['workspaceFile.getForWorkspace'], (_e, workspaceId: string): WorkspaceFileGetResult => {
     if (!workspaceId) throw new Error('Workspace id is required');
     const root = resolveWorkspaceControlRoot(ctx, workspaceId);
     try {

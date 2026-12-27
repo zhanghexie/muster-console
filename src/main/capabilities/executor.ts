@@ -16,6 +16,8 @@ import { isNetworkSourceTool } from '../memory/provenance';
 import { markTurnNetworkTaint, isHeadlessTurn } from '../agent/turnScope';
 import { isToolDefHidden, resolveTurnHiddenTools, schedulerTurnKindFromTurnScope, type TurnHiddenTools } from '../../shared/turnVisibility';
 import { runAsAgentSession, runOutsideSchedulerTool } from '../agent/agentScope';
+import type { DeliveryAuthority } from '../tasks/deliveryAuthority';
+import { hostToolPermissionClass } from '../../shared/hostTools';
 import { sessionsHost } from './hosts/sessions';
 import { terminalHost } from './hosts/terminal';
 import { chatHost } from './hosts/chat';
@@ -112,7 +114,8 @@ export async function executeTool(
   ctx: AppContext,
   dotName: string,
   argsJson: string,
-  opts: { onConfirming?: () => void; signal?: AbortSignal; callingSessionId?: string; assertCurrent?: () => void } = {}
+  opts: { onConfirming?: () => void; signal?: AbortSignal; callingSessionId?: string; assertCurrent?: () => void;
+    deliveryAuthority?: DeliveryAuthority } = {}
 ): Promise<ExecuteResult> {
   const run = () => executeToolInner(ctx, dotName, argsJson, opts);
   // 会话作用域：随调用链传播，供「父是谁」这类宿主自判的场景（如 sessions.create
@@ -120,7 +123,7 @@ export async function executeTool(
   // 与 __actorSessionId 的分工：那是个按 meta.bind 逐工具注入的参数，这个是整链上下文。
   let result: ExecuteResult;
   try { result = opts.callingSessionId
-    ? await runOutsideSchedulerTool(() => runAsAgentSession(opts.callingSessionId!, run)) : await run(); }
+    ? await runOutsideSchedulerTool(() => runAsAgentSession(opts.callingSessionId!, run, opts.deliveryAuthority)) : await run(); }
   catch (error) { result = { ok: false, ...(opts.signal?.aborted ? { cancelled: true } : {}), error: errorMessage(error) }; }
   // 记忆溯源（B3 §5 回合内污点）：网络来源工具执行过即给当前回合打污点——
   // 其后该回合 assistant 产生的记忆候选按 untrusted 分类（无回合作用域时 no-op）
@@ -179,7 +182,7 @@ async function executeToolInner(
   ctx: AppContext,
   dotName: string,
   argsJson: string,
-  opts: { onConfirming?: () => void; signal?: AbortSignal; assertCurrent?: () => void } = {}
+  opts: { onConfirming?: () => void; signal?: AbortSignal; assertCurrent?: () => void; deliveryAuthority?: DeliveryAuthority } = {}
 ): Promise<ExecuteResult> {
   if (opts.signal?.aborted) {
     return { ok: false, cancelled: true, error: t('已取消') };
@@ -234,6 +237,10 @@ async function executeToolInner(
   try {
     if (opts.signal?.aborted) {
       return { ok: false, cancelled: true, error: t('已取消') };
+    }
+    if (opts.deliveryAuthority && !['read', 'status'].includes(hostToolPermissionClass(dotName) ?? 'dynamic')) {
+      const { assertCurrent, deliveryAuthority } = opts;
+      opts = { ...opts, assertCurrent() { assertCurrent?.(); deliveryAuthority.assertCurrent(); } };
     }
     opts.assertCurrent?.();
     if (dotName.startsWith('experts.')) assertToolArguments(def.parameters, args, dotName);

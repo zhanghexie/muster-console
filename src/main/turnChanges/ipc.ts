@@ -5,6 +5,7 @@ import { turnChanges, turnChangesDir } from './runtime';
 import { latestAvailableSnapshot } from './retention';
 import { persistEntry, syncEntry } from '../agentSession/host/base';
 import type { TurnChangeOwner, TurnChangeTarget, TurnReviewEntry } from '../../shared/turnChanges';
+import { invokeChannels, type turnDiffPayload } from '../../shared/ipcRequests';
 import { t } from '../../shared/i18n';
 import { recordTurnFileCollision } from './collisions';
 
@@ -67,17 +68,17 @@ function resolve(ctx: AppContext, target: TurnChangeTarget) {
 
 export function registerTurnChangesIpc(ctx: AppContext): void {
   turnChanges().setCollisionHandler(collision => recordTurnFileCollision(ctx, collision));
-  handle('turnChanges:list', async (_event, owner: TurnChangeOwner) => {
+  handle(invokeChannels['turnChanges.list'], async (_event, owner: TurnChangeOwner) => {
     try { return { ok: true, entries: await listRetainedTurnReviews(ctx, owner) }; }
     catch (error) { return { ok: false, entries: [], error: (error as Error).message }; }
   });
-  handle('turnChanges:diff', (_event, args: { target: TurnChangeTarget; file: string }) => {
+  handle(invokeChannels['turnChanges.diff'], (_event, args: ReturnType<typeof turnDiffPayload>) => {
     try {
       const current = resolve(ctx, args.target);
       return { ok: true, diff: turnChanges().diff(current.message.turnChanges!.id, current.owner, args.target.messageId, String(args.file)) };
     } catch (error) { return { ok: false, error: (error as Error).message }; }
   });
-  handle('turnChanges:revert', async (_event, target: TurnChangeTarget) => {
+  handle(invokeChannels['turnChanges.revert'], async (_event, target: TurnChangeTarget) => {
     try {
       const current = resolve(ctx, target);
       const snapshotId = current.message.turnChanges!.id;

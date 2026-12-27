@@ -112,6 +112,7 @@ const FILE_SEGMENT = {
   "web-access": "web-access.json",
   "mobile-remote": "mobile-remote.json",
   "mobile-rendezvous": "mobile-rendezvous.json",
+  "account-sync": "account-sync.json",
   "bg-tasks": "bg-tasks.json",
   "session-ended": "session-ended.json",
   "prompt-tasks": "prompt-tasks.json",

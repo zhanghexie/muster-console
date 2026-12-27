@@ -22,9 +22,9 @@ function makeFiles(): GitFileChange[] {
 }
 
 function renderTree(handlers: {
-  onSelectFile?: ReturnType<typeof vi.fn>;
-  onTogglePaths?: ReturnType<typeof vi.fn>;
-  onContextMenu?: ReturnType<typeof vi.fn>;
+  onSelectFile?: (file: GitFileChange, zone: 'unstaged' | 'staged') => void;
+  onTogglePaths?: (paths: string[]) => void;
+  onContextMenu?: (e: React.MouseEvent, t: GitChangeContextTarget) => void;
 }): void {
   render(
     <GitChangeTree
@@ -36,7 +36,7 @@ function renderTree(handlers: {
       badgeOf={() => 'M'}
       onSelectFile={handlers.onSelectFile ?? vi.fn()}
       onTogglePaths={handlers.onTogglePaths ?? vi.fn()}
-      onContextMenu={handlers.onContextMenu as (e: React.MouseEvent, t: GitChangeContextTarget) => void}
+      onContextMenu={handlers.onContextMenu}
     />
   );
 }

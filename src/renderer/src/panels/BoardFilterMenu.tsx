@@ -20,7 +20,9 @@ const PANEL_COLORS: Record<BoardFilterPanel, string> = {
   todo: 'var(--board-column-fg-secondary)',
   working: 'var(--board-column-status-info-fg)',
   needsYou: 'var(--board-column-status-warning-fg)',
-  done: 'var(--board-column-status-success-fg)',
+  done: 'var(--board-column-fg-secondary)',
+  attention: 'var(--board-column-status-danger-fg)',
+  other: 'var(--board-column-fg-muted)',
   archived: 'var(--board-column-fg-muted)'
 };
 

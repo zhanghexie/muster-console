@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { suiteBudgetMs, testCaseBudgetMs, testJobs, testDeadline } from './helpers/resources.mjs';
+import { orderOfflineTests, suiteBudgetMs, testCaseBudgetMs, testJobs, testDeadline } from './helpers/resources.mjs';
 import { dailySelection, dailyUnitPlan, SMOKE_TESTS, SMOKE_SPECS, testProfile } from './helpers/profiles.mjs';
 import { execute } from './helpers/execute.mjs';
 import { acquireTestLease } from './helpers/lease.mjs';
@@ -17,6 +17,12 @@ const require = createRequire(import.meta.url);
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'test-policy-'));
 try {
   assert.equal(testJobs({}), 2);
+  const short = { key: 'short', size: 10 }, long = { key: 'long', size: 100 };
+  assert.deepEqual(orderOfflineTests([short, long], {}), [long, short], 'start larger cold tests early');
+  assert.deepEqual(orderOfflineTests([short, long], { short: 3500 }), [long, short],
+    'a partial cache should not leave the largest unseen test behind all known slow files');
+  assert.deepEqual(orderOfflineTests([long, short], { short: 2000, long: 100 }), [short, long],
+    'actual durations take precedence over file size');
   for (const invalid of ['NaN', '0', '-1', '1.5', 'Infinity']) assert.equal(testJobs({ TEST_JOBS: invalid }), 2);
   assert.equal(testJobs({ TEST_JOBS: '1' }), 1);
   assert.equal(testJobs({ TEST_JOBS: '16' }), 4);
@@ -78,6 +84,34 @@ try {
   fs.writeFileSync(path.join(tmp, 'src/shared/a.ts'), "export { b } from './b';");
   assert.ok(buildImpactGraph(tmp, ['chat-time.mjs']).deps.get('chat-time.mjs').has('src/shared/b.ts'), 'closure cache must not survive a later analysis');
 
+  // Local fixtures can be shared, re-exported or cyclic. Only the test itself gets direct priority.
+  const helpers = path.join(tmp, 'test/helpers');
+  fs.mkdirSync(helpers);
+  fs.writeFileSync(path.join(helpers, 'first.mjs'), 'export * from "./second.mjs";');
+  fs.writeFileSync(path.join(helpers, 'second.mjs'), "import './first.mjs'; load('shared/a.ts');");
+  fs.writeFileSync(path.join(tmp, 'test/via-fixture.mjs'), "import './helpers/first.mjs';");
+  fs.writeFileSync(path.join(tmp, 'test/also-via-fixture.mjs'), "import './helpers/second.mjs';");
+  for (const name of many) fs.writeFileSync(path.join(tmp, 'test', name), "compile('shared/a.ts');");
+  const viaHelpers = ['via-fixture.mjs', 'also-via-fixture.mjs'];
+  const indirect = buildImpactGraph(tmp, viaHelpers);
+  for (const name of viaHelpers) assert.ok(indirect.deps.get(name)?.has('src/shared/b.ts'), name);
+  for (const changed of [['src/shared/b.ts'], ['package.json', 'src/shared/b.ts']]) {
+    const plan = dailySelection(tmp, [...many, ...viaHelpers, 'zzz-specific.mjs'], changed, selectAffected);
+    assert.equal(plan.selected[0], 'zzz-specific.mjs', 'a direct source entry beats earlier transitive hits');
+    assert.equal(plan.selected.length, 16);
+  }
+  fs.writeFileSync(path.join(helpers, 'second.mjs'), "load('shared/b.ts');");
+  assert.deepEqual(buildImpactGraph(tmp, viaHelpers).deps.get('via-fixture.mjs'), new Set(['src/shared/b.ts']));
+  fs.writeFileSync(path.join(tmp, 'src/shared/a.ts'), 'export { b } from "./b";');
+  fs.writeFileSync(path.join(helpers, 'second.mjs'), 'import "../../src/shared/a.ts";');
+  fs.writeFileSync(path.join(tmp, 'test/direct-import.mjs'), 'import "../src/shared/a.ts";');
+  const imported = buildImpactGraph(tmp, [...viaHelpers, 'direct-import.mjs']);
+  assert.deepEqual(imported.direct.get('direct-import.mjs'), new Set(['src/shared/a.ts']));
+  for (const name of viaHelpers) {
+    assert.ok(imported.deps.get(name)?.has('src/shared/b.ts'), 'static source imports in a helper must reach transitive dependencies');
+    assert.equal(imported.direct.get(name).size, 0, 'a helper import is not a direct source entry');
+  }
+
   const env = {};
   const release = acquireTestLease(tmp, env);
   assert.throws(() => acquireTestLease(tmp, {}), /已有测试命令/);
@@ -109,8 +143,10 @@ try {
     assert.doesNotMatch(dryRun.out, /Vitest 组件单测|RUN v|passed/);
     assert.match(dryRun.out, new RegExp(`budget=${cap}s`));
   }
-  fs.writeFileSync(list, Array.from({ length: 7 }, (_, i) => `test/unit/changed-${i}.spec.tsx`).join('\n'));
   for (const [ci, cap] of [['false', 90], ['true', 420]]) {
+    const separator = ci === 'false' ? '\\' : '/';
+    fs.writeFileSync(list, Array.from({ length: 7 }, (_, i) =>
+      ['test', 'unit', `changed-${i}.spec.tsx`].join(separator)).join('\r\n'));
     const broadList = await execute(process.execPath, [path.join(root, 'test/run.mjs'), '--changed-files', list, '--list'], {
       cwd: root, env: { ...process.env, GITHUB_ACTIONS: ci, TEST_BUDGET_MS: '', TEST_DEADLINE: '' }, timeoutMs: 15_000
     });
@@ -233,19 +269,31 @@ try {
 import fs from 'node:fs';
 const files = process.argv.slice(3);
 if (files.length > 64) throw new Error('unbounded Vitest comparison');
-await new Promise(resolve => setTimeout(resolve, files.length > 1 ? 2600 : 0));
 fs.appendFileSync(${JSON.stringify(batchLog)}, files.join('\\n') + '\\n');
 `);
-  fs.writeFileSync(path.join(fixtureTests, 'synthetic-failure.mjs'), "await new Promise(resolve => setTimeout(resolve, 2700));");
+  // Advance only this fixture runner's clock when each real subprocess finishes
+  // its work. Together the two phases exceed 5s, so a shared deadline would
+  // prevent the last spec from starting. Process timeouts below stay real.
+  const offlineDone = path.join(runnerRoot, 'offline.done');
+  fs.writeFileSync(path.join(fixtureTests, 'synthetic-failure.mjs'),
+    `import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(offlineDone)}, 'done');`);
+  const releaseRunner = path.join(runnerRoot, 'release-runner.mjs');
+  fs.writeFileSync(releaseRunner, `
+import fs from 'node:fs';
+const started = Date.now();
+Date.now = () => started + (fs.existsSync(${JSON.stringify(offlineDone)}) ? 2700 : 0)
+  + (fs.existsSync(${JSON.stringify(batchLog)}) ? 2600 : 0);
+await import('./test/run.mjs');
+`);
   const comparisonList = path.join(runnerRoot, 'changed.txt');
   fs.writeFileSync(comparisonList, [...changedSpecs, 'test/synthetic-failure.mjs'].join('\n'));
-  const comparison = await execute(process.execPath, [path.join(fixtureTests, 'run.mjs'), '--changed-files', comparisonList], {
+  const comparison = await execute(process.execPath, [releaseRunner, '--changed-files', comparisonList], {
     cwd: runnerRoot,
     env: { ...process.env, GITHUB_ACTIONS: 'true', TEST_LEASE_TOKEN: '', TEST_DEADLINE: '', TEST_BUDGET_MS: '5000' },
     timeoutMs: 15_000
   });
   assert.equal(comparison.code, 0, comparison.out);
-  assert.match(comparison.out, /2 passed/, 'both selected phases finish under their separate CI budgets');
+  assert.match(comparison.out, /2 passed\s+5300ms/, 'both selected phases finish under their separate CI budgets');
   assert.deepEqual(fs.readFileSync(batchLog, 'utf8').trim().split('\n').sort(), changedSpecs.sort(),
     'every selected spec runs exactly once across the bounded CI batches');
   const childScript = path.join(tmp, 'timeout.cjs');

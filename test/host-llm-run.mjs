@@ -29,6 +29,11 @@ try {
     ['upsertProvider', { id: 'p', thinking: { levels: { hgh: 'high' } } }],
     ['testConnection', { providerId: 'p', thinkingProbe: { effrot: 'high' } }]
   ]) assert.throws(() => resolveRunToolCall(scheduler, { action, params }), /additional properties/);
+  for (const googleThinkingModel of ['gemini-helium', null]) {
+    const draft = { id: 'relay', api: 'google-generative-ai', models: [{ id: 'deployment', googleThinkingModel,
+      requestFields: { relay: { trace: false } }, thinkingFields: { ultra: { reasoning: { effort: 'custom' } } } }] };
+    assert.deepEqual(resolveRunToolCall(scheduler, { action: 'upsertProvider', params: draft }).args, draft);
+  }
   const params = { id: 'p', thinking: { levels: { high: 'high', off: null }, thinkingFormat: null } };
   assert.deepEqual(resolveRunToolCall(scheduler, { action: 'upsertProvider', params }).args, params);
   assert.throws(() => resolveRunToolCall(worker, { action: 'upsertProvider', params: {} }), /Unknown action/);
@@ -98,5 +103,57 @@ try {
   assert.deepEqual(llm.providers[0].models, next.providers[0].models);
   assert.throws(() => write(next), /模型配置已更新/);
   assert.equal(writes, 1);
+
+  // Exercise the examples a scheduler actually receives on upgrade, with no live config or traffic.
+  const { provisionHostDomainSkills } = await import(pathToFileURL(compile('main/metaAgent/hostSkillProvision.ts')));
+  const skillRootDir = path.join(temp, 'skills');
+  const skillFile = path.join(skillRootDir, 'llm', 'SKILL.md');
+  fs.mkdirSync(path.dirname(skillFile), { recursive: true });
+  fs.writeFileSync(skillFile, '---\nname: llm\nx-muster-version: 0.1.36.2\n---\nOld skill\n');
+  const result = provisionHostDomainSkills({ bundledRootDir: path.resolve('resources/skills'), skillRootDir, domains: ['llm'] });
+  assert.deepEqual(result.updated, ['llm'], 'upgrade the skill installed before custom request fields');
+  const skill = fs.readFileSync(skillFile, 'utf8');
+  const examples = [...skill.matchAll(/^```json\r?\n([\s\S]*?)^```/gm)].map(match => JSON.parse(match[1]));
+  const example = examples.find(row => row.requestFields && row.thinkingFields);
+  assert.ok(example, 'include a model example with both fixed and per-effort fields');
+  const probes = examples.filter(row => row.action === 'testConnection');
+  assert.deepEqual(probes.map(row => row.params.thinkingProbe?.effort), [undefined, 'fast', 'deep']);
+  const sibling = { id: 'other', contextWindow: 64000 };
+  llm = { activeProviderId: 'relay', activeModelId: sibling.id, providers: [{
+    id: 'relay', name: 'Relay', baseUrl: 'https://relay.invalid/v1beta', api: 'google-generative-ai',
+    apiKey: credential, models: [{ id: 'deployment', name: 'Alias' }, sibling]
+  }] };
+  const before = call('readConfigJson');
+  const config = JSON.parse(before.json);
+  const target = config.providers[0].models.find(model => model.id === example.id);
+  Object.assign(target, example);
+  call('writeConfigJson', { revision: before.revision, json: JSON.stringify(config) });
+  const saved = call('readConfigJson');
+  assert.deepEqual(JSON.parse(saved.json), config);
+  const bodies = [];
+  const originalFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async (url, init) => {
+      assert.equal(String(url), 'https://relay.invalid/v1beta/models/deployment:generateContent');
+      bodies.push(JSON.parse(init.body));
+      return Response.json({ usageMetadata: { thoughtsTokenCount: 37, candidatesTokenCount: 8 } });
+    };
+    for (const { action, params } of probes) {
+      const response = await call(action, params);
+      assert.equal(response.ok, true, response.error);
+      if (params.thinkingProbe) assert.equal(response.reasoningTokens, 37);
+    }
+  } finally { globalThis.fetch = originalFetch; }
+  assert.deepEqual(bodies.map(body => body.generationConfig.thinkingConfig), [
+    { includeThoughts: true }, { includeThoughts: true, thinkingBudget: 128 }, { includeThoughts: true, thinkingBudget: 768 }
+  ]);
+  assert.deepEqual(bodies[1].contents, bodies[2].contents);
+  const rollback = JSON.parse(saved.json);
+  delete rollback.providers[0].models[0].requestFields;
+  delete rollback.providers[0].models[0].thinkingFields;
+  call('writeConfigJson', { revision: saved.revision, json: JSON.stringify(rollback) });
+  assert.deepEqual(JSON.parse(call('readConfigJson').json), JSON.parse(before.json));
+  assert.equal(llm.providers[0].apiKey, credential);
+  console.log('host llm skill: upgrade, documented config, fixed and per-level probes, rollback passed');
   console.log('host llm run: quota, role routing, paged JSON edits, stale writes and credentials passed');
 } finally { fs.rmSync(temp, { recursive: true, force: true }); }

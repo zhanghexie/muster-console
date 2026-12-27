@@ -1,5 +1,6 @@
+import { invokeChannels } from '../../shared/ipcRequests';
 import { setDispatchHarnessConfiguration } from '../agentSession/harnessPickerCatalog';
-import { handle, ipcCaller, ipcRunContext, ownIpcResource } from './handle';
+import { handle, ipcCaller, ipcRunContext, isDesktopMainFrame, ownIpcResource } from './handle';
 import { remoteSchedulerMessage } from '../../shared/humanInteraction';
 import type { ChatMessage } from '../../shared/types';
 import { registerHistorySearchIpc } from './chatSearch';
@@ -199,21 +200,21 @@ export function registerFsIpc(ctx: AppContext, orchestrator: Orchestrator, watch
         ? { backgroundMessage: background } : {})
     };
   });
-  handle('chat:sessions:list', (_e, workspaceId?: string) =>
+  handle(invokeChannels['chat.sessionsList'], (_e, workspaceId?: string) =>
     orchestrator.listSessions(workspaceId?.trim() || undefined)
   );
-  handle('chat:session:open', (_e, workspaceId: string, sessionFile: string) => {
+  handle(invokeChannels['chat.sessionOpen'], (_e, workspaceId: string, sessionFile: string) => {
     const wsId = workspaceId?.trim() || orchestrator.activeWorkspaceId;
     return orchestrator.openSession(wsId, String(sessionFile ?? ''));
   });
   handle(
-    'chat:session:rename',
+    invokeChannels['chat.sessionRename'],
     (_e, workspaceId: string, sessionFile: string, name: string) => {
       const wsId = workspaceId?.trim() || orchestrator.activeWorkspaceId;
       return orchestrator.renameSession(wsId, String(sessionFile ?? ''), String(name ?? ''));
     }
   );
-  handle('chat:session:delete', (_e, workspaceId: string, sessionFile: string) => {
+  handle(invokeChannels['chat.sessionDelete'], (_e, workspaceId: string, sessionFile: string) => {
     const wsId = workspaceId?.trim() || orchestrator.activeWorkspaceId;
     return orchestrator.deleteSession(wsId, String(sessionFile ?? ''));
   });
@@ -270,7 +271,7 @@ export function registerFsIpc(ctx: AppContext, orchestrator: Orchestrator, watch
       if (!questionId) return { ok: false };
       return {
         ok: orchestrator.respondUserQuestion(wsId, questionId, action, args?.answers,
-          ipcRunContext()?.caller.kind === 'desktop' && !!_e.senderFrame && _e.senderFrame === _e.sender.mainFrame)
+          isDesktopMainFrame(_e))
       };
     }
   );

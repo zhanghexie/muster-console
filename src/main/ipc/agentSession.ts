@@ -2,7 +2,8 @@
  * GUI（chat surface）Worker 会话 IPC：与调度 agent:* 频道分开。
  * 审批响应只经 respondApproval 送达主进程；渲染层不改本地消息状态。
  */
-import { handle, ipcCaller, ownIpcResource, type IpcCaller } from './handle';
+import { invokeChannels } from '../../shared/ipcRequests';
+import { handle, ipcCaller, isDesktopMainFrame, ownIpcResource, type IpcCaller } from './handle';
 import { registerHistorySearchIpc } from './chatSearch';
 import { pagedSearchCursor } from '../chatHistorySearch';
 import { listModelRequests, readModelRequest, readCompressionTrace, recordingToken, setModelRequestRecording } from '../agentSession/modelRequestStore';
@@ -189,12 +190,13 @@ export function registerAgentSessionIpc(ctx: AppContext): void {
       }
     }
   );
-  handle('agentSession:abort', (_e, raw: ReturnType<typeof abortPayload>) => {
+  handle('agentSession:abort', async (_e, raw: ReturnType<typeof abortPayload>) => {
     if (!ctx.agentSessions) return;
     const args = typeof raw === 'string' ? { sessionId: raw, holdQueue: false } : raw;
     const id = String(args?.sessionId ?? '');
     cancelPreparingSends(id);
-    return ctx.agentSessions.abort(id, { holdQueue: args?.holdQueue === true });
+    const holdQueue = args?.holdQueue === true;
+    await Promise.all([!holdQueue && ctx.workerDelivery?.rounds.cancelExecution(id), ctx.agentSessions.abort(id, { holdQueue })]);
   });
   handle('agentSession:retry', (_e, sessionId: string, messageId?: string) => {
     const id = String(sessionId ?? '');
@@ -242,7 +244,7 @@ export function registerAgentSessionIpc(ctx: AppContext): void {
               String(args?.sessionId ?? ''),
               String(args?.questionId ?? ''),
               args?.action === 'abort' ? 'abort' : 'answer',
-              args?.answers
+              args?.answers, isDesktopMainFrame(_e)
             )
           }
         : { ok: false }
@@ -529,7 +531,7 @@ export function registerAgentSessionIpc(ctx: AppContext): void {
     try { return await setPickerModelConfiguration(ctx, request); }
     catch (error) { return { ok: false, error: safeModelError((error as Error).message || String(error)) }; }
   });
-  handle('claude:status', () => probeClaudeGuiStatus(ctx, app.getPath('userData')));
+  handle(invokeChannels['agentSession.claudeStatus'], () => probeClaudeGuiStatus(ctx, app.getPath('userData')));
   handle('codex:listModels', async (_e, args: { sessionId?: string; source?: import('../sessions/targets').SessionTargetInput; refresh?: boolean }) => {
     if (args?.source) {
       const { workspaceId, rootId, rootsRevision, cwd } = args.source;

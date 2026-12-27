@@ -427,4 +427,32 @@ html.is-narrow .chrome-right-toggle {
   top: 8px;
 }
 
-/* 启动链最终失败（超时后才 resolve ok:false）：切危险色并改为告警语义 */
+/* 桌面启动等待和失败共用常驻恢复页。 */
+.boot-failure {
+  display: flex;
+  height: 100%;
+  overflow: auto;
+  padding: 48px 20px;
+  background: var(--surface-frame);
+}
+.boot-failure-card {
+  display: grid;
+  gap: 16px;
+  width: min(100%, 560px);
+  margin: auto;
+  padding: 28px;
+  color: var(--raised-fg-primary);
+  background: var(--surface-raised);
+  border-radius: var(--radius-card);
+  overflow-wrap: anywhere;
+}
+.boot-failure-title { margin: 0; font-size: var(--font-title); }
+.boot-failure-desc, .boot-failure-path { color: var(--raised-fg-secondary); line-height: 1.6; }
+.boot-failure-card pre {
+  max-height: 30vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  margin: 0;
+  user-select: text;
+}
+.boot-failure-actions { display: flex; flex-wrap: wrap; gap: 8px; }

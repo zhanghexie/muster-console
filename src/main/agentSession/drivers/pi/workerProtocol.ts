@@ -26,6 +26,7 @@ export interface PiWorkerCreate {
   userDataDir: string;
   providerId: string;
   modelId: string;
+  credential: import('../../../agent/piRuntimeCredentials').RuntimeCredential;
   providerDefaultOutput?: import('../../../agent/piConfigSync').PiSyncResult['providerDefaultOutput'];
   shellEnv: PiShellEnv;
   tools: PiWorkerTool[];

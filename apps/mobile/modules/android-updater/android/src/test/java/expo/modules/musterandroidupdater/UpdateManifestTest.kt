@@ -51,6 +51,25 @@ class UpdateManifestTest {
     assertEquals("https://updates.example.test/android/Muster-0.1.8.apk", verifiedApkUrl(origin, release.apkPath).toString())
   }
 
+  @Test fun onlyUsesBoundedBlockMapsInAuthenticatedManifestsAndAcceptsLegacyOffers() {
+    val hashes = "k9sjRs46bM8e7MdKYrE149QdHZo27DmvZ9uogbpXQBg"
+    fun withMap(size: Number, value: String) = payload().put("sizeBytes", 1048707)
+      .put("blockMapV1", JSONObject().put("blockBytes", size).put("hashes", value))
+    fun parse(value: JSONObject) = parseVerifiedManifest(sign(value), trusted.public, fingerprint, packageName)
+    val valid = withMap(524288, hashes)
+    val parsed = parse(valid)
+    assertEquals(2, parsed.blockMap!!.hashes.size)
+    assertEquals(true, parsed.display()["hasBlockMap"])
+    assertNull(parse(payload()).blockMap)
+    for (invalid in listOf(withMap(0, hashes), withMap(524288.5, hashes), withMap(524287, hashes),
+      withMap(524288, hashes.dropLast(2)), withMap(524288, "$hashes="), withMap(524288, "bad!"))) {
+      assertEquals(parsed.copy(blockMap = null), parse(invalid))
+    }
+    val alteredBody = sign(withMap(524288, hashes.reversed())).split('.')[1]
+    val altered = sign(valid).split('.').toMutableList().apply { this[1] = alteredBody }.joinToString(".")
+    assertThrows(UpdateRejected::class.java) { parseVerifiedManifest(altered, trusted.public, fingerprint, packageName) }
+  }
+
   @Test fun rejectsForeignAndAlteredSignatures() {
     val tampered = sign().split('.').toMutableList().also { it[1] = it[1].dropLast(1) + if (it[1].last() == 'A') 'B' else 'A' }.joinToString(".")
     for (envelope in listOf(sign(key = foreign.private), tampered, sign(header = """{"alg":"none"}"""))) {

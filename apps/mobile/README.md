@@ -13,6 +13,8 @@ iOS 本地编译使用 macOS 和 Xcode。连接物理 iPhone 需要能为 Bundle
 
 本目录独立管理依赖。桌面与手机共享 packages/mobile-protocol，打包配置保留从手机目录到共享包的相对路径。修改原生依赖后重新运行 prebuild 和对应平台构建。
 
+iOS 分享扩展由 `expo-sharing` 配置插件生成目标，[项目插件](plugins/withMusterShare.js)安装独立的扩展入口。主应用和分享扩展的签名配置都需要启用同一个 App Group（默认 `group.com.muster.mobile`）。Android 分享入口在 [app.config.ts](app.config.ts) 声明。两端都使用本地 [MusterHandoff](modules/muster-handoff) 接收分享和任务提醒事件。修改扩展源码后重新执行 prebuild，单独更新 JS 无法安装原生入口。
+
 ## 本机安装包
 
 安装了 CocoaPods 的 Mac 可以构建内置 JS bundle 的 iOS 模拟器版本。先在 Xcode 中准备一个模拟器，用 `xcrun simctl list devices` 核对 UUID。以下命令在手机工程目录运行，示例中的 `SIMULATOR_UUID` 替换为该设备的 UUID。
@@ -39,6 +41,8 @@ Android 端在配置 JDK 17 和 Android SDK 路径后，从手机目录执行 `n
 联合发布把 Android APK 和 `android-update.jws` 放在与桌面安装包相同的 GitHub Release 中。`MUSTER_ANDROID_UPDATE_GITHUB_REPOSITORY` 接受 `owner/repository`，由发布工作流在打包时写入。正式版渠道只读取正式发布，Beta 渠道会同时考虑正式和 Beta 发布。手机从 GitHub 获取签名清单及 APK，验签后交给 Android 确认安装。已安装 `0.1.0-beta.1` 手动安装包的用户可下载同签名、更高版本码的新 APK 覆盖安装一次。 [发版手册](../../docs/features/release-process.md)
 
 ## Android 直装更新
+
+GitHub 和自托管更新共用[增量下载](../../docs/features/muster-mobile-app.md#增量下载与续传)。新版本的签名清单内含块摘要。手机从已安装 APK 复制匹配内容，对缺失区间发送单段 `Range: bytes=start-end`，再校验完整 APK。首次升级到带此功能的客户端仍需完整下载。之后可以跳过中间版本，也无需额外发布补丁。自托管源站和 CDN 应允许首次分段请求不带 `If-Range`，准确返回 `206` 和 `Content-Range`。只返回完整 `200` 时仍可更新。设置页会标明完整包大小和增量下载进度。
 
 本机测试构建和应用商店构建默认关闭应用内 APK 安装。使用自托管静态更新源时，GitHub 仓库配置留空。直装渠道使用一份长期保管的非调试 RSA 签名证书和固定 HTTPS 更新地址。保存证书公钥文件供发布核验使用，密钥库和密码从 CI 或本机凭据管理提供。按目标地区和设备适用的 Android 开发者验证流程登记正式包名和签名证书。 [Android 开发者验证](https://developer.android.com/developer-verification/guides/faq#package-name-registration-and-signing-keys)
 
@@ -138,6 +142,8 @@ HTTPS 端点支持完整下载 APK 和清单，响应直接提供原始字节。
 ## 使用
 
 用包含手机配对功能的桌面工作台打开「设置 → 远程访问 → Muster 手机 App」，生成配对码。手机到「工作区 → 添加设备」扫码或粘贴链接。一台手机可绑定多个独立宿主。
+
+从系统分享菜单选择 Muster 后，在手机选择工作区并检查草稿，点发送才会交给电脑。iOS 完成分享后需要打开 Muster。任务提醒可在「最近对话 → 设置」开启，只有手机同步到变更时才会提醒。[使用说明与后台限制](../../docs/features/muster-mobile-app.md#系统分享和任务提醒)
 
 ### 选择语言 / Language
 

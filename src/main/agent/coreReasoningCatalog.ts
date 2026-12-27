@@ -39,7 +39,10 @@ export interface PublishedCoreReasoningBinding extends ReasoningEndpoint {
 }
 
 export interface NativePiReasoningBinding extends ReasoningEndpoint {
-  readonly native: Pick<PiReasoningModel, 'thinkingLevelMap' | 'compat'>;
+  readonly native: Pick<PiReasoningModel, 'thinkingLevelMap' | 'compat'> & {
+    readonly thinkingFields?: import('../../shared/modelRequestFields').ThinkingFields;
+    readonly googleBudgets?: Record<'minimal' | 'low' | 'medium' | 'high', number>;
+  };
   readonly reasoning: Omit<PublishedCoreReasoningBinding['reasoning'], 'format'>;
 }
 
@@ -225,6 +228,16 @@ export function coreReasoningMatchesEndpoint(binding: Omit<ReasoningEndpoint, 'p
   if (protocol === 'openai-completions') {
     const endpoint = providerReasoningBaseUrl(baseUrl);
     return !!endpoint && endpoint === providerReasoningBaseUrl(binding.baseUrl);
+  }
+  if (protocol === 'google-generative-ai') {
+    const endpoint = (input: string) => {
+      const url = URL.parse(input.trim());
+      if (url && ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash) {
+        return url.href.replace(/\/+$/, '');
+      }
+    };
+    const actual = endpoint(baseUrl);
+    return !!actual && actual === endpoint(binding.baseUrl);
   }
   const url = httpsUrl(baseUrl.trim()) ?? localOllamaUrl(baseUrl.trim());
   if (!url) return false;

@@ -19,6 +19,9 @@ const PENDING_SQL = `json_extract(entry_json,'$.read') IS NOT 1
   AND json_extract(entry_json,'$.wakePaused') IS NOT 1
   AND json_extract(entry_json,'$.initialAssignmentReceipt') IS NULL`;
 const MAILBOX_SCHEMA = `
+  CREATE TABLE IF NOT EXISTS mailbox_delivery_stage (
+    operation_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, draft TEXT NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS mailbox_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS mailbox_message (
     sequence INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, entry_json TEXT NOT NULL, body_path TEXT
@@ -131,6 +134,7 @@ function ledger(db: DatabaseSync): AgentMessageLedger {
 export function readAgentMessageLedger(_root: string, workspaceId: string): AgentMessageLedger { const opened = openMailbox(workspaceId, false); if (!opened) return emptyAgentMessageLedger(); try { return ledger(opened.db); } catch (error) { throw new Error(`邮箱索引读取失败，已保留原文件：${error instanceof Error ? error.message : String(error)}`); } finally { close(opened.db); } }
 export function mailboxEntries(workspaceId: string, query: {
   recipient?: string; sender?: string; askId?: string; pending?: boolean; unread?: boolean;
+  deliveryScope?: string; deliveryRound?: number;
   after?: number;
 }): AgentMessageLedgerEntry[] {
   const opened = openMailbox(workspaceId, false);
@@ -151,6 +155,14 @@ export function mailboxEntries(workspaceId: string, query: {
     if (query.askId !== undefined) {
       conditions.push("json_extract(entry_json,'$.meta.askId')=?");
       values.push(query.askId);
+    }
+    if (query.deliveryScope !== undefined) {
+      conditions.push("json_extract(entry_json,'$.meta.deliveryScope')=?");
+      values.push(query.deliveryScope);
+    }
+    if (query.deliveryRound !== undefined) {
+      conditions.push("json_extract(entry_json,'$.meta.deliveryRound')=?");
+      values.push(query.deliveryRound);
     }
     if (query.pending) conditions.push(PENDING_SQL);
     if (query.unread) conditions.push("json_extract(entry_json,'$.read') IS NOT 1");
@@ -187,6 +199,60 @@ export function readAgentMessageEntry(workspaceId: string, id: string): AgentMes
 function emitChanged(workspaceId: string): void { for (const fn of changeListeners) { try { fn(workspaceId); } catch (error) { console.error('[messageStore] change listener failed', error); } } }
 export function onAgentMessageAppended(fn: AppendListener): () => void { appendListeners.add(fn); return () => { appendListeners.delete(fn); }; }
 export function onAgentMessagesChanged(fn: (workspaceId: string) => void): () => void { changeListeners.add(fn); return () => { changeListeners.delete(fn); }; }
+
+/** A staged return is deliberately outside the mailbox ledger. Neither readers,
+ * outbox pagination, nor an older wake scanner can consume it before activation. */
+export function stageDeliveryMail(workspaceId: string, sessionId: string, operationId: string, draft: string): Promise<void> {
+  return enqueue(agentMessagesFilePath(workspaceId), () => {
+    const { db } = openMailbox(workspaceId, true)!;
+    try {
+      tx(db, () => {
+        db.prepare('INSERT OR IGNORE INTO mailbox_delivery_stage(operation_id,session_id,draft) VALUES(?,?,?)')
+          .run(operationId, sessionId, draft);
+        const saved = db.prepare('SELECT draft FROM mailbox_delivery_stage WHERE operation_id=? AND session_id=?')
+          .get(operationId, sessionId) as { draft: string } | undefined;
+        if (saved?.draft !== draft) throw new Error('Conflicting delivery operation');
+      });
+    } finally { close(db); }
+  });
+}
+
+export function stagedDeliveryMail(workspaceId: string, sessionId: string, operationId: string): string | undefined {
+  const opened = openMailbox(workspaceId, false);
+  if (!opened) return;
+  try {
+    return (opened.db.prepare('SELECT draft FROM mailbox_delivery_stage WHERE operation_id=? AND session_id=?')
+      .get(operationId, sessionId) as { draft: string } | undefined)?.draft;
+  } finally { close(opened.db); }
+}
+
+export function discardDeliveryMail(workspaceId: string, sessionId: string, operationId: string): Promise<void> {
+  return enqueue(agentMessagesFilePath(workspaceId), () => {
+    const opened = openMailbox(workspaceId, false);
+    if (!opened) return;
+    try {
+      opened.db.prepare('DELETE FROM mailbox_delivery_stage WHERE operation_id=? AND session_id=?').run(operationId, sessionId);
+    } finally { close(opened.db); }
+  });
+}
+
+/** Remove only known terminal drafts, without loading their text or scanning the mailbox ledger. */
+export function pruneDeliveryMail(workspaceId: string, discarded: (id: string, op: string) => boolean): Promise<void> {
+  return enqueue(agentMessagesFilePath(workspaceId), () => {
+    const opened = openMailbox(workspaceId, false);
+    if (!opened) return;
+    const { db } = opened;
+    try {
+      const items = db.prepare('SELECT session_id, operation_id FROM mailbox_delivery_stage').all() as
+        { session_id: string; operation_id: string }[];
+      const stale = items.filter(item => discarded(item.session_id, item.operation_id));
+      if (stale.length) tx(db, () => {
+        const drop = db.prepare('DELETE FROM mailbox_delivery_stage WHERE operation_id=? AND session_id=?');
+        for (const item of stale) drop.run(item.operation_id, item.session_id);
+      });
+    } finally { close(db); }
+  });
+}
 function updateEntry(db: DatabaseSync, id: string, update: (entry: AgentMessageLedgerEntry) => AgentMessageLedgerEntry): AgentMessageLedgerEntry | undefined { const row = db.prepare('SELECT entry_json FROM mailbox_message WHERE id=?').get(id) as { entry_json: string } | undefined; if (!row) return undefined; const next = update(decode(row.entry_json)); db.prepare('UPDATE mailbox_message SET entry_json=? WHERE id=?').run(JSON.stringify(next), id); return next; }
 function messageBodyPath(workspaceId: string, messageId: string): string {
   const key = createHash('sha256').update(messageId, 'utf8').digest('hex');
@@ -248,6 +314,7 @@ function bodyFor(workspaceId: string, db: DatabaseSync, entry: AgentMessageLedge
 }
 export class AgentMessageReplyToNotFound extends Error { constructor(replyTo: string) { super(`replyTo 引用的消息不存在：${replyTo}（host.mail.read 可查现有消息 id）`); this.name = 'AgentMessageReplyToNotFound'; } }
 export function appendAgentMessageToStore(_root: string, workspaceId: string, input: AppendAgentMessageInput, options?: {
+  validate?: () => void;
   replyValidated?: boolean;
   reuseInitialAssignment?: boolean;
   resumePaused?: boolean;
@@ -255,6 +322,7 @@ export function appendAgentMessageToStore(_root: string, workspaceId: string, in
 }): Promise<AgentMessageLedgerEntry> {
   const file = agentMessagesFilePath(workspaceId); return enqueue(file, () => { const opened = openMailbox(workspaceId, true)!; let createdBodyFile: string | undefined; try {
     let body: string | undefined; const result = tx(opened.db, () => { if (input.text.length > AGENT_MESSAGE_TEXT_MAX) throw new Error(`信件正文超过 ${AGENT_MESSAGE_TEXT_MAX} 字符，未保存`);
+      options?.validate?.();
       const seq = Number((opened.db.prepare("SELECT value FROM mailbox_meta WHERE key='seq'").get() as { value?: string } | undefined)?.value ?? 0);
       if (!Number.isSafeInteger(seq) || seq < 0) throw new Error('邮箱收件位置无效，需要修复原文件');
       const current = { schemaVersion: 1, seq, messages: [] } as AgentMessageLedger;

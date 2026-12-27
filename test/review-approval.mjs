@@ -4,10 +4,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { createSharedCompiler } from './helpers/shared-compile.mjs';
+import { createEsbuildCompiler } from './helpers/fixture-compiler.mjs';
 const root = process.cwd(), temp = fs.mkdtempSync(path.join(os.tmpdir(), 'review-approval-'));
 try {
-  const compile = createSharedCompiler(root, temp), entry = compile('main/capabilities/executor.ts');
+  const compile = createEsbuildCompiler(root, temp), entry = compile('main/capabilities/executor.ts');
   const source = fs.readFileSync(path.join(root, 'src/main/capabilities/executor.ts'), 'utf8');
   for (const [, exports, name] of source.matchAll(/import \{ ([^}]+) \} from '\.\/hosts\/([^']+)';/g)) {
     if (name === 'sessions') continue;
@@ -79,6 +79,22 @@ try {
   const forged = await invoke('sessions.review', { ...review, initiatedBy: 'human' });
   assert.equal(forged.ok, false, 'public arguments cannot impersonate trusted board invocation');
   assert.equal(merged.length, 3);
+  const { nextBoardItem } = await import(pathToFileURL(compile('shared/boardNext.ts')));
+  delete session.worktreePath; delete session.worktreeBranch; delete session.reviewDeferred;
+  ctx.sessions.setPhase = (_, phase) => { session.phase = phase; };
+  ctx.sessions.setArchived = (_, archived) => { session.archived = archived; };
+  await sessionsHost['sessions.review'](ctx, review, { initiatedBy: 'human' });
+  assert.equal(acceptances.at(-1).actor, 'human');
+  assert.equal(session.archived, true);
+  const outcome = () => nextBoardItem({ ...session, acceptanceLog: acceptances }).state;
+  assert.equal(outcome(), 'accepted');
+  session.phase.ts++;
+  assert.equal(outcome(), 'archived', 'a later manual phase cannot borrow an earlier acceptance');
+  session.archived = false;
+  session.phase = { value: 'needs_you', ts: Date.now() };
+  assert.ok((await scheduler('sessions.review', review)).ok);
+  assert.equal(acceptances.at(-1).actor, 'scheduler');
+  assert.equal(outcome(), 'verified');
   assert.equal(notices.length, 2, 'only successful scheduler merges emit scheduler notifications');
   assert.equal(confirmations.length, 0, 'scheduler integration adds no model or human confirmation');
   console.log('review-approval: bound scheduler integration, board identity, red gates and acceptance notes passed');

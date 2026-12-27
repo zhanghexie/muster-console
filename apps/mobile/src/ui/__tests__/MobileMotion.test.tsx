@@ -1,7 +1,7 @@
 /// <reference types="jest" />
 
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
-import { AccessibilityInfo, Animated, Dimensions, Modal, Text } from 'react-native';
+import { AccessibilityInfo, Animated, Dimensions, Modal, Platform, Text } from 'react-native';
 import type { MobileDevice, MobileModel, MobileOpenThread } from '../../model';
 import { MobileRoot } from '../MobileRoot';
 import { MobileMotionProvider, MotionPanel } from '../motion';
@@ -306,4 +306,29 @@ test('the processing notice finishes its exit and skips later transitions with r
   view.rerender(thread(false));
   expect(screen.queryByText('处理中…', { includeHiddenElements: true })).toBeNull();
   expect(timings).toHaveLength(before);
+});
+
+test('iOS restricts back to the screen edge, rejects diagonal gestures and supports cancellation', () => {
+  jest.replaceProperty(Platform, 'OS', 'ios');
+  render(<MobileRoot model={model} />);
+  fireEvent.press(screen.getByTestId('add-first-device'));
+  fireEvent(screen.UNSAFE_getByType(Modal), 'show');
+  const edge = screen.getByTestId('detail-back-edge');
+  expect(edge).toHaveStyle({ left: 0, width: 16 });
+  function gesture(name: string, pageX: number, pageY: number, timestamp: number) {
+    fireEvent(edge, name, { nativeEvent: { touches: [{}], pageX, pageY, timestamp } });
+  }
+  gesture('responderGrant', 5, 200, 10);
+  gesture('responderMove', 50, 250, 120);
+  gesture('responderRelease', 290, 250, 160);
+  expect(screen.getByTestId('pair-paste-input')).toBeOnTheScreen();
+  gesture('responderGrant', 5, 200, 200);
+  gesture('responderMove', 64, 200, 400);
+  gesture('responderRelease', 65, 200, 420);
+  expect(screen.getByTestId('pair-paste-input')).toBeOnTheScreen();
+  expect(timings.at(-1)?.config.toValue).toBe(0);
+  gesture('responderGrant', 5, 200, 500);
+  gesture('responderMove', 80, 200, 560);
+  gesture('responderRelease', 81, 200, 570);
+  expect(screen.queryByTestId('pair-paste-input')).toBeNull();
 });

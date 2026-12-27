@@ -44,6 +44,10 @@ AI Office 单列为独立任务连接器。邮箱支持普通收发，远程输�
 
 来源、全局 Channel、工作区绑定、消息和外发收据保存在 `logical-channels.sqlite`。同一工作区的多个 Channel 引用同一来源时，共享入站的已读和处理状态。各工作区分别维护已读、处理和通知。数据库 v1 → v2 把原工作区 Channel 加入全局目录并保留原所属区绑定、消息状态及回执。v3 增加绑定时间、来源加入时间及旧来源通知引用。原来源的远程授权继续识别原操作者，聊天内可选择工作台目标。移除传输账号会退役来源和远程授权，保留历史。远程绑定另存 `remote-bindings.json`，临时码只在内存。执行前保存消息身份哈希，该远程回执保留 30 天，最多 20,000 条。存储损坏、版本未知或回执写入失败会拒绝新操作并保留原件。
 
+远程委派沿用桌面配对身份。`sessionAuthority.messagingDeliveryScope` 对平台、账号、会话、线程、群聊或私聊、发送者和当前配对 ID 计算摘要。`WorkbenchMessagingHost` 通过 `sendWorkbenchRemote`、调度回合作用域和工具网关传递该摘要。配对后的请求 ID 同时绑定来源和配对代际。模型参数、调度展示记录和普通重试无法授予或恢复这一身份。调度分支可以由多个群共用，交付权属还须匹配配对摘要。队列恢复前由 `RemoteBindingService.isRemoteDeliveryAuthorized` 对照仍有效的绑定。撤权或重新配对后不能沿用旧请求的权限。
+
+已配对的工作台调度请求可用 `current` 或 `current:N` 选择本次授权入站文字或整行，按 [原文来源](scheduler-session-storage.md#调度委派的原文来源) 设置验收条件。宿主核对同一请求的用户与助手 ID、注入前正文摘要、调度分支和有效配对。普通 Channel 通知、身份不完整的恢复回合、直接绑定 Worker 的聊天不提供该权限。旧片段只供同一请求、分支和配对下的修订引用。Worker 回读需仍在原交付授权内，其他群通过 `/bind` 打开同一 Worker 也拿不到这项授权。远程回合只能读取该配对所拥有的原句引用与[交付差量](scheduler-prompt-injection.md)。差量在工作区、分支、配对授权及当前助手回合均匹配时才进入模型输入。配对变更或撤权后不再沿用旧的差量确认。回归见 `test/delivery-sources.mjs`、`test/messaging-remote-binding.mjs`、`test/workbench-messaging.mjs`、`test/scheduler-turn-workspace.mjs`。
+
 本轮工作台路径以文字遥控与 PTY 截图为验收范围；上游富媒体、互动卡片、远端审批/提问和 Office 专属附件能力不能据此视为新工作台路径已完成。`sessionAttachments`/`sessionArtifacts` 仍服务 Office 独立任务：结果文件只允许本回合真实改写且回答明确链接的文件，按路径、文件身份和大小检查后发送。不能把旧专属 Session 测试当作普通 IM 遥控的验收证据。
 
 ## 配置、凭据和管理 IPC
@@ -75,6 +79,7 @@ AI Office 单列为独立任务连接器。邮箱支持普通收发，远程输�
 - iMessage 仅 macOS，使用信息 App、消息数据库及 AppleScript，需要完整磁盘访问和自动化权限。发送带 `🤖 Muster` 标记，接收同时过滤新标记与此前发送的 `🤖 DSH`，避免自聊回声。Windows 和 Linux 显示平台限制。
 - QQ 手动 AppID/Secret 使用正式 SDK。扫码组件 `@tencent-connect/qqbot-connector@1.2.0` 的元数据为 UNLICENSED，不随产品分发；缺失时显示自行安装官方组件的指引。
 - WhatsApp 使用上游 Baileys 的 linked-device 接入。Matrix E2EE 保留上游实验边界，Olm WASM 随运行依赖加载。邮箱按上游条件使用 IMAP/SMTP 或外部 Agently。普通 `From` 和 `Authentication-Results` 头不能用于授权远程输入。
+- 飞书 Node SDK 1.78.0 的 `detachSocket` 负责接收废弃连接的错误。构建时 `lark-sdk-handshake-patch.mjs` 为它补回关闭监听，追踪握手中的 socket，在获取配置与连接完成后核查连接代次。旧请求不能覆盖新连接，`closeAndWait` 确认关闭后才释放账号。补丁在 CommonJS 与 ESM 两份源码上都逐项校验，升级时执行 `test/messaging-logical-delivery.mjs` 和 `test/messaging-bundle.mjs`。
 - 独立 `FeishuBridge` 已删除，飞书遥控统一使用 Channel 授权和 `WorkbenchMessagingHost`。旧手机飞书或邮箱连接可作为 Channel 来源，由原消费者继续收取。原手机飞书的远程输入限已验证的普通聊天，线程继续走原收件路径。飞书 CLI 与 SDK 按实际 AppID 仲裁收件，标准 IMAP 按主机、端口、登录名和文件夹仲裁，确认原连接退出后释放所有权。IMAP 判定仅规范化主机大小写、末尾点和 `INBOX` 大小写，登录名与其他文件夹逐字比较。邮箱别名、域名别名及其他平台账户无跨连接身份合并。
 - 在全局设置新接入的平台账号由主进程持有，独立于工作区。旧手机来源在全局目录中仍指向原工作区的连接器、凭据、游标和历史。原工作区未打开时，桌面来源会提示重开原工作区，或连接新账号后替换来源。可在「设置 → Channels → 连接账号 → 已有连接」检查原连接。访问原历史仍依赖原工作区。
 - 未接入生产的原生 `ConversationRouter`、SQLite 受理账本和连接管理合同实现已清除。当前渠道桥使用自己的状态与队列；不能据此认定所有渠道已有 SQLite inbox/outbox、消费游标事务或跨重启恰好一次。

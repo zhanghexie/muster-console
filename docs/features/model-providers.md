@@ -51,12 +51,16 @@
 UI updateLlm（本地草稿）
   → 保存 → IPC config:update（ipc/workspaces.ts）
   → ConfigManager.update → normalizeConfig（normalizeProvider 白名单重建，thinking 在列）
-  → llm 变化时 syncPiConfigFromApp → userData/muster-core/models.json + auth.json
+  → llm 变化时 syncPiConfigFromApp → userData/muster-core/models.json（无托管 Key）+ 清理 auth.json 中对应的旧 Key
     + settings.json（shellPath；请求级重试预算 syncPiRetrySettings：
       enabled/maxRetries=6/baseDelayMs=2000 ≈ 累计 126s，用户手工配过 retry.maxRetries 则尊重）
   → 当前回合继续；下一轮按实际连接配置摘要判断是否重建
 消费方：resolveLlmConfig（调度/GUI 会话/headless/文本工具等）
 ```
+
+[账号同步](account-sync.md)的「模型配置」包含内置与自定义服务商、HTTPS Base URL 和中转路径、服务商与模型的显示名称。API Key 按服务商单独勾选。同一实例的两端地址不一致时，保留现状或在预览中成组选定地址和对应的 Key。本机地址、含登录信息或查询参数的 URL、OAuth 凭据和请求补丁留在本机。
+
+首次选择[同步模型 Key](account-sync.md)并确认，或在新电脑通过邮箱和密码自动导入已同步的 Key 时，`ConfigManager.protectModelKeys` 将本机模型凭据交给系统凭据库保护。此后桌面设置取得绑定端点的临时引用，模型表单支持原值保留、替换和清空。配置保存、拉取目录和连接测试在主进程解析引用。Core 运行时由 `agent/piRuntimeCredentials.ts` 为每个连接提供只读凭据，读取前检查 `models.json` 的服务商摘要。`piConfigSync.ts` 保留无关手工配置。
 
 **注意（2026-09-05 修复的回归）**：`normalizeProvider` 曾按白名单重建 provider 而
 `thinking` 不在名单里——load/update 都过 normalize，导致思考配置在保存/重启后静默丢失。
@@ -79,7 +83,7 @@ Pi 配置同步按协议处理 Base URL：`anthropic-messages` 保留网关前�
 必须保留此前缀。其他协议保留现有的 `/vN` 检测及 `/v1` 补全（归一化真源
 `normalizePiBaseUrl` 在 `shared/piCatalog.ts`，同步/探针/设置页目录判定三处共用）。
 小米的默认 `thinkingFormat:'deepseek'`、`requiresReasoningContentOnAssistantMessages`
-与 `off:null` 映射只用于 `openai-completions`；用户显式配置的五档映射仍跨协议透传。
+与 `off:null` 映射只用于 `openai-completions`；用户显式配置的五档映射仍跨协议使用，Google 只保留模型支持的值。
 同步回归见 `test/flexible-llm.mjs`。
 
 pi 目录分支按「id 命中目录 **且** baseUrl 与目录官方端点一致（归一化比对）」判定
@@ -96,7 +100,8 @@ pi 目录分支按「id 命中目录 **且** baseUrl 与目录官方端点一致
 [首次设置](first-run.md)直达模型服务商设置，在同一页面添加多个模型、测试与保存。设置页用当前草稿，通过 `config:testLlm` 调用 `agent/openaiClient.ts`。`llm.testConnection` 也调用该探针，显式传入的模型优先。两条入口均优先使用本供应商已选中的模型，其次取本供应商首个可用的已配置模型。
 
 - 有模型时发送小型推理请求。Anthropic Messages 请求 `{base}/v1/messages`，保留网关前缀、原生鉴权和必需的 `max_tokens`。OpenAI Responses 请求 `{base}/responses`，保留 `max_output_tokens`，设置页可从匹配端点的目录模型取得此协议。Chat Completions 请求 `{base}/chat/completions`，用 `normalizePiBaseUrl` 补齐版本路径。OpenAI 官方以 `max_completion_tokens` 限制输出，DeepSeek 官方用 `max_tokens`，其他兼容端点的常规探针先只发 `model` 和 `messages`，由端点决定输出预算。
-- 未选模型的新建 OpenAI 兼容配置使用同一端点的 `GET /models`，官方 DeepSeek 使用根路径 `/models`。验证通过时显示「模型列表可访问」，结果只确认列表接口。列表缺失、空列表或无法使用列表探测时，引导到模型列表选择或添加。探针不写入草稿、目录缓存或默认模型。思考差分探针必须有模型，沿用其 completions/responses 请求。
+- 未选模型的新建 OpenAI 兼容配置使用同一端点的 `GET /models`，官方 DeepSeek 使用根路径 `/models`。验证通过时显示「模型列表可访问」，结果只确认列表接口。列表缺失、空列表或无法使用列表探测时，引导到模型列表选择或添加。探针不写入草稿、目录缓存或默认模型。思考差分探针必须有模型，按实际协议构造请求。
+- Google 原生协议使用 `x-goog-api-key`，有模型时请求 `POST /models/{model}:generateContent`，无模型时请求 `GET /models`。普通连通测试合并该模型的固定请求字段，不选择思考档位。调度工具的 `thinkingProbe` 按模型规格校验后发出单个请求，读取 `usageMetadata.thoughtsTokenCount` 和 `candidatesTokenCount`，不支持的档位在本地拒绝。
 - `default`、`undefined` 和空白一律不作为探针模型。HTTP 错误保留状态与原始正文的现有 300 字符展示，遮蔽回显的凭据。`404 model_not_found` 同时提示选择或添加有权限的模型。探针沿用 12 秒超时且不跟随重定向。
 - Chat Completions 仅在 HTTP 400、`error.code === "unsupported_parameter"` 且 `error.param === "max_tokens"` 时尝试切换为 `max_completion_tokens`。初次请求已用新字段时无需重试。切换最多一次，两次共用原超时、端点和凭据。日志只记录 HTTP 状态与字段切换动作。切换后仍失败会同时保留两次的错误正文并给出核对地址和 API 格式的指引。`src/main/agent/openaiChatCompletions.ts` 也处理思考差分探针、扩展文本 LLM 和划词工具收到的同形拒绝，保持它们原有的输出预算。
 - `llm.upsertProvider` 新建时允许空模型列表。Core 对话和调度运行时解析跳过历史占位值，无可用模型时本地提示配置。兼容配置镜像只带有效默认模型，扩展文本 LLM 也会在发请求前检查模型 ID。
@@ -109,7 +114,7 @@ pi 目录分支按「id 命中目录 **且** baseUrl 与目录官方端点一致
 
 Core 使用安装包内置的 Pi 目录及按供应商发布的 Pi 公开分片。分片按 `Last-Modified` 与内置版本和已加载快照比较，缓存可跨重启复用。设置和 Core 同时采用同一官方固定端点、当前支持协议的新模型与协议变更，已匹配的模型在后续回合使用新协议。官方 OpenAI 首次配置前也会后台更新，其他已配置供应商随目录周期更新，设置中的「刷新目录」也会更新匹配的官方分片。第三方网关和账号端点沿用各自配置或内置路由。设置里的 40 个 Pi API Key 预设使用这一数据源。OpenCode、OpenCode Go 和 Radius 预填公共地址。Azure OpenAI、Bedrock、Vertex、Cloudflare Workers AI 与 AI Gateway 接受账号端点，匹配官方 URL 形态后沿用模型协议。对 Azure 自定义部署名仍需用实际部署对应的模型身份。 [Pi OpenAI 公开目录](https://pi.dev/api/models/providers/openai?types=chat)。回归 `test/official-model-catalog-routes.mjs` 覆盖目录更新、端点隔离、连接重建标识和实际 SDK 请求
 
-`scripts/build-core-reasoning-catalog.mjs` 从 Pi、Models.dev v2 和目录仓库的 `data/model-capabilities.json` 生成 `reasoning-v2.json`。`models` 提供思考覆盖，`capabilities` 按实际端点、协议和精确模型 ID 提供 `contextWindow`、`input` 和来源。官方核验的字段覆盖同端点的上游数据，未知规格使用本机 SDK 的同端点条目或保底。`input` 可包含 text、image、audio、video、pdf。旧客户端沿用原字段，新客户端随已有请求读取规格；一次客户端升级后，模型数据可继续单独发布。 [线上目录 v2](https://muster-model-catalog.pages.dev/reasoning-v2.json) · [上游许可](https://muster-model-catalog.pages.dev/reasoning-v2-licenses.txt) · [Models.dev schema](https://github.com/anomalyco/models.dev/blob/dev/packages/core/src/schema-v2.ts)
+`scripts/build-core-reasoning-catalog.mjs` 从 Pi、Models.dev v2 和目录仓库的 `data/model-capabilities.json` 生成 `reasoning-v2.json`。Pi 模型来源和许可链接按生成时实际加载的 `pi-ai` 包版本标记。`models` 提供思考覆盖，`capabilities` 按实际端点、协议和精确模型 ID 提供 `contextWindow`、`input` 和来源。官方核验的字段覆盖同端点的上游数据，未知规格使用本机 SDK 的同端点条目或保底。`input` 可包含 text、image、audio、video、pdf。旧客户端沿用原字段，新客户端随已有请求读取规格；一次客户端升级后，模型数据可继续单独发布。 [线上目录 v2](https://muster-model-catalog.pages.dev/reasoning-v2.json) · [上游许可](https://muster-model-catalog.pages.dev/reasoning-v2-licenses.txt) · [Models.dev schema](https://github.com/anomalyco/models.dev/blob/dev/packages/core/src/schema-v2.ts)
 
 `muster-model-catalog` 的 `main` 发布两个版本。`v1/reasoning.json` 存放需优先应用的逐模型核验规格。`reasoning-v2.json` 刷新 Pi 快照与 Models.dev 补充。对现有序列化形态增加模型、档位和默认值可独立发布。来源核查、生成、客户端校验和 Pages 发布流程见 [Muster 模型目录维护技能](../../.agents/skills/muster-model-catalog/SKILL.md)。 [目录仓库](https://github.com/zhanghexie/muster-model-catalog) · [线上核验条目](https://muster-model-catalog.pages.dev/v1/reasoning.json)
 
@@ -122,6 +127,40 @@ OpenAI Chat Completions 模型可使用供应商自己的档位声明。核验�
 `getConfiguredCoreReasoning` 用已配置端点、协议和模型 ID 查找能力。适用时依次使用 v1 核验条目、已有自定义映射、Ollama 实测、Models.dev 补充、Pi 公开分片和内置 Pi。模式保存的旧 `reasoning: false` 不会遮住匹配到的档位。SDK 同步与档位解析共用账号端点规则。Pi 快照提供原生序列化及 SDK 默认。补充条目选择枚举、布尔开关或范围内的三个透明预算值，使用对应的 `thinking.type`、`enable_thinking`、`reasoning_effort`、`reasoning.effort` 或 `thinking_budget`。不支持强度时沿用厂商默认行为。
 
 较旧的 v1 线上目录缺少某个模型时，仍可命中安装包中较新的核验条目。北京 Token Plan 的 Chat Completions `glm-5.4` 只声明 `low`、`high`、`max`。跟随默认时省略 `reasoning_effort`，手动选择按原值下发。端点隔离、旧目录覆盖和实际请求体由 `test/core-reasoning-catalog.mjs` 验证。 [Token Plan 模型清单](https://help.aliyun.com/zh/model-studio/token-plan-personal-overview)
+
+### Google 原生协议的思考强度
+
+Core 聊天和调度共用 `piConfigSync.ts` 的 `getConfiguredCoreReasoning`。Pi 1.11.0 支持按目录的 `compat.thinkingConfig` 选择字段，`piReasoningCatalog.ts` 对 Google Generative AI 和 Vertex 只接受该字段的 `level` 和 `budget` 两种值。旧分片缺字段时查内置模型。仅靠 SDK 按 ID 推断会让 Helium、Pro Latest 和 Robotics ER 2 各档都发出相同的动态预算。
+
+- **等级**。按目录提供的实际档位发送 `generationConfig.thinkingConfig.thinkingLevel`，例如 3.1 Pro 支持 LOW、MEDIUM、HIGH，Helium 还支持 MINIMAL 和 XHIGH。MINIMAL 不表示关闭。[Google 思考等级](https://aistudio.google.com/docs/thinking#thinking-levels)
+- **预算**。2.5 系列通过 `thinkingBudget` 发送 token 数，选择器显示每档预算。minimal、low、medium、high 对应 Pro 的 128、2048、8192、32768，Flash 的 128、2048、8192、24576，Flash-Lite 的 512、2048、8192、24576。「动态预算」发送 -1，只有 Flash 和 Flash-Lite 提供「关闭」（0）。[Google 预算规则](https://docs.cloud.google.com/gemini/platform/models/capabilities/thinking)
+- **默认**。`piReasoning.ts` 在每轮请求构造时应用选择。没有会话、配置或模式覆盖时省略等级和预算，保留思考摘要及其它生成参数。切回默认会清除上一轮的显式值。切换等级不重建连接，修改模型思考规格会更新连接身份。
+- **中转站**。选择 `google-generative-ai` 并填写中转站提供的完整 Base URL（含版本路径）。标准 Gemini ID 自动匹配 Google 目录，也接受 `models/` 或 `google/` 前缀。若使用部署别名，在「编辑模型配置 → 高级 → Google 思考规格」选择实际模型。保存字段为 `models[].googleThinkingModel`，仅借用指定模型的思考能力，保留实际请求地址、模型 ID、密钥及其他参数。显式模板优先于旧服务商五档映射，恢复自动后仍尊重已有映射的有效档位。未知 ID 无映射时不列出猜测的档位。OpenAI 兼容路由仍按自己的协议处理。同一字段可在 `llm.upsertProvider` 中更新，缺省保留，传 null 清除。
+- **验证**。`test/google-reasoning.mjs` 使用假密钥、隔离目录和真实 Pi SDK 逐档截获最终请求，覆盖官方模型、在线新增型号、网关和别名。`test/llm-connection.mjs` 覆盖 Google 请求路径、认证、用量与不支持的档位。`test/unit/model-provider-catalog.spec.tsx` 和 `test/e2e/provider-model-catalog.spec.ts` 覆盖草稿、保存、重载、选档及请求。外部中转站是否执行声明的参数需要其服务端验证。
+
+### 自定义请求字段
+
+在「设置 → 模型与输入 → 编辑模型配置 → 高级」直接填写最终 HTTP 请求体中的 JSON 字段。每个模型独立设置，适用于 Core 聊天与调度的 Google Generative AI、目录中的 Google Vertex、OpenAI Chat Completions、OpenAI Responses、Anthropic Messages、Mistral Conversations 和 Azure OpenAI Responses。此处不配置请求头、地址或媒体生成接口。
+
+- 「固定请求字段」对应 `models[].requestFields`，每次请求都会合并。只填这一项时，原有的思考规格及选择器继续工作。
+- 「按思考档位发送」对应 `models[].thinkingFields`，键名按填写顺序成为思考强度选项。选项取代自动识别、Google 模板和旧协议映射。此时 SDK 不再自动推断思考字段。未选择且无配置或模式默认档时仅合并固定字段。清空文本框可分别恢复默认，已选择的模板会保留。
+- 合并顺序为 SDK 生成的请求体、固定字段、所选档位字段。对象递归合并，数组和标量整体替换，`null` 删除同名字段。使用真实字段名和嵌套结构，点号不展开。例如 Google 的参数写在 `generationConfig` 下。
+- 示例中固定字段开启摘要。选择 `fast` 或 `deep` 后，预算与摘要同在 `generationConfig.thinkingConfig` 中。服务商或模型需支持所填字段和取值。
+
+```json
+{
+  "id": "deployment",
+  "requestFields": { "generationConfig": { "thinkingConfig": { "includeThoughts": true } } },
+  "thinkingFields": {
+    "fast": { "generationConfig": { "thinkingConfig": { "thinkingBudget": 512 } } },
+    "deep": { "generationConfig": { "thinkingConfig": { "thinkingBudget": 12288 } } }
+  }
+}
+```
+
+`ModelRequestFields.tsx` 在模型弹窗保存时校验草稿，外层设置保存后经 `config:update` 持久化。整份 JSON 编辑、`normalizeModel`、`llm.upsertProvider` 共用 `src/shared/modelRequestFields.ts` 的检查。每框最多 32,768 个序列化字符。允许 1 至 32 个档位，名称满足 `^[a-z][a-z0-9_-]{0,127}$`，值是 JSON 对象。消息、工具、模型、流式开关、常见认证字段和原型相关键受保护。字段内容在配置读取和请求查看器中可见，请勿填写机密。工具更新相同模型 ID 时，省略这两个字段会保留原值，传入 `null` 清除。
+
+`piConfigSync.ts` 优先生成显式档位描述，`piReasoning.ts` 选择本轮字段。GUI Worker 通过连接 DTO 接收选中模型的固定字段和思考能力，调度从解析后的模型取得同一配置。`piRequestFields.ts` 在模型、服务商、协议和端点匹配时为本轮 SDK 请求封装 fetch，在 SDK 序列化后合并，以免未知字段被 SDK 丢弃。连通测试和受支持的 `thinkingProbe` 使用同一合并逻辑，模型列表请求不携带这些字段。修改配置会更新模型连接身份。回归见 `test/model-request-fields.mjs`、`test/model-request-capture.mjs`、`test/llm-connection.mjs` 和上述组件及 Electron 测试。
 
 ## 目录未覆盖时的思考强度映射
 
@@ -152,6 +191,8 @@ qwen → `enable_thinking`、string-thinking → `thinking:"值"`。
 ## Agent 工具面（capabilities）
 
 公开入口 `host.llm.run({action,params})` 按动作校验字段。未知字段在执行前被拒绝，服务商模型、思考映射和探针的子字段也参与验证。Worker 只开放 `quota`。
+
+调度按 [llm 技能](../../resources/skills/llm/SKILL.md) 读取和修改已有模型，安装路径为 `~/.muster/skills/llm/SKILL.md`。更新随应用分发的源文件时同步提高 `x-muster-version`。修改单个模型优先基于完整配置和读取版本提交，避免 `upsertProvider` 的 `models` 整表替换移除其他模型。`testConnection` 不接受内联自定义字段。保存并回读后用 `providerId` 和 `model` 测固定字段，再按配置的档名传 `thinkingProbe.effort`。HTTP 成功仅说明端点接受请求。`test/host-llm-run.mjs` 在隔离目录升级旧技能，直接取文档示例验证配置、分档请求和回滚。
 
 | 工具 | 危险 | 说明 |
 |---|---|---|
@@ -210,7 +251,7 @@ qwen → `enable_thinking`、string-thinking → `thinking:"值"`。
 
 ## 附件与原生输入配置
 
-模型高级选项仅配置原生音频/视频/文档能力、MIME 白名单、混合媒体限制与视频传输方式，保存为 LlmModelConfig.attachments；图片能力沿用 multimodal。AI 工具 llm.upsertProvider 提供显式 schema，并在后端严格校验，错误类型或全局预算/工具路径字段会拒绝保存。能力按字段合并，未提供的保留，false 可显式关闭；llm.listProviders 返回同一能力结构。预览页数、文件/图片/文字限制及抽帧策略属于 AppConfig.attachmentProcessing，在模型与输入设置编辑，所有模型与会话共用。
+模型高级选项中的附件区域配置原生音频/视频/文档能力、MIME 白名单、混合媒体限制与视频传输方式，保存为 LlmModelConfig.attachments；图片能力沿用 multimodal。AI 工具 llm.upsertProvider 提供显式 schema，并在后端严格校验，错误类型或全局预算/工具路径字段会拒绝保存。能力按字段合并，未提供的保留，false 可显式关闭；llm.listProviders 返回同一能力结构。预览页数、文件/图片/文字限制及抽帧策略属于 AppConfig.attachmentProcessing，在模型与输入设置编辑，所有模型与会话共用。
 
 实际发送取当前会话覆盖/模式指定模型；预处理期间配置改变则拒绝本次受理并保留草稿。只有模型声明和适配器均支持的类型才原生发送。配置项不代表远端能力探测，协议矩阵和生命周期见 [多模态输入](multimodal-input.md)。
 

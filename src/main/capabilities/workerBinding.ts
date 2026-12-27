@@ -35,6 +35,9 @@ export function bindWorkerToolArgs(
 ): Record<string, unknown> {
   // 内部信封字段的清单与 run 入口/投影路由共用（internalEnvelope），不要在此另写一份。
   const out: Record<string, unknown> = stripInternalEnvelope(args ?? {});
+  if (toolName === 'sessions.interrupt' && out.sessionId !== undefined) {
+    throw new Error('Workers can only cancel their own delegation with queueId and queueRevision.');
+  }
   const binding = hostToolBinding(toolName);
   if (binding === 'actor') {
     out[ACTOR_SESSION_ID_ARG] = sessionId;

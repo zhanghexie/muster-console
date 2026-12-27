@@ -14,7 +14,11 @@
 
 图的 `agent` 和 `repeat` 节点可以继承角色默认 `routing`，也可在节点上完整覆盖。`tier` 和 `targetRef` 走现有选档和引用，显式 `model: {providerId, modelId}` 解析为 Muster Core 精确选择。工作流配置页复用 Worker 候选选择器，选中的 Harness、GUI/CLI、具体模型和可用参数以 `routing.target` 保存，派发时对当前默认源重新校验。精确路由失败会报告原因。档位列表使用 `workerRouting:tiers` 返回工作区有效配置摘要。[图工作流](workflow-graphs.md)
 
-Worker 用 `asSubagent:true,inherit:true` 继承可信父会话的兼容启动设置，调用时省略 `target`。宿主使用经认证的 Worker 绑定确定父会话。继承创建后的回执及 `sessions.observe` 提供子会话的 `routing.resolved.config`，包括运行时与可确认的模型设置。指定子代理的 Harness 或型号时，传 `asSubagent:true,target:{targetRef}`。处于「完全访问」的 Muster Core 父会话可以创建跨 Harness 子代理。宿主核对同一工作区和来源目录，在预检和会话持久化前复核父会话的生效权限。目标使用自己的常规启动权限，父子关系、隔离范围和首条任务沿用统一创建管线。受限 Core 和外部 Harness 的权限继承限兼容运行时及 ACP preset。改 preset 或模型后清除不兼容的旧参数，Pi persona 单独选择。
+Worker 用 `asSubagent:true,inherit:true` 继承可信父会话的兼容启动设置，调用时省略 `target`。宿主使用经认证的 Worker 绑定确定父会话。继承创建后的回执及 `sessions.observe` 提供子会话的 `routing.resolved.config`，包括运行时与可确认的模型设置。指定子代理的 Harness 或型号时，传 `asSubagent:true,target:{targetRef}`。按配置池选型时传 `asSubagent:true,target:{tierId}`。两种方式都支持跨 Harness 创建。
+
+默认关闭「配置权限」（`configurePermissions` 缺省或 `false`）。此时所有接入派活工具的 GUI、ACP 和 CLI Worker 都可以在当前来源直接启动其他已启用 Harness 的子代理，例如 Codex 派给 Muster Core 的 DeepSeek Flash。宿主按最高权限处理这次派活，跳过父会话的 GUI 模式和原生权限查询。子代理按目标适配器的自动策略启动，父子关系、隔离范围和首条任务沿用统一创建管线。
+
+宿主在预检和会话持久化前复核父会话仍有效、同工作区同来源，并重读权限开关。用户开启「配置权限」或当前运行中的交接绑定了单独授权时，跨 Harness 创建仍要求宿主确认「完全访问」。同 Harness 的权限继承限兼容运行时及 ACP preset。改 preset 或模型后清除不兼容的旧参数，Pi persona 单独选择。
 
 宿主分别解析精确引用和权限。调度用引用或档位创建顶层 Worker，以及获准的新建跨 Harness 子代理，按目标适配器采用常规自动权限策略。Core 取 `auto`，Claude 取 `bypassPermissions`，ACP 从原生目录选择已知免审批档并保留引擎的 `plan`。同 Harness 委派使用调用者的权限设置，外部原生设置须来自同源会话的可传递确认值。
 
@@ -27,6 +31,24 @@ Worker 用 `asSubagent:true,inherit:true` 继承可信父会话的兼容启动�
 输入区的配置胶囊和普通聊天正文显示所选配置。提交时宿主校验引用，并按接收者展开模型输入。调度通过 `host_sessions_create` 创建 Worker，GUI/ACP 或 CLI Worker 创建子代理时在同一调用中带 `asSubagent: true`。MCP 客户端使用实际注册的工具名称。提示提供直调的 JSON 参数，以用户交付要求填写 `task`，按任务选择 `shared` 或 `isolated`，并原样传入 `target.targetRef`。精确引用使用已选配置，省略 `inherit` 和内联启动字段。用户实际要求派活时才调用该工具，跨 Harness 子代理的权限条件见上文。
 
 普通发送、调度与 Worker 的立即插话、CLI 提交及 GUI 邮箱回退都传入明确的接收者类型。草稿和队列保留原始引用，注入说明随实际提交给模型的文本记录。`test/composer-tools.mjs` 用实际工具 schema 校验两种调用示例和输入接线。
+
+## 已接受的排队委派
+
+普通委派由 `delegateTask` 共用工作区并发位。调度和 Worker 取受信任的会话、分支、回合及工具调用标识，桌面沿用 `submissionId`，画布交接沿用预留会话 ID。缺少稳定身份时由宿主生成 `requestId`。同一工作区内，同键同输入复用已有回执，任务、附件或权限参数改变则拒绝复用。直接启动只在会话上保留创建键与请求指纹。图工作流、外部 CLI run 在内部适配层指定各自的恢复负责人，继续用旧出队回调和取消桥。空会话、Shell 和没有任务的启动不保存委派正文。
+
+等待并发位的普通请求由 `delegateStore.ts` 在应用 `event-log` 库的私有表中提交。`delegate_queue` 保存版本化输入与回执，`delegate_queue_files` 保存附件字节，普通事件查询和订阅均看不到这些表。摄取范围包括任务文本、可恢复选项、来源与隔离组、指派角色、候选档及授权指纹。验收要求只存引用。凭据、环境变量、回调及短期令牌不进入快照。每次写入比较当前修订，提交后才能发布内存队列或返回 `queued`。未决及待核对项合计最多 1024 条，正文和附件合计最多 1 GiB。存储不可用、超限或附件无法冻结均拒绝新入队。已交接、取消及已知失败的最小回执保留七天，过期后查旧 ID 返回未知。已有会话仍可用创建键定位。
+
+`delegateRecovery.ts` 负责启动对账，`delegateQueue.ts` 继续负责原工作区 FIFO、目录占用、在途预留和 `notifyDelegateSlotFreed`。重启不抢焦点。恢复重绑原 Worker 身份与工作区，父会话、真实目录、权限、启动配置或候选版本变化时停止。关闭工作区暂停出队，重开复查，删除则撤销。远端旧授权未能重建时保留待核对状态。普通无路由请求只有在尚未提交资源或已证实完整回滚时才能回到队尾，最多重试三次，重启保留计数。
+
+| 最后阶段 | 恢复行为 |
+| --- | --- |
+| `queued` / `launching.claimed` | 重建原顺序和预留 ID。 |
+| `launching.creating` | 核对注册表和预留 ID。无法排除残留隔离树时进入 `blocked`。 |
+| `launching.registered` | 严格注册已提交。确认身份、归属和未启动证据后，仅在原会话补首信。 |
+| `launching.gui` / `launching.pty` | GUI 核对稳定消息 ID 对应的 `gui.task` 语义提交或旧邮箱回执。PTY 在解析启动命令前记录可能已送达。未取得证据则 `blocked`，禁止重发。 |
+| `handedOff` / `cancelled` / `failed` | 只保留查询与去重回执。交接成功不代表任务完成。 |
+
+精确查询、列举、撤销和 `previousQueueId` 显式重新派发见 [会话观察](scheduler-observe.md)。故障诊断只记录队列标识与失败分类，调度差量从 `delegateProblems.ts` 的内存投影读取。IM 任务经 `ctx.isRemoteDeliveryAuthorized` 复核原绑定，摘要缺失、撤销或读取失败时拒绝启动。领取请求和首次提交前均复查原调度分支与当前授权。带验收要求的任务还会用 `readRequirements` 核对原消息，覆盖处理附件或准备 CLI 参数期间发生的修改。只打开 GUI 且未发送消息的注册记录仍可恢复，已出现其他回合信号的记录暂停核查。回归见 `test/delegate-recovery.mjs`、`test/delegate-launch.mjs` 和 `test/delivery-gui-binding.mjs`。
 
 ## 运行与交接
 
@@ -46,7 +68,7 @@ Core 在同一次受管请求的 OpenAI Completions、Responses 和 Anthropic Me
 
 路由状态有两个不同的消费面，别混为一谈：
 
-- 观测面（拉）：`sessions.observe` 的 routing 回执与 `routeAttempts` 保留所选模型、档位、尝试与故障原因，供人或调度主动诊断。可用时 `providerError` 提供 HTTP 状态、错误码与脱敏消息。全局看板卡片不展示模型路由摘要或尝试详情折叠块，状态与自由视图均聚焦任务和会话状态。读取到「交付不确定」不代表有人被叫醒。
+- 观测面（拉）：`sessions.observe` 的 routing 回执与 `routeAttempts` 保留所选模型、档位、尝试与故障原因，供人或调度主动诊断。可用时 `providerError` 提供 HTTP 状态、错误码与脱敏消息。全局看板卡片不展示模型路由摘要或尝试详情折叠块，状态与自由视图均聚焦任务和会话状态。读取到「交付不确定」不代表有人被叫醒。 [看板状态](board-status.md)仅把已阻断路由显示为「需要恢复」，切换或启动中的尝试显示「启动中」。队列汇总只统计未登记、可见范围内的顶层等待任务，已有会话后按会话展示。
 - `routing.candidateDiagnostics` 按声明候选顺序给出 `rank`、候选身份与 `skipped`／`failed`／`selected` 阶段，区分重复配置、冷却、模型或参数无效、目录不可确认、Harness 不可用、权限及工作流交付能力不兼容。详细说明使用宿主固定文案，不复制可能含凭据的外部错误。记录有界保留最近 192 项；`selected` 表示已通过启动校验并选择尝试启动，之后仍可能有启动失败记录。启动前所有候选耗尽时，错误正文也带逐候选摘要，并附结构化诊断；即使没有创建会话，工作流失败节点沿既有错误详情即可查看。配置保存与实际启动复用 `validateWorkerConfig`，启动仍重新核对当前目录。诊断不改变明确后继档、提交前切换或未知交付不重试的边界。
 - 唤醒面（推）：`blocked` 落库后由 `sessions.noteWorkerRoute` 发一条 `worker_route_blocked` 编排事件（去重键 = attempt），默认唤醒调度。GUI 会话日志写失败使用独立的 `session_event_write_failed`，`sessions.observe` 临时以 `session-event-write` 显示阻塞及存储建议，原路由尝试保留。
 

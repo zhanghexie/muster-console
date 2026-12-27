@@ -142,6 +142,19 @@ const ctxWithTree = formatConfirmSessionContext(reviewSnap);
 assert.match(ctxWithTree, /隔离树:/);
 assert.match(ctxWithTree, /隔离分支: ao\/43e7b2bd/);
 
+const { sessionToConfirmSnapshot } = await import(pathToFileURL(compile('shared/sessionCloseBatch.ts')).href);
+const versioned = sessionToConfirmSnapshot({ ...reviewSnap, workerDelivery: {
+  deliveryRef: 'delivery-3', round: 2, candidate: [{ name: 'engine', repository: 'abc',
+    source: 'work', sourceCommit: 'source-sha', target: 'release', targetCommit: 'target-sha' }]
+} });
+const approved = reviewConfirmSummary({ decision: 'passed', deliveryRef: 'delivery-3' }, versioned);
+assert.match(approved, /第 2 轮交付/);
+assert.match(approved, /work@source-sha → release@target-sha/);
+assert.doesNotMatch(approved, /合入 main/);
+assert.doesNotMatch(reviewConfirmSummary({ decision: 'passed', deliveryRef: 'older' }, versioned), /target-sha/);
+assert.equal(reviewConfirmAction({ decision: 'verified' }, versioned), '记录核验结果');
+assert.match(reviewConfirmSummary({ decision: 'verified' }, versioned), /保留当前看板状态和工作树/);
+
 const reviewCases = [
   {
     decision: 'passed',

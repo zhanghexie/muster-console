@@ -17,6 +17,7 @@ import {
 } from '../freeViewGeom';
 import type { FreeCanvasItem } from './types';
 import { BoardTodoCard } from '../BoardTodoCard';
+import { MarkdownPreview } from '../../components/MarkdownBody';
 import { BoardSessionRenameInput, type BoardSessionRenameInputProps } from '../BoardSessionRenameInput';
 
 export const CanvasNode = memo(function CanvasNode({
@@ -80,7 +81,7 @@ export const CanvasNode = memo(function CanvasNode({
           item.needsUnread === true ? ' is-needs-unread' : item.needsUnread === false ? ' is-needs-read' : ''
         }`}
         data-needs={item.needsUnread === true ? 'unread' : item.needsUnread === false ? 'read' : undefined}
-        title={`${item.name} · ${item.runtimeLabel}\n${visual.label}${
+        title={`${item.name} · ${item.runtimeLabel}\n${item.liveLabel || visual.label}${
           item.needsUnread === true ? ` · ${t('未读')}` : item.needsUnread === false ? ` · ${t('已读')}` : ''
         }${item.liveSummary ? ` — ${item.liveSummary}` : ''}\n${zoomHint}`}
       >
@@ -89,7 +90,7 @@ export const CanvasNode = memo(function CanvasNode({
           {sessionRename ? (
             <BoardSessionRenameInput {...sessionRename} inCanvas />
           ) : (
-            <span className="board-card-name">{item.name}</span>
+            <span className="board-card-name"><MarkdownPreview text={item.name} /></span>
           )}
           {item.needsUnread ? <span className="board-card-unread-pip" aria-label={t('未读')} /> : null}
         </div>
@@ -153,7 +154,7 @@ export const CanvasNode = memo(function CanvasNode({
           />
         ) : note ? (
           <div className="fc-note" data-fc-note={item.id} title={note}>
-            {note}
+            <MarkdownPreview text={note} />
           </div>
         ) : null}
       </div>
@@ -252,7 +253,7 @@ export const StickyNode = memo(function StickyNode({
           }}
         />
       ) : (
-        <div className="fc-sticky-text">{sticky.text || placeholder}</div>
+        <div className="fc-sticky-text">{sticky.text ? <MarkdownPreview text={sticky.text} /> : placeholder}</div>
       )}
       <button
         type="button"

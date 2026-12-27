@@ -1,6 +1,7 @@
 import React, { useRef, useState } from 'react';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { WorkflowGraphCanvas } from '../../src/renderer/src/agentChat/WorkflowGraphCanvas';
+import { definitionLayout } from '../../src/renderer/src/agentChat/workflowDefinitionLayout';
 import type { WorkflowGraphSnapshot } from '../../src/shared/workflowGraph';
 
 const graph: WorkflowGraphSnapshot = {
@@ -106,4 +107,44 @@ it('finishes a Worker double-click over the sibling inspector opened by the firs
   fireEvent.click(screen.getByRole('button', { name: 'Card action' }), { ...point, detail: 2 });
   expect(openSession).toHaveBeenCalledExactlyOnceWith('worker');
   expect(cardClick).not.toHaveBeenCalled();
+});
+
+it('centers fork/join ranks and routes a long edge around the intermediate step in either orientation', () => {
+  const items = ['start', 'left', 'right', 'check', 'join'].map((id, i) => ({
+    x: [0, 1, 1, 2, 3][i], y: 0, node: { id, name: id, type: 'condition' as const }
+  }));
+  const edges = [['start', 'left'], ['start', 'right'], ['left', 'check'], ['check', 'join'], ['right', 'join']]
+    .map(([from, to]) => ({ from, to }));
+  for (const vertical of [true, false]) {
+    const layout = definitionLayout(items, edges, vertical ? { width: 400, height: 800 } : { width: 1200, height: 340 });
+    expect(layout.vertical).toBe(vertical);
+    const axis = vertical ? 'x' : 'y';
+    const [first, left, right, check, join] = layout.layout;
+    expect(first[axis]).toBe((left[axis] + right[axis]) / 2);
+    expect(join[axis]).toBe(first[axis]);
+    expect(check[axis]).toBe(left[axis]);
+    expect(layout.paths.at(-1)?.d).toContain(' L ');
+    expect(layout.paths).toHaveLength(edges.length);
+  }
+});
+
+it('switches direction at reading scale, keeps actual links and paginates large definitions', () => {
+  const nodes = Array.from({ length: 81 }, (_, i) => ({ id: String(i), type: 'condition' as const, name: 'Step ' + i }));
+  const edges = nodes.slice(1).map((node, index) => ({ from: String(index), to: node.id }));
+  function Diagram() {
+    const [selected, select] = useState('0');
+    return <WorkflowGraphCanvas topology={{ nodes, edges, roles: [] }} configurationId="editor" inspector="objects"
+      zoom={1} onZoom={() => {}} selectedId={selected} onSelect={select} />;
+  }
+  const view = render(<Diagram />);
+  expect(screen.getAllByRole('tab')).toHaveLength(80);
+  expect(view.container.querySelectorAll('.workflow-graph-edges g')).toHaveLength(79);
+  const plane = view.container.querySelector<HTMLDivElement>('.workflow-graph-plane')!;
+  const previous = plane.getAttribute('data-orientation');
+  fireEvent.click(screen.getByRole('button', { name: /横排|竖排/ }));
+  expect(plane.getAttribute('data-orientation')).not.toBe(previous);
+  expect(plane.style.transform).toBe('scale(1)');
+  fireEvent.click(screen.getByRole('button', { name: '下一组节点' }));
+  expect(screen.getByRole('tab', { selected: true }).textContent).toContain('Step 80');
+  expect(view.container.querySelectorAll('.workflow-graph-edges g')).toHaveLength(0);
 });

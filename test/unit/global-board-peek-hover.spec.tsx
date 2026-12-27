@@ -30,12 +30,12 @@ beforeEach(() => {
 });
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-it('关闭看板且没有新广播，90 秒无信号边沿仍会探出', () => {
+it('90 秒无信号归到需核对，不触发等你处理探出', () => {
   state.sessions = [{ ...session(false), createdAt: Date.now(), lifecycle: 'starting', status: 'starting' }];
   const view = render(<GlobalBoard open={false} onOpen={() => {}} onClose={() => {}} />);
   expect(view.container.querySelector('.g-board-peek-trigger')).toBeNull();
   act(() => vi.advanceTimersByTime(95_001));
-  expect(view.container.querySelector('.g-board-peek-trigger')).toBeTruthy();
+  expect(view.container.querySelector('.g-board-peek-trigger')).toBeNull();
 });
 
 it('只有子代理进入需要你时，不触发全局看板探出', () => {
@@ -122,7 +122,7 @@ it('整条探出区域统一展开，没有右缘箭头；隐藏内容不再可�
   const btn = container.querySelector<HTMLButtonElement>('.g-board-peek-trigger')!;
   expect(btn).toBeTruthy();
   expect(btn.tagName).toBe('BUTTON');
-  expect(btn.getAttribute('aria-label')).toContain('悬停验收');
+  expect(btn.getAttribute('aria-label')).toContain('「悬停验收」等你处理');
   expect(btn.querySelector('svg')).toBeNull();
   expect(container.querySelector('.g-board-peek-expand')).toBeNull();
   expect(container.querySelector('.g-board-content')?.hasAttribute('inert')).toBe(true);

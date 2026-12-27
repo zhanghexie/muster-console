@@ -93,7 +93,7 @@ const realPiSnapshot = new Map(
   });
   const coreHome = path.join(userData, 'muster-core');
   assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(path.join(coreHome, 'models.json'), 'utf8')).providers), ['zhipu']);
-  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(path.join(coreHome, 'auth.json'), 'utf8'))), ['zhipu']);
+  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(path.join(coreHome, 'auth.json'), 'utf8'))), []);
   assert.equal(fs.readFileSync(path.join(formerGuiHome, 'models.json'), 'utf8'), oldModels);
   const after = cm.get().llm.providers[0];
   assert.equal(after.name, '智谱2');

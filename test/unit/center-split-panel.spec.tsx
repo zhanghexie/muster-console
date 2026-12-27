@@ -439,6 +439,19 @@ describe('网页式面板全屏', () => {
 });
 
 describe('hover pane toolbar', () => {
+  it('分屏只显示工作会话当前结论，不混入旧进度文字或图标的通用运行态', async () => {
+    const now = Date.now();
+    rows = rows.map(row => row.id === 'a' ? { ...row, boardRequests: [{ id: 'qa', kind: 'question', since: now }],
+      liveStatus: { label: '已完成', kind: 'done', ts: now } } : row);
+    await mount(); await splitWith();
+    const toolbar = screen.getByRole('toolbar', { name: '会话甲' });
+    expect(toolbar.querySelector('.center-pane-status')?.textContent).toBe('待答复');
+    expect(toolbar.textContent).not.toContain('已完成');
+    rows = rows.map(row => row.id === 'a' ? { ...row, boardRequests: [], boardReply: { id: 'm', finishedAt: now } } : row);
+    act(() => currentApiMock().emit('sessions:changed', { sessions: rows, activeId: 'a' }));
+    await waitFor(() => expect(toolbar.querySelector('.center-pane-status')?.textContent).toBe('已回复'));
+    expect(toolbar.textContent).not.toContain('空闲');
+  });
   it('另一面板全屏隐藏后恢复时不保留旧悬停', async () => {
     await mount(); await splitWith();
     const toolbar = screen.getByRole('toolbar', { name: '会话甲' });
@@ -646,14 +659,15 @@ describe('hover pane toolbar', () => {
     await mount();
     const toolbar = screen.getByRole('toolbar', { name: '会话甲' });
     expect(within(toolbar).getByText('会话甲')).toBeTruthy();
-    expect(within(toolbar).getByText('工作中')).toBeTruthy();
+    expect(within(toolbar).getByText('执行中')).toBeTruthy();
     expect(within(toolbar).getByText('GUI')).toBeTruthy();
     expect(within(toolbar).getByText('正在检查顶栏')).toBeTruthy();
     rows = rows.map((row, index) => index === 0 ? { ...row, phase: { value: 'needs_you', source: 'model', ts: Date.now() }, lifecycle: 'idle',
       liveStatus: { label: '等待验收', kind: 'info', ts: Date.now() } } : row);
     act(() => currentApiMock().emit('sessions:changed', { sessions: [...rows], activeId: 'a' }));
-    await waitFor(() => expect(within(toolbar).getByText('需要你')).toBeTruthy());
-    expect(within(toolbar).getByText('等待验收')).toBeTruthy();
+    await waitFor(() => expect(within(toolbar).getByText('待验收')).toBeTruthy());
+    expect(within(toolbar).queryByText('等待验收')).toBeNull();
+    expect(within(toolbar).queryByText('正在检查顶栏')).toBeNull();
   });
 
   it('查找按钮精确指向所属分屏，重开聚焦并复用搜索词；终端和工具不显示', async () => {

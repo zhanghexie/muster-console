@@ -11,7 +11,7 @@ const sessions = [{ id: 'worker', name: 'Worker', type: 'terminal', cwd: '/repo/
 const status = { branch: 'main', tracking: null, ahead: 0, behind: 0, files: [] };
 const noop = (): void => {};
 let result: GitAdoptCommentsApi;
-let errors: ReturnType<typeof vi.fn>;
+let errors: (message: string | null) => void;
 
 function Harness({ path }: { path: string }): React.JSX.Element {
   result = useGitAdoptComments({ selectedPath: path, visibleSessions: sessions, status, busy: false,

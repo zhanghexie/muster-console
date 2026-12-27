@@ -7,6 +7,7 @@ export interface AndroidUpdateRelease {
   versionCode: number;
   versionName: string;
   sizeBytes: number;
+  hasBlockMap?: boolean;
 }
 
 export type AndroidUpdateChannel = 'stable' | 'beta';
@@ -27,6 +28,7 @@ export interface AndroidUpdateStatus {
 export interface AndroidUpdateProgress {
   versionCode: number;
   receivedBytes: number;
+  /** Planned transfer size during a delta, full APK size otherwise. */
   sizeBytes: number;
 }
 

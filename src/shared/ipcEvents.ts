@@ -39,7 +39,7 @@ export type IpcEventMap = {
   'pty:exit': PtyExitEvent;
   'pty:hostQuestions': { sessionId: string; records: Array<{ createdAt: number; userQuestion: import('./types').ChatUserQuestionView }> };
   'pty:respawn': { sessionId: string };
-  'sessions:changed': { sessions: SessionMeta[]; activeId: string | null };
+  'sessions:changed': { sessions: SessionMeta[]; activeId: string | null; boardQueues?: import('./boardNext').BoardQueue[] };
   /** 邮箱索引/回执变化，不触发收发动画。 */
   'messages:changed': { at: number };
   /** 新信成功保存后的瞬态展示；不重放历史，不代表已读或模型完成。 */
@@ -99,6 +99,8 @@ export type IpcEventMap = {
   };
   'fs:changed': FsChangedPayload;
   'runtimes:changed': AgentRuntimeEntry[];
+  'accountSync:applied': Record<string, never>;
+  'accountSync:attention': { reason: 'review' | 'session' | 'credentials' };
   'runtimes:availabilityChanged': Record<string, never>;
   'runtimes:npmProgress': import('./runtimeNpmTools').RuntimeNpmProgress;
   'extensions:changed': Record<string, never>;
@@ -230,6 +232,8 @@ export const IPC_EVENT_CHANNELS = [
   'cli:openRun',
   'fs:changed',
   'runtimes:changed',
+  'accountSync:applied',
+  'accountSync:attention',
   'runtimes:availabilityChanged',
   'runtimes:npmProgress',
   'extensions:changed',

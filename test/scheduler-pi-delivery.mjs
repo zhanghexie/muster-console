@@ -5,9 +5,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { AssistantMessageEventStream, Type } from '@earendil-works/pi-ai';
+import { AssistantMessageEventStream } from '@earendil-works/pi-ai';
+import { Type } from 'typebox';
 import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent';
-import { createSharedCompiler } from './helpers/shared-compile.mjs';
+import { createEsbuildCompiler } from './helpers/fixture-compiler.mjs';
 import { removeWorkspaceFixture } from './helpers/workspace-fixture.mjs';
 
 const root = process.cwd();
@@ -17,7 +18,7 @@ const globalCrash = !!process.env.SCHEDULER_PI_GLOBAL_CRASH_DIR;
 const crashDir = process.env.SCHEDULER_PI_GLOBAL_CRASH_DIR ?? process.env.SCHEDULER_PI_CRASH_DIR;
 const tmp = crashDir ? path.join(crashDir, 'child') : fs.mkdtempSync(path.join(root, '.tmp', prefix));
 fs.mkdirSync(tmp, { recursive: true });
-const compile = createSharedCompiler(root, path.join(tmp, 'compiled'));
+const compile = createEsbuildCompiler(root, path.join(tmp, 'compiled'));
 const compiled = path.join(tmp, 'compiled');
 
 // Replace only system/business host boundaries; executeTool, projection and serializeResult remain real.

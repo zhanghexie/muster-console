@@ -2,6 +2,8 @@ import { nativeImage, Notification, type BrowserWindow } from 'electron';
 import { createHash } from 'node:crypto';
 import { decodeDesktopPng } from './desktop/pngDecoder';
 import { requestRendererOnce } from './ipc/rendererRequest';
+import { currentWorkerAuthority } from './agent/agentScope';
+import { approvalSignal } from './tasks/deliveryAuthority';
 import type { AgentStatus } from '../shared/types';
 import type { ConfirmDialogFields, ConfirmResult } from '../shared/confirmDialog';
 import type { DesktopSetupIssue, DesktopSetupStatus } from '../shared/desktopSetup';
@@ -185,7 +187,9 @@ export class UiBridge {
       desktopEvidence?: DesktopConfirmEvidence;
     }
   ): Promise<ConfirmResult> {
-    return (await this.confirmWithReceipt(title, detail, opts)).decision;
+    const authority = currentWorkerAuthority();
+    const { decision } = await this.confirmWithReceipt(title, detail, opts);
+    return authority && !authority.isCurrent() ? { confirmed: false, cancelledBy: 'timeout' } : decision;
   }
 
   async confirmWithReceipt(
@@ -199,10 +203,14 @@ export class UiBridge {
       desktopEvidence?: DesktopConfirmEvidence;
     }
   ): Promise<ConfirmReceipt> {
+    // Bind only the human approval wait. Running tools retain their real completion receipts.
+    const authority = currentWorkerAuthority();
+    const signal = approvalSignal(authority, opts?.signal);
+    const interrupted = () => signal?.aborted || (authority && !authority.isCurrent());
     const win = this.getWindow();
     const timeout = (): ConfirmReceipt => ({ decision: { confirmed: false, cancelledBy: 'timeout' }, failureReason: 'confirmation-interrupted' });
     if (!win || win.isDestroyed()) return { decision: { confirmed: false, cancelledBy: 'timeout' }, failureReason: 'confirmation-unavailable' };
-    if (opts?.signal?.aborted) return timeout();
+    if (interrupted()) return timeout();
     let desktopEvidence: import('../shared/confirmDialog').DesktopEvidencePreview | undefined;
     if (opts?.desktopEvidence) {
       if (opts.localOnly !== true) throw new Error('Desktop evidence requires a local-only confirmation');
@@ -215,13 +223,13 @@ export class UiBridge {
       if (createHash('sha256').update(copy).digest('hex') !== sha256) throw new Error('Desktop evidence hash does not match');
       const size = await decodeDesktopPng(copy);
       if (size.width !== area.width || size.height !== area.height) throw new Error('Desktop evidence region does not match image');
-      if (opts.signal?.aborted || win.isDestroyed()) return timeout();
+      if (interrupted() || win.isDestroyed()) return timeout();
       desktopEvidence = { dataUrl: `data:image/png;base64,${copy.toString('base64')}`, region: area };
     }
     try {
-      await this.suspendViewsForConfirm(opts?.signal);
-      if (opts?.signal?.aborted) return timeout();
-      return await requestRendererOnce<ConfirmReceipt>(win, {
+      await this.suspendViewsForConfirm(signal);
+      if (interrupted()) return timeout();
+      const receipt = await requestRendererOnce<ConfirmReceipt>(win, {
         requestChannel: 'ui:confirm',
         prefix: 'ui:confirm',
         payload: {
@@ -242,7 +250,7 @@ export class UiBridge {
           ...(opts?.inboundMcpReview ? { inboundMcpReview: opts.inboundMcpReview } : {})
         },
         timeoutMs: CONFIRM_TIMEOUT_MS,
-        signal: opts?.signal,
+        signal,
         requireSource: opts?.localOnly === true,
         requireMainFrame: opts?.localOnly === true,
         closedChannel: 'ui:confirmClosed',
@@ -264,6 +272,7 @@ export class UiBridge {
           return { decision, ...(allowed ? { approvalId: requestId } : {}) };
         }
       });
+      return interrupted() ? timeout() : receipt;
     } finally {
       this.resumeViewsAfterConfirm();
     }

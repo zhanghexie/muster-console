@@ -4,8 +4,9 @@ import type {
   MobileQuestion, MobileQuestionAnswer, MobileQuestionItem, MobileRequest, MobileResponseResult, MobileTarget, MobileTurnState
 } from '../../../packages/mobile-protocol';
 import { attachmentDisplay } from '../../shared/attachmentDisplay';
-import { boardStatusOfSession, isGlobalBoardSession } from '../../shared/boardStatus';
-import { gatedFromNeedsYouColumn } from '../../shared/boardReview';
+import { isGlobalBoardSession } from '../../shared/boardStatus';
+import { schedulerBoardItem, visibleSchedulerActivity } from '../../shared/schedulerBoard';
+import { nextBoardItem, type BoardQueue, type BoardSummary } from '../../shared/boardNext';
 import { schedulerReplyLine } from '../../shared/boardReplyPreview';
 import { tailSummary } from '../../shared/chatTail';
 import { omitGuiHostContextPrefix } from '../../shared/guiHostContext';
@@ -66,26 +67,27 @@ function clip(text: string, limit: number, fromEnd = false): string {
     : `${text.slice(0, limit).replace(/[\uD800-\uDBFF]$/u, '')}…`;
 }
 
-function workerPhase(row: SessionMeta, now: number): MobilePhase {
-  if (row.archived) return 'done';
-  if (gatedFromNeedsYouColumn(row, now)) return 'working';
-  const status = boardStatusOfSession(row, now);
-  if (status === 'blocked' || status === 'waiting') return 'needs_you';
-  if (status === 'error' || status === 'no_signal') return 'error';
-  if (status === 'working' || status === 'quiet') return 'working';
-  return status === 'done' ? 'done' : 'idle';
+/** Compatibility field for old clients. Bare declarations and archiving never become a success. */
+function mobilePhase(board: BoardSummary): MobilePhase {
+  if (board.group === 'needsYou') return 'needs_you';
+  if (board.group === 'attention') return 'error';
+  if (board.group === 'working') return 'working';
+  return board.state === 'accepted' || board.state === 'merged' ? 'done' : 'idle';
 }
 
 function workerConversation(row: SessionMeta, workspace: WorkspaceInfo | undefined, now: number): MobileConversation {
   const icon = mobileWorkspaceIcon(workspace?.avatar);
   const activity = row.mobileActivity;
-  const preview = activity === undefined ? row.boardReplyPreview : activity?.preview;
+  const board = nextBoardItem(row, now);
+  if (board.group === 'needsYou' && board.state !== 'question' && board.state !== 'approval') board.desktopOnly = true;
+  const preview = row.boardRequests?.some(request => request.desktopOnly)
+    ? undefined : activity === undefined ? row.boardReplyPreview : activity?.preview;
   return {
     target: { kind: 'worker', id: row.id },
     workspaceId: row.workspaceId ?? '',
     workspaceName: clip(workspace?.name ?? (row.workspaceId ? t('已关闭工作区') : t('未归属')), 180),
     title: clip(row.name, 240),
-    phase: workerPhase(row, now),
+    phase: mobilePhase(board), board,
     updatedAt: activity?.updatedAt ?? row.liveStatus?.ts ?? row.lastUsedAt ?? row.createdAt,
     ...(activity !== undefined ? { hasMessages: activity !== null } : {}),
     ...(preview ? { preview: clip(preview, 280) } : {}),
@@ -94,29 +96,34 @@ function workerConversation(row: SessionMeta, workspace: WorkspaceInfo | undefin
   };
 }
 
-function schedulerConversation(ctx: AppContext, workspace: WorkspaceInfo, tail: readonly ChatMessage[]): MobileConversation {
+function schedulerConversation(ctx: AppContext, workspace: WorkspaceInfo, tail: readonly ChatMessage[],
+  queue: BoardQueue | undefined, now: number): MobileConversation {
   const orchestrator = ctx.orchestrator;
   const state = ctx.schedulerStatus.get(workspace.id);
   const wait = orchestrator?.getHumanWait(workspace.id);
   const busy = orchestrator?.isBusy(workspace.id);
-  const activity = tail.filter(message => !message.host && !message.local && (
-    !!message.content.trim() || !!message.images?.length || !!message.userQuestion ||
-    message.parts?.some(part => part.kind === 'text' && !!part.text.trim())
-  ));
-  const last = activity.at(-1);
-  const phase = wait || state?.phase === 'needs_you' ? 'needs_you'
-    : busy ? 'working' : last?.error ? 'error' : state?.phase === 'done' ? 'done' : 'idle';
+  const last = lastMatch(tail, visibleSchedulerActivity);
+  const updatedAt = Math.max(last?.createdAt ?? 0, last?.finishedAt ?? 0, wait?.since ?? 0);
+  const board = schedulerBoardItem({ last, wait: wait ?? null, status: state, busy, now });
   const latest = last?.role === 'user' ? attachmentDisplay(last.content) : undefined;
   const fallback = latest ? latest.text || latest.attachments.map(file => file.name).join(' · ') : last?.content;
-  const preview = schedulerReplyLine(activity, mobilePreviewText) || (fallback ? tailSummary(mobilePreviewText(fallback)) : undefined);
+  // Keep the text, status and timestamp on the same message. A fresh question
+  // or image-only reply must never be paired with a previous success.
+  const pending = wait && last?.userQuestion?.questionId === wait.questionId ? last.userQuestion : undefined;
+  const question = pending && projectQuestion(pending);
+  if (pending && (!question || question.localOnly)) board.desktopOnly = true;
+  const preview = board.desktopOnly ? undefined
+    : question?.status === 'pending' ? tailSummary(mobilePreviewText(question.text))
+    : last && (schedulerReplyLine([last], mobilePreviewText) ||
+      (fallback ? tailSummary(mobilePreviewText(fallback)) : last.images?.length ? t('图片') : undefined));
   const icon = mobileWorkspaceIcon(workspace.avatar);
   return {
     target: { kind: 'agent', id: workspace.id },
     workspaceId: workspace.id,
     workspaceName: clip(workspace.name, 180),
     title: clip(workspace.name, 240),
-    phase,
-    updatedAt: Math.max(last?.createdAt ?? 0, last?.finishedAt ?? 0, wait?.since ?? 0),
+    phase: mobilePhase(board), board, updatedAt,
+    ...(queue ? { boardQueue: queue } : {}),
     hasMessages: !!last,
     ...(preview ? { preview } : {}),
     ...(icon ? { icon } : {})
@@ -351,8 +358,9 @@ function readSnapshot(ctx: AppContext): MobileResponseResult {
   const workspaces = ctx.workspaces.list();
   const workspaceMap = new Map(workspaces.map(workspace => [workspace.id, workspace]));
   const now = Date.now();
+  const queues = new Map(ctx.sessions.boardQueues?.().map(q => [q.workspaceId, q]));
   const agents = workspaces.map(workspace => schedulerConversation(ctx, workspace,
-    ctx.orchestrator?.getHistoryRange(workspace.id, undefined, 12).messages ?? []));
+    ctx.orchestrator?.getHistoryRange(workspace.id, undefined, 12).messages ?? [], queues.get(workspace.id), now));
   const conversations = ctx.sessions.list().filter(isGlobalBoardSession)
     .map(row => {
       const conversation = workerConversation(row, workspaceMap.get(row.workspaceId ?? ''), now);
@@ -400,7 +408,8 @@ async function readThread(ctx: AppContext, target: MobileTarget, before?: number
     if (composer && (ctx.orchestrator !== scheduler || !openWorkspace(ctx, workspace.id))) return unavailable();
     const page = scheduler.getHistoryRange(workspace.id, before, PAGE_SIZE);
     const tail = before !== undefined ? scheduler.getHistoryRange(workspace.id, undefined, 12).messages : page.messages;
-    return success({ type: 'thread', ...schedulerConversation(ctx, workspace, tail), canSend: true,
+    return success({ type: 'thread', ...schedulerConversation(ctx, workspace, tail,
+      ctx.sessions.boardQueues?.().find(q => q.workspaceId === workspace.id), Date.now()), canSend: true,
       ...mobileHistoryPage(page, schedulerMessage),
       ...(composer ? { composer, turnState: schedulerTurnState(scheduler, workspace.id),
         queuedCount: scheduler.queuedConversationCount(workspace.id) } : {}) });
@@ -408,7 +417,6 @@ async function readThread(ctx: AppContext, target: MobileTarget, before?: number
   const worker = currentWorker(ctx, target.id);
   if (!worker) return unavailable();
   const workspace = workspaces.find(workspace => workspace.id === worker.workspaceId);
-  const now = Date.now();
   if (ctx.sessions.isChatRuntime(worker.runtime)) {
     const gui = ctx.agentSessions;
     if (!gui) return failure('busy', t('GUI 会话宿主未就绪'));
@@ -418,25 +426,27 @@ async function readThread(ctx: AppContext, target: MobileTarget, before?: number
     const canSend = !row.archived && !!workspace;
     const page = gui.getHistoryRange(row.id, before, PAGE_SIZE);
     if (!page) return failure('busy', t('GUI 会话宿主未就绪'));
-    let header = workerConversation(row, workspace, now);
-    if (before === undefined && row.mobileActivity === undefined) {
+    // A cold tail read can backfill boardReply on the stored session. Its
+    // pre-read projection still describes the previous state until fetched again.
+    let current = before === undefined && !gui.entries.has(row.id) ? currentWorker(ctx, row.id) : row;
+    if (!current) return unavailable();
+    if (before === undefined && current.mobileActivity === undefined) {
       // Backfill a legacy row only while the authorized thread already has its
       // newest page loaded. A nonterminal window of hidden rows proves no absence.
       const activity = workerRecentActivity(page.messages, row.runtime);
       if (activity || !page.hasEarlier) {
-        const current = ctx.sessions.get(row.id) ?? row;
         ctx.sessions.setBoardReplyPreview?.(row.id, current.boardReplyPreview ?? '', activity);
-        header = workerConversation({ ...current, mobileActivity: activity }, workspace, now);
+        current = { ...current, mobileActivity: activity };
       }
     }
-    return success({ type: 'thread', ...header, canSend,
+    return success({ type: 'thread', ...workerConversation(current, workspace, Date.now()), canSend,
       ...mobileHistoryPage(page, message => workerMessage(message, liveMobileApproval(ctx, row, message), row.runtime === 'codex-gui')),
       ...(canSend && composer ? { composer, turnState: guiTurnState(gui, row.id) } : {}) });
   }
   const raw = worker.archived ? ctx.sessions.archivedTerminalHistory(worker.id)
     : plainTextFromPtyBuffer(ctx.pty.getBufferTail(worker.id, TERMINAL_LIMIT) ?? '').text;
   const text = clipObservationText(redactSecrets(raw.trim(), collectEnvSecrets(process.env)), TERMINAL_LIMIT, true).text;
-  const header = workerConversation(worker, workspace, now);
+  const header = workerConversation(worker, workspace, Date.now());
   const records = ctx.shellApi?.questions.list(worker.id) ?? [];
   const interactions = records.flatMap(record => {
     const question = projectQuestion(record.userQuestion);

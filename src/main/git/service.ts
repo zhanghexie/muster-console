@@ -849,6 +849,17 @@ export class GitService {
     return { root, sourceRef, targetRef, source, target, head };
   }
 
+  /** Check only the two pinned objects. Missing history is unknown, never evidence of a failed merge. */
+  async containsDeliveryCommit(repoPath: string, target: string, source: string): Promise<boolean | undefined> {
+    if (![target, source].every(commit => /^(?:[\da-f]{40}|[\da-f]{64})$/.test(commit))) return;
+    const root = await this.assertAllowed(repoPath);
+    const client = createHostGitClient(root,
+      { ...gitCommandEnvironment(), GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0' }, 5000);
+    const missing = await client.raw(['--no-replace-objects', 'rev-list', '--max-count=1', source, '^' + target, '--']);
+    if (!missing.trim()) return true;
+    return (await client.raw(['rev-parse', '--is-shallow-repository'])).trim() === 'false' ? false : undefined;
+  }
+
   async status(repoPath: string, fresh = false): Promise<GitRepoStatus> {
     const root = await this.assertAllowed(repoPath);
     const k = this.key(root);

@@ -268,6 +268,48 @@ try {
   assert.equal(saved.meta.launchError, undefined);
   rows.pop();
 
+  // Cold queue recovery must use the original PTY once and commit its ambiguity boundary before resolving argv.
+  const order = [];
+  const { DelegateRecovery } = require(path.join(repo, 'src/main/tasks/delegateRecovery.ts'));
+  const { delegateRequest } = require(path.join(repo, 'src/main/tasks/delegateIdentity.ts'));
+  const { delegateRegistration } = require(path.join(repo, 'src/main/tasks/delegateProtection.ts'));
+  const cold = new DelegateRecovery({ config: { get }, sessions: { get: id => rows.find(row => row.id === id),
+    isChatRuntime: () => false } }, path.join(tmp, 'cold-pty'));
+  const coldInput = { workspaceId: 'ws', creationKey: 'cold-pty', runtime: 'qwen-cli', task: 'original task',
+    rootId: target.sourceRoot.rootId, cwd: b, capturedSource: target.sourceRoot, isolate: false };
+  const admitted = cold.accept('ws', coldInput, delegateRequest(coldInput));
+  const dormant = { id: admitted.reservedId, name: 'queued terminal', type: 'terminal', launchKind: 'agent', runtime: 'qwen-cli',
+    meta: { creationKey: admitted.creationKey, delegateRequestHash: admitted.fingerprint },
+    status: 'idle', lifecycle: 'starting', workspaceId: 'ws', cwd: b, sourceRoot: target.sourceRoot };
+  rows.push(dormant);
+  cold.restore(cold.update(admitted, { state: 'launching', step: 'registered', sessionId: dormant.id,
+    registrationHash: delegateRegistration(dormant) }));
+  cold.started = true;
+  const { control } = cold.claim(admitted.queueId);
+  const pending = { ...launcher, launchTerminal: SessionsService.prototype.launchTerminal,
+    runtimes: { ...launcher.runtimes, allocate: async () => 'allocated',
+      appendPrompt: async (_runtime, prompt, args) => { assert.match(prompt, /^original task/); args.push('inline-queued-test'); return true; },
+      resolveLaunch: async () => { order.push('resolve'); return { command: 'fixture', args: [] }; } },
+    ptyMgr: { ...launcher.ptyMgr, spawn: async () => { order.push('spawn'); return 'fixture-generation'; } } };
+  const guard = { sessionId: dormant.id, assertCurrent() {}, submitting: kind => order.push(kind),
+    delivered: () => order.push('ack') };
+  const finishLaunch = checks => SessionsService.prototype.resumePendingDelegate.call(pending, dormant.id, 'original task', checks);
+  try {
+    await finishLaunch({ ...control, submitting(kind) { control.submitting(kind); order.push(kind); },
+      delivered() { control.delivered(); order.push('ack'); } });
+    assert.equal(cold.store.get(admitted.queueId).state, 'handedOff');
+  } finally { cold.store.close(); }
+  assert.deepEqual(order, ['pty', 'resolve', 'spawn', 'ack']);
+  await assert.rejects(finishLaunch(guard), /Cannot prove/);
+  rows.pop();
+  const cancelled = { ...dormant, id: 'cancelled', status: 'idle', externalSessionId: undefined, runtimeStartedAt: undefined };
+  rows.push(cancelled);
+  await assert.rejects(SessionsService.prototype.resumePendingDelegate.call(pending, cancelled.id, 'original task', {
+    ...guard, sessionId: cancelled.id, submitting() { throw new Error('cancelled before submission'); }
+  }), /cancelled before submission/);
+  assert.deepEqual(order, ['pty', 'resolve', 'spawn', 'ack'], 'revoked delivery never resolves launch or spawns');
+  rows.pop();
+
   cfg.workspaces[0].defaultRootId = 'a'; cfg.workspaces[0].rootsRevision++;
   targets.assertSessionTargetCurrent(cfg, target);
   assert.equal(agent.cwd, b, 'default changes never relocate existing sessions');
@@ -441,6 +483,34 @@ try {
   const splitTask = await invokeIpcChannel('tasks:delegate', [{ workspaceId: 'ws', rootId: 'b', rootsRevision: 9,
     task: 'split pane task', isolate: false, select: false }]);
   assert.ok(splitTask.session?.id); assert.equal(publicCreate.activate, false, 'delegate IPC preserves split background creation');
+  const owner = queue.attachDelegateQueue(new DelegateRecovery(precheckCtx, path.join(tmp, 'queued-userdata')));
+  try {
+    precheckCtx.sessions.listByWorkspace = () => Array.from({ length: 55 }, () => ({ type: 'terminal', lifecycle: 'working' }));
+    const desktop = { kind: 'desktop', id: 'desktop:1', isAlive: () => true };
+    const web = { kind: 'web', id: 'web:unit', isAlive: () => true };
+    const work = { workspaceId: 'ws', task: 'private task', rootId: 'a', isolate: false,
+      submissionId: '172b614a-e806-4fd3-9f9e-cf0e0c96be71', queueOwner: 'workflow', queueControl: {}, queueRequest: {}, isCancelled: true };
+    const accepted = await invokeIpcChannel('tasks:delegate', [work], desktop);
+    assert.equal(accepted.queueRevision, 1, 'untrusted run markers do not bypass the ordinary queue');
+    assert.equal((await invokeIpcChannel('tasks:delegate', [work], web)).queueId, accepted.queueId);
+    const target = { workspaceId: 'ws', queueId: accepted.queueId };
+    const { runAsAgentWorkspace, runAsSchedulerTool } = require(path.join(repo, 'src/main/agent/agentScope.ts'));
+    const { observeHost } = require(path.join(repo, 'src/main/sessions/observe.ts'));
+    const { chatHost } = require(path.join(repo, 'src/main/capabilities/hosts/chat.ts'));
+    const asScheduler = fn => runAsAgentWorkspace('ws', () => runAsSchedulerTool(fn));
+    assert.equal((await asScheduler(() => observeHost(precheckCtx, { queueId: target.queueId }))).status, 'queued');
+    const interrupt = fields => asScheduler(() => chatHost['sessions.interrupt'](precheckCtx, { queueId: target.queueId, ...fields }));
+    await assert.rejects(interrupt({ sessionId: 'victim', queueRevision: 1 }), /Choose/);
+    assert.equal((await interrupt({ queueRevision: 2 })).conflict, true);
+    assert.equal((await invokeIpcChannel('tasks:observeDelegations', [target], web)).delegations[0].status, 'queued');
+    await assert.rejects(invokeIpcChannel('tasks:observeDelegations', [target], { ...web, isAlive: () => false }));
+    await assert.rejects(invokeIpcChannel('tasks:observeDelegations', [{ ...target, workspaceId: 'elsewhere' }], web));
+    await assert.rejects(invokeIpcChannel('tasks:cancelDelegation', [{ ...target, sessionId: 'victim', queueRevision: 1 }], desktop));
+    assert.equal((await invokeIpcChannel('tasks:cancelDelegation', [{ ...target, queueRevision: 2 }], web)).conflict, true);
+    assert.equal((await invokeIpcChannel('tasks:cancelDelegation', [{ ...target, queueRevision: 1 }], desktop)).cancelled, true);
+    assert.equal((await invokeIpcChannel('tasks:observeDelegations', [target], web)).delegations[0].status, 'cancelled');
+    assert.equal((await invokeIpcChannel('tasks:observeDelegations', [{ workspaceId: 'ws' }], desktop)).delegations.length, 0);
+  } finally { await owner.shutdown(); }
   console.log('[ok] session-source-targets');
 } finally {
   queue.resetDelegateQueueForTests();

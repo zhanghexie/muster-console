@@ -52,6 +52,7 @@ describe('StorageRootResolver', () => {
   it('preserves current app files and avoids scope collisions', () => {
     const resolver = new StorageRootResolver(options);
     expect(resolver.file('config')).toBe(path.join(options.userDataPath, 'config.json'));
+    expect(resolver.file('account-sync')).toBe(path.join(options.userDataPath, 'account-sync.json'));
     expect(resolver.file('runtime-awareness')).toBe(path.join(options.userDataPath, 'runtime-awareness.json'));
     expect(resolver.file('desktop-continuation-sources')).toBe(path.join(options.userDataPath, 'desktop', 'continuation-sources.sqlite'));
     expect(resolver.resolve('app', 'browser-downloads')).toBe(path.join(options.userDataPath, 'browser-downloads'));

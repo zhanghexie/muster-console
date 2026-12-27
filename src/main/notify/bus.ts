@@ -6,6 +6,7 @@
  * 另有 onFlip 原始翻转流（决策前）：T3.3 phase 触发任务等自动化订阅，
  * 不随通知偏好/免打扰/45s 账本静默——那些只管「推给人的通知」，不管「拉起任务」。
  */
+import { boardStateText, nextBoardItem } from '../../shared/boardNext';
 import type { BoardStatus } from '../../shared/boardStatus';
 import { isOrchestratorSessionId } from '../../shared/runtimeFacts';
 import {
@@ -23,6 +24,8 @@ import type { NotifyStore } from './store';
 
 /** 总线事件：决策通过的翻转（send=true）才会发；订阅端按通道自行再收紧（如桌面通知可用性） */
 export interface NotifyBusEvent {
+  /** User-facing decision at the time of the notification. Trigger keeps its automation semantics. */
+  label: string;
   sessionId: string;
   sessionName: string;
   workspaceId: string;
@@ -59,6 +62,8 @@ export interface NotifyBusReportInput {
   next: BoardStatus;
   source: NotifySource;
   now?: number;
+  /** Materialize live questions / delivery status only after the notification decision. */
+  snapshot?: () => SessionMeta;
 }
 
 /** 触发类的 toast 文案（与左栏胶囊默认文案同源） */
@@ -159,8 +164,11 @@ export class NotifyBus {
     }
 
     // 桌面 toast：人需要出手/知晓的时刻，不进通知面板（矩阵见 notification-system.md）
+    const snapshot = input.snapshot?.();
+    const label = snapshot?.type === 'terminal' && snapshot.launchKind !== 'shell'
+      ? t(boardStateText[nextBoardItem(snapshot, now).state])
+      : notifyTriggerLabel(decision.trigger);
     if (decision.channels.toast) {
-      const label = notifyTriggerLabel(decision.trigger);
       this.notify.push({
         workspaceId: input.workspaceId,
         sessionId: input.session.id,
@@ -174,6 +182,7 @@ export class NotifyBus {
     }
 
     const event: NotifyBusEvent = {
+      label,
       sessionId: input.session.id,
       sessionName: input.session.name,
       workspaceId: input.workspaceId,

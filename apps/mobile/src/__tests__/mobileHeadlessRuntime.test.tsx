@@ -26,6 +26,8 @@ jest.mock('../controller', () => ({ MobileController: class {
 jest.mock('../networkRoute', () => ({ getMobileNetworkRoute: mockReadRoute, subscribeMobileNetworkRoute: mockRoute }));
 jest.mock('expo', () => ({ requireOptionalNativeModule: (...args: unknown[]) => mockNativeModule(...args) }));
 jest.mock('../ui/MobileRoot', () => ({ MobileRoot: () => null }));
+jest.mock('../attachments', () => ({ draftFiles: jest.fn() }));
+jest.mock('../ui/TaskAlertSettings', () => ({ TaskAlertSettings: () => null }));
 jest.mock('../ui/AndroidUpdatePanel', () => ({ AndroidUpdatePanel: () => null }));
 
 test('a cold headless task shares the restored controller with the UI and honors native stop and revocation', async () => {
@@ -54,7 +56,8 @@ test('a cold headless task shares the restored controller with the UI and honors
   });
   const isRunning = jest.fn(() => nativeRunning);
   const notificationsAllowed = jest.fn(() => true);
-  mockNativeModule.mockReturnValue({ headlessReady, stop, addListener: listen, isRunning, notificationsAllowed });
+  mockNativeModule.mockImplementation(name => name === 'MusterRemoteConnection'
+    ? { headlessReady, stop, addListener: listen, isRunning, notificationsAllowed } : null);
 
   let restore!: () => void;
   mockStart.mockReturnValue(new Promise<void>(resolve => { restore = resolve; }));

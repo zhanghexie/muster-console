@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
+import { SettingsManager } from '@earendil-works/pi-coding-agent';
 import { createSharedCompiler } from './helpers/shared-compile.mjs';
 
 const ts = createRequire(import.meta.url)('typescript');
@@ -34,9 +35,11 @@ try {
   const load = file => import(pathToFileURL(compile(file)).href);
   const { llmConnectionIdentity } = await load('main/agent/llmConnectionIdentity.ts');
   const { resolveThinkingLevel, GUI_THINKING_LEVELS } = await load('shared/thinkingLevels.ts');
-  const { getConfiguredCoreReasoning } = await load('main/agent/piConfigSync.ts');
+  const { getConfiguredCoreReasoning, syncPiConfigFromApp } = await load('main/agent/piConfigSync.ts');
+  const { runtimeCredentials } = await load('main/agent/piRuntimeCredentials.ts');
   const { configurePiDefaultReasoning, configurePiReasoning } = await load('main/agent/piReasoning.ts');
   const { safeCompactSession, safeSetThinkingLevel } = await load('shared/piEvents.ts');
+  const { remoteDeliveryDeltaExtension, withRemoteDeliveryDelta } = await load('main/agent/providers/remoteDeliveryDelta.ts');
   const { SCHEDULER_PUBLISH_TOOL, schedulerPublicationExtension, withSchedulerPublication } =
     await load('main/agent/providers/schedulerPublication.ts');
   const t = key => key;
@@ -49,7 +52,7 @@ try {
     'compactOrchestratorSession', 'compactScopedOrchestratorSession'];
   const providerSource = declarations('main/agent/providers/piProvider.ts', names);
 
-  function fixture() {
+  function fixture(settings = {}) {
     const base = { llm: { activeProviderId: 'selected', activeModelId: 'same-model', providers: [{
       id: 'selected', name: 'Selected', enabled: true, api: 'openai-completions',
       baseUrl: 'https://fixture.invalid/v1', apiKey: 'fixture-key-one', compat: { supportsDeveloperRole: false },
@@ -63,6 +66,7 @@ try {
     const manager = file => ({ getSessionFile: () => file, getSessionId: () => 'fixture-session',
       buildSessionContext: () => ({ messages: [] }) });
     const pi = {
+      SettingsManager: { create: () => SettingsManager.inMemory(settings) },
       SessionManager: {
         open(file) { opened.push(file); return manager(file); },
         create() { return manager(path.join(tmp, 'new-session.jsonl')); },
@@ -77,7 +81,7 @@ try {
         }, checkAuth: async () => true };
       } },
       async createAgentSession(input) {
-        const row = { model: input.model, sessionManager: input.sessionManager, agent: {}, prompts: [], aborts: 0, disposals: 0,
+        const row = { model: input.model, sessionManager: input.sessionManager, settings: input.settingsManager, agent: {}, prompts: [], aborts: 0, disposals: 0,
           subscribe: () => () => {}, setThinkingLevel(level) { this.thinkingLevel = level; },
           async prompt(text) { this.prompts.push(text); this.isStreaming = true; try { await hooks.prompt?.(this); } finally { this.isStreaming = false; } },
           async abort() { this.aborts++; }, async dispose() { this.disposals++; },
@@ -102,7 +106,8 @@ try {
       assertWorkspaceExecutionContextCurrent() {}, getSchedulerConnectionContext: value => contexts.get(value),
       rememberSchedulerConnectionContext: (value, context) => contexts.set(value, context),
       primePiCatalogSnapshot: async () => { await hooks.catalog?.(); },
-      syncPiConfigFromApp: value => { synced = structuredClone(value); return {}; },
+      runtimeCredentials,
+      syncPiConfigFromApp: (value, dir) => { synced = structuredClone(value); return syncPiConfigFromApp(value, dir); },
       useProviderOutputDefaults() {},
       captureModelRequests: () => () => {},
       schedulerModelRequestId: id => `scheduler:${id}`,
@@ -113,9 +118,9 @@ try {
         constructor() { this.closed = false; deliveries.push(this); }
         attach() {} close() { this.closed = true; } endTurn() {}
       }, desktopEngineDeliveryFromContext: () => undefined,
-      registerToolsFactory: async () => () => {}, createModeExtensionFactory: () => () => {}, ensureModeController: () => ({}),
+      registerToolsFactory: () => () => {}, createModeExtensionFactory: () => () => {}, ensureModeController: () => ({}),
       createCoreContextExtension: () => () => {}, CORE_CONTEXT_TOOL: 'core_context',
-      SCHEDULER_PUBLISH_TOOL, schedulerPublicationExtension, withSchedulerPublication,
+      SCHEDULER_PUBLISH_TOOL, schedulerPublicationExtension, withSchedulerPublication, remoteDeliveryDeltaExtension, withRemoteDeliveryDelta,
       createSchedulerDirectoryExtension: () => () => {}, createSchedulerWorkerRoutingExtension: () => () => {},
       summarizeWorkerRoutingTiers: () => [],
       createSkillSourceLoader: () => ({ getSkills: () => ({ skills: [] }), getAgentsFiles: () => ({ agentsFiles: [] }),
@@ -132,6 +137,14 @@ try {
       run: () => api.runPiProvider({ ...common, workspaceId: 'fixture', text: 'offline task',
         assistant: { id: 'assistant', role: 'assistant', createdAt: 1, content: '' }, emit() {} }),
       compact: () => api.compactOrchestratorSession({ ...common, wsId: 'fixture', instructions: 'offline summary' }) };
+  }
+
+  for (const steeringMode of [undefined, 'one-at-a-time']) {
+    const f = fixture({ steeringMode, followUpMode: 'one-at-a-time' });
+    await f.run();
+    assert.equal(f.session.settings.getSteeringMode(), steeringMode ?? 'all');
+    assert.equal(f.session.settings.getGlobalSettings().steeringMode, steeringMode, 'never persist the host default');
+    assert.equal(f.session.settings.getFollowUpMode(), 'one-at-a-time');
   }
 
   const selected = config => config.llm.providers[0];

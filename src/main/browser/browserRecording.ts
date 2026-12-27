@@ -270,8 +270,9 @@ export class BrowserRecordingService {
       job.frames.push({
         data: new Uint8Array(buf),
         timestampMs: rel,
+        // CDP may return fractional DIPs. Match the integer canvas size in WebM and the receipt.
         ...(p.metadata?.deviceWidth && p.metadata?.deviceHeight
-          ? { width: p.metadata.deviceWidth, height: p.metadata.deviceHeight }
+          ? { width: Math.max(1, Math.floor(p.metadata.deviceWidth)), height: Math.max(1, Math.floor(p.metadata.deviceHeight)) }
           : {})
       });
       job.frameBytes += buf.byteLength;

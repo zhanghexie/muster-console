@@ -1,4 +1,21 @@
 import { pathKey } from '../pathKey';
+import { createHash } from 'node:crypto';
+import path from 'node:path';
+import type { DeliveryCandidate } from '../../shared/workerDelivery';
+
+export function deliveryRepositoryKey(root: string, sourceRef: string, ownership: string) {
+  return createHash('sha256').update(JSON.stringify([pathKey(root), sourceRef, ownership])).digest('hex');
+}
+
+export function deliveryCandidateRefs(refs: readonly IntegrationRepositoryRefs[], ownership: string): DeliveryCandidate[] {
+  return refs.map(repo => {
+    if (!repo.source || !repo.target || repo.head !== repo.source || !repo.targetRef.startsWith('refs/heads/'))
+      throw new Error('Cannot bind the delivery to this Git candidate.');
+    return { repository: deliveryRepositoryKey(repo.root, repo.sourceRef, ownership),
+      name: path.basename(repo.root), source: repo.sourceRef.replace(/^refs\/heads\//, ''),
+      sourceCommit: repo.source, target: repo.targetRef.slice(11), targetCommit: repo.target };
+  }).sort((a, b) => a.repository.localeCompare(b.repository));
+}
 
 export interface IntegrationRepositoryRefs {
   root: string;

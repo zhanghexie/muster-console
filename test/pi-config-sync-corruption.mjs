@@ -56,7 +56,9 @@ try {
   assert.ok(synced.providers['external-manual'], '外部手工 provider 保留');
   assert.ok(synced.providers['myprov'], '工作台 provider 合入');
   const auth = JSON.parse(fs.readFileSync(path.join(dir3, 'auth.json'), 'utf8'));
-  assert.equal(auth['myprov'].key, 'sk-workbench', 'auth.json 正常写入');
+  assert.equal(auth['myprov'], undefined, 'auth.json 不保存工作台密钥');
+  assert.equal(synced.providers.myprov.apiKey, undefined);
+  assert.equal(synced.providers['external-manual'].apiKey, 'sk-external');
   assert.ok(!errors.some(e => e.includes('跳过本次同步')), '正常路径无跳过日志');
 
   // 4) 首启缺文件（ENOENT）按空起步正常同步，不算损坏

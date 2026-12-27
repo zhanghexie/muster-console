@@ -8,6 +8,7 @@ vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect()
 
 const model: TranscriptModelBinding<ChatMessage> = { toDisplay: (message) => message };
 const user = (id: string, queued = false): ChatMessage => ({ id, role: 'user', content: id, createdAt: Date.now(), queued });
+const trailingTool = { kind: 'tool', toolCall: { id: 'tail', name: 'ui.suggestReplies', arguments: '{}', status: 'ok' } } as const;
 const reply = (id: string): ChatMessage => ({
   id, role: 'assistant', content: '', createdAt: Date.now(),
   parts: [
@@ -18,6 +19,37 @@ const reply = (id: string): ChatMessage => ({
 });
 
 describe('当前轮次正文折叠', () => {
+  it('仅在收尾后区分工具前的说明，连续的答复片段和末尾工具不改变正文层级', () => {
+    const message = reply('排版');
+    message.parts!.push(
+      { kind: 'text', text: '补充结论' },
+      trailingTool,
+      { kind: 'text', text: '\n' }
+    );
+    const props = { sessionId: 'reply-hierarchy', model, messages: [user('问题'), message] };
+    const view = render(<ChatTranscript {...props} busy />);
+    const intermediate = () => [...view.container.querySelectorAll('.chat-text.is-intermediate')].map(el => el.textContent);
+    expect(intermediate()).toEqual([]);
+    view.rerender(<ChatTranscript {...props} busy={false} />);
+    expect(intermediate()).toEqual(['排版 开头']);
+    expect(screen.getByText('排版 结尾')).toBeTruthy();
+    expect(screen.getByText('补充结论')).toBeTruthy();
+    fireEvent.click(view.container.querySelector('.turn-fold')!);
+    expect(intermediate()).toEqual(['排版 开头']);
+    view.rerender(<ChatTranscript {...props} busy={false} messages={[user('问题'), { ...message, aborted: true }]} />);
+    expect(intermediate()).toEqual([]);
+  });
+
+  it('历史轮次忽略工具后的纯空白片段，收起时仍能看见结论', () => {
+    const message = reply('历史');
+    message.parts!.push(trailingTool, { kind: 'text', text: '  \n' });
+    render(<ChatTranscript sessionId="reply-blank-tail" model={model} busy={false}
+      messages={[user('问题'), message, user('下一轮')]} />);
+    expect(screen.queryByText('历史 开头')).toBeNull();
+    expect(screen.getByText('历史 结尾')).toBeTruthy();
+    expect(document.querySelectorAll('.assistant .chat-text')).toHaveLength(1);
+  });
+
   it('结束和排队期间保留当前轮所有正文；下一轮发送后折叠，仍可展开', () => {
     const u1 = user('问题一');
     const a1 = reply('回复一');

@@ -47,6 +47,8 @@ function drag(height: number, y: number) {
 }
 
 beforeEach(() => {
+  // Keep VirtualizedList's delayed cell batches inside the simulated scroll sequence.
+  jest.useFakeTimers();
   jest.spyOn(Animated, 'timing').mockImplementation(() => ({
     start: complete => complete?.({ finished: true }), stop: () => {}, reset: () => {},
   }));
@@ -66,8 +68,28 @@ test.each(['android', 'ios'] as const)('%s opens a virtualized long conversation
   expect(screen.getByText('消息 29')).toBeOnTheScreen();
 });
 
+test.each(['android', 'ios'] as const)('%s keeps the newest live row mounted when it overtakes the cached opening window', platformName => {
+  jest.replaceProperty(Platform, 'OS', platformName);
+  const ready = jest.fn();
+  const view = render(<Feed rows={messages.slice(0, 15)} ready={ready} />);
+  expect(screen.getByTestId('thread-feed').props.initialScrollIndex).toBe(5);
+  view.rerender(<Feed ready={ready} />);
+  const feed = screen.getByTestId('thread-feed');
+  expect(feed.props.initialScrollIndex).toBe(20);
+  expect(feed.props.scrollEventThrottle).toBeLessThanOrEqual(16);
+  expect(screen.getByText('消息 29')).toBeOnTheScreen();
+  layout(); size(1500);
+  fireEvent(screen.getByTestId('thread-latest-row'), 'layout', { nativeEvent: { layout: { width: 380, height: 50 } } });
+  scroll(1500, 1000);
+  expect(ready).not.toHaveBeenCalled();
+  scroll(1500, 1200);
+  expect(ready).toHaveBeenCalledTimes(1);
+  view.rerender(<Feed rows={[...messages, { ...messages[0], id: 'later', createdAt: 31 }]} ready={ready} />);
+  expect(screen.getByTestId('thread-feed').props.initialScrollIndex).toBe(20);
+  expect(screen.getByTestId('thread-feed').props.scrollEventThrottle).toBe(64);
+});
+
 test('does not reveal a partially laid out conversation after alignment retries', () => {
-  jest.useFakeTimers();
   const ready = jest.fn();
   render(<Feed rows={[messages[0]]} ready={ready} />);
   layout();

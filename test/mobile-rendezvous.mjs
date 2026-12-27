@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createDecipheriv, createHmac, randomBytes } from 'node:crypto';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
@@ -78,6 +78,30 @@ async function register(ws, hostId, resumeKey) {
   ws.send(JSON.stringify({ type: 'register', hostId, resumeKey }));
   return JSON.parse((await reply)[0]);
 }
+
+test('a proxy reset after a rejected upgrade only closes that socket', async t => {
+  const relay = await listen(t);
+  const ws = hostSocket(t, relay.origin);
+  await register(ws, A);
+  for (const [url, status] of [['/unknown', 404], ['/mobile/v1/host', 401]]) {
+    const socket = new EventEmitter();
+    let response, closed = false;
+    socket.end = value => { response = value; };
+    socket.destroy = () => { closed = true; };
+    relay.server.emit('upgrade', { url, headers: {} }, socket, Buffer.alloc(0));
+    assert.ok(response.startsWith(`HTTP/1.1 ${status} `));
+    // A proxy can disconnect while the HTTP rejection is still being flushed.
+    socket.emit('error', Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }));
+    assert.equal(closed, true);
+  }
+  ws.once('message', payload => {
+    const { id } = JSON.parse(payload);
+    ws.send(JSON.stringify({ type: 'answer', id, status: 200, body: answer(A) }));
+  });
+  const reply = await post(relay.origin, offer(A));
+  assert.equal(reply.status, 200);
+  assert.deepEqual(await reply.json(), answer(A));
+});
 
 test('production client routes validated negotiation only to the intended host and retries after the relay restarts', { timeout: 9_000 }, async t => {
   const relay = await listen(t);

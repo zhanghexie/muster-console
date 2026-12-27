@@ -8,7 +8,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import {
-  inspectAndroidReleaseApk, manifestHeader, maxApkBytes, maxVersionCode, minApkBytes, packageName,
+  inspectAndroidReleaseApk, manifestHeader, matchesAndroidDigests, maxApkBytes, maxVersionCode, minApkBytes, packageName,
   signAndroidReleaseManifest, validApkPath, validReleaseName,
 } from './android-release.mjs';
 import { activateAndroidOrigin, stageAndroidOriginAsset } from './android-release-origin.mjs';
@@ -369,7 +369,7 @@ async function approvedRelease({ approvalFile, approvalDigest, trust }, live = f
 async function verifyLocalApk({ apk, release, stableUrl, betaUrl, previousVersionCode }) {
   const inspected = await inspectAndroidReleaseApk({ apk, previousVersionCode, channelUrl: stableUrl.href, betaChannelUrl: betaUrl?.href });
   if (inspected.signerSha256 !== release.signerSha256 || inspected.versionCode !== release.versionCode ||
-      inspected.versionName !== release.versionName || inspected.sha256 !== release.sha256 || inspected.sizeBytes !== release.sizeBytes) {
+      inspected.versionName !== release.versionName || !matchesAndroidDigests(release, inspected) || inspected.sizeBytes !== release.sizeBytes) {
     throw new Error('Local signed APK differs from the approved manifest.');
   }
 }

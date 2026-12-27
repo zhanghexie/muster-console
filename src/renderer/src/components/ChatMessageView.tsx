@@ -53,6 +53,7 @@ import { makeNoteToken } from '../../../shared/noteAnnotations';
 import { hasWorkerModelMentions, summarizeWorkerModelMentions } from '../../../shared/workerModelMention';
 import { ImageLightbox } from './ImageLightbox';
 import { ToolImagePreview } from './ToolImagePreview';
+import { ViewedImages } from './ViewedImages';
 import { generatedImageSource } from '../chatSurface/generatedImageSource';
 import { TerminalActivityIcon, ThinkingActivityIcon, ToolActivityIcon, WaitingActivityIcon, WriteActivityIcon } from './ActivityIcons';
 import { WaitingTip } from './WaitingTip';
@@ -871,12 +872,12 @@ function PartsBody({
   // 时间衰减：超期回合 open 恒为 false（展开态被门住，elide 依此真卸载）
   const effOpen = staleTurn ? false : foldOpen;
   // 折叠只保留最后一段正文（Cursor 同款）：中间正文与活动项一并隐藏。两个消息级
-  // 前置量（跨审批/提问卡分段也一致）：最后一段正文的下标；消息里是否存在可折叠
+  // 前置量（跨审批/提问卡分段也一致）：最后一段非空白正文的下标；消息里是否存在可折叠
   // 活动项——纯正文消息没有折叠头，中间正文绝不能藏（否则没有展开入口）
   let lastTextIdx = -1;
   for (let i = parts.length - 1; i >= 0; i--) {
     const p = parts[i];
-    if (p && p.kind === 'text' && p.text) {
+    if (p && p.kind === 'text' && /\S/.test(p.text)) {
       lastTextIdx = i;
       break;
     }
@@ -886,6 +887,7 @@ function PartsBody({
   // 折叠头计数（整回合合计，与单段渲染时的旧口径等价）
   let msgHasFold = false;
   let firstFoldableIdx = -1;
+  let lastToolBeforeText = -1;
   let foldToolCount = 0;
   let foldThinkingCount = 0;
   if (folded) {
@@ -904,6 +906,8 @@ function PartsBody({
         msgHasFold = true;
         if (firstFoldableIdx < 0) firstFoldableIdx = i;
         foldToolCount += 1;
+        // 只以正文之间的工具为界。尾随工具和连续文本片段都不切开最终答复。
+        if (i < lastTextIdx) lastToolBeforeText = i;
       }
     }
   }
@@ -992,6 +996,13 @@ function PartsBody({
           ) : null
         });
         const artifacts = artifactsForTools(stack);
+        // Keep the current gallery visible when the finished tools auto-fold.
+        // Earlier turns still unmount their activity, including all thumbnails.
+        if ((visible || activityOnly) && stack.some(call => call.viewedImagePath)) {
+          addRun(toBody && !activityOnly, {
+            key: `images-${idx}`, el: <ViewedImages calls={stack} streaming={streaming} />
+          });
+        }
         if (artifacts.length) {
           // The artifact belongs to this tool run, but stays outside the fold
           // body so collapsing tool activity never hides the rendered UI.
@@ -1026,7 +1037,7 @@ function PartsBody({
           />
         ) : null
       });
-    } else if (part.kind === 'text' && part.text) {
+    } else if (part.kind === 'text' && part.text && (!folded || /\S/.test(part.text))) {
       let text = part.text;
       if (joinTextParts) {
         // Hidden activity leaves adjacent text parts. The current range ends at any visible card.
@@ -1041,13 +1052,14 @@ function PartsBody({
       const isLastText = i >= lastTextIdx;
       if (isLastText) pastLastText = true;
       const streamingText = streaming && i === parts.length - 1;
+      const intermediate = i < lastToolBeforeText && !message.aborted && !message.error;
       const inBody = !activityOnly && !pastLastText;
       const visible = foldVisible(inBody, !activityOnly && msgHasFold && !isLastText);
       addRun(inBody, {
         key: `p-${idx}`,
         el: visible ? isAssistant ? (
           <UiArtifactSuppressionContext.Provider value={suppressedArtifacts}><ChatMarkdownBody
-            className={`chat-text${streamingText ? ' is-streaming' : ''}`}
+            className={`chat-text${streamingText ? ' is-streaming' : ''}${intermediate ? ' is-intermediate' : ''}`}
             text={text}
             streaming={streamingText}
             cwd={cwd}
@@ -1072,15 +1084,15 @@ function PartsBody({
         {r.el}
       </div>
     );
-  if (!foldMode) {
-    const runs = orderedRuns;
-    if (runs.length === 0) return null;
-    return <>{runs.map(renderItem)}</>;
-  }
-  if (activityOnly) return <>
-    {firstFoldableIdx >= start && firstFoldableIdx < end ? <TurnFold toolCount={foldToolCount}
-      thinkingCount={foldThinkingCount} workedMs={workedMs} open={effOpen} onToggle={onFoldToggle} disabled={staleTurn} /> : null}
-    {orderedRuns.map(run => run.inBody ? (foldBodyLive && run.el ?
+  const foldHeader = firstFoldableIdx >= start && firstFoldableIdx < end ? (
+    <TurnFold toolCount={foldToolCount} thinkingCount={foldThinkingCount} workedMs={workedMs}
+      open={effOpen} onToggle={onFoldToggle} disabled={staleTurn} />
+  ) : null;
+  // Keep the keyed list in the same child slot when streaming ends and the
+  // activity header appears. Otherwise React remounts open previews and loses scroll.
+  if (!foldMode || activityOnly) return <>
+    {foldHeader}
+    {orderedRuns.map(run => foldMode && run.inBody ? (foldBodyLive && run.el ?
       <div key={run.key} className={`acc turn-fold-body${effOpen && foldPresence.stage === 'in' ? ' is-open' : ''}`} {...foldPresence.spread}>
         <div className="acc-body">{renderItem(run)}</div>
       </div> : null) : renderItem(run))}
@@ -1110,22 +1122,7 @@ function PartsBody({
     }
   }
   flushFoldGroup();
-  return (
-    <>
-      {firstFoldableIdx >= start && firstFoldableIdx < end ? (
-        <TurnFold
-          key="fold"
-          toolCount={foldToolCount}
-          thinkingCount={foldThinkingCount}
-          workedMs={workedMs}
-          open={effOpen}
-          onToggle={onFoldToggle}
-          disabled={staleTurn}
-        />
-      ) : null}
-      {orderedFoldRuns}
-    </>
-  );
+  return <>{foldHeader}{orderedFoldRuns}</>;
 }
 
 function ChatMessageViewInner({
@@ -1526,6 +1523,9 @@ function ChatMessageViewInner({
                     ) : null}
                     {message.toolCalls?.length ? (
                       <ToolCallStack items={message.toolCalls} onFileLink={onFileLink} streaming={streaming} />
+                    ) : null}
+                    {message.toolCalls?.some(call => call.viewedImagePath) ? (
+                      <ViewedImages calls={message.toolCalls} streaming={streaming} />
                     ) : null}
                   </div>
                 )}

@@ -51,9 +51,12 @@ import {
   type MobileChatTarget,
   type MobilePage
 } from './nav';
-import { listableSession, sessionZone } from './sessionStatus';
+import { useBoardTransitionClock } from '../panels/boardClock';
+import { compareBoardItems } from '../../../shared/boardNext';
+import { listableSession, mobileItem, sessionCapsule, sessionZone } from './sessionStatus';
 import { useHashDeepLink } from './useHashDeepLink';
 import { WorkspaceListPage } from './pages/WorkspaceListPage';
+import { MobileTopbar } from './MobileTopbar';
 import { WorkspaceDetailPage } from './pages/WorkspaceDetailPage';
 import { ChatPage } from './pages/ChatPage';
 
@@ -73,50 +76,20 @@ function useMobileNav(): MobileNavValue {
   return v;
 }
 
-/* ---------- 顶栏（L1/L2 共用骨架；L3 自带状态胶囊自绘） ---------- */
-
-function MobileTopbar(props: {
-  title: string;
-  onBack?: () => void;
-  backLabel?: string;
-  children?: React.ReactNode;
-}): React.JSX.Element {
-  const { t } = useTranslation();
-  return (
-    <header className="ma-topbar">
-      {props.onBack ? (
-        <button
-          type="button"
-          className="ma-topbar-btn"
-          aria-label={props.backLabel ?? t('返回')}
-          onClick={props.onBack}
-        >
-          <span className="ma-icon-back" aria-hidden />
-        </button>
-      ) : (
-        <span className="ma-topbar-spacer" aria-hidden />
-      )}
-      <div className="ma-topbar-title">
-        <span className="ma-topbar-name">{props.title}</span>
-      </div>
-      {props.children}
-    </header>
-  );
-}
-
 /** 「需要你」计数胶囊（L1/L2 顶栏） */
 function NeedsYouBadge(): React.JSX.Element | null {
   const { t } = useTranslation();
   const nav = useMobileNav();
   const { sessions } = useSessionStore();
+  const boardNow = useBoardTransitionClock(sessions);
   const count = useMemo(
-    () => sessions.filter((s) => listableSession(s) && sessionZone(s) === 'needsYou').length,
-    [sessions]
+    () => sessions.filter((s) => listableSession(s) && sessionZone(s, boardNow) === 'needsYou').length,
+    [sessions, boardNow]
   );
   if (count === 0) return null;
   return (
     <button type="button" className="ma-badge needs" onClick={nav.openNeedsYou}>
-      {t('需要你 {{n}}', { n: count })}
+      {t('等你处理 {{n}}', { n: count })}
     </button>
   );
 }
@@ -139,6 +112,7 @@ export function MobileApp(): React.JSX.Element {
   } = useUiStore();
   const { workspaces, activeWorkspaceId, switchWorkspace } = useWorkspaceStore();
   const { sessions } = useSessionStore();
+  const boardNow = useBoardTransitionClock(sessions);
   const { bubblesByWs } = useChatStore();
 
   const [pages, setPages] = useMobileNavigation(workspaces, sessions);
@@ -303,10 +277,10 @@ export function MobileApp(): React.JSX.Element {
         const wsId = s?.workspaceId;
         if (wsId) deepLinkRef.current(wsId, push.sessionId);
       };
-      showToast(
-        push.label,
-        push.phase === 'needs_you' ? { label: t('查看'), run: toDeepLink } : undefined
-      );
+      const current = sessionsRef.current.find(s => s.id === push.sessionId);
+      showToast(current ? `${current.name} · ${sessionCapsule(current).label}` : push.label,
+        (current ? sessionZone(current) === 'needsYou' : push.phase === 'needs_you')
+          ? { label: t('查看'), run: toDeepLink } : undefined);
     },
     isViewingSession(sessionId) {
       const top = pagesRef.current[pagesRef.current.length - 1];
@@ -346,12 +320,13 @@ export function MobileApp(): React.JSX.Element {
   const needsRows = useMemo(
     () =>
       sessions
-        .filter((s) => listableSession(s) && sessionZone(s) === 'needsYou')
+        .filter((s) => listableSession(s) && sessionZone(s, boardNow) === 'needsYou')
+        .sort((a, b) => compareBoardItems(mobileItem(a, boardNow), mobileItem(b, boardNow)))
         .map((s) => ({
           s,
           wsName: workspaces.find((w) => w.id === (s.workspaceId ?? ''))?.name ?? ''
         })),
-    [sessions, workspaces]
+    [sessions, workspaces, boardNow]
   );
 
   /* ── 页面渲染 ── */
@@ -368,7 +343,6 @@ export function MobileApp(): React.JSX.Element {
           </WorkspaceListPage>
         );
       case 'workspace': {
-        const ws = workspaces.find((w) => w.id === page.wsId);
         return (
           <WorkspaceDetailPage
             wsId={page.wsId}
@@ -376,9 +350,7 @@ export function MobileApp(): React.JSX.Element {
             onOpenChat={enterChat}
             onTip={tip}
           >
-            <MobileTopbar title={ws?.name ?? t('工作区')} onBack={navBack}>
-              <NeedsYouBadge />
-            </MobileTopbar>
+            <NeedsYouBadge />
           </WorkspaceDetailPage>
         );
       }
@@ -433,7 +405,7 @@ export function MobileApp(): React.JSX.Element {
         <MobileSheet
           open={needsOpen}
           onClose={() => setNeedsOpen(false)}
-          title={t('需要你处理')}
+          title={t('等你处理')}
         >
           {needsRows.length === 0 ? (
             <div className="ma-sheet-note">{t('当前没有需要你处理的会话')}</div>
@@ -451,7 +423,7 @@ export function MobileApp(): React.JSX.Element {
               >
                 <span className="ma-ws-info">
                   <span className="ma-ws-name">{s.name}</span>
-                  <span className="ma-ws-sub">{wsName}</span>
+                  <span className="ma-ws-sub">{wsName} · {sessionCapsule(s).label}</span>
                 </span>
               </button>
             ))

@@ -40,7 +40,8 @@ try {
   assert.deepEqual(project('host.sessions.create', {}, delegated), { ...delegated, session: expected });
   const recovered = { ok: true, sourceId: 'old', messageStored: true, session: meta };
   assert.deepEqual(project('host.sessions.recover', {}, recovered), { ...recovered, session: expected });
-  const queued = { status: 'queued', queueId: 'q', routing: { state: 'queued' } };
+  const queued = { status: 'queued', queueId: 'q', queueRevision: 1, queuePosition: 3,
+    requestId: 'request', previousQueueId: 'prior', routing: { state: 'queued' } };
   assert.deepEqual(project('host.sessions.create', {}, queued), queued, 'queued and new routing shapes are untouched');
   const refused = { ...meta, refused: true, message: 'budget exhausted', dirtyWorktree: true, escalate: { allowed: false, remaining: 0 } };
   assert.deepEqual(project('host.sessions.setStatus', { phase: 'needs_you' }, refused),

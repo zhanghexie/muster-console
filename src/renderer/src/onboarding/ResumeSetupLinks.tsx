@@ -12,7 +12,6 @@ export function ResumeSetupLinks({ deferred, onOpenSettings }: {
   const { t } = useTranslation();
   if (!deferred.length) return null;
   const destinations = {
-    tools: { label: t('设置 → Harness 接入 → 引擎配置 → 刷新'), where: () => onOpenSettings('worker', 'worker-engines') },
     model: { label: t('设置 → 模型与输入 → 模型服务商'), where: () => onOpenSettings('agent', 'agent-provider') },
     remote: { label: t('设置 → 远程访问 → 用网址打开'), where: () => onOpenSettings('remoteAccess', 'webaccess-url') }
   };

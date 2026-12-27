@@ -80,6 +80,11 @@ for (const tool of ['sessions.setStatus', 'sessions.rename', 'sessions.requestIn
 }
 
 // actor 绑定：伪造 __actorSessionId 被覆盖
+assert.throws(() => bindWorkerToolArgs(ctx, 'sessions.interrupt', { sessionId: 'se-other',
+  queueId: 'request', queueRevision: 7 }, 'se-me'), /Workers can only cancel/);
+assert.throws(() => bindWorkerToolArgs(ctx, 'sessions.interrupt', { sessionId: 'se-me' }, 'se-me'), /Workers can only cancel/);
+assert.deepEqual(bindWorkerToolArgs(ctx, 'sessions.interrupt', { queueId: 'request', queueRevision: 7,
+  __actorSessionId: 'se-forged' }, 'se-me'), { queueId: 'request', queueRevision: 7, __actorSessionId: 'se-me' });
 for (const tool of ACTOR_BOUND_TOOL_IDS) {
   const out = bindWorkerToolArgs(ctx, tool, { [ACTOR_SESSION_ID_ARG]: 'se-forged' }, 'se-me');
   assert.equal(out[ACTOR_SESSION_ID_ARG], 'se-me', `${tool} actor 以调用方为准`);
@@ -167,6 +172,8 @@ for (const tool of ACTOR_BOUND_TOOL_IDS) {
   const { modelToolResult } = await import(pathToFileURL(compile('shared/modelToolResult.ts')));
   const shot = { ok: true, path: '/fixture/shot', previewPath: '/fixture/shot' };
   const deps = {
+    ...(await import(pathToFileURL(compile('main/tasks/deliveryAuthority.ts')))),
+    ...(await import(pathToFileURL(compile('main/agentSession/tools/workerHostAsk.ts')))),
     ...(await import(pathToFileURL(compile('main/protocol/statusBody.ts')))),
     ...(await import(pathToFileURL(compile('shared/setStatus.ts')))),
     ...(await import(pathToFileURL(compile('shared/escalateBudget.ts')))),
@@ -187,7 +194,7 @@ for (const tool of ACTOR_BOUND_TOOL_IDS) {
   };
   const ShellApiServer = Function(...Object.keys(deps), `${code}\nreturn exports.ShellApiServer;`)(...Object.values(deps));
   const worker = ctx.sessions.get('se-me'), scope = {};
-  const server = new ShellApiServer({ sessions: { get: id => id === worker.id ? worker : undefined,
+  const server = new ShellApiServer({ getWindow: () => null, sessions: { get: id => id === worker.id ? worker : undefined,
     peek: id => id === worker.id ? worker : undefined, sessionScopeToken: () => scope,
     resolveSessionRef: () => ({ id: 'se-me', matchedBy: 'statusToken' }),
     setPhase: () => worker, setLiveStatus: (_id, live) => { worker.liveStatus = live; },
@@ -332,6 +339,46 @@ for (const tool of ACTOR_BOUND_TOOL_IDS) {
     assert.equal(response.code,200,JSON.stringify(response.body));
   }
   assert.deepEqual(externalCandidates,['se-me','se-me'],'常驻直调及兼容名不能丢失外部来源边界');
+  {
+    worker.meta = { ...worker.meta, workerCompletionNotice: 'enabled' };
+    worker.workerDelivery = { assignmentId: 'worker:' + worker.id, round: 1, revision: 1, review: 'working',
+      deliveryRef: 'r1', requirementsRef: 'q1', origin: { inputId: 'm1', requestId: 'a' } };
+    const q = new PassThrough(); q.method = 'POST'; q.url = '/v1/tool'; q.headers = { authorization: 'Bearer bound-token' };
+    const response = { writeHead(code) { this.code = code; }, end(body) { this.body = JSON.parse(body); } };
+    const pending = server.handle(q, response);
+    worker.workerDelivery = { ...worker.workerDelivery, deliveryRef: 'r2', requirementsRef: 'q2', origin: { inputId: 'm2', requestId: 'a' } };
+    q.end(JSON.stringify({ name: 'host.browser.run', arguments: shotArgs }));
+    await pending;
+    assert.equal(response.code, 200, JSON.stringify(response.body));
+    assert.throws(() => calls.at(-1).opts.deliveryAuthority.assertCurrent(), /stale_delivery/, 'slow body cannot borrow a new Q');
+    await post('/v1/tool', { name: 'host.browser.run', arguments: shotArgs }, bound);
+    const grant = calls.at(-1).opts.deliveryAuthority;
+    grant.assertCurrent();
+    deps.invalidateDeliveryAuthority(server.ctx, worker);
+    assert.throws(() => grant.assertCurrent(), /stale_delivery/, 'a CLI tool waiting for review lost its Q authority');
+    const ask = post('/v1/tool', { name: 'host.ask', arguments: { kind: 'confirm', title: 'Continue?' } }, bound);
+    await new Promise(resolve => setImmediate(resolve));
+    const question = server.questions.list(worker.id).at(-1)?.userQuestion;
+    assert.equal(question?.status, 'pending');
+    const [card] = server.questions.boardRequests(worker.id);
+    assert.equal(card.id, question.questionId);
+    assert.equal(card.kind, 'approval', 'confirmation is carried on the question channel');
+    assert.equal(card.desktopOnly, undefined, 'standard PTY questions support mobile answers');
+    assert.ok(card.deadlineAt > card.since);
+    deps.invalidateDeliveryAuthority(server.ctx, worker);
+    assert.equal(server.questions.respond(worker.id, question.questionId, 'answer'), false);
+    assert.equal(server.questions.list(worker.id).at(-1)?.userQuestion.status, 'aborted');
+    assert.match((await ask).text, /stale_delivery/);
+    assert.deepEqual(server.questions.boardRequests(worker.id), []);
+    const local = server.questions.request(worker.id, { questions: [{ id: 'q', question: 'private' }], localOnly: true },
+      new AbortController().signal, () => true);
+    const [restricted] = server.questions.boardRequests(worker.id);
+    assert.equal(restricted.desktopOnly, true);
+    assert.equal(restricted.prompt, undefined);
+    assert.equal(server.questions.respond(worker.id, restricted.id, 'abort'), false);
+    assert.equal(server.questions.respond(worker.id, restricted.id, 'abort', [], true), true);
+    assert.deepEqual(await local, { kind: 'aborted' });
+  }
 }
 
 fs.rmSync(tmp, { recursive: true, force: true });

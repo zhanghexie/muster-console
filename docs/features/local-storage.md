@@ -28,9 +28,22 @@
 
 `StorageManifest` 集中登记 userData 下的 purpose、根文件和 workspace scoped 资产，驱动路径解析、inventory、清理与恢复诊断。新增直接拼接 `userData` 的入口必须先登记 manifest。邮箱使用 `agent-messages/<safeScopedKey>.sqlite` 和同 purpose 下的不可变正文文件，SQLite v1 以 WAL、`synchronous=FULL`、事务和进程级写链保存状态，读取损坏时保留原文件并返回明确错误。
 
+[账号与同步](account-sync.md)将本机设备密钥、会话与同步基线加密后保存在 `account-sync.json`。账号密码与派生登录凭据不落盘。首次确认同步或自动恢复任意模型 Key 后，本机模型凭据以密文保存在 `config.json` 的 `protectedModelKeys` 中。退出账号时保留这些本机凭据。两处密文都依赖当前系统账户，换机请使用账号恢复流程，复制文件无法代替授权。
+
 声明信任账本使用 `declaration-trust` purpose，工作区身份通过 `safeScopedKey` 生成文件名，包含大小写、Unicode 或路径分隔符的身份不会互相覆盖。
 
 资产的持久化强度由调用方标记为 best-effort、process-crash safe、power-loss durable 或 audit durable。SQLite 资产记录 WAL、checkpoint、恢复来源和损坏提示；JSON 资产只保留 canonical 字段，不以 sidecar 或兼容双写补偿并发。
+
+## 调度交付的归属与清理
+
+| 容器 | 归属与保留 |
+| --- | --- |
+| 会话注册表 | [当前交付](worker-delivery.md)的轮次、来源引用、证据指纹、在途操作和最多 40 项验收日志随会话存储。严格写在发布前完成，保证进程崩溃时的顺序，未承诺断电后强制落盘 |
+| 工作区邮箱 | `mailbox_delivery_stage` 暂存尚未发布的返工和更正信。在正式投递或确定取消后删除，重启核对已终止及已完成的残留草稿。正式信按原邮箱生命周期管理 |
+| [调度分支 SQLite](scheduler-session-storage.md) | `scheduler_requirement` 保存条件、来源 ID、摘要和修订关系，受信原文仍从所属调度消息重读。交付差量的确认基线在内存中 |
+| `event-log` | [编排告警](orchestrator-events.md)的 `orch_alert_*` 表和[普通排队请求](worker-routing.md#已接受的排队委派)的 `delegate_queue`、`delegate_queue_files` 表共用现有受管库。与公开事件游标及 72 小时裁剪独立。离开等待和启动阶段即清空队列正文与附件。已交接、取消或失败的最小回执在后续清理时保留七天，结果不明的阻塞项保留至显式处理 |
+
+这些表只由各自的服务管理。设置页清理缓存或历史统计不会移除活动恢复库。不要按整个数据库文件删除单一工作区的记录。
 
 ## 统计口径
 

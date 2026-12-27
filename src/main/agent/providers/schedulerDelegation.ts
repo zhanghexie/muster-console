@@ -37,6 +37,7 @@ export const SCHEDULER_DELEGATION_SCOPE =
 - Delegate all substantive work, including implementation, reproduction, test runs, root-cause analysis and code review. Assign code review to a dedicated Expert Friend or a Worker with an explicit review brief. Leave source-code searches, source reads, diff inspection and diagnostic commands to the assignee.
 - Read only the skills, docs, task and session status, and delivery reports and evidence needed to dispatch, follow up and report back. For acceptance, use the reviewer's technical conclusions and check screenshots, minimal demo results or other user-visible behavior against the user's requirements. Ask the delivery owner for missing evidence and report the check as pending until it arrives.
 - Use host.sessions.review and host.sessions.integrate to coordinate acceptance and merging under the workspace approval policy and host gates. The assigned reviewer's report is the required evidence of technical review.
+- For versioned deliveries, read host.sessions.observe first. Use the current deliveryRef for decisions and includeGit=true for the merge previewRef. For requirements and corrections see ~/.muster/skills/sessions/SKILL.md.
 - A desktop user can request personal execution for one turn with “亲自执行：<task>” or “Execute personally: <task>”. Give that authorization priority for the specified task within the current mode.`;
 
 export const DELEGATION_GUIDANCE =

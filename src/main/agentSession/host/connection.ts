@@ -22,10 +22,10 @@ import type { ChatRuntimeId } from '../../../shared/agentRuntimeCapabilities';
 import { renderWorkerDirectoryScope } from '../../../shared/workspaceExecutionContext';
 import { captureWorkspaceExecutionContext } from '../../workspaceExecutionContext';
 import { controlRootFor } from '../../workspacePaths';
-import type { HostCore, SessionEntry } from './internal';
+import { hasConfiguredPermissions, type HostCore, type SessionEntry } from './internal';
 import { getDriver, log } from './base';
 import { currentTurnUserTs, prepareHostIntro, recordInjectionSnapshot } from './injection';
-import { handleApprovalRequest, handleUserQuestionRequest } from './approvals';
+import { approvalPolicy, handleApprovalRequest, handleUserQuestionRequest } from './approvals';
 import { usageModelSelectionKey } from './usage';
 import { ConnectionCleanupError, markRetirementFailure, retireConnection, retirementBarrier } from './retirement';
 import { supportsGuiPermissionMode } from '../../../shared/guiPermissionOptions';
@@ -144,7 +144,7 @@ async function prepareConnection(host: HostCore, entry: SessionEntry, requiredRe
   const contextKey = JSON.stringify([workspaceContext ?? null, expertPrompt]);
   const resolved = resolveConnectionModel({ runtimeId: entry.runtimeId, session, llmNow, resolvedMode });
   const driver = getDriver(host, entry.runtimeId);
-  const configurePermissions = session?.configurePermissions === true || !!session?.workerRouting?.attempts.at(-1)?.crossHarness;
+  const configurePermissions = hasConfiguredPermissions(session);
   const originalIdentity = JSON.stringify([session?.configurePermissions, session?.runtime, session?.cwd, session?.piModeId, session?.modelOverride, driver?.connectionVersion]);
   const modeModel = entry.runtimeId === 'pi' ? resolvedMode?.connectExtras.modelOverride as SessionMeta['modelOverride'] : undefined;
   const explicit = session?.modelOverride ?? (modeModel ? resolved.effModel : undefined);
@@ -263,7 +263,7 @@ async function prepareConnection(host: HostCore, entry: SessionEntry, requiredRe
     const requestUserQuestion: NonNullable<GuiDriverConnectInput['requestUserQuestion']> = (req, signal) => handleUserQuestionRequest(host, entry, req, signal);
     const getTurnId = () => entry.busy && !entry.closed && !entry.abortRequested ? entry.activeExecutionTurnId : undefined;
     const getDesktopTurnId = () => entry.busy && !entry.closed && !entry.abortRequested ? entry.activeDesktopTurnId : undefined;
-    const getPolicyState: GuiDriverConnectInput['getPolicyState'] = () => ({ mode: entry.mode, planExecuting: entry.planExecuting, allowedPrompts: entry.planAllowedPrompts });
+    const getPolicyState: GuiDriverConnectInput['getPolicyState'] = () => approvalPolicy(entry);
     const publicTools = getChatCapabilities(entry.runtimeId).hostToolsAvailable === false ? []
       : buildProjectedGuiTools(host.ctx, { sessionId: entry.sessionId, cwd: executionCwd, workspaceContext,
         hostTools: legacyToolset.hostTools, requestApproval, requestUserQuestion, getTurnId, getDesktopTurnId, getPolicyState,
@@ -272,7 +272,7 @@ async function prepareConnection(host: HostCore, entry: SessionEntry, requiredRe
         beginTool: () => {
           entry.activeWorkerHostTools = (entry.activeWorkerHostTools ?? 0) + 1;
           return () => { entry.activeWorkerHostTools = Math.max(0, (entry.activeWorkerHostTools ?? 1) - 1); };
-        } });
+        } }, { getDeliveryAuthority: () => entry.deliveryAuthority });
     const toolset = { ...legacyToolset, hostTools: publicTools,
       hostClassOf: (id: string) => publicTools.find(tool => tool.id === id)?.permissionClass };
     entry.toolset = toolset;
@@ -392,7 +392,7 @@ async function prepareConnection(host: HostCore, entry: SessionEntry, requiredRe
         nativeConfig: nativeIntent,
         automaticPermissions: !configurePermissions,
         onNativePermissionRestore,
-        getAutomaticPermissions: () => !isManual(),
+        getAutomaticPermissions: () => !isManual() && (!entry.deliveryAuthority || entry.deliveryAuthority.isCurrent()),
         getNativePermissionRestore,
         workerPermission,
         nativePermissions: entry.runtimeId !== 'pi',

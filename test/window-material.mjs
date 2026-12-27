@@ -197,8 +197,7 @@ try {
   const appModule = { exports: {} };
   const overrides = {
     electron: { app: {}, dialog: {} },
-    'node:path': path,
-    'node:url': { pathToFileURL },
+    './workbenchFrame': await import(pathToFileURL(compile('main/ipc/workbenchFrame.ts')).href),
     '../../../packages/mobile-protocol/wire': {},
     '../systemShortcuts': { sendSystemShortcut: () => {} },
     '../frameBackdropFiles': {},
@@ -225,6 +224,7 @@ try {
   );
   let ipcWindow = serviceWindow.win;
   appModule.exports.registerAppIpc({ getWindow: () => ipcWindow, themes });
+  assert.throws(() => handlers.get('mobileRemote:status')(null), /桌面工作台/);
   const syncChrome = handlers.get('app:setChromeTheme');
   assert.deepEqual(syncChrome(null, { ...dark, ink: '#111111' }), { ok: true, material: 'mica' });
   assert.equal(serviceNative.themeSource, 'dark', 'IPC preview appearance beats persisted theme appearance');

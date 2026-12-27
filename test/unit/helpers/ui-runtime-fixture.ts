@@ -1,11 +1,11 @@
 import fs from 'node:fs';
 import { afterEach } from 'vitest';
 
-export type RuntimeWindow = Window & typeof globalThis & { maUi: any; pele?: { render: (source: string) => { svg: string } }; _virtualConsole: { constructor: any } };
-type RuntimeDom = { window: RuntimeWindow };
+export type RuntimeWindow = Window & typeof globalThis & { maUi: any; pele?: { render: (source: string) => { svg: string } } };
+type RuntimeDom = { window: RuntimeWindow; virtualConsole: NodeJS.EventEmitter };
 const environment = (globalThis as unknown as { jsdom: RuntimeDom }).jsdom;
 const JSDOM = environment.constructor as new (html: string, options: any) => RuntimeDom;
-const VirtualConsole = environment.window._virtualConsole.constructor;
+const VirtualConsole = environment.virtualConsole.constructor as new () => NodeJS.EventEmitter;
 const scripts = ['bridge', 'expressions', 'components', 'data-components', 'advanced-components', 'mermaid'].map(name => fs.readFileSync(`src/main/uiRuntime/${name}.js`, 'utf8'));
 const windows: RuntimeDom[] = [];
 afterEach(() => { for (const dom of windows.splice(0)) dom.window.close(); });

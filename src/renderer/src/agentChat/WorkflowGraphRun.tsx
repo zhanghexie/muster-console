@@ -145,6 +145,8 @@ export function WorkflowGraphRun({ workspaceId, graph, sessions, run, report, on
   const retryBlocker = instance?.status === 'failed' ? workflowGraphRetryBlocker(graph, instance.id) : undefined;
   const activeDiscovery = graph.definition.nodes.some(node => node.type === 'expansion' && !['succeeded', 'failed', 'skipped', 'cancelled'].includes(graph.nodes[node.id]?.status));
   const elapsed = run && workflowRunDuration(run);
+  const source = run?.trigger === 'schedule' ? t('定时触发') : run?.trigger === 'event' ? t('事件触发')
+    : run?.trigger === 'manual' ? t('手动触发') : undefined;
   const overview = <WorkflowSideCard id={runDetailsId} open={runDetailsOpen} visible={visible} title={t('运行详情')}
     className="workflow-run-overview mp-panel-top" onClose={closeRunDetails}
     footer={!terminal && <div className="workflow-graph-controls">
@@ -156,6 +158,7 @@ export function WorkflowGraphRun({ workspaceId, graph, sessions, run, report, on
     </div>}>
     {report?.preview && <p className="workflow-run-overview-result"><strong>{report.preview.node ?? t('本次运行')}</strong> · {report.preview.text}</p>}
     <p className="workflow-run-overview-counts">
+      {source && <span>{source}</span>}
       {elapsed && <span>{t('耗时 {{duration}}', { duration: elapsed })}</span>}
       <span>{t('已完成 {{done}} / 当前已知 {{total}}', { done: complete, total: graph.definition.nodes.length })}</span>
       {(['running', 'blocked', 'failed', 'skipped', 'cancelled'] as const).map(status => {
@@ -185,7 +188,9 @@ export function WorkflowGraphRun({ workspaceId, graph, sessions, run, report, on
             <span className="workflow-report-status" data-status={graph.status}>{summaryStatus}</span>
             {elapsed && <span className="workflow-run-elapsed">· {elapsed}</span>}
             <IconChevronRight className="workflow-run-summary-chevron" size={12} />
-          </button>{overview}</>} />
+          </button>
+          {source && <span className="workflow-run-muted workflow-run-source">{source}</span>}
+          {overview}</>} />
         <section className="workflow-workspace-bottom" aria-label={t('执行记录')}>
           <div className="workflow-workspace-bottom-header">
             <h3>{t('执行记录')}</h3>

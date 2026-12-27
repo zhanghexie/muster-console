@@ -61,7 +61,9 @@ Catalog `1.19.0`。在 Worker 白名单与 GUI `HOST_STATUS_TOOL_IDS`。CLI 经�
 
 ## 3. 调度：`sessions.integrate`
 
-Agent 入口仅允许当前工作区有可信绑定的调度执行，`sessionId` 必填；Worker 只通过 `sessions.requestIntegrate` 提交交付请求。调度核对任务交付、验证证据及维度门后自主决定合入，不使用本机工作区开关、权限档、`approval` 参数或合入确认弹窗。宿主仍严格检查当前调用身份、工作区、候选与目标 SHA、仓库状态和冲突。看板用户主动点击「通过并合入」或强制验收保留原确认与 Git 操作；两条入口不互相冒充。
+[版本化 Worker](worker-delivery.md)由原调度通过 `host.sessions.observe({sessionId, includeGit:true, target?})` 预览，人工入口使用 `sessions:deliveryPreview`。逐仓核对源、目标和精确提交，带回 `deliveryRef`、`previewRef` 及必需判断。源改变会使当前核验失效，目标单独前移或换目标需重取预览。`requestIntegrate` 仍会先做原预提交检查，其请求信可独立进入待核验。工作树合入复用 `captureIntegrationRefs`、`bindApprovedIntegration`、原互斥和逐仓写前校验。
+
+Agent 入口仅允许当前工作区有可信绑定的调度执行，`sessionId` 必填；Worker 只通过 `sessions.requestIntegrate` 提交交付请求。`deliveryGoal=human-integrate` 的任务由人验收并合入。其他任务允许原调度核对任务交付、验证证据及维度门后决定合入，不使用本机工作区开关、权限档、`approval` 参数或合入确认弹窗。宿主仍严格检查当前调用身份、工作区、候选与目标 SHA、仓库状态和冲突。看板用户主动点击「通过并合入」或强制验收保留原确认与 Git 操作；两条入口不互相冒充。
 
 | 参数 | 说明 |
 |------|------|
@@ -78,7 +80,9 @@ Agent 入口仅允许当前工作区有可信绑定的调度执行，`sessionId`
 
 ### 3.1 调度合入留痕
 
-`sessions.integrate({ sessionId })` 成功后发送桌面通知，并在验收账本写入 `source=scheduler` 和可选交付说明。看板用户主动验收的确认和强制验收记录继续保留。
+版本化合入先严格登记在途操作。`finishIntegrate` 将提交、逐仓结果、警告和核验依据合并写入唯一验收记录，成功后才安排已有延时归档。部分完成、写入结果未知时保留原操作。重启仅以已登记的仓库和保存的 SHA 核对目标包含关系，不将可达性当成本次操作的归因，不复用旧批准重试。
+
+`sessions.integrate` 成功后在验收账本保存操作者、交付说明和逐仓结果。版本化合入还要核对操作和交付版本，旧式合入记录总仓数。看板只有在全部目标均有对应成功凭据时才写「已合入」，不完整或中断的操作显示已确认数量及「合入待核对」。人工验收和强制验收保留确认与账本记录。
 
 宿主步骤：
 
@@ -87,7 +91,7 @@ Agent 入口仅允许当前工作区有可信绑定的调度执行，`sessionId`
 3. 在**主仓** `git merge` 隔离分支（journal 走 `.gitattributes` `merge=union`，超时 `MERGE_TIMEOUT_MS` 15 分钟——合并提交会触发仓库的 pre-merge-commit 全量门禁）。冲突 abort，报告分级（机械/需裁定）+ 调用点；门禁拒绝（留下 `MERGE_HEAD`、无冲突文件）则 `merge --abort` + 还原私有快照，返回 `blockReason: 'gate-failed'`、`gates.mergeHook: 'failed'`，消息带门禁输出末尾
 4. 若本次合入碰到 `package.json`/`package-lock.json`：`npm install`；若有 `scripts.typecheck` 则跑闸。Windows 经 `cmd.exe /d /s /c` 执行固定 npm 子命令（不能直接 execFile npm.cmd，否则可能 spawn EINVAL）；cwd 独立传递，不插入命令文本。`test/post-merge-npm.mjs` 在中文/空格/元字符临时路径运行真实离线 install 与 typecheck。默认失败只告警
 5. 把工具结果回给调度
-6. `phase=done`，约 2.5s 后安排归档与安全清理；旧单组、`cwdPolicy=source` 单组和多组共用 `finishIntegrate`。定时器在重启窗口会丢：未归档但已 done 的会话左栏/看板按完成态显示，可手动归档重试。实际清理仍逐仓检查身份、引用、工作区状态与目标分支，未通过时保留资源并通知；`cleanup: 'scheduled'` 不表示已经删除。
+6. `phase=done`，约 2.5s 后安排归档与安全清理；旧单组、`cwdPolicy=source` 单组和多组共用 `finishIntegrate`。定时器在重启窗口会丢：左栏和看板依照实际合入结果显示，可手动归档重试。实际清理仍逐仓检查身份、引用、工作区状态与目标分支，未通过时保留资源并通知；`cleanup: 'scheduled'` 不表示已经删除。
 
 失败（不产生半成品 merge）：**该会话不是隔离 worktree**、worktree 未提交、切不到 target、脏主仓重叠、冲突（已 `merge --abort`）、pre-merge-commit 门禁拒绝（已 `merge --abort`）。已合入则跳过 merge，仍走清理。多仓组（会话有 `worktreeRepoSet`）额外走零改动过滤 + 全或无预检 + 逐仓真合（§7.2），结果带 `repos` 逐仓清单。
 

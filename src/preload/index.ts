@@ -47,6 +47,7 @@ import type {
   MemoryCenterStagingResult
 } from '../shared/memoryCenterIpc';
 import { abortPayload, planActionPayload, recallAbortedPayload, sessionPayloads } from '../shared/agentSessionIpc';
+import { extensionPackagePayload, extensionRefreshFlag, invokeChannels, preflightPayload, turnDiffPayload } from '../shared/ipcRequests';
 import { createIpcEventSubscriber } from './ipcEventSubscriber';
 import { IPC_EVENT_CHANNELS, type IpcEventChannel, type IpcEventMap } from '../shared/ipcEvents';
 import type { ThemeListView, WorkbenchTheme } from '../shared/theme';
@@ -211,13 +212,13 @@ const api = {
     releaseImage: forward<[workspaceId: string, appId: string, assetId: string], boolean>('agentApps:releaseImage', 3)
   },
   uiWidgets: {
-    list: forward<[sessionId: string], UiWidgetSnapshot[]>('uiWidget:list', 1),
-    sessionAction: forward<[filePath: string, action: UiWidgetAction, state?: UiWidgetStatePatch], UiWidgetActionResult>('uiWidget:session-action', 3),
-    read: forward<[filePath: string], UiWidgetSnapshot>('uiWidget:read', 1),
-    save: forward<[filePath: string, patch: UiWidgetStatePatch], UiWidgetSnapshot>('uiWidget:save', 2),
-    receipt: forward<[filePath: string, receipt: Omit<UiWidgetReceipt, 'updatedAt'>, source: string], UiWidgetSnapshot>('uiWidget:receipt', 3),
-    releaseReceipt: forward<[filePath: string, source: string], void>('uiWidget:release-receipt', 2),
-    action: forward<[filePath: string, action: UiWidgetAction, state?: UiWidgetStatePatch], UiWidgetActionResult>('uiWidget:action', 3)
+    list: forward<[sessionId: string], UiWidgetSnapshot[]>(invokeChannels['uiWidgets.list'], 1),
+    sessionAction: forward<[filePath: string, action: UiWidgetAction, state?: UiWidgetStatePatch], UiWidgetActionResult>(invokeChannels['uiWidgets.sessionAction'], 3),
+    read: forward<[filePath: string], UiWidgetSnapshot>(invokeChannels['uiWidgets.read'], 1),
+    save: forward<[filePath: string, patch: UiWidgetStatePatch], UiWidgetSnapshot>(invokeChannels['uiWidgets.save'], 2),
+    receipt: forward<[filePath: string, receipt: Omit<UiWidgetReceipt, 'updatedAt'>, source: string], UiWidgetSnapshot>(invokeChannels['uiWidgets.receipt'], 3),
+    releaseReceipt: forward<[filePath: string, source: string], void>(invokeChannels['uiWidgets.releaseReceipt'], 2),
+    action: forward<[filePath: string, action: UiWidgetAction, state?: UiWidgetStatePatch], UiWidgetActionResult>(invokeChannels['uiWidgets.action'], 3)
   },
   capabilityManagement: {
     usageList: input => ipcRenderer.invoke('capabilityManagement:usageList', input),
@@ -242,6 +243,7 @@ const api = {
     list: noArgs<{
       sessions: SessionMeta[];
       activeId: string | null;
+      boardQueues?: import('../shared/boardNext').BoardQueue[];
       schedulerByWs?: Record<string, import('../shared/schedulerStatus').SchedulerStatus>;
     }>('sessions:list'),
     create: <Report extends boolean = false>(opts?: {
@@ -293,16 +295,13 @@ const api = {
       ipcRenderer.invoke('sessions:setArchived', id, archived, selectionHint, confirmed),
     setPhase: (id: string, phase: { value: 'idle' | 'needs_you' | 'done'; }) =>
       ipcRenderer.invoke('sessions:setPhase', id, phase),
-    markProcessed: (id: string, confirmed?: string[]) => ipcRenderer.invoke('sessions:markProcessed', id, confirmed),
-    completeAndArchive: (args: { sessionIds: string[]; workspaceId?: string; }) =>
+    markProcessed: (id: string, confirmed?: string[], deliveryRef?: string) =>
+      ipcRenderer.invoke('sessions:markProcessed', id, confirmed, deliveryRef),
+    completeAndArchive: (args: { sessionIds: string[]; workspaceId?: string; deliveryRefs?: Record<string, string> }) =>
       ipcRenderer.invoke('sessions:completeAndArchive', args),
-    review: (args: {
-      sessionId: string;
-      decision: 'passed' | 'rejected' | 'deferred' | 'processed';
-      note?: string;
-      /** R-14：维度门红灯时跳过门强制验收（验收账本留痕 dimension-gate-override） */
-      skipDimensionGate?: boolean;
-    }): Promise<{
+    deliveryPreview: forward<[args: import('../shared/deliveryReview').DeliveryPreviewRequest],
+      import('../shared/deliveryReview').DeliveryPreviewResult>('sessions:deliveryPreview', 1),
+    review: (args: import('../shared/deliveryReview').SessionReviewRequest): Promise<{
       ok: boolean;
       decision?: string;
       merged?: boolean;
@@ -338,9 +337,14 @@ const api = {
       handoverSupplement?: string;
       attachments?: ChatImageAttachment[];
       submissionId?: string;
+      previousQueueId?: string;
       reportWorktreeDiskSpace?: Report;
     }): Promise<import('../shared/worktreeStoragePolicy').WorktreeCreationResult<TaskDelegateResult, Report>> =>
       ipcRenderer.invoke('tasks:delegate', input),
+    observeDelegations: forward<[input: { workspaceId: string; queueId?: string }],
+      { delegations: import('../shared/delegation').DelegationReceipt[] }>('tasks:observeDelegations', 1),
+    cancelDelegation: forward<[input: { workspaceId: string; queueId: string; queueRevision: number }],
+      import('../shared/delegation').DelegationCancellation>('tasks:cancelDelegation', 1),
     recommendIsolate: noArgs<boolean>('sessions:recommendIsolate'),
     /** 新建任务预检：隔离推荐 + 主仓 dirty（null=git 不可用未知） */
     precheck: forward<[workspaceId?: string, rootId?: string, rootsRevision?: number], { isolate: boolean; dirty: boolean | null; }>('sessions:precheck', 3),
@@ -429,9 +433,10 @@ const api = {
     answerHostQuestion: forward<[sessionId: string, questionId: string, action: 'answer' | 'abort', answers?: ChatUserQuestionView['answers']], { ok: boolean }>('pty:answerHostQuestion', 4)
   },
   turnChanges: {
-    list: forward<[owner: TurnChangeOwner], { ok: boolean; entries: TurnReviewEntry[]; error?: string }>('turnChanges:list', 1),
-    diff: (target: TurnChangeTarget, file: string): Promise<{ ok: boolean; diff?: string; error?: string }> => ipcRenderer.invoke('turnChanges:diff', { target, file }),
-    revert: forward<[target: TurnChangeTarget], TurnRevertResult>('turnChanges:revert', 1)
+    list: forward<[owner: TurnChangeOwner], { ok: boolean; entries: TurnReviewEntry[]; error?: string }>(invokeChannels['turnChanges.list'], 1),
+    diff: (...args: Parameters<typeof turnDiffPayload>): Promise<{ ok: boolean; diff?: string; error?: string }> =>
+      ipcRenderer.invoke(invokeChannels['turnChanges.diff'], turnDiffPayload(...args)),
+    revert: forward<[target: TurnChangeTarget], TurnRevertResult>(invokeChannels['turnChanges.revert'], 1)
   },
   expertFriends: {
     list: forward<[workspaceId: string], ExpertFriendSummary[]>('expertFriends:list', 1),
@@ -531,7 +536,7 @@ const api = {
     setModelConfiguration: forward<[request: SetModelConfigurationInput], SetModelConfigurationResult>('agentSession:setModelConfiguration', 1),
     listCodexModels: (target: string | { workspaceId: string; rootId: string; rootsRevision?: number }, refresh?: boolean): Promise<import('../shared/codexModels').CodexModelListResult> =>
       ipcRenderer.invoke('codex:listModels', sessionPayloads.listCodexModels(target, refresh)),
-    claudeStatus: noArgs<import('../shared/claudeGui').ClaudeGuiStatus>('claude:status'),
+    claudeStatus: noArgs<import('../shared/claudeGui').ClaudeGuiStatus>(invokeChannels['agentSession.claudeStatus']),
     setPiMode: (
       sessionId: string,
       modeId: string
@@ -631,10 +636,10 @@ const api = {
       busy: boolean; schedulerBackground: boolean; schedulerBackgroundTurnId?: string;
       backgroundMessage?: ChatMessage;
     }>('chat:state', 2),
-    sessionsList: forward<[workspaceId?: string], AgentSessionSummary[]>('chat:sessions:list', 1),
-    sessionOpen: forward<[workspaceId: string, sessionFile: string], ActionReply>('chat:session:open', 2),
-    sessionRename: forward<[workspaceId: string, sessionFile: string, name: string], ActionReply>('chat:session:rename', 3),
-    sessionDelete: forward<[workspaceId: string, sessionFile: string], ActionReply>('chat:session:delete', 2),
+    sessionsList: forward<[workspaceId?: string], AgentSessionSummary[]>(invokeChannels['chat.sessionsList'], 1),
+    sessionOpen: forward<[workspaceId: string, sessionFile: string], ActionReply>(invokeChannels['chat.sessionOpen'], 2),
+    sessionRename: forward<[workspaceId: string, sessionFile: string, name: string], ActionReply>(invokeChannels['chat.sessionRename'], 3),
+    sessionDelete: forward<[workspaceId: string, sessionFile: string], ActionReply>(invokeChannels['chat.sessionDelete'], 2),
     fork: forward<[messageId: string, workspaceId?: string], { ok: boolean; sessionFile?: string; originalSessionFile?: string; error?: string; }>('chat:fork', 2),
     context: (workspaceId?: string) =>
       ipcRenderer.invoke('chat:context', workspaceId),
@@ -693,6 +698,7 @@ const api = {
       apiKey: string;
       model?: string;
       api?: LlmApiProtocol;
+      requestFields?: import('../shared/modelRequestFields').RequestFields;
     }], LlmTestResult>('config:testLlm', 1),
     /** pi-ai 内置目录（添加供应商/模型徽章数据源）；null = 目录不可用，UI 回落静态 preset */
     piCatalog: noArgs<import('../shared/piCatalog').PiCatalogView | null>('config:piCatalog'),
@@ -703,6 +709,10 @@ const api = {
   inboundMcp: {
     status: noArgs<import('../shared/inboundMcp').InboundMcpSetupStatus>('inboundMcp:status'),
     install: noArgs<import('../shared/inboundMcp').InboundMcpSetupStatus>('inboundMcp:install')
+  },
+  accountSync: {
+    run: forward<[action: import('../shared/accountSync').AccountAction], import('../shared/accountSync').AccountResult>('accountSync:run', 1),
+    editing: forward<[active: boolean], { ok: true } | { ok: false; error: string }>('accountSync:editing', 1)
   },
   mobileRemote: {
     status: noArgs<MobileRemoteStatus>('mobileRemote:status'),
@@ -773,8 +783,8 @@ const api = {
       files?: string[];
       error?: string;
     }>('runtimes:clearDetectHooks'),
-    preflight: (id?: string): Promise<RuntimePreflightReply> =>
-      ipcRenderer.invoke('runtimes:preflight', id ? { id } : {}),
+    preflight: (...args: Parameters<typeof preflightPayload>): Promise<RuntimePreflightReply> =>
+      ipcRenderer.invoke(invokeChannels['runtimes.preflight'], preflightPayload(...args)),
     setExternalPiExecutable: forward<[args: { id: 'pi-external' | 'omp'; executable: string }], { ok: true; externalPi?: AppConfig['externalPi'] } | { ok: false; error: string }>('runtimes:setExternalPiExecutable', 1),
     setExternalHarnessExecutable: forward<[args: { id: 'muse-gui' | 'zcode-gui'; executable: string }], { ok: true; externalHarness?: AppConfig['externalHarness'] } | { ok: false; error: string }>('runtimes:setExternalHarnessExecutable', 1),
   },
@@ -798,7 +808,7 @@ const api = {
   },
   workspaceFile: {
     get: noArgs<WorkspaceFileGetResult>('workspaceFile:get'),
-    getForWorkspace: forward<[workspaceId: string], WorkspaceFileGetResult>('workspaceFile:get-for-workspace', 1),
+    getForWorkspace: forward<[workspaceId: string], WorkspaceFileGetResult>(invokeChannels['workspaceFile.getForWorkspace'], 1),
     patch: forward<[partial: Partial<WorkspaceFileConfig>, workspaceId: string], WorkspaceFilePatchResult>('workspaceFile:patch', 2)
   },
   memoryCurator: {
@@ -1003,9 +1013,12 @@ const api = {
     previewTarget: () => ipcRenderer.invoke('extensionPublishing:previewTarget'),
   } satisfies import('../shared/extensionPublishing').ExtensionPublishingApi as import('../shared/extensionPublishing').ExtensionPublishingApi,
   extensionCenter: {
-    list: (force = false): Promise<ExtensionCenterListing> => ipcRenderer.invoke('extensionCenter:list', force),
-    install: (packageKey: string): Promise<ExtensionCenterInstallResult> => ipcRenderer.invoke('extensionCenter:install', { packageKey }),
-    uninstall: (packageKey: string): Promise<ExtensionCenterUninstallResult> => ipcRenderer.invoke('extensionCenter:uninstall', { packageKey })
+    list: (...args: Parameters<typeof extensionRefreshFlag>): Promise<ExtensionCenterListing> =>
+      ipcRenderer.invoke(invokeChannels['extensionCenter.list'], extensionRefreshFlag(...args)),
+    install: (...args: Parameters<typeof extensionPackagePayload>): Promise<ExtensionCenterInstallResult> =>
+      ipcRenderer.invoke(invokeChannels['extensionCenter.install'], extensionPackagePayload(...args)),
+    uninstall: (...args: Parameters<typeof extensionPackagePayload>): Promise<ExtensionCenterUninstallResult> =>
+      ipcRenderer.invoke(invokeChannels['extensionCenter.uninstall'], extensionPackagePayload(...args))
   },
   themes: {
     list: noArgs<ThemeListView>('themes:list'),

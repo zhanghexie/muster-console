@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Animated, Image, PanResponder, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { ActivityIndicator, Image, Pressable, StyleSheet, Text, View, type GestureResponderEvent } from 'react-native';
 import { MOBILE_WORKSPACE_AVATAR_PREFIX, type MobileImageRef } from '@muster/mobile-protocol';
 import { t } from '../i18n';
 import type { MobileModel, MobileThreadRef } from '../model';
@@ -114,37 +114,78 @@ function ImageCard({ title, uri, loading, action, onLoad, onOpen, colors, testID
   );
 }
 
+type Point = { x: number; y: number };
+type TouchFrame = Point & { distance: number; count: number };
+
+function touchFrame({ nativeEvent }: GestureResponderEvent, viewport: { width: number; height: number }): TouchFrame | undefined {
+  const [a, b] = nativeEvent.touches;
+  if (!a) return;
+  return {
+    x: (a.locationX + (b ?? a).locationX - viewport.width) / 2,
+    y: (a.locationY + (b ?? a).locationY - viewport.height) / 2,
+    distance: b ? Math.hypot(a.locationX - b.locationX, a.locationY - b.locationY) : 0,
+    count: nativeEvent.touches.length,
+  };
+}
+
 export function ThreadImageViewer({ image, colors, close }: { image: ImagePreview; colors: MobileColors; close: () => void }) {
-  const [zoom, setZoom] = useState(1);
+  const [view, setView] = useState({ x: 0, y: 0, zoom: 1 });
+  const { zoom } = view;
+  const currentView = useRef(view);
   const [failed, setFailed] = useState(false);
   const [viewport, setViewport] = useState({ width: 0, height: 0 });
   const [intrinsic, setIntrinsic] = useState({ width: 0, height: 0 });
-  const [translation] = useState(() => new Animated.ValueXY());
-  const position = useRef({ x: 0, y: 0 });
-  const start = useRef(position.current);
+  const frame = useRef<TouchFrame | undefined>(undefined);
+  const tap = useRef<(Point & { time: number }) | undefined>(undefined);
+  const previousTap = useRef(tap.current);
   const fit = intrinsic.width > 0 && intrinsic.height > 0
     ? Math.min(viewport.width / intrinsic.width, viewport.height / intrinsic.height) : 0;
   const width = fit ? intrinsic.width * fit : viewport.width;
   const height = fit ? intrinsic.height * fit : viewport.height;
-  const boundX = Math.max(0, (width * zoom - viewport.width) / 2);
-  const boundY = Math.max(0, (height * zoom - viewport.height) / 2);
-  const drag = useMemo(() => PanResponder.create({
-    onMoveShouldSetPanResponder: (_, gesture) => (boundX > 0 || boundY > 0) && Math.hypot(gesture.dx, gesture.dy) > 3,
-    onPanResponderGrant: () => { start.current = position.current; },
-    onPanResponderMove: (_, { dx, dy }) => {
-      const next = {
-        x: Math.max(-boundX, Math.min(boundX, start.current.x + dx)),
-        y: Math.max(-boundY, Math.min(boundY, start.current.y + dy)),
-      };
-      position.current = next;
-      translation.setValue(next);
-    },
-  }), [boundX, boundY, translation]);
+  function transform(requested: number, from: Point = { x: 0, y: 0 }, to = from) {
+    const next = Math.min(4, Math.max(1, requested));
+    const previous = currentView.current;
+    const ratio = next / previous.zoom;
+    const limit = (value: number, size: number, area: number) => {
+      const bound = Math.max(0, (size * next - area) / 2);
+      return Math.max(-bound, Math.min(bound, value));
+    };
+    // Keep the image point beneath the old midpoint under the new one, until an edge is reached.
+    // Publish translation and scale together. Mixing Animated.ValueXY updates
+    // with a render-driven scale can apply an older scale during a pinch on iOS.
+    const x = limit(to.x + (previous.x - from.x) * ratio, width, viewport.width);
+    const y = limit(to.y + (previous.y - from.y) * ratio, height, viewport.height);
+    if (previous.zoom === next && previous.x === x && previous.y === y) return;
+    currentView.current = { x, y, zoom: next };
+    setView(currentView.current);
+  }
 
-  function changeZoom(delta: number) {
-    setZoom(value => Math.min(4, Math.max(1, value + delta)));
-    position.current = { x: 0, y: 0 };
-    translation.setValue(position.current);
+  useLayoutEffect(() => { transform(currentView.current.zoom); }, [width, height, viewport.width, viewport.height]);
+
+  function start(event: GestureResponderEvent) {
+    const point = touchFrame(event, viewport);
+    frame.current = point;
+    tap.current = point?.count === 1 ? { ...point, time: event.nativeEvent.timestamp } : undefined;
+    if (!tap.current) previousTap.current = undefined;
+  }
+
+  function move(event: GestureResponderEvent) {
+    const last = frame.current;
+    const point = touchFrame(event, viewport);
+    frame.current = point;
+    if (!point || !last || last.count !== point.count) return;
+    if (tap.current && Math.hypot(point.x - tap.current.x, point.y - tap.current.y) > 8) tap.current = undefined;
+    transform(last.distance > 0 ? currentView.current.zoom * point.distance / last.distance : currentView.current.zoom, last, point);
+  }
+
+  function release(event: GestureResponderEvent) {
+    const current = tap.current;
+    const previous = previousTap.current;
+    frame.current = tap.current = previousTap.current = undefined;
+    if (!current || event.nativeEvent.timestamp - current.time > 300) return;
+    if (previous && current.time - previous.time <= 330 && Math.hypot(current.x - previous.x, current.y - previous.y) < 28) {
+      transform(currentView.current.zoom > 1 ? 1 : 2, current);
+    } else previousTap.current = current;
   }
 
   return <View testID="thread-image-preview" style={[layout.fill, { backgroundColor: colors.page }]}>
@@ -152,21 +193,24 @@ export function ThreadImageViewer({ image, colors, close }: { image: ImagePrevie
       <Text accessibilityRole="header" numberOfLines={1} style={[styles.viewerTitle, { color: colors.text }]}>{image.title}</Text>
       <IconButton colors={colors} label={t('关闭图片预览')} icon="close" onPress={close} />
     </View>
-    <View {...drag.panHandlers} style={styles.viewport} onLayout={({ nativeEvent }) => setViewport(nativeEvent.layout)}>
+    <View testID="image-viewport" onStartShouldSetResponder={() => !failed} onResponderStart={start} onResponderMove={move}
+      onResponderEnd={event => { frame.current = touchFrame(event, viewport); }}
+      onResponderRelease={release} onResponderTerminate={() => { frame.current = tap.current = previousTap.current = undefined; }}
+      style={styles.viewport} onLayout={({ nativeEvent }) => setViewport(nativeEvent.layout)}>
       {failed ? <Text accessibilityRole="alert" style={[styles.previewError, { color: colors.secondary }]}>{t('图片暂时无法显示')}</Text>
-        : <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, { transform: [
-          { translateX: translation.x }, { translateY: translation.y }, { scale: zoom },
+        : <View testID="image-transform" pointerEvents="none" style={[StyleSheet.absoluteFill, { transform: [
+          { translateX: view.x }, { translateY: view.y }, { scale: zoom },
         ] }]}>
           <Image source={{ uri: image.uri }} accessibilityLabel={image.title} resizeMode="contain" style={layout.fill}
             onLoad={({ nativeEvent }) => setIntrinsic(nativeEvent.source)} onError={() => setFailed(true)} />
-        </Animated.View>}
+        </View>}
     </View>
     {!failed ? <View style={[styles.zoom, { borderColor: colors.line }]}>
       <Pressable accessibilityRole="button" accessibilityLabel={t('缩小')} accessibilityState={{ disabled: zoom <= 1 }} disabled={zoom <= 1}
-        style={styles.zoomButton} onPress={() => changeZoom(-1)}><Glyph name="remove" size={23} color={zoom <= 1 ? colors.disabled : colors.text} /></Pressable>
-      <Text accessibilityLiveRegion="polite" style={[styles.zoomValue, { color: colors.text }]}>{zoom * 100}%</Text>
+        style={styles.zoomButton} onPress={() => transform(currentView.current.zoom - 1)}><Glyph name="remove" size={23} color={zoom <= 1 ? colors.disabled : colors.text} /></Pressable>
+      <Text accessibilityLiveRegion="polite" style={[styles.zoomValue, { color: colors.text }]}>{Math.round(zoom * 100)}%</Text>
       <Pressable accessibilityRole="button" accessibilityLabel={t('放大')} accessibilityState={{ disabled: zoom >= 4 }} disabled={zoom >= 4}
-        style={styles.zoomButton} onPress={() => changeZoom(1)}><Glyph name="add" size={23} color={zoom >= 4 ? colors.disabled : colors.text} /></Pressable>
+        style={styles.zoomButton} onPress={() => transform(currentView.current.zoom + 1)}><Glyph name="add" size={23} color={zoom >= 4 ? colors.disabled : colors.text} /></Pressable>
     </View> : null}
   </View>;
 }

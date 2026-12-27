@@ -48,10 +48,10 @@ function makeRepoTree(): GitRepoTreeApi {
   };
 }
 
-let hideRepos: ReturnType<typeof vi.fn>;
-let setReposPinned: ReturnType<typeof vi.fn>;
-let toggleHidden: ReturnType<typeof vi.fn>;
-let onSelectRepo: ReturnType<typeof vi.fn>;
+let hideRepos: (repoPaths: string[], hide: boolean) => void;
+let setReposPinned: (repoPaths: string[], pinned: boolean) => void;
+let toggleHidden: (repoPath: string) => void;
+let onSelectRepo: (id: string, repoPath: string) => void;
 
 beforeEach(() => {
   Element.prototype.scrollIntoView = vi.fn();

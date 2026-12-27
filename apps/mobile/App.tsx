@@ -1,14 +1,17 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { Linking } from 'react-native';
-import { parseMobileInvite } from '@muster/mobile-protocol/wire';
+import { parseMobilePairingCode } from '@muster/mobile-protocol/wire';
 import { registerAndroidRemoteHeadlessTask } from './src/androidRemoteConnection';
 import { mobileRuntime } from './src/mobileRuntime';
 import { AndroidUpdatePanel } from './src/ui/AndroidUpdatePanel';
+import { useSystemHandoff } from './src/systemHandoff';
+import { TaskAlertSettings } from './src/ui/TaskAlertSettings';
 import { MobileRoot, type IncomingMobileInvite } from './src/ui/MobileRoot';
 
 registerAndroidRemoteHeadlessTask(mobileRuntime.prepareHeadless, mobileRuntime.activateHeadless);
 
 export default function App() {
+  const handoff = useSystemHandoff();
   const { controller } = mobileRuntime;
   const model = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
   const [incomingInvite, setIncomingInvite] = useState<IncomingMobileInvite>();
@@ -17,7 +20,7 @@ export default function App() {
     let mounted = true;
     const releaseSurface = mobileRuntime.attachSurface();
     const openInvite = (url: string | null) => {
-      if (mounted && url && parseMobileInvite(url)) {
+      if (mounted && url && parseMobilePairingCode(url)) {
         setIncomingInvite(previous => ({ url, sequence: (previous?.sequence ?? 0) + 1 }));
       }
     };
@@ -29,6 +32,6 @@ export default function App() {
       releaseSurface();
     };
   }, []);
-  return <MobileRoot model={model} incomingInvite={incomingInvite} androidConnection={background}
-    additionalSettings={<AndroidUpdatePanel />} />;
+  return <MobileRoot model={model} handoff={handoff} incomingInvite={incomingInvite} androidConnection={background}
+    additionalSettings={<><TaskAlertSettings /><AndroidUpdatePanel /></>} />;
 }

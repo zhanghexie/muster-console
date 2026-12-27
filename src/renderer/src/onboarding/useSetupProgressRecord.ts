@@ -1,16 +1,21 @@
 import { useEffect, useState } from 'react';
 import { t } from '../../../shared/i18n';
+import { useAsyncQuery } from '../hooks/useAsyncQuery';
 import { showTip } from '../tips';
 import { readSetupProgress, reconcileSetupStep, writeSetupProgress, type DeferredSetupStep, type SetupState } from './setupProgress';
 
 const emptyDeferred: readonly DeferredSetupStep[] = [];
 
 /** Persist the onboarding record as workspaces and sessions become available. */
-export function useSetupProgressRecord(workspacesKnown: boolean, hasWorkspaces: boolean, hasWorkspace: boolean, hasSession: boolean) {
+export function useSetupProgressRecord(workspacesKnown: boolean, hasWorkspaces: boolean, workspaceId: string | null, hasSession: boolean) {
   const [record, setRecord] = useState(readSetupProgress);
   const [notice, setNotice] = useState<string>();
   const deferred = record?.deferred ?? emptyDeferred;
-  const progress = reconcileSetupStep(record?.step ?? (hasWorkspaces ? 'done' : 'tools'), hasWorkspace, hasSession);
+  // A seeded development sandbox is the only automatic exemption. A restored
+  // workspace in a product profile does not prove the user took the tour.
+  const checkSandbox = workspacesKnown && hasWorkspaces && !record;
+  const sandbox = useAsyncQuery(checkSandbox ? ['sandbox'] : null, () => window.api.sandbox.getInfo());
+  const progress = checkSandbox && sandbox.data?.enabled ? 'done' : reconcileSetupStep(record, workspaceId, hasSession);
 
   const save = (next: SetupState): void => {
     setRecord(next);
@@ -24,5 +29,5 @@ export function useSetupProgressRecord(workspacesKnown: boolean, hasWorkspaces: 
     save({ ...record, step: progress, deferred: [...deferred] });
   }, [workspacesKnown, record, progress, deferred]);
 
-  return { record, deferred, progress, notice, setNotice, save };
+  return { record, deferred, progress, checkingSandbox: sandbox.loading, notice, setNotice, save };
 }

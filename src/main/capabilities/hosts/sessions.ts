@@ -5,6 +5,11 @@ import { requireSessionIsolation, requireExplicitRepoSets, type SessionIsolation
 import { randomUUID } from 'node:crypto';
 import type { AppContext } from '../../context';
 import { observeHost } from '../../sessions/observe';
+import { versionedDelivery } from '../../../shared/workerDelivery';
+import { expectDelivery } from '../../tasks/deliveryRounds';
+import type { DeliveryReviewInput, DeliveryReviewOptions } from '../../tasks/deliveryDecisions';
+import type { RequirementInput } from '../../tasks/deliveryRequirements';
+import type { ReturnInput } from '../../tasks/deliveryReturn';
 import { registeredWorktreeSession, resolveSessionTarget } from '../../sessions/targets';
 import { resolveDefaultIsolationGroup } from '../../sessions/defaultIsolation';
 import { taskWorktreeOwnership } from '../../git/worktreeTaskOperation';
@@ -122,6 +127,42 @@ function requireSchedulerIntegrationWorkspace(): string {
     throw new Error('Integration requires an authenticated scheduler bound to a workspace');
   }
   return workspaceId;
+}
+
+function decisions(ctx: AppContext) {
+  if (!ctx.workerDelivery) throw new Error('Delivery service unavailable.');
+  return ctx.workerDelivery.decisions;
+}
+
+async function processDeliveryBatch(ctx: AppContext, targets: SessionMeta[], workspaceId: string,
+  args: { deliveryRefs?: Record<string, string>; note?: string }, options?: DeliveryReviewOptions) {
+  const versions = args.deliveryRefs;
+  if (!versions || typeof versions !== 'object' || Array.isArray(versions) ||
+      Object.keys(versions).some(key => !targets.some(target => target.id === key && versionedDelivery(target))))
+    throw new Error('delivery_ref_required: provide deliveryRefs for the exact batch.');
+  for (const target of targets) {
+    if (versionedDelivery(target)) decisions(ctx).preflightProcessed(target, versions[target.id], options?.initiatedBy ?? 'scheduler');
+  }
+  const processed: string[] = [];
+  for (const [index, target] of targets.entries()) {
+    try {
+      options?.signal?.throwIfAborted();
+      const current = ctx.sessions.get(target.id);
+      if (!current || !canCompleteAndArchiveSession(current) || current.workspaceId !== target.workspaceId ||
+          !!versionedDelivery(current) !== !!versionedDelivery(target)) throw new Error('stale_delivery');
+      if (versionedDelivery(current)) {
+        await decisions(ctx).review(target.id, { decision: 'processed', deliveryRef: versions[target.id], note: args.note }, options);
+      } else {
+        ctx.sessions.clearDimensionGates(target.id);
+        ctx.sessions.markProcessed(target.id, { note: args.note?.trim(), source: 'user' });
+      }
+      processed.push(target.id);
+    } catch (error) {
+      return { ok: false as const, decision: 'processed' as const, workspaceId, processed, count: processed.length,
+        failed: target.id, remaining: targets.slice(index + 1).map(s => s.id), outcome: 'unknown' as const, error: String(error) };
+    }
+  }
+  return { ok: true as const, decision: 'processed' as const, workspaceId, processed, count: processed.length };
 }
 
 function assertIntegrationWorkspace(s: SessionMeta, workspaceId: string): void {
@@ -297,6 +338,9 @@ export const sessionsHost = {
       workspaceId?: string;
       rootId?: string;
       task?: string;
+      requirements?: RequirementInput;
+      deliveryGoal?: import('../../../shared/workerDelivery').DeliveryGoal;
+      previousQueueId?: string;
       asSubagent?: boolean;
       /** 已停用（F-04）：出现即拒（含纯建会话分支）。角色由宿主轮选；显式角色仅剩内部可信路径（重试复用/队列重入直调 delegateTask） */
       characterId?: string;
@@ -328,15 +372,26 @@ export const sessionsHost = {
     // 在 handler 入口统一拒收（覆盖派活与纯建会话两个分支）；重试复用/队列重入直调 delegateTask，不经此面。
     if (Object.hasOwn(args, 'characterId')) throw new Error('sessions.create 不接受 characterId：子代理角色由宿主轮选分配，外部指定已停用');
     if (Object.hasOwn(args, 'crossHarness')) throw new Error('Worker cross-Harness approval is managed in Settings.');
+    if (args.deliveryGoal !== undefined && !args.task?.trim()) throw new Error('deliveryGoal needs a task.');
+    if (args.requirements !== undefined && !args.task?.trim()) throw new Error('requirements needs a task.');
+    if (args.previousQueueId !== undefined && (!args.task?.trim() || typeof args.previousQueueId !== 'string' || !args.previousQueueId.trim())) {
+      throw new Error('previousQueueId requires an exact delegation ID and a new task.');
+    }
     const isolation = requireSessionIsolation(args, { allowDefaultGroup: true });
     if (args?.task?.trim() || args?.asSubagent === true || args.target !== undefined || args.inherit !== undefined) {
       if (args.shellProfileId) throw new Error('shell sessions do not support tasks or subagents');
       const result = await createSessionWithTask(ctx, args);
       const routing = result.routing ?? (result.session?.parentSessionId &&
         subagentLaunchReceipt(result.session, ctx.sessions.isChatRuntime(result.session.runtime)));
-      if (!routing) return result;
+      const delivery = versionedDelivery(result.session);
+      const references = delivery ? { deliveryRef: delivery.deliveryRef, requirementsRef: delivery.requirementsRef } : undefined;
+      if (!routing) return references ? { ...result, ...references } : result;
       return { sessionId: result.session?.id, status: result.routing?.state ?? result.status, routing,
-        ...(result.queueId ? { queueId: result.queueId, queuePosition: result.queuePosition } : {}),
+        ...references,
+        ...(result.requestId ? { requestId: result.requestId } : {}),
+        ...(result.previousQueueId ? { previousQueueId: result.previousQueueId } : {}),
+        ...(result.queueId ? { queueId: result.queueId, queueRevision: result.queueRevision, queued: result.queued === true,
+          queuePosition: result.queuePosition } : {}),
         ...(result.inject?.messageId ? { assignment: { receipt: 'stored' as const, messageId: result.inject.messageId } } : {}),
         isolate: result.isolate, warning: result.repoNote };
     }
@@ -464,7 +519,9 @@ export const sessionsHost = {
     args?: {
       workspaceId?: string;
       sessionIds: string[];
-    }
+      deliveryRefs?: Record<string, string>;
+    },
+    options?: DeliveryReviewOptions
   ) => {
     if (
       !Array.isArray(args?.sessionIds) || !args.sessionIds.length ||
@@ -484,6 +541,7 @@ export const sessionsHost = {
     if (targets.some((s) => !canCompleteAndArchiveSession(s))) {
       throw new Error(t('会话状态已变化，请刷新后处理；仅待验收或已完成会话可批量归档'));
     }
+    if (targets.some(versionedDelivery) || args.deliveryRefs !== undefined) return processDeliveryBatch(ctx, targets, workspaceId, args, options);
     const processed: string[] = [];
     for (const s of targets) {
       ctx.sessions.markProcessed(s.id, { source: 'user' });
@@ -499,11 +557,12 @@ export const sessionsHost = {
    */
   'sessions.review': async (
     ctx: AppContext,
-    args: { sessionId?: string; sessionIds?: string[]; workspaceId?: string; decision?: string; note?: string; skipDimensionGate?: boolean },
+    args: DeliveryReviewInput & { sessionId?: string; sessionIds?: string[]; workspaceId?: string; deliveryRefs?: Record<string, string> },
     options?: { signal?: AbortSignal; initiatedBy?: 'human' }
   ) => {
     if (args?.sessionIds !== undefined) {
       if (args.decision !== 'processed' || args.sessionId !== undefined || args.skipDimensionGate !== undefined ||
+          args.deliveryRef !== undefined || args.previewRef !== undefined || args.evidenceId !== undefined || args.judgments !== undefined ||
           !Array.isArray(args.sessionIds) || !args.sessionIds.length ||
           args.sessionIds.some(id => typeof id !== 'string' || !id.trim())) {
         throw new Error('Batch review requires non-empty sessionIds and decision=processed');
@@ -518,6 +577,7 @@ export const sessionsHost = {
         throw new Error(t('会话状态已变化，请刷新后处理；仅待验收或已完成会话可批量归档'));
       }
       options?.signal?.throwIfAborted();
+      if (targets.some(versionedDelivery) || args.deliveryRefs !== undefined) return processDeliveryBatch(ctx, targets, workspaceId, args, options);
       const processed: string[] = [];
       for (const target of targets) {
         try {
@@ -534,6 +594,15 @@ export const sessionsHost = {
     const resolved = ctx.sessions.resolveSessionRef({ sessionId: args?.sessionId });
     const s = ctx.sessions.get(resolved.id);
     if (!s) throw new Error(t('会话不存在: {{id}}', { id: resolved.id }));
+    if (args.deliveryRefs !== undefined || args.workspaceId && args.workspaceId !== s.workspaceId) throw new Error('Invalid review target.');
+    if (versionedDelivery(s)) {
+      const result = await decisions(ctx).review(s.id, args, options);
+      if (options?.initiatedBy !== 'human' && 'merged' in result && result.merged && !('replayed' in result))
+        notifySchedulerIntegration(ctx, s, s.workspaceId!, result, args.note);
+      return result;
+    }
+    if (args.deliveryRef !== undefined || args.previewRef !== undefined || args.evidenceId !== undefined || args.judgments !== undefined)
+      throw new Error('stale_delivery');
     if (!isReviewDecision(args?.decision)) {
       throw new Error(t('decision 必须是 passed | rejected | deferred | processed'));
     }
@@ -564,14 +633,10 @@ export const sessionsHost = {
         : undefined;
       if (isolated) {
         const merge = await ctx.sessions.integrateWorktree(s.id, {
-          acceptanceNote: note,
+          acceptanceNote: [overrideNote, note].filter(Boolean).join('；') || undefined,
           notifyUserOnFail: options?.initiatedBy === 'human'
         }, options?.initiatedBy, options?.signal);
         if (schedulerWorkspace) notifySchedulerIntegration(ctx, s, schedulerWorkspace, merge, note);
-        // 强制验收附记维度门证据，合入自身仍记录正常验收。
-        if (overrideNote) {
-          ctx.sessions.recordAcceptance(s.id, { at: Date.now(), decision: 'passed', note: overrideNote });
-        }
         ctx.sessions.clearDimensionGates(s.id);
         return {
           ok: true,
@@ -580,12 +645,14 @@ export const sessionsHost = {
           merged: true,
         };
       }
-      ctx.sessions.setPhase(s.id, { value: 'done', source: 'user' });
+      const at = Date.now();
       ctx.sessions.recordAcceptance(s.id, {
-        at: Date.now(),
+        at,
         decision: 'passed',
+        actor: options?.initiatedBy === 'human' ? 'human' : isSchedulerInvocation() ? 'scheduler' : undefined,
         note: [overrideNote, note].filter(Boolean).join('；') || undefined
       });
+      ctx.sessions.setPhase(s.id, { value: 'done', source: 'user', ts: at });
       ctx.sessions.clearDimensionGates(s.id);
       if (!s.archived) ctx.sessions.setArchived(s.id, true);
       return {
@@ -764,7 +831,7 @@ export const sessionsHost = {
 
   'sessions.integrate': async (
     ctx: AppContext,
-    args: {
+    args: Pick<DeliveryReviewInput, 'deliveryRef' | 'previewRef' | 'judgments'> & {
       sessionId?: string;
       externalSessionId?: string;
       target?: string;
@@ -787,23 +854,31 @@ export const sessionsHost = {
     if (!s) throw new Error(t('会话不存在: {{id}}', { id: resolved.id }));
     assertIntegrationWorkspace(s, workspaceId);
     const note = args?.note?.trim();
-    const merge = await ctx.sessions.integrateWorktree(resolved.id, {
+    const opts = {
       targetBranch: args?.target?.trim() || undefined,
       message: args?.message?.trim() || undefined,
       noFf: args?.noFf === true,
       stashMain: args?.stashMain === true,
       skipNpmInstall: args?.skipNpmInstall === true,
       skipTypecheck: args?.skipTypecheck === true,
-      onGateFail: args?.onGateFail === 'abort' ? 'abort' : 'warn',
+      onGateFail: args?.onGateFail === 'abort' ? 'abort' as const : 'warn' as const,
       acceptanceNote: note
-    }, 'scheduler', invocation?.signal);
+    };
+    if (versionedDelivery(s)) {
+      const result = await decisions(ctx).review(s.id, { ...args, decision: 'integrate' }, invocation, opts);
+      if (!('merged' in result) || !result.merged) throw new Error('outcome_unknown');
+      if (!('replayed' in result)) notifySchedulerIntegration(ctx, s, workspaceId, result, note);
+      return result;
+    }
+    if (args.deliveryRef !== undefined || args.previewRef !== undefined || args.judgments !== undefined) throw new Error('stale_delivery');
+    const merge = await ctx.sessions.integrateWorktree(resolved.id, opts, 'scheduler', invocation?.signal);
     notifySchedulerIntegration(ctx, s, workspaceId, merge, note);
     return merge;
   },
 
   'sessions.requestIntegrate': async (
     ctx: AppContext,
-    args: { sessionId?: string; externalSessionId?: string; note?: string }
+    args: { sessionId?: string; externalSessionId?: string; note?: string; deliveryRef?: string }
   ) => {
     let sessionForNotify: SessionMeta | undefined;
     try {
@@ -820,6 +895,9 @@ export const sessionsHost = {
         );
       }
       const ownership = taskWorktreeOwnership(s);
+      const delivery = versionedDelivery(s);
+      if (delivery && currentAgentSessionId() !== s.id) throw new Error('Only the assigned Worker may request integration.');
+      if (args.deliveryRef !== undefined) expectDelivery(s, args.deliveryRef);
       const treeGuard = await beforeRequestIntegrate(ctx, s.id);
       if (treeGuard.fallbackError || treeGuard.fallbackCommit === false) {
         throw new Error(treeGuard.fallbackError || treeGuard.warnings.join('\n'));
@@ -837,6 +915,7 @@ export const sessionsHost = {
       // 合入协调事实随任务信保存，回执只表示信件已存。
       const result = await deliverAgentMessage(ctx, {
         from: s.id,
+        deliveryRef: args.deliveryRef,
         to: AGENT_MESSAGE_SCHEDULER_TARGET,
         kind: 'ask',
         text: question,
@@ -876,7 +955,7 @@ export const sessionsHost = {
   /** 信件先保存，独立收信回执；运行中不插话，空闲时宿主合并提醒。 */
   'sessions.message': async (
     ctx: AppContext,
-    args: {
+    args: Partial<ReturnInput> & {
       to?: string;
       text?: string;
       kind?: string;
@@ -918,18 +997,30 @@ export const sessionsHost = {
         to = parent.id;
       }
       const fromSessionId = from?.id ?? (isSchedulerInvocation() ? `orchestrator:${workspaceId}` : 'host');
+      if (args.newDelivery !== undefined && typeof args.newDelivery !== 'boolean') throw new Error('newDelivery must be a boolean.');
+      if (args.newDelivery || args.amendment !== undefined || args.requirements !== undefined || args.deliveryGoal !== undefined) {
+        if (from || !isSchedulerInvocation() || kind !== 'notice' || args.replyTo !== undefined || args.interrupt ||
+            args.subject !== undefined || args.idempotencyKey !== undefined ||
+            !args.newDelivery && !args.amendment || args.newDelivery && args.amendment !== undefined) throw new Error('Invalid delivery mail parameters.');
+        const target = ctx.sessions.resolveSessionRef({ sessionId: to });
+        return decisions(ctx).send(target.id, { text, deliveryRef: args.deliveryRef,
+          newDelivery: args.newDelivery, deliveryGoal: args.deliveryGoal, requirements: args.requirements, amendment: args.amendment }, options?.signal);
+      }
+      if (args.deliveryRef !== undefined && (kind !== 'handoff' || !from || !versionedDelivery(from) ||
+          args.interrupt || (to !== 'scheduler' && to !== `orchestrator:${workspaceId}`))) throw new Error('Invalid delivery binding.');
       const displaySink = from && currentAgentSessionId() === from.id
         ? ctx.agentSessions?.captureDisplayItemSink?.(from.id)
         : !from && isSchedulerInvocation() && currentToolInvocation()?.sessionId === fromSessionId
           ? ctx.orchestrator?.captureDisplayItemSink(workspaceId) : undefined;
       const input = { from: fromSessionId, to, kind, text, workspaceId,
+        ...(args.deliveryRef !== undefined ? { deliveryRef: args.deliveryRef } : {}),
         ...(displaySink ? { displaySink } : {}),
         ...(replyTo ? { replyToHandle: replyTo } : {}),
         ...(typeof args.subject === 'string' ? { subject: args.subject } : {}),
         ...(typeof args.idempotencyKey === 'string' ? { idempotencyKey: args.idempotencyKey } : {}) };
       const result = args.interrupt === true ? await sendInterruptMail(ctx, input, options?.signal) : await deliverAgentMessage(ctx, input);
       return {
-        ok: true, ...result, stored: true, delivered: false, audited: false,
+        ok: true, ...result, stored: true, delivered: false, audited: false, newDelivery: false,
         from: fromSessionId,
         to,
         kind,

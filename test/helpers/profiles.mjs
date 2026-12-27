@@ -29,9 +29,14 @@ export function testProfile(root, name) {
   return 'daily';
 }
 
+/** Classify once per analysis. Source edits can change a test's tier. */
+export function testProfiles(root, files) {
+  return new Map(files.map(name => [name, testProfile(root, name)]));
+}
+
 /** A configuration change requests broad coverage; the daily tier is an explicit smoke subset. */
-export function dailySelection(root, allFiles, changed, selectAffected) {
-  const daily = allFiles.filter(name => testProfile(root, name) === 'daily');
+export function dailySelection(root, allFiles, changed, selectAffected, profiles = testProfiles(root, allFiles)) {
+  const daily = allFiles.filter(name => profiles.get(name) === 'daily');
   const broad = selectAffected(root, daily, changed);
   if (!broad.reason.startsWith('all')) return limitDaily(broad, changed, daily);
   const narrowChanges = changed.filter(file =>
@@ -41,17 +46,33 @@ export function dailySelection(root, allFiles, changed, selectAffected) {
   );
   const affected = selectAffected(root, daily, narrowChanges);
   const selected = new Set([...SMOKE_TESTS.filter(name => daily.includes(name)), ...affected.selected]);
-  return limitDaily({ selected: daily.filter(name => selected.has(name)), matched: affected.matched, reason: `quick-smoke（${broad.reason}）`, broad: true }, changed, daily);
+  return limitDaily({ ...affected, selected: daily.filter(name => selected.has(name)), reason: `quick-smoke（${broad.reason}）`, broad: true }, changed, daily);
 }
 
 // Keep a few critical regressions even when directly edited tests fill the sample.
 const offlineChecks = {
+  'board-next.mjs': ['src/shared/boardNext.ts'],
+  'browser-run-tool.mjs': ['src/main/agentSession/tools/catalogHostTools.ts'],
+  'delivery-board.mjs': ['src/main/tasks/deliveryReturn.ts', 'src/main/tasks/deliveryRounds.ts'],
+  'delivery-checks.mjs': ['src/main/tasks/deliveryReturn.ts'],
+  'delivery-rounds.mjs': ['src/main/tasks/deliveryRounds.ts'],
+  'delivery-gui-binding.mjs': ['src/main/tasks/deliveryRounds.ts'],
   'panel-snapshot-bridge.mjs': ['src/main/capabilities/hosts/panel.ts', 'src/shared/panelState.ts'],
   'session-launch-recovery.mjs': ['src/main/sessions.ts'],
   'sessions-workspace-isolation.mjs': ['src/main/sessions.ts'],
-  'web-api-packing.mjs': ['src/shared/agentSessionIpc.ts', 'src/shared/webApiPacking.ts', 'src/renderer/src/webApiShim.ts']
+  'web-access-server-dispatch.mjs': ['src/main/ipc/accessPolicy.ts', 'src/main/webAccess/server.ts'],
+  'web-api-packing.mjs': ['src/shared/agentSessionIpc.ts', 'src/shared/ipcRequests.ts', 'src/shared/webApiPacking.ts', 'src/renderer/src/webApiShim.ts']
 };
 const unitChecks = {
+  'test/unit/extensions-ipc.spec.ts': ['src/main/ipc/extensions.ts'],
+  'test/unit/node-main/turn-changes-ipc-i18n.spec.ts': ['src/main/turnChanges/ipc.ts'],
+  'test/unit/node-main/turn-snapshot-retention-ipc.spec.ts': ['src/main/turnChanges/ipc.ts'],
+  'test/unit/web-ipc-transport.spec.ts': [
+    'src/shared/ipcRequests.ts', 'src/shared/webApiPacking.ts', 'src/preload/index.ts', 'src/renderer/src/webApiShim.ts',
+    'src/main/turnChanges/ipc.ts', 'src/main/ipc/extensions.ts', 'src/main/ipc/accessPolicy.ts', 'src/main/ipc/handle.ts',
+    'src/main/ipc/agentSession.ts', 'src/main/ipc/fs.ts', 'src/main/ipc/workspaces.ts', 'src/main/ipc/uiWidgets.ts',
+    'src/main/webAccess/server.ts'
+  ],
   'test/unit/agent-session-transport.spec.ts': ['src/preload/index.ts', 'src/shared/agentSessionIpc.ts',
     'src/shared/webApiPacking.ts', 'src/renderer/src/webApiShim.ts', 'src/main/ipc/agentSession.ts'],
   'test/unit/node-main/session-persister.spec.ts': ['src/main/sessions.ts', 'src/main/sessions/persister.ts'],
@@ -73,10 +94,14 @@ function limitDaily(plan, changed, daily) {
     self.add(name);
   }
   const matched = new Set(plan.matched);
-  // For narrow changes, proven dependency hits outrank generic alwaysRun guards.
-  const rank = name => self.has(name) ? 0 : plan.broad
-    ? SMOKE_TESTS.includes(name) ? 1 : matched.has(name) ? 2 : 3
-    : matched.has(name) ? 1 : SMOKE_TESTS.includes(name) ? 2 : 3;
+  const direct = new Set(plan.directMatches);
+  const rank = name => {
+    if (self.has(name)) return 0;
+    if (plan.broad && SMOKE_TESTS.includes(name)) return 1;
+    if (direct.has(name)) return 2;
+    if (matched.has(name)) return 3;
+    return SMOKE_TESTS.includes(name) ? 4 : 5;
+  };
   const ranked = [...plan.selected].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
   // Modified tests always run. Remaining related coverage is a bounded daily sample.
   const selected = ranked.slice(0, Math.max(16, ranked.filter(name => self.has(name)).length));

@@ -12,6 +12,7 @@
 - **通道身份**：`ipcCaller(event)` 提供宿主注入的桌面 sender 身份或 WebSocket 连接身份。需要向调用者推送事件的通道可使用 `sendEvent`，如扩展领域事件。渲染层参数不可指定连接身份或事件目的地。
 - **寄信展示**：`mailPresentation:viewport` 和 `mailPresentation:depart` 限主工作台窗口主帧。上飞请求只释放同一寄件视图下由宿主签发的待寄 ID。寄件地址、正文和权限来自原寄信调用。收件界面收到 `messages:activity` 时，邮件已提交到邮箱。
 - **会话信纸正文**：`sessions:readMailBody` 使用账本工作区、邮件 ID 和寄件人匹配普通信件，返回全文或空结果。读取独立于动画、Agent 读信和已读回执。
+- **排队委派**  `tasks:observeDelegations` 接受 `{ workspaceId, queueId? }`，列出可见待办或返回精确回执。`tasks:cancelDelegation` 接受 `{ workspaceId, queueId, queueRevision }`。桌面和认证 Web 连接共用同一个 IPC 权限检查，拒绝未打开的工作区。竞争失败会带回现态与版本。返回类型见 `shared/delegation.ts`。
 - **第二实例转发**：`app:second-instance` 是主进程锁持有者发给渲染层的 typed event，携带原始 `commandLine` 和 `workingDirectory`。主窗口尚未完成加载时由主进程排队，渲染层对绝对路径直接处理，对相对路径按工作目录解析后复用工作区打开入口。
 
 业务视图通过 `useIpcEvent` 订阅同一个 `IpcEventMap`。`src/shared/ipcEvents.ts` 的 `IPC_EVENT_CHANNELS` 为 Electron preload、Web 客户端和 Web 网关提供共同的频道白名单。类型检查要求名单和事件映射中的频道一致，遗漏或拼错频道会报错。实际订阅、转发和调用者身份仍由运行时处理。频道和启用状态决定订阅生命周期，监听函数读取当前已提交的视图状态，关闭或卸载会退订。
@@ -19,6 +20,16 @@
 渲染层 StoreProvider 使用类型化 IPC 订阅消费推送。启动快照分别读取会话、工作区、配置和运行时，收到启动恢复事件后重试，并丢弃上一轮迟到结果。工作区关闭桥接持有准备事务、界面锁和 IPC 回执，清理时回滚未完成事务。
 
 `src/preload/index.ts` 逐项声明允许调用的通道。无参方法用 `noArgs`，原样转发位置参数的方法用 `forward`。参数元组限定槽位数，调用时省略的可选参数仍传 `undefined`，多余参数会被忽略。需要组装对象或订阅事件的方法单独处理。
+
+### 桌面与 Web 共用的请求
+
+[`ipcRequests.ts`](../../src/shared/ipcRequests.ts) 的 `invokeChannels` 将公开方法映射到主进程通道。桌面 preload 显式引用它，Web 的 `CHANNEL_OVERRIDES` 合并它，接收方按同一通道注册。表中包含轮次改动、扩展中心、运行时预检，以及聊天历史、工作区文件、Claude 状态和交互卡片的特殊通道名。其他方法仍沿用各自已有定义。
+
+轮次 Diff、扩展包操作、目录刷新和运行时预检还共用参数转换函数。Web 只在序列化前调用一次 `ARG_PACKERS`。登记通道不授予权限，主进程仍校验调用者、参数与资源归属。改动这些方法时运行 `npm run test:unit -- web-ipc-transport.spec.ts`，核对真实 preload 和 Web 请求帧，并将轮次、扩展请求送进主进程分派器。
+
+### 桌面账号
+
+`accountSync:run`、`accountSync:editing` 只接受主工作台窗口的实际主帧，校验页面地址和参数。`accountSync:applied`、`accountSync:attention` 只推送刷新信号和处理原因。注册、密码登录、改密及重置分别使用 `register`、`passwordLogin`、`setPassword`、`resetPassword`。重置要求 `discardCloud: true`。密码与验证码只在请求中短时使用，状态、事件与日志不含密码。旧版迁移、设备授权与模型凭据的边界见[账号与同步](account-sync.md)。
 
 ### GUI 会话操作的请求编码
 

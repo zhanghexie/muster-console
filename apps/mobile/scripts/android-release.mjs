@@ -165,6 +165,52 @@ export function verifyApkElfAlignment(apk, java) {
   throw new Error(detail ?? 'Unable to verify APK ELF alignment. Check that JAVA_HOME points to JDK 17 or later.');
 }
 
+// The native libraries in the universal APK move in 16 KiB increments. Hashing
+// pages first lets Android slide a block over the old APK without rereading it.
+// 384 x 16 bytes still fit in the 16 KiB JWS after both base64url encodings.
+const pageBytes = 16 * 1024;
+const maxBlocks = 384;
+
+export async function hashAndroidApk(chunks, sizeBytes) {
+  const blockBytes = Math.max(32, Math.ceil(sizeBytes / (maxBlocks * pageBytes))) * pageBytes;
+  const whole = createHash('sha256');
+  const hashes = [];
+  let page = createHash('sha256');
+  let block = createHash('sha256');
+  let bytes = 0;
+  for await (const chunk of chunks) {
+    if (bytes + chunk.length > sizeBytes) throw new Error('APK changed during verification.');
+    whole.update(chunk);
+    for (let offset = 0; offset < chunk.length;) {
+      const count = Math.min(pageBytes - bytes % pageBytes, chunk.length - offset);
+      page.update(chunk.subarray(offset, offset + count));
+      bytes += count;
+      offset += count;
+      if (bytes % pageBytes === 0) {
+        block.update(page.digest());
+        page = createHash('sha256');
+      }
+      if (bytes % blockBytes === 0) {
+        hashes.push(block.digest().subarray(0, 16));
+        block = createHash('sha256');
+      }
+    }
+  }
+  if (bytes !== sizeBytes) throw new Error('APK changed during verification.');
+  // A short final block is always downloaded. The full digest covers every byte.
+  const sha256 = whole.digest('hex');
+  if (!hashes.length) return { sha256 };
+  return { sha256, blockMapV1: { blockBytes, hashes: Buffer.concat(hashes).toString('base64url') } };
+}
+
+export function matchesAndroidDigests(release, computed) {
+  const map = release.blockMapV1;
+  if (release.sha256 !== computed.sha256) return false;
+  if (map === undefined) return true; // Releases signed before incremental downloads.
+  return computed.blockMapV1 !== undefined && map?.blockBytes === computed.blockMapV1.blockBytes &&
+    map.hashes === computed.blockMapV1.hashes;
+}
+
 export async function inspectAndroidReleaseApk({ apk, previousVersionCode, channelUrl, betaChannelUrl, githubRepository }) {
   const { aapt, apksigner, java, zipalign } = androidTools();
   const signedFile = resolve(apk);
@@ -188,19 +234,13 @@ export async function inspectAndroidReleaseApk({ apk, previousVersionCode, chann
     execute(zipalign, ['-c', '-P', '16', '4', signedFile], 'APK does not have 16 KiB native-library ZIP alignment.');
     verifyApkElfAlignment(signedFile, java);
   }
-  const hash = createHash('sha256');
-  let bytes = 0;
-  for await (const chunk of createReadStream(signedFile)) {
-    bytes += chunk.length;
-    if (bytes > apkBefore.size) throw new Error('APK changed during verification.');
-    hash.update(chunk);
-  }
+  const digests = await hashAndroidApk(createReadStream(signedFile), apkBefore.size);
   const apkAfter = statSync(signedFile);
-  if (apkBefore.ino !== apkAfter.ino || apkBefore.size !== apkAfter.size || bytes !== apkAfter.size ||
+  if (apkBefore.ino !== apkAfter.ino || apkBefore.size !== apkAfter.size ||
       apkBefore.mtimeMs !== apkAfter.mtimeMs || apkBefore.ctimeMs !== apkAfter.ctimeMs) {
     throw new Error('APK changed during verification. Rebuild the signed manifest from the final APK.');
   }
-  return { format: 1, packageName, ...release, sizeBytes: apkAfter.size, sha256: hash.digest('hex') };
+  return { format: 1, packageName, ...release, sizeBytes: apkAfter.size, ...digests };
 }
 
 export function signAndroidReleaseManifest(payload, env) {
@@ -209,7 +249,9 @@ export function signAndroidReleaseManifest(payload, env) {
   const signature = execute(java, [signerSource, payload.signerSha256],
     'Manifest signing failed. Verify the permanent Android keystore matches the APK signer.', body, env).trim();
   if (!/^[A-Za-z0-9_-]+$/.test(signature)) throw new Error('Invalid response from the manifest signer.');
-  return `${body}.${signature}\n`;
+  const envelope = `${body}.${signature}\n`;
+  if (envelope.length > 16_384) throw new Error('Signed Android manifest exceeds the 16 KiB updater limit.');
+  return envelope;
 }
 
 export async function buildAndroidReleaseManifest(options) {

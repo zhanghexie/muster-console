@@ -129,6 +129,7 @@ export function createWorkflowRuntime(ctx: AppContext, pump: OrchestratorEventPu
           }
           const launched = await delegateTask(ctx, {
             ...source,
+            queueOwner: 'workflow',
             task: input.task,
             name: input.name,
             isolate: input.isolate,

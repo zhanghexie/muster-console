@@ -97,6 +97,7 @@ function loadPanelSize(): { w: number; h: number } | null {
 interface Props {
   requireWorkspace?: boolean;
   guideNewWorkspace?: boolean;
+  onUseCurrentWorkspace?: () => void;
   /** 工作区栈槽位（左栏 LeftPanel 底部）：非空且非内联模式时，栈 portal 挂进去，
    *  与侧边栏同生共死（悬停胶囊=悬停面板，速览收回/显隐绑定天然一致） */
   wsStackSlot?: HTMLDivElement | null;
@@ -383,6 +384,7 @@ function AgentFloatInner({
   backdropBlur = true,
   requireWorkspace = true,
   guideNewWorkspace = false,
+  onUseCurrentWorkspace,
   onOverviewOpenChange,
   onShowScheduler
 }: Props): React.JSX.Element {
@@ -937,7 +939,7 @@ function AgentFloatInner({
       }${workspaceSort.dragging ? ' is-sorting' : ''
       }`}
     >
-      <div className="agent-ws-stack-header">
+      <div className="agent-ws-stack-header" data-setup-target={guideNewWorkspace && workspaceLimitMessage ? 'workspace' : undefined}>
         <span className="agent-ws-stack-label" title={t('长按拖动排序，Alt + 方向键也可调整')}>{t('工作区')}</span>
         <span className="agent-ws-sort-hint" role="status" aria-live="polite">
           {workspaceSort.dragging ? t('位置 {{position}}/{{total}} · Esc 取消', { position: workspaceSort.position, total: workspaces.length })
@@ -965,7 +967,7 @@ function AgentFloatInner({
           className="agent-ws-add-btn"
           aria-label={t('新建工作区')}
           aria-disabled={workspaceLimitMessage ? true : undefined}
-          title={workspaceLimitMessage ?? t('新建工作区')}
+          title={workspaceLimitMessage ?? (guideNewWorkspace ? undefined : t('新建工作区'))}
           data-setup-target={guideNewWorkspace && !createOpen ? 'workspace' : undefined}
           disabled={switching || !!workspaceSort.dragging}
           onClick={() => {
@@ -1241,6 +1243,10 @@ function AgentFloatInner({
         required={showRequiredWorkspace}
         recommendedRoot={showRequiredWorkspace || guidedCreate.current ? workspaceRecommendation?.root : undefined}
         recommendedName={guidedCreate.current ? t('我的工作区') : showRequiredWorkspace ? workspaceRecommendation?.name : undefined}
+        onUseCurrent={guideNewWorkspace && !noWorkspaces && onUseCurrentWorkspace ? () => {
+          setCreateOpen(false);
+          onUseCurrentWorkspace();
+        } : undefined}
         onClose={() => setCreateOpen(false)}
         onSave={async (opts) => {
           const res = await openWorkspace(opts);

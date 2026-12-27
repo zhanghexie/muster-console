@@ -722,6 +722,7 @@ html:not(.is-narrow) .main-view.sessions-peek:has(.agent-float-backdrop) > .sess
   box-sizing: border-box;
 }
 
+.agent-scheduler-reply-preview-text .md-preview { white-space: pre-line; }
 .agent-scheduler-reply-preview-text {
   display: block;
   width: 100%;

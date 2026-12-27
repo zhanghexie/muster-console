@@ -12,6 +12,7 @@ it('会话看板独立于任务表，保留重命名和归档，移除任务挂�
   mock.override('config.get',()=>Promise.resolve({workspaces,activeWorkspaceId:'w',locale:'zh-CN'}));
   mock.override('sessions.list',()=>Promise.resolve({sessions:[{id:'s',name:'普通会话',type:'terminal',runtime:'pi',createdAt:1,lastUsedAt:1,workspaceId:'w',lifecycle:'idle',status:'running',launchKind:'agent'}],activeId:'s'}));
   const view=render(<StoreProvider><BoardPanel/></StoreProvider>);
+  fireEvent.click(screen.getByRole('button', { name: /^其他会话/ }));
   const label=await screen.findByText('普通会话',{selector:'button.board-card-name.session-name-text'});
   fireEvent.contextMenu(label.closest('.board-card')!);
   await waitFor(()=>expect(document.getElementById('ctx-item-rename')).toBeTruthy());

@@ -71,12 +71,11 @@ async function expectFloatingBelowCanvas(workspace: Locator, canvas: Locator, ca
 async function expectDefinitionCanvas(page: Locator, canvas: Locator): Promise<void> {
   await expect(canvas).toBeVisible();
   await expect(page.getByRole('region', { name: '运行记录', exact: true })).toHaveCount(0);
-  const settings = page.getByRole('region', { name: '工作流设置' });
-  await expect(settings).toBeVisible();
-  await expectStacked(canvas, settings);
+  await expect(page.locator('.workflow-workspace-bottom')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '配置', exact: true })).toBeVisible();
   await expect.poll(async () => {
     const layout = (await page.locator('.workflow-definition-form').boundingBox())!;
-    const dock = (await settings.boundingBox())!;
+    const dock = (await canvas.boundingBox())!;
     return Math.abs(layout.y + layout.height - dock.y - dock.height);
   }).toBeLessThan(2);
 }
@@ -688,6 +687,10 @@ test('在审批节点阅读主持裁决和各项评审后，拒绝并运行整�
     });
     await expect.poll(() => run.locator('.workflow-graph-viewport').evaluate(element => element.clientHeight)).toBeGreaterThanOrEqual(150);
     await expect.poll(() => run.evaluate(element => element.scrollHeight <= element.clientHeight + 1)).toBe(true);
+    await expect(run.getByRole('button', { name: '定位待处理节点' })).toBeInViewport();
+    await run.getByRole('button', { name: '还原执行记录' }).click();
+    await run.getByRole('button', { name: '展开执行记录' }).click();
+    await expect.poll(() => run.locator('.workflow-graph-viewport').evaluate(element => element.clientHeight)).toBeGreaterThanOrEqual(150);
     await win.screenshot({ path: info.outputPath('workflow-team-run-short.png'), animations: 'disabled' });
     const reviewEntry = run.getByRole('button', { name: '查看评审材料', exact: true });
     await expect(reviewEntry).toBeInViewport();
@@ -802,14 +805,18 @@ test('未运行的图也有侧栏入口，在同一页面修改配置、启动�
     const page = win.getByTestId('workflow-definition-workspace');
     await expect(page.getByText('已信任', { exact: true })).toBeVisible();
     const graphViewport = page.locator('.workflow-graph-viewport');
-    const openConfig = page.getByRole('button', { name: '节点与角色', exact: true });
+    const openConfig = page.getByRole('button', { name: '配置', exact: true });
     const config = page.getByRole('dialog', { name: '节点与角色', exact: true });
     const closeConfig = config.getByRole('button', { name: '关闭配置' });
     const settings = page.getByRole('region', { name: '工作流设置' });
-    const save = settings.getByRole('button', { name: '保存配置' });
+    const save = page.getByRole('button', { name: '保存全部' });
     await expect(config).toBeHidden();
     await expectDefinitionCanvas(page, graphViewport);
+    await expect(settings).toBeHidden();
     await openConfig.click();
+    await expect(settings).toBeVisible();
+    await expect(save).toBeHidden();
+    await page.getByRole('button', { name: '节点与角色', exact: true }).click();
     await expect(config).toBeVisible();
     await expectConfigurationOverCanvas(graphViewport, config);
     await page.getByRole('button', { name: '启动运行', exact: true }).click({ trial: true });
@@ -817,10 +824,20 @@ test('未运行的图也有侧栏入口，在同一页面修改配置、启动�
     await expect(config.getByLabel('显示名称')).toHaveCount(0);
     await closeConfig.click();
     await expect(config).toBeHidden();
+    await page.getByRole('button', { name: '原始配置工作流', exact: true }).click();
+    await expect(settings.getByLabel('显示名称')).toBeFocused();
+    // Trimming the name yields the same fingerprint. Save-and-continue must keep the trusted version.
+    await settings.getByLabel('显示名称').fill('原始配置工作流 ');
+    await page.getByRole('button', { name: '启动运行', exact: true }).click();
+    await win.getByRole('button', { name: '保存全部并继续' }).click();
+    const launchPreview = win.getByRole('dialog', { name: '启动运行', exact: true });
+    await launchPreview.getByRole('button', { name: '取消', exact: true }).click();
+    await expect(launchPreview).toBeHidden();
+    await expect(save).toBeHidden();
+    await expect(page.getByText('已信任', { exact: true })).toBeVisible();
     await settings.getByLabel('显示名称').fill('已配置的工作流');
-    const frequency = settings.getByRole('combobox', { name: '定时频率', exact: true });
-    await frequency.click();
-    await win.getByRole('option', { name: '每周', exact: true }).click();
+    const frequency = settings.getByRole('group', { name: '定时频率', exact: true });
+    await frequency.getByRole('button', { name: '每周', exact: true }).click();
     await settings.getByText('周一', { exact: true }).click();
     await settings.getByText('周五', { exact: true }).click();
     await settings.getByRole('combobox', { name: '执行小时', exact: true }).click();
@@ -833,7 +850,11 @@ test('未运行的图也有侧栏入口，在同一页面修改配置、启动�
       return picker.display === 'none' || picker.opacity === '0';
     })).toBe(true);
     await settings.getByLabel('file', { exact: true }).fill('configured.txt');
-    await save.click();
+    await page.getByRole('button', { name: '启动运行', exact: true }).click();
+    await win.getByRole('button', { name: '保存全部并继续' }).click();
+    await expect(launchPreview).toContainText('默认值 configured.txt');
+    await launchPreview.getByRole('button', { name: '取消', exact: true }).click();
+    await expect(launchPreview).toBeHidden();
     await expect(page.getByText('已修改，待确认', { exact: true })).toBeVisible();
     const savedSchedule = () => win.evaluate(async ({ id, workflowId }) => {
       const details = await window.api.workflow.definitionDetails(id, workflowId);
@@ -841,8 +862,7 @@ test('未运行的图也有侧栏入口，在同一页面修改配置、启动�
     }, { id: workspaceId, workflowId: definition.id });
     expect(await savedSchedule()).toEqual({ schedule: 'weekly 1,5 08:00', mode: 'reuse' });
     await win.screenshot({ path: info.outputPath('definition-weekly-schedule-dark.png'), animations: 'disabled' });
-    await frequency.click();
-    await win.getByRole('option', { name: '固定间隔', exact: true }).click();
+    await frequency.getByRole('button', { name: '固定间隔', exact: true }).click();
     await settings.getByLabel('间隔时长').fill('10');
     await save.click();
     await expect(page.getByRole('heading', { name: '已配置的工作流' })).toBeVisible();
@@ -905,7 +925,9 @@ test('未运行的图也有侧栏入口，在同一页面修改配置、启动�
     await back.click();
     await expect(completedRow).toBeVisible();
     await expect(page.getByText('已信任', { exact: true })).toBeVisible();
+    await page.getByRole('button', { name: '默认参数 12 项' }).click();
     await expect(settings.getByRole('combobox', { name: 'flag' })).toHaveValue('false');
+    await page.getByRole('button', { name: '关闭配置' }).click();
     await expect(config).toBeHidden();
     await win.evaluate(() => window.api.themes.activate('light'));
     await expect.poll(() => win.evaluate(() => document.documentElement.dataset.theme)).toBe('light');
@@ -925,7 +947,9 @@ test('未运行的图也有侧栏入口，在同一页面修改配置、启动�
     const toolbarBounds = (await definitionToolbar.boundingBox())!;
     expect((await page.locator('.workflow-definition-header').boundingBox())!.y).toBeGreaterThanOrEqual(toolbarBounds.y + toolbarBounds.height);
     await win.screenshot({ path: info.outputPath('definition-history-light-narrow.png'), animations: 'disabled' });
-    const body = settings.locator('.workflow-definition-settings-body');
+    await openConfig.click();
+    const body = page.locator('.workflow-side-card-body');
+    await settings.getByLabel('间隔时长').fill('15');
     await expect(save).toBeInViewport();
     await scheduleSession.scrollIntoViewIfNeeded();
     await win.screenshot({ path: info.outputPath('definition-schedule-light-narrow.png'), animations: 'disabled' });
@@ -1081,7 +1105,7 @@ test('编辑现有节点的提示词和 Harness 后，新旧运行保留各自�
     await settings.getByLabel('角色职责', { exact: true }).fill(responsibility);
     await clickCanvasNode(gateNode);
     await settings.getByLabel('审批问题', { exact: true }).fill(editedQuestion);
-    await page.getByRole('region', { name: '工作流设置' }).getByRole('button', { name: '保存配置', exact: true }).click();
+    await page.getByRole('button', { name: '保存全部', exact: true }).click();
     await expect(page.getByText('已修改，待确认', { exact: true })).toBeVisible();
 
     const saved = JSON.parse(fs.readFileSync(graphPath, 'utf8')) as WorkflowGraphDefinition;
@@ -1376,4 +1400,105 @@ test('连续两次定时触发复用同一个 Worker，会话重开后仍带着�
     server.closeAllConnections();
     await new Promise<void>(resolve => server.close(() => resolve()));
   }
+});
+
+test('十一节点分支图的布局、右侧配置及草稿版本选择', async ({}, info) => {
+  const workspaceId = 'workflow-layout-fixture';
+  const root = path.join(info.outputDir, 'workspace');
+  const userData = path.join(info.outputDir, '.dev-sandbox/userData');
+  const command = (id: string, name: string) => ({ id, name, type: 'command' as const, config: { command: 'node', args: ['--version'] } });
+  const condition = (id: string, name: string) => ({ id, name, type: 'condition' as const, config: { predicate: { path: 'input.mode', equals: 'fast' } } });
+  const definition: WorkflowGraphDefinition = {
+    version: 'graph.v1', id: 'test-score-branches', name: '测试 01 · 算分与双路径汇合', architecture: 'graph',
+    inputs: [{ name: 'mode', type: 'string', default: 'standard' }],
+    nodes: [
+      command('sum', '计算 4 + 6'), condition('total', '核对总分为 10'), command('count', '数出 2 个加数'),
+      command('mark', '生成批次标记'), condition('check', '核对加数数量'),
+      { id: 'ready', type: 'join', name: '等待三路检查', config: { policy: 'all-success' } },
+      condition('choose', '判断是否走快速路径'), command('standard', '标准路径登记'), command('fast', '快速路径登记'),
+      condition('review', '标准路径复核'), { id: 'done', type: 'join', name: '汇合已选路径', config: { policy: 'all-settled' } }
+    ],
+    edges: [
+      ...[['sum', 'total'], ['sum', 'count'], ['sum', 'mark'], ['count', 'check'], ['total', 'ready'], ['check', 'ready'],
+        ['mark', 'ready'], ['ready', 'choose'], ['standard', 'review'], ['review', 'done'], ['fast', 'done']].map(([from, to]) => ({ from, to })),
+      { from: 'choose', to: 'standard', condition: { path: 'matched', equals: false } },
+      { from: 'choose', to: 'fast', condition: { path: 'matched', equals: true } }
+    ],
+    budget: { maxNodes: 11, maxConcurrency: 3, maxDurationMs: 30000, maxExpansions: 0 }
+  };
+  const dir = path.join(root, '.muster', 'workflows', definition.id);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.mkdirSync(userData, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'graph.json'), JSON.stringify(definition));
+  const fingerprint = createHash('sha256').update('graph.v1').update('\0').update(stableStringify(definition)).digest('hex').slice(0, 16);
+  fs.writeFileSync(path.join(userData, 'config.json'), JSON.stringify({
+    locale: 'zh-CN', themeId: 'dark', activeWorkspaceId: workspaceId, defaultCwd: root,
+    workspaces: [{ id: workspaceId, name: '工作流布局', path: root }],
+    extensionTrust: { [workspaceId]: { [`workflow:${definition.id}`]: fingerprint } },
+    webAccess: { enabled: false }, mcp: { enabled: false, servers: [] }
+  }));
+  const app = await _electron.launch({
+    executablePath: electronExecutable, args: [repoRoot, '--disable-gpu', '--in-process-gpu'], cwd: info.outputDir,
+    env: launchEnv('workflow-layout')
+  });
+  try {
+    const win = await app.firstWindow();
+    await win.locator('.app-shell').waitFor();
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1580, 980));
+    await win.getByRole('region', { name: '工作流', exact: true }).getByRole('button', { name: /算分与双路径/ }).click();
+    const page = win.getByTestId('workflow-definition-workspace');
+    const nodes = page.locator('.workflow-graph-node');
+    await expect(nodes).toHaveCount(11);
+    const plane = page.locator('.workflow-graph-plane');
+    await expect(page.getByRole('button', { name: '重置缩放' })).toHaveText('100%');
+    const vertical = await plane.getAttribute('data-orientation') === 'vertical';
+    if (!vertical) await page.getByRole('button', { name: '竖排' }).click();
+    await expect(plane).toHaveAttribute('data-orientation', 'vertical');
+    await settleLayout(plane);
+    await page.screenshot({ path: info.outputPath('branch-definition.png'), animations: 'disabled' });
+    await page.getByRole('button', { name: '手动触发' }).click();
+    const settings = page.getByRole('dialog', { name: '工作流设置' });
+    await settings.getByRole('button', { name: '每周' }).click();
+    await settings.getByText('周一', { exact: true }).click();
+    await settings.getByText('周五', { exact: true }).click();
+    await expect(settings.getByLabel('mode', { exact: true })).toHaveValue('standard');
+    await expect(page.getByText('保存全部', { exact: true })).toBeInViewport();
+    await settleLayout(settings);
+    await expect.poll(() => settings.locator('.workflow-schedule-weekday').evaluateAll(days =>
+      new Set(days.map(day => day.getBoundingClientRect().top)).size)).toBe(1);
+    await expect.poll(() => page.locator('.workflow-graph-viewport').evaluate(viewport => {
+      const bounds = viewport.getBoundingClientRect();
+      const right = viewport.closest('.workflow-workspace-body')!.querySelector('.workflow-side-card')!.getBoundingClientRect().left;
+      return [...viewport.querySelectorAll('.workflow-graph-node')].every(element => {
+        const node = element.getBoundingClientRect();
+        return node.left >= bounds.left && node.right < right && node.top >= bounds.top && node.bottom <= bounds.bottom;
+      });
+    })).toBe(true);
+    await page.screenshot({ path: info.outputPath('branch-weekly.png'), animations: 'disabled' });
+    await win.keyboard.press('Escape');
+    await expect(settings).toBeHidden();
+    await page.getByRole('tab', { name: /判断是否走快速路径/ }).click();
+    const card = page.getByRole('dialog', { name: '节点与角色' });
+    await expect(card.getByText('不满足', { exact: true })).toBeVisible();
+    await expect(card.getByText('input.mode = "fast"', { exact: true })).toBeVisible();
+    await settleLayout(card);
+    await page.screenshot({ path: info.outputPath('branch-condition.png'), animations: 'disabled' });
+    await card.getByRole('button', { name: /等待三路检查/ }).click();
+    await expect(card.getByText('全部成功', { exact: true })).toBeVisible();
+    await card.getByRole('button', { name: /判断是否走快速路径/ }).click();
+    await expect(plane.locator('[data-edge-related]')).toHaveCount(3);
+    await card.getByRole('button', { name: /快速路径登记/ }).click();
+    await expect(page.getByRole('tab', { selected: true })).toContainText('快速路径登记');
+    await page.getByRole('button', { name: '启动运行' }).click();
+    await win.getByRole('button', { name: '使用已保存版本' }).click();
+    await expect(win.getByRole('dialog', { name: '启动运行' })).toContainText('默认值 standard');
+    await expect(win.getByRole('dialog', { name: '选择运行版本' })).toBeHidden();
+    await win.getByRole('dialog', { name: '启动运行' }).getByRole('button', { name: '取消', exact: true }).click();
+    await page.getByRole('button', { name: '关闭配置' }).click();
+    await page.getByRole('button', { name: '横排' }).click();
+    await page.getByRole('button', { name: '适配整图' }).click();
+    await expect(plane).toHaveAttribute('data-orientation', 'horizontal');
+    await expect(page.getByRole('button', { name: '保存全部' })).toBeVisible();
+    await page.screenshot({ path: info.outputPath('branch-horizontal.png'), animations: 'disabled' });
+  } finally { await app.close(); }
 });

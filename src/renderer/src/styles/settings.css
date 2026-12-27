@@ -1965,6 +1965,25 @@ input.s-switch:disabled::before { background: var(--fg-disabled); }
   color: var(--status-warning-fg, var(--fg-muted));
 }
 
+.llm-dialog-field textarea.llm-request-fields {
+  margin-top: 0;
+  font-family: var(--font-mono);
+  font-size: var(--font-caption);
+  line-height: 1.5;
+  resize: vertical;
+  min-height: 4.5em;
+}
+
+.llm-request-hint,
+.llm-request-error {
+  font-size: var(--font-caption);
+  color: var(--fg-muted);
+  line-height: 1.5;
+}
+
+.llm-dialog-field textarea.llm-request-fields[aria-invalid="true"] { border-color: var(--status-danger-border); }
+.llm-request-error { color: var(--status-danger-fg); }
+
 .llm-dialog-label-row {
   display: flex;
   align-items: center;

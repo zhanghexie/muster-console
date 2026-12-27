@@ -11,7 +11,8 @@ export function toDisplayToolCall(tool: GuiToolCallView): ToolCallRecord {
   const hit = displayTools.get(tool);
   const patch = tool.patch || undefined;
   if (hit && hit.id === tool.id && hit.name === tool.name && hit.input === tool.input &&
-      hit.status === tool.status && hit.result === tool.output && hit.patch === patch) return hit;
+      hit.status === tool.status && hit.result === tool.output && hit.patch === patch &&
+      hit.viewedImagePath === tool.viewedImagePath) return hit;
   const out: ToolCallRecord = {
     id: tool.id,
     name: tool.name,
@@ -19,6 +20,7 @@ export function toDisplayToolCall(tool: GuiToolCallView): ToolCallRecord {
     input: tool.input,
     status: tool.status,
     ...(tool.output !== undefined ? { result: tool.output } : {}),
+    ...(tool.viewedImagePath ? { viewedImagePath: tool.viewedImagePath } : {}),
     ...(patch ? { patch } : {})
   };
   displayTools.set(tool, out);

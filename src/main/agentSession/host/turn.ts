@@ -45,6 +45,7 @@ import { classifyWorkerRuntimeFailure, type WorkerRuntimeFailure } from '../../t
 import { handleWorkerRouteFailure, rejectWorkerAssignment, type WorkerFailureBoundary } from './workerRoute';
 import { eventWriteBlockMessage, interruptForEventWriteFault, pendingEventWriteFlush } from './eventWriteFault';
 import { SessionEventWriteBackpressure } from '../../runtimeKernel/sessionEventWriteError';
+import { guiDeliveryAuthority } from '../../tasks/deliveryAuthority';
 
 function sendEngineTurn(host: HostCore, entry: SessionEntry, conn: GuiRuntimeConnection, text: string, images: GuiSendImage[] | undefined,
   authority: Parameters<GuiRuntimeConnection['send']>[3]): Promise<void> {
@@ -114,6 +115,7 @@ export async function startTurn(
   entry: SessionEntry,
   input: { text: string; images?: GuiSendImage[]; insertAt?: number; userText?: string; userMessageId?: string; desktopUserInstruction?: boolean;
     hostInput?: boolean;
+    planAuthority?: import('../../tasks/deliveryAuthority').DeliveryAuthority;
     mailboxNeeded?: () => boolean;
     mailboxReceipt?: NonNullable<SessionEntry['mailboxTurn']>['settle'];
     desktopContinuation?: import('../../../shared/hostNotification').HostDesktopContinuation; messagingAssistantId?: string; workflowAssistantMessageId?: string;
@@ -140,6 +142,7 @@ export async function startTurn(
   entry.assistant = assistant;
   entry.busy = true;
   entry.activeExecutionTurnId = randomUUID();
+  entry.deliveryAuthority = input.planAuthority ?? guiDeliveryAuthority(host.ctx, entry.sessionId, input.userMessageId, !!entry.workerRouteHandoff);
   if (input.mailboxReceipt && input.userMessageId) {
     entry.mailboxTurn = { executionTurnId: entry.activeExecutionTurnId, messageId: input.userMessageId,
       submitted: false, settle: input.mailboxReceipt };
@@ -265,7 +268,6 @@ export async function startTurn(
       entry.preparedBgDigest = { turnId: entry.activeExecutionTurnId!, prepared: bgDigest };
     }
     // C2 计划批准回灌：Approved Plan + 预授权清单进下一回合前缀（取走即清）
-    const planFeedback = takePlanApprovedFeedback(entry);
     // A1 read-state 过期提示：上一回合读过的文件被写改，本轮前缀提醒重读
     //（同回合多文件合并一条；取走即清，不重复提示）
     const staleHint = takeReadStateHint(entry);
@@ -338,7 +340,26 @@ export async function startTurn(
       await interruptForEventWriteFault(host, entry);
       return;
     }
-    const context = [widgetContext, staleHint, planFeedback, bgDigest?.text, pendingForkTranscript];
+    let deliveryBrief: string | undefined;
+    if (host.ctx.workerDelivery?.rounds && host.ctx.sessions.peek?.(entry.sessionId)?.workerDelivery?.deliveryRef) {
+      try {
+        deliveryBrief = await host.ctx.workerDelivery.rounds.beginGui(entry.sessionId, input.userMessageId,
+          assistant.id, entry.activeExecutionTurnId!, !!entry.workerRouteHandoff);
+      } catch (error) {
+        await assignment?.rejectBeforeSubmission();
+        throw error;
+      }
+      if (entry.closed || entry.assistant !== assistant || entry.abortRequested || (input.mailboxNeeded && !input.mailboxNeeded())) {
+        await assignment?.rejectBeforeSubmission();
+        if (entry.assistant === assistant) await stopBeforeDispatch(host, entry);
+        return;
+      }
+    }
+    if (entry.deliveryAuthority && !entry.deliveryAuthority.isCurrent()) {
+      await assignment?.rejectBeforeSubmission();
+      throw new Error('stale_delivery: the Worker instruction changed before submission.');
+    }
+    const context = [widgetContext, staleHint, takePlanApprovedFeedback(entry), bgDigest?.text, pendingForkTranscript];
     const userInput = knowledgeContext ? `${skillPrep.text}\n\n${knowledgeContext}` : skillPrep.text;
     const prependContext = (prefix: string) => prefix ? `${prefix}\n\n${userInput}` : userInput;
     // Assignment and handoff delivery have their own acknowledgement state.
@@ -351,8 +372,8 @@ export async function startTurn(
     if (assignment) {
       entry.assignmentDelivery = { executionTurnId: entry.activeExecutionTurnId!, userMessageId: input.userMessageId, handle: assignment };
     }
-    const engineText = assignment || entry.workerRouteHandoff
-      ? prependContext(formatGuiHostContext(assignment?.prefix, entry.workerRouteHandoff, ...context)) : entry.lastSentPayload;
+    const engineText = assignment || entry.workerRouteHandoff || deliveryBrief
+      ? prependContext(formatGuiHostContext(assignment?.prefix, entry.workerRouteHandoff, deliveryBrief, ...context)) : entry.lastSentPayload;
     void sendEngineTurn(host, entry, conn, engineText, input.images, {
       userText: originalUserText,
       ...(messagingInput ? { literalText: true } : {}),
@@ -752,7 +773,7 @@ export function finishTurn(host: HostCore, entry: SessionEntry, opts?: { outcome
   if (
     entry.planExecuting &&
     entry.modeController.executing &&
-    (finishedAssistant?.aborted || finishedAssistant?.error)
+    (finishedAssistant?.aborted || finishedAssistant?.error || (entry.deliveryAuthority && !entry.deliveryAuthority.isCurrent()))
   ) {
     entry.planExecuting = false;
     entry.modeController.executing = false;
@@ -767,6 +788,7 @@ export function finishTurn(host: HostCore, entry: SessionEntry, opts?: { outcome
   // 正文提取（pi 约定）在收口兜底——两条路径共用同一张 PlanCard。
   // 执行态被中止/出错的回合跳过正文提取：半截正文提不出可靠计划，卡已退回待确认
   if (!planExecutionReset) updatePlanAfterTurn(host, entry, finishedAssistant);
+  entry.deliveryAuthority = undefined;
   // 第一回合收口：解除 fork 占位禁写，允许把真实 usage 落入 lastUsage
   entry.skipUsagePersistUntilTurn = false;
   pushContext(host, entry);

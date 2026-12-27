@@ -52,6 +52,11 @@ export function migrateMode(session: SessionMeta, fallback: GuiWorkerMode): GuiW
   }
 }
 
+/** A running handoff has its own explicitly authorized policy, even on legacy sessions. */
+export function hasConfiguredPermissions(session: SessionMeta | undefined): boolean {
+  return session?.configurePermissions === true || !!session?.workerRouting?.attempts.at(-1)?.crossHarness;
+}
+
 /** The Cursor ACP menu omits full access, so its implicit mode must be visible. */
 export function initialGuiWorkerMode(session: SessionMeta): GuiWorkerMode {
   if (session.runtime !== 'pi') return 'default';
@@ -67,6 +72,7 @@ export interface QueuedItem {
 }
 
 export interface ActiveApproval {
+  requestedAt?: number;
   approvalId: string;
   toolCallId: string;
   message?: GuiChatMessage;
@@ -77,6 +83,7 @@ export interface ActiveApproval {
 }
 
 export interface ActiveSubagentApproval {
+  requestedAt?: number;
   cardId: string;
   sessionId: string;
   deadlineAt: number;
@@ -86,6 +93,7 @@ export interface ActiveSubagentApproval {
 }
 
 export interface ActiveUserQuestion {
+  requestedAt?: number;
   questionId: string;
   message?: GuiChatMessage;
   deadlineAt?: number;
@@ -126,6 +134,7 @@ export interface SessionEntry {
   planApprovedFeedback: string | null;
   /** C2 计划门：批准生效的 allowedPrompts 预授权清单（会话级，decideToolCallPermission 消费） */
   planAllowedPrompts: string[];
+  planDeliveryGrant?: { authority: import('../../tasks/deliveryAuthority').DeliveryAuthority; prompts: Set<string>; feedback?: string };
   /** 每会话一个模式控制器（Pi 挂扩展：工具禁用/bash 白名单/回合提示，切档即时生效） */
   modeController: ModeController;
   /** 计划卡挂在哪条消息上（进度原地更新） */
@@ -217,6 +226,8 @@ export interface SessionEntry {
   resumeQueueAfterEventWrite?: boolean;
   /** Stable engine execution identity, even when steering splits a visible assistant message. */
   activeExecutionTurnId?: string;
+  /** Immutable for this execution, including retries after the delivery has changed. */
+  deliveryAuthority?: import('../../tasks/deliveryAuthority').DeliveryAuthority;
   memoryAuthority?: ReturnType<typeof import('../../agent/turnScope').createPromptAuthorityScope>;
   preparedBgDigest?: { turnId: string; prepared: import('../background/manager').PreparedBgDigest };
   /** Changes on each accepted user instruction, including steering within one engine turn. */

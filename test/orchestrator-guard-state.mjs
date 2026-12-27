@@ -177,10 +177,12 @@ const {
     p1.tickGuards();
     assert.equal(kindOf(p1, 'heartbeat_stale').length, 1, '同进程去重');
 
-    // 重启：告警不伪造活动，靠持久 fired 键避免重复
+    // 重启时还没存信。恢复同一个待发项，不得只恢复 fired 而吞掉告警。
+    await p1.shutdown();
     const p2 = makePump(makeCtx(), dir);
     p2.tickGuards();
-    assert.equal(kindOf(p2, 'heartbeat_stale').length, 0, '重启后 fired 读回，不重报');
+    assert.deepEqual(kindOf(p2, 'heartbeat_stale'), hb1, '恢复原心跳告警，保留 ID、时间及内容');
+    await p2.shutdown();
   }
 
   // 场景 B（needs_you_stale）：fired 键持久化 → 重启不重报
@@ -200,16 +202,18 @@ const {
     p1.tickGuards();
     assert.equal(kindOf(p1, 'needs_you_stale').length, 1, '同进程去重');
 
-    // 重启（还原 O3 时：fired 清零 → 必重报，此处转红）
+    await p1.shutdown();
     const p2 = makePump(makeCtx(), dir);
     p2.tickGuards();
-    assert.equal(kindOf(p2, 'needs_you_stale').length, 0, '重启后 fired 读回，不重报');
+    assert.deepEqual(kindOf(p2, 'needs_you_stale'), ny1, '原待发告警恢复，不能新建另一个提醒');
+    await p2.shutdown();
 
-    // 损坏状态文件 → 空对象起步，宁可重报
+    // 活动快照损坏也不能改变已接收的 SQLite 告警
     fs.writeFileSync(path.join(dir, 'orchestrator-guard-state.json'), 'corrupt{', 'utf8');
     const p3 = makePump(makeCtx(), dir);
     p3.tickGuards();
-    assert.equal(kindOf(p3, 'needs_you_stale').length, 1, '损坏文件按空状态起步（宁可重报不漏报）');
+    assert.deepEqual(kindOf(p3, 'needs_you_stale'), ny1, '损坏的活动文件不影响待发告警身份');
+    await p3.shutdown();
   }
 
   // 场景 C（prune）：盘上塞死会话/死工作区的键，重启加载后触发一次落盘即被清
@@ -230,9 +234,10 @@ const {
     const saved4 = parseGuardPersistState(fs.readFileSync(file, 'utf8'));
     assert.ok(!saved4.fired['heartbeat_stale:ws1:s-dead'], '死会话的 fired 键被 prune');
     assert.ok(!saved4.fired['heartbeat_stale:ws-gone:s1'], '死工作区的 fired 键被 prune');
-    assert.ok(saved4.fired['slot_free:ws1:-'], '工作区级键保留');
+    assert.ok(!saved4.fired['slot_free:ws1:-'], '无排队项，不保留过期补位键');
     assert.ok(!saved4.lastActivity['s-dead'], '死会话的 lastActivity 被 prune');
     assert.ok(saved4.lastActivity['s-stale'] !== undefined, '活会话的 lastActivity 保留');
+    await p4.shutdown();
   }
   console.log('ok: 泵集成（重启不重报 / 损坏重报 / activity 落盘 / prune）+ R-04 持久化与清键');
 }

@@ -5,6 +5,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.io.RandomAccessFile
 import java.net.URI
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
@@ -70,24 +71,16 @@ internal fun downloadApk(
   connect: (URI) -> HttpsURLConnection = ::httpsConnection,
   nanoTime: () -> Long = System::nanoTime,
   githubAsset: Boolean = false,
-  report: (Long) -> Unit,
+  installedApk: File? = null,
+  report: (UpdateDownloadProgress) -> Unit,
 ) {
   val identity = ApkDownloadIdentity(release, url)
   val budget = deadline(apkDownloadBudget(release.sizeBytes), checkActive, nanoTime) { ApkDownloadInterrupted(TRANSFER_TIMEOUT) }
   var complete = false
   var retain = false
   try {
-    val partial = target.begin(identity)
-    if (partial?.offset != release.sizeBytes) {
-      val downloaded = fetchApk(url, target, identity, partial, budget, connect, nanoTime, githubAsset, report)
-      if (!downloaded) {
-        target.beginFull(identity, null)
-        // An invalid range reply is never consumed. Reuse the existing deadline.
-        if (!fetchApk(url, target, identity, null, budget, connect, nanoTime, githubAsset, report)) throw UpdateRejected(UNAVAILABLE)
-      }
-    }
-    verifyApkHash(target.file, release, budget)
-    report(release.sizeBytes)
+    ApkTransfer(url, target, identity, budget, connect, nanoTime, githubAsset, report)
+      .download(release, installedApk, target.begin(identity))
     complete = true
   } catch (interrupted: ApkDownloadInterrupted) {
     retain = true
@@ -100,75 +93,148 @@ internal fun downloadApk(
   }
 }
 
-private fun fetchApk(
-  url: URI,
-  target: PartialApkStore,
-  identity: ApkDownloadIdentity,
-  partial: ApkResume?,
-  check: () -> Unit,
-  connect: (URI) -> HttpsURLConnection,
-  nanoTime: () -> Long,
-  githubAsset: Boolean,
-  report: (Long) -> Unit,
-): Boolean {
-  check()
-  return connection(url, { uri -> interrupted { connect(uri) } }, githubAsset, configure = { request ->
-    check()
-    if (partial != null) {
-      request.setRequestProperty("Range", "bytes=${partial.offset}-")
-      request.setRequestProperty("If-Range", partial.etag)
+private enum class FetchResult { FULL, RANGE, RESTART }
+
+private class ApkTransfer(
+  private val url: URI,
+  private val target: PartialApkStore,
+  private val identity: ApkDownloadIdentity,
+  private val check: () -> Unit,
+  private val connect: (URI) -> HttpsURLConnection,
+  private val nanoTime: () -> Long,
+  private val githubAsset: Boolean,
+  private val report: (UpdateDownloadProgress) -> Unit,
+) {
+  private var etag: String? = null
+
+  fun download(release: UpdateManifest, installed: File?, partial: ApkResume?) {
+    val start = partial?.offset ?: 0L
+    etag = partial?.etag
+    val delta = installed?.let { planApkDelta(it, release, start, check) }
+    val result = when {
+      start == release.sizeBytes -> FetchResult.FULL
+      delta != null -> assemble(checkNotNull(installed), delta)
+      else -> fetch(start)
     }
-  }, responseCode = { request -> interrupted { request.responseCode } }) { request, status ->
-    check()
-    // A temporary server error supplies no APK bytes or new validator.
-    if (partial != null && status in RETRYABLE_APK_STATUSES) throw ApkDownloadInterrupted(UNAVAILABLE)
-    if (status == 416 && partial != null) return@connection false
-    val offset = if (status == 206 && partial != null) {
-      if (!validApkRange(request, identity.sizeBytes, partial)) return@connection false
-      if (!target.file.isFile || target.file.length() != partial.offset) throw UpdateRejected("未完成的安装包已变更，请重新下载。")
-      partial.offset
-    } else {
-      if (status != 200 || !request.isIdentity() || request.hasHeader("Content-Range") || request.isMultipart()) {
-        throw UpdateRejected(UNAVAILABLE)
+    if (delta != null && result == FetchResult.RANGE && apkHashMatches(target.file, release, check)) {
+      if (delta.downloadBytes > 0) progress(delta.downloadBytes, delta.downloadBytes)
+      return
+    }
+    if (result == FetchResult.RESTART || (delta != null && result == FetchResult.RANGE)) {
+      // Invalid ranges, lost source files and bad reconstructions get one clean
+      // download under the original deadline. Cancellation and outages do not.
+      target.beginFull(identity, null)
+      fetch(0)
+    }
+    verifyApkHash(target.file, release, check)
+    progress(release.sizeBytes)
+  }
+
+  private fun progress(received: Long, total: Long = identity.sizeBytes) =
+    report(UpdateDownloadProgress(identity.versionCode, received, total))
+
+  private fun assemble(installed: File, delta: ApkDelta): FetchResult {
+    val source = try { RandomAccessFile(installed, "r") }
+      catch (_: IOException) { return FetchResult.RESTART }
+      catch (_: SecurityException) { return FetchResult.RESTART }
+    source.use {
+      val buffer = ByteArray(COPY_BUFFER_BYTES)
+      var received = 0L
+      for (span in delta.spans) {
+        check()
+        if (span.source == null) {
+          val result = fetch(span.start, span.endExclusive, received, delta.downloadBytes)
+          if (result != FetchResult.RANGE) return result
+          received += span.length
+        } else {
+          try { source.seek(span.source) } catch (_: IOException) { return FetchResult.RESTART }
+          appendAt(span.start) { output ->
+            var left = span.length
+            while (left > 0) {
+              check()
+              val count = minOf(left, buffer.size.toLong()).toInt()
+              try { source.readFully(buffer, 0, count) } catch (_: IOException) { return FetchResult.RESTART }
+              output.write(buffer, 0, count)
+              left -= count
+            }
+          }
+        }
       }
-      if (!request.hasLength(identity.sizeBytes)) throw UpdateRejected(BAD_APK_LENGTH)
-      target.beginFull(identity, strongApkEtag(request.singleHeader("ETag")))
-      0L
     }
-    report(offset)
+    return FetchResult.RANGE
+  }
+
+  // The system can clear cache storage between requests. Check the actual open
+  // descriptor before appending either local bytes or a partial response.
+  private inline fun appendAt(offset: Long, write: (FileOutputStream) -> Unit) {
+    FileOutputStream(target.file, offset > 0).use { file ->
+      if (file.channel.size() != offset) throw UpdateRejected("未完成的安装包已变更，请重新下载。")
+      write(file)
+    }
+  }
+
+  private fun fetch(start: Long, end: Long? = null, received: Long = start, total: Long = identity.sizeBytes): FetchResult {
+    val ranged = start > 0 || end != null
+    check()
+    return connection(url, { uri -> interrupted { connect(uri) } }, githubAsset, configure = { request ->
+      check()
+      if (ranged) {
+        request.setRequestProperty("Range", "bytes=$start-${end?.minus(1) ?: ""}")
+        etag?.let { request.setRequestProperty("If-Range", it) }
+      }
+    }, responseCode = { request -> interrupted { request.responseCode } }) { request, status ->
+      check()
+      if (ranged && status in RETRYABLE_APK_STATUSES) throw ApkDownloadInterrupted(UNAVAILABLE)
+      if (ranged && status == 416) return@connection FetchResult.RESTART
+      val tag = strongApkEtag(request.singleHeader("ETag"))
+      if (ranged && status == 206) {
+        val limit = end ?: identity.sizeBytes
+        val expected = "bytes $start-${limit - 1}/${identity.sizeBytes}"
+        if (!request.isIdentity() || request.isMultipart() ||
+          request.singleHeader("Content-Range")?.equals(expected, ignoreCase = true) != true ||
+          !request.hasLength(limit - start) || (etag != null && tag != etag)) return@connection FetchResult.RESTART
+        // A later validator cannot vouch for a previous untagged response.
+        if (received == 0L && etag == null && tag != null) {
+          target.recordValidator(identity, tag)
+          etag = tag
+        }
+        receive(request, start, limit - start, received, total)
+        FetchResult.RANGE
+      } else {
+        // A server ignoring Range already sent the replacement. Consume it once.
+        if (status != 200 || !request.isIdentity() || request.hasHeader("Content-Range") || request.isMultipart()) {
+          throw UpdateRejected(UNAVAILABLE)
+        }
+        if (!request.hasLength(identity.sizeBytes)) throw UpdateRejected(BAD_APK_LENGTH)
+        target.beginFull(identity, tag)
+        receive(request, 0, identity.sizeBytes, 0, identity.sizeBytes)
+        FetchResult.FULL
+      }
+    }
+  }
+
+  private fun receive(request: HttpsURLConnection, offset: Long, length: Long, before: Long, total: Long) {
+    progress(before, total)
     val input = interrupted { request.inputStream }
     try {
-      FileOutputStream(target.file, offset > 0).use { file ->
-        // The system can clear cache storage after the path check above. Check
-        // the actual open descriptor before grafting the response onto it.
-        if (file.channel.size() != offset) throw UpdateRejected("未完成的安装包已变更，请重新下载。")
+      appendAt(offset) { file ->
         var lastProgress = nanoTime()
-        val count = transfer(input, identity.sizeBytes - offset, check, readApk = true) { chunk, size, received ->
+        val count = transfer(input, length, check, readApk = true) { chunk, size, received ->
           file.write(chunk, 0, size)
-          val total = offset + received
           val now = nanoTime()
-          if (total == identity.sizeBytes || now - lastProgress >= 250_000_000L) {
-            report(total)
+          if (received == length || now - lastProgress >= 250_000_000L) {
+            progress(before + received, total)
             lastProgress = now
           }
         }
-        if (count != identity.sizeBytes - offset) throw ApkDownloadInterrupted(TRANSFER_INTERRUPTED)
+        if (count != length) throw ApkDownloadInterrupted(TRANSFER_INTERRUPTED)
         file.fd.sync()
       }
     } finally {
-      // A close error cannot make a short or oversized response valid, and the
-      // completed on-disk file is always checked against the signed full hash.
       runCatching { input.close() }
     }
-    true
   }
 }
-
-private fun validApkRange(request: HttpsURLConnection, size: Long, partial: ApkResume): Boolean =
-  request.isIdentity() && !request.isMultipart() &&
-    request.singleHeader("Content-Range")?.equals("bytes ${partial.offset}-${size - 1}/$size", ignoreCase = true) == true &&
-    strongApkEtag(request.singleHeader("ETag")) == partial.etag &&
-    request.hasLength(size - partial.offset)
 
 private fun HttpsURLConnection.headers(name: String): List<String> =
   headerFields.entries.filter { (header, _) -> header?.equals(name, ignoreCase = true) == true }
@@ -201,14 +267,16 @@ private fun apkDownloadBudget(sizeBytes: Long): Long {
 }
 
 internal fun verifyApkHash(file: File, release: UpdateManifest, checkActive: () -> Unit) {
+  if (!apkHashMatches(file, release, checkActive)) throw UpdateRejected("安装包校验失败，请重新下载。")
+}
+
+private fun apkHashMatches(file: File, release: UpdateManifest, checkActive: () -> Unit): Boolean {
   if (!file.isFile || file.length() != release.sizeBytes) throw UpdateRejected("安装包不完整，请重新下载。")
   val digest = MessageDigest.getInstance("SHA-256")
   val count = file.inputStream().use { input ->
     transfer(input, release.sizeBytes, deadline(LOCAL_APK_CHECK_LIMIT_MS, checkActive)) { chunk, size, _ -> digest.update(chunk, 0, size) }
   }
-  if (count != release.sizeBytes || digestHex(digest.digest()) != release.sha256) {
-    throw UpdateRejected("安装包校验失败，请重新下载。")
-  }
+  return count == release.sizeBytes && digestHex(digest.digest()) == release.sha256
 }
 
 private fun httpsConnection(uri: URI): HttpsURLConnection = uri.toURL().openConnection() as HttpsURLConnection

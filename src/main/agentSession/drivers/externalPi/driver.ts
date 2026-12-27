@@ -7,6 +7,7 @@ import { ConnectionCleanupError } from '../../host/retirement';
 import { GuiDeliveryError } from '../../types';
 import type { GuiDriverConnectInput, GuiDriverStreamEvent, GuiForkIdentity, GuiRuntimeConnection, GuiRuntimeDriver, GuiRuntimeProbeResult, GuiSendImage } from '../../types';
 import { AsyncEventQueue } from '../eventQueue';
+import { imageReadResult } from '../toolImages';
 import { startHostToolGateway } from '../acp/hostToolGateway';
 import { hostToolsToCatalog } from '../acp/mcpServers';
 import { boundedAcpRequest } from '../acp/models';
@@ -318,7 +319,9 @@ export class ExternalPiRuntimeDriver implements GuiRuntimeDriver {
         queue.push({ type: 'tool-start', toolCallId: id, toolName: name, input: args });
       } else if (kind === 'tool_execution_end') {
         const id = text(frame.toolCallId), reviewChanges = reviewEvents?.finish(id, frame.result);
-        queue.push({ type: 'tool-result', toolCallId: id, toolName: text(frame.toolName), ok: frame.isError !== true, output: contentText(frame.result),
+        const toolName = text(frame.toolName), result = record(frame.result);
+        queue.push({ type: 'tool-result', toolCallId: id, toolName, ok: frame.isError !== true, output: contentText(frame.result),
+          ...(!record(result.details).imageUnsupportedByModel ? imageReadResult(toolName, result.content) : {}),
           ...(reviewChanges ? { reviewChanges } : {}) });
       } else if (kind === 'auto_retry_end') {
         if (frame.success === true) lastError = '';

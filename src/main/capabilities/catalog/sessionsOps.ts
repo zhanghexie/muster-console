@@ -4,22 +4,25 @@ import { sessionIdProp } from './types';
 import { ESCALATE_BUDGET_LIMIT } from '../../../shared/escalateBudget';
 import { SESSION_PHASE_GUIDANCE, SESSION_PHASE_LABELS } from '../../../shared/workerGuidance';
 import { MODEL_STATUS_PHASES } from '../../../shared/setStatus';
+import { deliveryGoalProperty, deliveryDecisionProperties, deliveryRefProperty, requirementsProperty } from './delivery';
 
 export const SESSIONS_OPS_TOOL_DEFS: ToolDef[] = [
   {
     name: 'sessions.review',
     summary: "Accept, send back, defer or process",
     description:
-      "Review delivery. For isolated worktrees, passed merges under the task workspace scheduler. processed clears dimension gates. A red dimension gate blocks passed: send back first; override only a verified false positive. Overrides are recorded.",
+      "Review the observed deliveryRef. A red dimension gate blocks passed. Recorded overrides require a justified false positive.",
     dangerous: true,
     parameters: {
       type: 'object',
       properties: {
         ...sessionIdProp,
+        ...deliveryDecisionProperties,
+        evidenceId: { type: 'string', description: 'Only linkEvidence. Exact unbound reply or handoff ID, with a reason in note.' },
         decision: {
           type: 'string',
-          enum: ['passed', 'rejected', 'deferred', 'processed'],
-          description: "passed=merge isolated tree, else complete+archive; rejected=mail send-back; deferred=park in needs-you; processed=complete+archive, no merge."
+          enum: ['passed', 'rejected', 'deferred', 'processed', 'verifying', 'verified', 'linkEvidence'],
+          description: "verifying starts this turn’s check. verified records only. passed accepts/merges. rejected sends rework. processed archives without acceptance. linkEvidence requires evidenceId and note."
         },
         note: { type: 'string', description: "Send-back body or review note." },
         skipDimensionGate: {
@@ -119,6 +122,7 @@ export const SESSIONS_OPS_TOOL_DEFS: ToolDef[] = [
       type: 'object',
       properties: {
         ...sessionIdProp,
+        deliveryRef: deliveryRefProperty,
         note: { type: 'string', description: 'Optional short note, goes into the scheduler coordination message' }
       }
     }
@@ -132,7 +136,14 @@ export const SESSIONS_OPS_TOOL_DEFS: ToolDef[] = [
       type: 'object',
       properties: {
         to: { type: 'string', description: "Host session id; scheduler=current workspace scheduler, parent=host-bound parent." },
-        interrupt: { type: 'boolean', description: "Default false; scheduler may interrupt any available managed session; other sessions only their direct children. Store first, prefer native interjection; otherwise stop then wake. Receipts distinguish interject/queued/stopped; history retained." },
+        deliveryRef: deliveryRefProperty,
+        deliveryGoal: deliveryGoalProperty,
+        newDelivery: { type: 'boolean', description: 'Scheduler starts new work. For a legacy Worker use legacyDelivery.newDeliveryRef as deliveryRef.' },
+        requirements: requirementsProperty,
+        amendment: { type: 'object', additionalProperties: false, required: ['requirementsRef', 'requirements'],
+          description: 'Same round. Use a fresh user source.',
+          properties: { requirementsRef: { type: 'string' }, requirements: requirementsProperty, recheckEvidenceId: { type: 'string' } } },
+        interrupt: { type: 'boolean', description: "Default false. Scheduler may interrupt managed sessions, others only direct children. Store first, prefer native steering, else stop then wake. Check receipt for interject/queued/stopped." },
         text: { type: 'string', description: "Full body, max 262144 chars; excess rejected, not truncated." },
         subject: { type: 'string' },
         idempotencyKey: { type: 'string', description: "Reuse for retries of the same mail; changed content with the same key is rejected." },
@@ -192,6 +203,7 @@ export const SESSIONS_OPS_TOOL_DEFS: ToolDef[] = [
       type: 'object',
       properties: {
         ...sessionIdProp,
+        ...deliveryDecisionProperties,
         target: {
           type: 'string',
           description: "Default: each repo's recorded base (legacy: origin/HEAD or main/master). Explicit branch applies to all repos; missing in any rejects all."

@@ -45,7 +45,7 @@ it('keeps routed Worker cards focused on task status and reply, without model or
   }
 });
 
-it('shows saved handoff mail beside a final turn timeout and opens the exact report', async () => {
+it('已存交付记录的任务超时后直接查看原因，卡片不展示或读取信件', async () => {
   setFreeViewMode('status');
   setFilterActiveWorkspace(false);
   const api = currentApiMock();
@@ -58,19 +58,15 @@ it('shows saved handoff mail beside a final turn timeout and opens the exact rep
     workerDelivery: { assignmentId: 'worker:report', mail: { messageId: 'mail-report', mailboxWorkspaceId: 'workspace', storedAt: 2 },
       turn: { status: 'timed-out', finishedAt: 3 } }
   }], activeId: null }));
-  api.override('sessions.readWorkerDeliveryReport', async (id: string, messageId: string) => {
-    expect([id, messageId]).toEqual(['report', 'mail-report']);
-    return { subject: '交付报告', text: '完整报告正文' };
-  });
   render(<StoreProvider><BoardPanel active /></StoreProvider>);
-  const open = await screen.findByRole('button', { name: '交付邮件已保存' });
-  expect(within(open.closest('.board-card') as HTMLElement).getByText('回合收尾超时')).toBeTruthy();
-  open.focus();
-  fireEvent.click(open);
-  const report = await screen.findByRole('dialog', { name: '交付报告' });
-  expect(within(report).getByText('完整报告正文')).toBeTruthy();
-  const close = within(report).getAllByRole('button', { name: '关闭' });
-  expect(close[0]).toBe(document.activeElement);
-  fireEvent.click(close[0]);
-  await waitFor(() => expect(document.activeElement).toBe(open));
+  fireEvent.click(await screen.findByRole('button', { name: /1 项需核对/ }));
+  const card = within((await screen.findByRole('button', { name: '汇总任务' })).closest<HTMLElement>('.board-card')!);
+  expect(card.getByText('回合收尾超时')).toBeTruthy();
+  expect(card.queryByRole('button', { name: /交付信|交付邮件/ })).toBeNull();
+  fireEvent.click(card.getByRole('button', { name: '查看原因' }));
+  await waitFor(() => expect(api.mockOf('sessions.select')).toHaveBeenCalledWith('report'));
+  expect(api.mockOf('sessions.select')).toHaveBeenCalledTimes(1);
+  expect(api.mockOf('sessions.readWorkerDeliveryReport')).not.toHaveBeenCalled();
+  expect(api.mockOf('sessions.deliveryPreview')).not.toHaveBeenCalled();
+  expect(screen.queryByRole('dialog')).toBeNull();
 });

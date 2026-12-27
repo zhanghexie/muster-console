@@ -522,7 +522,7 @@ export class WebAccessServer {
   bindNotifyBus(bus: NotifyBus): void {
     this.offNotifyBus?.();
     this.offNotifyBus = bus.on((e) => {
-      const label = formatNotifyText(e.sessionName, notifyTriggerLabel(e.trigger));
+      const label = formatNotifyText(e.sessionName, e.label ?? notifyTriggerLabel(e.trigger));
       this.broadcastPush({ type: 'session-status', sessionId: e.sessionId, phase: e.trigger, label });
     });
   }
@@ -1121,7 +1121,9 @@ export class WebAccessServer {
     if (!isWebIpcAllowed(channel, Array.isArray(rawArgs) ? rawArgs : [])) {
       const error = channel.startsWith('browser:')
         ? t('内置浏览器仅在 Muster 桌面应用中可用。请在桌面应用中继续此操作。')
-        : t('网页访问不支持通道: {{channel}}', { channel });
+        : channel.startsWith('uiWidget:')
+          ? t('此操作需要桌面应用。请在 Muster 桌面应用中打开卡片后重试。')
+          : t('网页访问不支持通道: {{channel}}', { channel });
       reply({ ok: false, error });
       return;
     }

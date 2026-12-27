@@ -14,7 +14,6 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-const ts = require('typescript');
 
 /**
  * 夹具根目录（`<仓库根>/.tmp/<prefix><随机后缀>`，.tmp/ 已 gitignore，用完由测试自删）。
@@ -58,18 +57,19 @@ const TYPE_ONLY = /(?:import|export)\s+type\s+(?:\{[^}]*\}|[\w$]+)\s+from\s+'[^'
 /** 相对 specifier：`from './x'` 与 `import('./x')` */
 const RELATIVE_SPECIFIER = /(from\s+|import\s*\(\s*)'(\.[^']*)'/g;
 
-const TS_OPTS = {
-  module: ts.ModuleKind.ESNext,
-  target: ts.ScriptTarget.ES2022,
-  esModuleInterop: true
-};
+function transpileTypeScript(source, fileName) {
+  const ts = require('typescript');
+  const compilerOptions = { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022, esModuleInterop: true };
+  return ts.transpileModule(source, { compilerOptions, fileName }).outputText;
+}
 
 /**
  * @param root 仓库根
  * @param tmpDir 本测试的临时目录（产物写进 tmpDir/<src 相对路径>.mjs）
+ * @param transpile 只转换单个文件的源码，依赖解析和临时目录仍由这里负责
  * @returns compile(entryRel) —— entryRel 相对 src/（如 'shared/chatTime.ts'），返回产物绝对路径
  */
-export function createSharedCompiler(root, tmpDir) {
+export function createSharedCompiler(root, tmpDir, transpile = transpileTypeScript) {
   // i18next shim：main 指向的 index.cjs require 真包，module.exports 即实例。
   // 真包位置用本 helper 自身的解析上下文求出（node 沿目录树向上找 node_modules）：
   // 本仓常以 git worktree 形式迁出，worktree 内没有自己的 node_modules（在主仓根），
@@ -190,9 +190,17 @@ module.exports = {
     if (fs.existsSync(idx)) return { abs: idx, outSpec: `${spec}/index.mjs` };
     return null;
   };
+  // Keep workspace packages under the fixture too. A ../packages output would be
+  // shared between concurrent suites and survive the fixture cleanup.
+  const outputPath = abs => {
+    const rel = path.relative(path.join(root, 'src'), abs);
+    const file = rel.startsWith('..' + path.sep) ? path.relative(root, abs) : rel;
+    if (file.startsWith('..' + path.sep) || path.isAbsolute(file)) throw new Error('Dependency outside project: ' + abs);
+    return path.join(tmpDir, file.replace(/\.ts$/, '.mjs'));
+  };
   const emitOne = (absTs) => {
     const rel = path.relative(path.join(root, 'src'), absTs);
-    const outPath = path.join(tmpDir, rel.replace(/\.ts$/, '.mjs'));
+    const outPath = outputPath(absTs);
     if (done.has(rel)) return outPath;
     done.add(rel);
     if (rel.replaceAll('\\', '/') === 'main/agentSession/process/windowsJobAsset.ts') {
@@ -206,9 +214,10 @@ module.exports = {
       const dep = resolveDep(absTs, spec);
       if (!dep) throw new Error(`[shared-compile] 解析不到相对依赖 '${spec}'（自 ${absTs}）`);
       deps.push(dep.abs);
-      return `${head}'${dep.outSpec}'`;
+      const target = path.relative(path.dirname(outPath), outputPath(dep.abs)).split(path.sep).join('/');
+      return `${head}'${target.startsWith('../') ? target : './' + target}'`;
     });
-    const { outputText } = ts.transpileModule(rewritten, { compilerOptions: TS_OPTS, fileName: absTs });
+    const outputText = transpile(rewritten, absTs);
     fs.mkdirSync(path.dirname(outPath), { recursive: true });
     const directoryShim = /\b__dirname\b/.test(source) && !/(?:const|let|var)\s+__dirname\b/.test(source)
       ? `const __dirname = ${JSON.stringify(path.dirname(outPath))};\n` : '';

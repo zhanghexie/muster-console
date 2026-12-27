@@ -25,6 +25,8 @@ try {
   const { ipcMain } = await import(pathToFileURL(path.join(electronDir, 'index.js')).href);
   const { requestRendererOnce } = await import(pathToFileURL(compile('main/ipc/rendererRequest.ts')).href);
   const { UiBridge } = await import(pathToFileURL(compile('main/uiBridge.ts')).href);
+  const { captureDeliveryAuthority, invalidateDeliveryAuthority } = await import(pathToFileURL(compile('main/tasks/deliveryAuthority.ts')));
+  const { runAsAgentSession, runAsGuiExecutionTurn, runOutsideAgentScope } = await import(pathToFileURL(compile('main/agent/agentScope.ts')));
   function windowFixture() {
     const win = new EventEmitter();
     win.isDestroyed = () => false;
@@ -46,6 +48,35 @@ try {
   };
   const requestId = (win) => win.sent.find((p) => p.channel === 'ui:confirm').payload.requestId;
   const closed = (win, id) => assert.deepEqual(win.sent.filter((p) => p.channel === 'ui:confirmClosed').map((p) => p.payload), [{ requestId: id }]);
+
+  for (const kind of ['cli', 'gui']) {
+    const worker = { id: 'worker', meta: { workerCompletionNotice: 'silent' }, workerDelivery: {
+      assignmentId: 'worker:worker', origin: { inputId: 'mail', requestId: 'dispatch' }, round: 1,
+      review: 'working', revision: 2, deliveryRef: 'd2', requirementsRef: 'q1' } };
+    const ctx = { sessions: { peek: () => worker } };
+    const authority = captureDeliveryAuthority(ctx, worker);
+    const run = fn => kind === 'gui'
+      ? runAsGuiExecutionTurn({ sessionId: worker.id, turnId: 't', isCurrent: () => true, deliveryAuthority: authority }, fn)
+      : runAsAgentSession(worker.id, fn, authority);
+    const win = windowFixture(), ui = new UiBridge(() => win, () => 'workspace');
+    const pending = run(() => ui.confirmWithReceipt('Publish', 'v1'));
+    await Promise.resolve();
+    const id = requestId(win);
+    if (kind === 'gui') ipcMain.emit(`ui:confirm:${id}`, {}, true);
+    invalidateDeliveryAuthority(ctx, worker);
+    if (kind === 'cli') ipcMain.emit(`ui:confirm:${id}`, {}, true);
+    const receipt = await pending;
+    assert.equal(receipt.approvalId, undefined, 'a superseded answer cannot mint a receipt');
+    assert.equal(receipt.decision.confirmed, false);
+    assert.equal(receipt.failureReason, 'confirmation-interrupted');
+    assert.equal((await run(() => ui.confirm('Retry', 'v1'))).confirmed, false);
+    closed(win, id); assertClean(win);
+    const manual = run(() => runOutsideAgentScope(() => ui.confirm('Manual', 'independent')));
+    await Promise.resolve();
+    ipcMain.emit(`ui:confirm:${win.sent.at(-1).payload.requestId}`, {}, true);
+    assert.equal((await manual).confirmed, true);
+    assertClean(win);
+  }
 
   {
     const win = windowFixture();

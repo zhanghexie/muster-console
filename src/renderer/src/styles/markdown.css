@@ -42,6 +42,15 @@
   line-height: 1.7;
 }
 
+/* Worker 和调度共用正文行长，表格、代码与部件用满各自的可用宽度。 */
+:where(.agent-chat-view .assistant.is-avatarless, .chat-msg.is-scheduler-reply) .md-body.chat-text > :is(p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6, hr) {
+  max-inline-size: calc(52 * var(--font-body));
+}
+
+:where(.agent-chat-view .assistant.is-avatarless) .chat-text.is-intermediate > :is(p, ul, ol) {
+  color: var(--fg-secondary);
+}
+
 .chat-markdown-image {
   display: inline-flex;
   flex-direction: column;
@@ -207,9 +216,19 @@
 
 /* 暗底中文粗体笔画发糊：正文强调用 500（Medium）；OPPO Sans 无 600 档，
  * 写 600 会被上行到 700——全应用字重上限 500（design.md §5） */
+.md-preview strong,
 .md-body strong,
 .md-body b {
   font-weight: 500;
+}
+
+.md-preview code {
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+  padding-inline: 0.24em;
+  border-radius: 4px;
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  overflow-wrap: anywhere;
 }
 
 .md-body code {
@@ -491,6 +510,13 @@
 
 .md-table-scroll :is(th, td) {
   word-break: keep-all;
+}
+
+/* 回复沿用文档表格的网格。中文说明可在列内换行，列头和长标识符仍可横滚。 */
+:where(.agent-chat-view .assistant.is-avatarless, .chat-msg.is-scheduler-reply) .chat-text .md-table-scroll td {
+  min-inline-size: 5em;
+  word-break: normal;
+  text-wrap: pretty;
 }
 
 /* 表格线 = 白名单内的描边（design.md §3）：外框圆角挂在 table 上，

@@ -21,6 +21,8 @@ export interface GuiToolCallView {
   /** cancelled：引擎/服务端未回报结果，由回合收口或恢复消毒兜底落定（不是执行失败） */
   status: 'running' | 'ok' | 'error' | 'cancelled';
   output?: string;
+  /** Display only. Canonical local file checked against the turn's readable directories. */
+  viewedImagePath?: string;
   /** 编辑类工具的 unified patch（Pi edit 结果自带；渲染层按 git-diff 展示） */
   patch?: string;
   /** 工具执行时长（driver 起止打点；旧会话/无打点引擎缺省） */
@@ -321,6 +323,8 @@ export interface GuiChatMessage {
   interactionHistory?: import('./humanInteraction').HumanInteraction[];
   /** plan 模式提取的计划卡（挂在提取到计划的 assistant 消息上；执行进度原地更新） */
   plan?: PlanCard;
+  /** Host input that authorized this Worker plan. No task text or reusable permission. */
+  planDeliveryInputId?: string;
   error?: string;
   aborted?: boolean;
   /** Host settlement time, after execution resources are released. Missing in legacy/interrupted history. */
@@ -483,6 +487,7 @@ export function guiChatMessageEqual(a: GuiChatMessage, b: GuiChatMessage): boole
         pa.tool.name !== pb.tool.name ||
         pa.tool.status !== pb.tool.status ||
         pa.tool.output !== pb.tool.output ||
+        pa.tool.viewedImagePath !== pb.tool.viewedImagePath ||
         pa.tool.patch !== pb.tool.patch ||
         pa.tool.durationMs !== pb.tool.durationMs
       ) {

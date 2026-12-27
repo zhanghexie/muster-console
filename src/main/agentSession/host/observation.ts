@@ -3,6 +3,20 @@ import { clipObservationText, observeReply } from '../../../shared/sessionObserv
 import { historyNewestFirst } from './historyRead';
 import type { WorkflowTurnEvidence } from '../../../shared/workflowReport';
 
+/** Read the exact reply and its preceding non-queued input, including after a restart. */
+export function observeDeliveryReply(host: HostCore, sessionId: string, replyId: string) {
+  let reply: ReturnType<typeof observeReply> = null;
+  for (const message of historyNewestFirst(host, sessionId)) {
+    if (!reply) {
+      if (message.role === 'assistant' && message.id === replyId)
+        reply = observeReply([message], host.entries.get(sessionId)?.assistant?.id);
+    } else if (message.role === 'user' && !message.queued) {
+      return { reply, inputId: message.id, fromWorkerTask: !!message.workerTask || message.source === 'scheduler' || !!message.host };
+    }
+  }
+  return;
+}
+
 /** Exact, read-only turn projection. A reused session can contain multiple runs. */
 export function observeWorkflowTurn(host: HostCore, sessionId: string, messageId: string): WorkflowTurnEvidence | undefined {
   for (const message of historyNewestFirst(host, sessionId)) {

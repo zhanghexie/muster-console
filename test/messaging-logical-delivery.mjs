@@ -240,6 +240,50 @@ test('the bundled Lark SDK tracks pending and reconnect sockets before releasing
   }
 });
 
+test('Feishu SDK releases a stalled handshake and ignores a stale connection attempt', async (t) => {
+  const file = createRequire(import.meta.url).resolve('@larksuiteoapi/node-sdk');
+  const source = patchLarkSdkHandshakeSource(await readFile(file, 'utf8'), file);
+  // Exercise the patched CommonJS SDK with its actual ws dependency, without a Feishu account.
+  const sdk = { exports: {} };
+  new Function('exports', 'require', 'module', '__filename', '__dirname', source)(
+    sdk.exports, createRequire(file), sdk, file, path.dirname(file)
+  );
+  const server = createServer(socket => socket.resume());
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const client = new sdk.exports.WSClient({
+    appId: 'fixture', appSecret: 'fixture', handshakeTimeoutMs: 100,
+    logger: { error() {}, warn() {}, info() {}, debug() {}, trace() {} }
+  });
+  t.after(() => client.closeAndWait({ force: true }));
+  client.wsConfig.updateWs({ connectUrl: `ws://127.0.0.1:${server.address().port}` });
+  const connecting = client.connect();
+  const socket = client.pendingWsInstance;
+  assert.ok(client.musterOpenSockets.has(socket));
+  assert.equal(await connecting, false);
+  assert.equal(client.pendingWsInstance, null);
+  if (socket.readyState !== 3) await once(socket, 'close', { signal: AbortSignal.timeout(2000) });
+  assert.equal(client.musterOpenSockets.size, 0, 'detachSocket must retain close tracking after a timeout');
+
+  const first = Promise.withResolvers();
+  const second = Promise.withResolvers();
+  let attempts = 0;
+  client.connect = async () => { attempts++; return false; };
+  client.pullConnectConfig = () => first.promise;
+  const stale = client.reConnect(true);
+  client.pullConnectConfig = () => second.promise;
+  const current = client.reConnect(true);
+  first.resolve({ ok: true });
+  await stale;
+  assert.equal(attempts, 0);
+  assert.equal(client.isConnecting, true, 'the superseded attempt must not clear the active connection flag');
+  client.close({ force: true });
+  second.resolve({ ok: true });
+  await current;
+  assert.equal(attempts, 0, 'close while fetching config must prevent a late handshake');
+});
+
 test('Feishu settings expose a translated duplicate connection error without leaking provider details', async () => {
   const previousLanguage = getImHostLanguage();
   const error = { code: 'feishu-account-in-use', message: 'untrusted-value', details: { reason: 'feishu-account-in-use' } };

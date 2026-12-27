@@ -1,7 +1,6 @@
-import React, { useRef, useState } from 'react';
+import React from 'react';
 import { useTranslation } from 'react-i18next';
 import type { LiveStatusKind } from '../../../shared/types';
-import type { WorkerDeliveryTurn } from '../../../shared/workerDelivery';
 import type { BoardStatus } from '../../../shared/boardStatus';
 import { BOARD_STATUS_PRESENTATION } from './boardPresentation';
 import { IconBranch } from '../components/icons';
@@ -9,7 +8,7 @@ import { SessionRowContent } from '../components/SessionRowContent';
 import { SessionRowTools } from '../components/SessionRowTools';
 import { useBoardClock } from './boardClock';
 import { BoardSessionRenameInput } from './BoardSessionRenameInput';
-import { AppConfirmDialog } from '../components/AppConfirmDialog';
+import { MarkdownPreview } from '../components/MarkdownBody';
 
 function UpdatedTools({ ts, archived, onArchive, onDelete }: { ts: number; archived?: boolean; onArchive?: () => void; onDelete?: () => void }): React.JSX.Element {
   const now = useBoardClock();
@@ -34,10 +33,15 @@ function capsuleClass(kind?: LiveStatusKind): string {
 /** 卡片入参全部是原始值：broadcast 全量刷会话对象时 memo 才真正挡得住 */
 export interface BoardCardProps {
   sessionId: string;
+  stateLabel?: string;
+  workspaceName?: string;
+  pending?: number;
+  deadlineAt?: number;
+  actionLabel?: string;
+  actionKind?: 'review' | 'reject';
+  onReview?: (id: string, kind: 'review' | 'reject') => void;
   /** 会话元数据中保存的最近助手正文。 */
   replyPreview?: string;
-  deliveryMailId?: string;
-  deliveryTurnStatus?: WorkerDeliveryTurn['status'];
   name: string;
   runtimeLabel: string;
   harnessId?: string;
@@ -86,49 +90,21 @@ export interface BoardCardProps {
   reviewable?: boolean;
 }
 
-function WorkerDeliveryNotice({ sessionId, messageId, status }: {
-  sessionId: string; messageId?: string; status?: WorkerDeliveryTurn['status'];
-}): React.JSX.Element | null {
+function RequestDeadline({ at }: { at: number }): React.JSX.Element {
   const { t } = useTranslation();
-  const [report, setReport] = useState<{ subject?: string; detail: string }>();
-  const sequence = useRef(0);
-  const reportButton = useRef<HTMLButtonElement>(null);
-  const close = () => {
-    const closing = ++sequence.current;
-    setReport(undefined);
-    queueMicrotask(() => {
-      if (sequence.current === closing) reportButton.current?.focus({ preventScroll: true });
-    });
-  };
-  const open = async () => {
-    if (!messageId) return;
-    const current = ++sequence.current;
-    setReport({ detail: t('正在读取交付邮件…') });
-    try {
-      const mail = await window.api.sessions.readWorkerDeliveryReport(sessionId, messageId);
-      if (sequence.current === current) setReport({ subject: mail.subject, detail: mail.text });
-    } catch {
-      if (sequence.current === current) setReport({ detail: t('交付邮件读取失败') });
-    }
-  };
-  const turn = status === 'timed-out' ? t('回合收尾超时') :
-    status === 'failed' ? t('回合执行失败') :
-    status === 'cancelled' ? t('回合已取消') : '';
-  if (!messageId && !turn) return null;
-  return <>
-    <div className="board-card-summary">
-      {messageId && <button type="button" ref={reportButton} className="btn"
-        onClick={event => { event.stopPropagation(); void open(); }}>{t('交付邮件已保存')}</button>}
-      {turn && <div className="board-card-review-row">{turn}</div>}
-    </div>
-    <AppConfirmDialog open={!!report} className="worker-delivery-report" title={report?.subject || t('交付邮件')}
-      detail={report?.detail} hideCancel containFocus focusCancel confirmLabel={t('关闭')} onCancel={close} onConfirm={close} />
-  </>;
+  const now = useBoardClock();
+  const minutes = Math.ceil((at - now) / 60000);
+  return <time className="board-request-deadline" dateTime={new Date(at).toISOString()}>
+    {minutes <= 0 ? t('已到期') : minutes >= 120
+      ? t('{{n}} 小时后到期', { n: Math.floor(minutes / 60) }) : t('{{n}} 分钟后到期', { n: minutes })}
+  </time>;
 }
 
 function BoardCardBase(props: BoardCardProps): React.JSX.Element {
   const { t } = useTranslation();
   const { replyPreview } = props;
+  const extraRequests = (props.pending ?? 0) - 1;
+  const showFooter = props.actionLabel || props.workspaceName || props.deadlineAt != null || extraRequests > 0;
   const {
     sessionId,
     name,
@@ -165,9 +141,9 @@ function BoardCardBase(props: BoardCardProps): React.JSX.Element {
     reviewable = false
   } = props;
   const visual = BOARD_STATUS_PRESENTATION[status];
-  const statusLabel = reviewable ? t('待验收') : visual.label;
-  const showStatus = reviewable || (status !== 'idle' && status !== 'done');
-  const showLiveLabel = liveLabel && liveLabel !== statusLabel && liveLabel !== t('空闲') && liveLabel !== t('已完成') && !(reviewable && liveLabel === t('等验收'));
+  const statusLabel = props.stateLabel ?? (reviewable ? t('待验收') : visual.label);
+  const showStatus = !!props.stateLabel || reviewable || (status !== 'idle' && status !== 'done');
+  const showLiveLabel = !props.stateLabel && liveLabel && liveLabel !== statusLabel && liveLabel !== t('空闲') && liveLabel !== t('已完成') && !(reviewable && liveLabel === t('等验收'));
   const rowCapsule = showLiveLabel ? liveLabel : showStatus ? statusLabel : '';
   const needsHint = needsUnread === true ? t('未读') : needsUnread === false ? t('已读') : '';
   const tooltipDetail = [props.failureTitle ?? (showStatus ? statusLabel : ''), needsHint, liveSummary].filter(Boolean).join(' · ');
@@ -206,16 +182,14 @@ function BoardCardBase(props: BoardCardProps): React.JSX.Element {
             onCancel={onRenameCancel}
           />
         ) : (
-          <span className="session-name"><button type="button" className="board-card-name session-name-text" onClick={(e) => { e.stopPropagation(); onSelect(sessionId); }}>{name}</button>
+          <span className="session-name"><button type="button" className="board-card-name session-name-text" onClick={(e) => { e.stopPropagation(); onSelect(sessionId); }}><MarkdownPreview text={name} /></button>
           {branch ? <span className="session-wt-mark" title={t('worktree 隔离 · {{branch}}', { branch: branchTitle ?? branch })} aria-label={t('worktree 隔离')}><IconBranch size={11} /></span> : null}
           {orphanWorktree ? <span className="board-card-orphan">{t('遗留 worktree')}</span> : null}
 </span>
         )}
         </SessionRowContent>
       </div>
-      {replyPreview ? <div className="board-card-output" title={replyPreview}>{replyPreview}</div> : null}
-      {(props.deliveryMailId || props.deliveryTurnStatus) &&
-        <WorkerDeliveryNotice sessionId={sessionId} messageId={props.deliveryMailId} status={props.deliveryTurnStatus} />}
+      {replyPreview ? <div className="board-card-output" title={replyPreview}><MarkdownPreview text={replyPreview} /></div> : null}
       {gateRedLabel ? <div className="board-card-summary board-card-gate-summary">
           <span
             className="session-capsule error board-card-capsule board-card-gate-red"
@@ -228,23 +202,23 @@ function BoardCardBase(props: BoardCardProps): React.JSX.Element {
       {props.failureTitle ? (
         <div className="board-card-summary board-card-failure">
           <strong>{props.failureTitle}</strong>
-          {liveSummary && <span>{liveSummary}</span>}
+          {liveSummary && <span><MarkdownPreview text={liveSummary} /></span>}
         </div>
       ) : reviewSessionId ? (
         <div className={`board-card-review${reviewDeferred ? ' is-deferred' : ''}`}>
           {reviewItem && reviewItem !== name ? (
             <div className="board-card-review-row">
-              {t('条目')} {reviewItem}
+              {t('条目')} <MarkdownPreview text={reviewItem} />
             </div>
           ) : null}
           {reviewSummary && reviewSummary !== liveLabel ? (
             <div className="board-card-review-row" title={reviewSummary}>
-              {t('说明')} {reviewSummary}
+              {t('说明')} <MarkdownPreview text={reviewSummary} />
             </div>
           ) : null}
           {reviewRisks ? (
             <div className="board-card-review-row" title={reviewRisks}>
-              {t('风险点')} {reviewRisks}
+              {t('风险点')} <MarkdownPreview text={reviewRisks} />
             </div>
           ) : null}
           {reviewDeferred ? (
@@ -252,10 +226,18 @@ function BoardCardBase(props: BoardCardProps): React.JSX.Element {
           ) : null}
         </div>
       ) : null}
-
+      {showFooter && <div className="board-card-footer">
+        {props.workspaceName && <span className="board-card-source" title={props.workspaceName}>{props.workspaceName}</span>}
+        {props.deadlineAt && <RequestDeadline at={props.deadlineAt} />}
+        {extraRequests > 0 && <span>{t('另有 {{n}} 项', { n: extraRequests })}</span>}
+        {props.actionLabel && <button type="button" className="board-card-action" onClick={e => {
+          e.stopPropagation();
+          if (props.actionKind) props.onReview?.(sessionId, props.actionKind);
+          else onSelect(sessionId);
+        }}>{props.actionLabel}</button>}
+      </div>}
     </div>
   );
 }
-
 
 export const BoardCard = React.memo(BoardCardBase);

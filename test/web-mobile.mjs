@@ -335,7 +335,7 @@ try {
   else bad('顶栏返回失败');
 
   // ── 新建会话抽屉 + sessions.create → GUI L3 ──
-  if (await tap('.ma-fab')) {
+  if (await tap('.ma-create-session')) {
     await sleep(350);
     if (await waitFor('.msheet .ma-sheet-item')) ok('新建会话抽屉弹出');
     else bad('新建抽屉未弹出');

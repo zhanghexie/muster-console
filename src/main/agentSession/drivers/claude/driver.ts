@@ -206,7 +206,7 @@ export class ClaudeRuntimeDriver implements GuiRuntimeDriver {
     };
   }
 
-  nativeConfigVersion(): string { return nativeExecutableVersion(resolveUserClaudeExecutable(), `claude-agent-sdk-0.3.272:${this.connectionVersion}`); }
+  nativeConfigVersion(): string { return nativeExecutableVersion(resolveUserClaudeExecutable(), `claude-agent-sdk-0.3.353:${this.connectionVersion}`); }
 
   async describeNativeConfig() { return claudeNativeConfig(); }
 
@@ -259,6 +259,7 @@ export class ClaudeRuntimeDriver implements GuiRuntimeDriver {
     if (requestedMode && (requestedMode.id !== 'permissionMode' || !isClaudePermissionMode(requestedMode.value) ||
         (input.nativeConfig && input.nativeConfig.selections.length !== 1))) throw new Error('Invalid Claude Code permissionMode.');
     let nativeState = claudeNativeConfig();
+    let modeRequest = 0;
     const contextUsage = new ClaudeContextUsage();
 
     const streamState = createClaudeStreamState();
@@ -531,7 +532,14 @@ export class ClaudeRuntimeDriver implements GuiRuntimeDriver {
       async setNativeConfig(id, value) {
         if (closed || id !== 'permissionMode' || !isClaudePermissionMode(value) || !handle.setPermissionMode) throw new Error('Claude Code permissionMode is unavailable.');
         if (value === 'bypassPermissions' && requestedMode?.value !== 'bypassPermissions') throw new Error('Claude Code Bypass Permissions requires explicit opt-in at session launch.');
-        await handle.setPermissionMode(value);
+        const request = ++modeRequest;
+        const before = nativeState;
+        const reply = await handle.setPermissionMode(value);
+        // Older hosts report via system/status only. A newer event or request supersedes this reply.
+        if (!closed && request === modeRequest && nativeState === before && isClaudePermissionMode(reply?.mode)) {
+          nativeState = claudeNativeConfig(reply.mode);
+          queue.push({ type: 'native-config', state: nativeState });
+        }
       },
       getContextUsage: () => contextUsage.get(),
       async send(text: string, images?: GuiSendImage[], _parameters?: import('../../../../shared/modelParameters').ModelParameterValues, authority?: { userText?: string; forkIdentity?: import('../../types').GuiForkIdentity }): Promise<void> {

@@ -23,19 +23,21 @@ try {
       <BoardCard {...common} sessionId="idle" name="空闲会话标题" status="idle" replyPreview="真实助手输出正文" />
       <BoardCard {...common} sessionId="long-reply" name="长路径预览" status="idle" replyPreview={${JSON.stringify(longReply)}} />
     </div>);
-  ` }, bundle: true, write: false, platform: 'browser', format: 'iife', define: { 'process.env.NODE_ENV': '"production"', 'import.meta.url': '"http://localhost/fixture.js"' } });
+  ` }, bundle: true, write: false, loader: { '.css': 'empty' }, platform: 'browser', format: 'iife', define: { 'process.env.NODE_ENV': '"production"', 'import.meta.url': '"http://localhost/fixture.js"' } });
   const installFontRoutes = await prepareFixtureFonts(path.join(styleDir, 'base.css'));
   browser = await launchFixtureChromium();
   const page = await browser.newPage({ viewport: { width: 800, height: 600 } });
   await installFontRoutes(page.context());
   await page.setContent('<div id="root"></div>');
-  for (const name of ['base', 'left', 'board']) await page.addStyleTag({ path: path.join(styleDir, name + '.css') });
+  for (const name of ['base', 'left', 'board', 'markdown']) await page.addStyleTag({ path: path.join(styleDir, name + '.css') });
   await page.addStyleTag({ content: 'body { margin: 20px; } .board-card { margin: 8px 0; }' });
   await page.addScriptTag({ content: bundle.outputFiles[0].text });
   const cards = page.locator('.board-status-body .board-card');
   await cards.first().waitFor();
   await page.getByText('真实助手输出正文').waitFor();
-  const preview = page.getByText(longReply, { exact: true });
+  const preview = cards.filter({ hasText: '长路径预览' }).locator('.board-card-output');
+  assert.equal(await preview.locator('code').textContent(), longReply.split('`')[1]);
+  assert.equal(await preview.textContent(), longReply.replaceAll('`', ''));
   await page.evaluate(() => document.fonts.ready);
   for (const width of [220, 330]) {
     await page.locator('.board-status-body').evaluate((el, w) => { el.style.width = w + 'px'; }, width);
@@ -51,7 +53,7 @@ try {
       const lineHeight = Number.parseFloat(css.lineHeight);
       return lines.every(line => line.left >= bounds.left - 1 && line.right <= bounds.right + 1) &&
         el.scrollWidth <= el.clientWidth && css.overflow === 'hidden' &&
-        new Set(visible.map(line => line.top)).size === 2 && visible.length < lines.length &&
+        new Set(visible.map(line => Math.floor(((line.top + line.bottom) / 2 - bounds.top) / lineHeight))).size === 2 && visible.length < lines.length &&
         visible.every(line => line.bottom <= bounds.bottom + 1) &&
         bounds.height <= 2 * lineHeight + 1;
     });

@@ -3,12 +3,14 @@ import {readForkContextSpool} from '../../forkContextSpool';
 import {writePiSeedArchive} from '../../piSeedArchive';
 /** Pi SDK connection hosted inside the dedicated worker process. */
 import fs from 'node:fs';
+import { runtimeCredentials } from '../../../agent/piRuntimeCredentials';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { t } from '../../../../shared/i18n';
 import type { ModelParameterValues } from '../../../../shared/modelParameters';
 import type { GuiDriverConnectInput, GuiRuntimeConnection, GuiDriverStreamEvent, GuiSendImage, GuiCompactResult, GuiSeedMessage } from '../../types';
 import { AsyncEventQueue } from '../eventQueue';
+import { hasToolImage, imageReadResult } from '../toolImages';
 import { loadPiSdk, type PiModule } from './piSdk';
 import { filterPiNativeTools, PI_NATIVE_TOOL_ALL } from './modes';
 import { buildPiCustomTools } from './customTools';
@@ -120,14 +122,17 @@ function openVerifiedSession(pi: PiModule, file: string, sessionDir: string, cwd
 function toolResultText(result: unknown): string {
   if (result == null) return '';
   if (typeof result === 'string') return result;
-  if (typeof result === 'object' && Array.isArray((result as { content?: unknown[] }).content)) {
-    const text = (result as { content: Array<{ text?: string }> }).content
+  const content = (result as { content?: unknown }).content;
+  if (Array.isArray(content)) {
+    const text = content
       .map(part => typeof part?.text === 'string' ? part.text : '').filter(Boolean).join('\n');
     if (text) return text;
+    if (hasToolImage(content)) return '[Image omitted]';
   }
   try { return JSON.stringify(result); } catch { return String(result); }
 }
 export interface PiWorkerEngineOptions {
+  credential: import('../../../agent/piRuntimeCredentials').RuntimeCredential;
   providerDefaultOutput?: import('../../../agent/piConfigSync').PiSyncResult['providerDefaultOutput'];
   userDataDir: string;
   resolved: { provider: { id: string }; model: { id: string } };
@@ -158,9 +163,10 @@ export class PiWorkerEngine {
 
     // The parent has resolved and synchronized its trusted model configuration before spawning.
     const resolved = this.options.resolved;
+    const modelsPath = path.join(agentDir, 'models.json');
     const modelRuntime = await pi.ModelRuntime.create({
-      authPath: path.join(agentDir, 'auth.json'),
-      modelsPath: path.join(agentDir, 'models.json'),
+      credentials: runtimeCredentials(resolved.provider.id, this.options.credential, modelsPath),
+      modelsPath,
       allowModelNetwork: false
     });
     useProviderOutputDefaults(modelRuntime, this.options.providerDefaultOutput);
@@ -170,7 +176,7 @@ export class PiWorkerEngine {
         `Pi 找不到模型 ${resolved.provider.id}/${resolved.model.id}（隔离配置已写入 ${agentDir}），请检查设置里的 Base URL / 模型名`
       );
     }
-    const reasoning = input.coreReasoning ? configurePiReasoning(modelRuntime, registeredModel, input.coreReasoning) : undefined;
+    const reasoning = configurePiReasoning(modelRuntime, registeredModel, input.coreReasoning ?? undefined, input.requestFields);
     const model = reasoning?.model ?? registeredModel;
     const setDefaultReasoning = reasoning ? undefined : configurePiDefaultReasoning(modelRuntime, model);
     const authOk = await modelRuntime.checkAuth(resolved.provider.id);
@@ -190,7 +196,7 @@ export class PiWorkerEngine {
       );
     }
     const settingsManager = pi.SettingsManager.inMemory(
-      shellEnv.settings,
+      { steeringMode: 'all', ...shellEnv.settings },
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       { projectTrusted: true } as any
     );
@@ -616,7 +622,8 @@ export class PiWorkerEngine {
           }
           case 'tool_execution_end': {
             // edit 工具的 details 自带 unified patch（渲染层 git-diff 展示）
-            const details = (event.result as { details?: { patch?: string } } | undefined)?.details;
+            const result = event.result as { content?: unknown; details?: { patch?: string; imageUnsupportedByModel?: string } } | undefined;
+            const details = result?.details;
             const patch =
               typeof details?.patch === 'string' && details.patch ? details.patch : undefined;
             const toolCallId = String(event.toolCallId ?? '');
@@ -628,6 +635,8 @@ export class PiWorkerEngine {
               toolName: String(event.toolName ?? 'tool'),
               ok: !event.isError,
               output: toolResultText(event.result),
+              ...(model.input.includes('image') && !details?.imageUnsupportedByModel
+                ? imageReadResult(String(event.toolName), result?.content) : {}),
               ...(patch ? { patch } : {}),
               ...(startedAt !== undefined ? { durationMs: Math.max(0, Date.now() - startedAt) } : {})
             });
@@ -767,11 +776,9 @@ export class PiWorkerEngine {
           if (message.intent !== 'interrupt' || typeof session.steer !== 'function') {
             return { status: 'unsupported', reason: '当前 Pi 会话没有原生插话通道' };
           }
-          // Pi's SDK steer() is the same turn-scoped path used by the native
-          // TUI: it queues the user input after the current tool call and
-          // before the next model call. Treat extension-handled input as
-          // unsupported so the renderer can choose its explicit fallback;
-          // only a queued disposition proves that Pi accepted the text.
+          // Pi reads pending steers after the active response and its tool batch.
+          // Keep each message distinct even when they share the next model call.
+          // Extension-handled input still needs the renderer's explicit fallback.
           const disposition = await session.steer(message.text);
           if (disposition === 'handled') {
             return { status: 'unsupported', reason: 'Pi 扩展已接管该插话，未交给模型' };

@@ -1,0 +1,8 @@
+node_modules/
+.env*
+*.env
+*.sqlite*
+*.db*
+*.pem
+*.key
+*.tar.gz

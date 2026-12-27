@@ -1,5 +1,7 @@
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import type { Api, Model, ModelThinkingLevel, ThinkingLevelMap } from '@earendil-works/pi-ai';
+import type { RequestFields } from '../../shared/modelRequestFields';
+import { configurePiRequestFields } from './piRequestFields';
 import { t } from '../../shared/i18n';
 import type { ModelParameterDescriptor } from '../../shared/modelParameters';
 import { coreReasoningMatchesEndpoint, reasoningBudgetValues, type CoreReasoningBinding, type PublishedCoreReasoningBinding } from './coreReasoningCatalog';
@@ -11,6 +13,23 @@ export function supportsCoreReasoning(binding: CoreReasoningBinding, value?: str
     reasoningBudgetValues(budget).some(tokens => value === `budget-${tokens}`));
 }
 
+function googleBudget(binding: CoreReasoningBinding, value: string): number | undefined {
+  if (!('native' in binding) || !binding.native.googleBudgets) return;
+  const mapped = binding.native.thinkingLevelMap?.[value as ModelThinkingLevel];
+  if (mapped === 'minimal' || mapped === 'low' || mapped === 'medium' || mapped === 'high') return binding.native.googleBudgets[mapped];
+}
+
+export function googleProbeThinkingConfig(binding: CoreReasoningBinding | undefined, probe: { effort?: string; thinking?: string }) {
+  if (!binding || binding.protocol !== 'google-generative-ai' || !('native' in binding)) throw new Error(t('当前模型不支持该思考档'));
+  const value = probe.thinking === 'disabled' ? 'off' : probe.effort?.trim().toLowerCase() ||
+    (binding.native.googleBudgets ? 'dynamic' : binding.reasoning.effort.at(-1));
+  if (!supportsCoreReasoning(binding, value)) throw new Error(t('当前模型不支持该思考档'));
+  if (value === 'off') return { thinkingBudget: 0 };
+  const budget = value === 'dynamic' ? -1 : googleBudget(binding, value);
+  if (budget !== undefined) return { thinkingBudget: budget };
+  return { thinkingLevel: (binding.native.thinkingLevelMap?.[value as ModelThinkingLevel] ?? value).toUpperCase() };
+}
+
 export function describeCoreReasoning(binding: CoreReasoningBinding, modeLevel?: string): ModelParameterDescriptor {
   const { canDisable, canEnable, budget, effort, defaultEffort } = binding.reasoning;
   const effectiveDefault = supportsCoreReasoning(binding, modeLevel) ? modeLevel : defaultEffort;
@@ -20,7 +39,12 @@ export function describeCoreReasoning(binding: CoreReasoningBinding, modeLevel?:
     options: [
       ...(canDisable ? [{ value: 'off', label: t('关闭') }] : []),
       ...(canEnable ? [{ value: 'on', label: t('开启') }] : []),
-      ...effort.map(value => ({ value, label: value })),
+      ...effort.map(value => {
+        const native = 'native' in binding ? binding.native : undefined;
+        const tokens = googleBudget(binding, value);
+        return { value, label: tokens ? `${value} · ${tokens.toLocaleString()} tokens` :
+          native?.googleBudgets && value === 'dynamic' ? t('动态预算') : value };
+      }),
       ...reasoningBudgetValues(budget).map(tokens => ({ value: `budget-${tokens}`, label: `${tokens.toLocaleString()} tokens` }))
     ]
   };
@@ -86,23 +110,69 @@ export function configurePiDefaultReasoning(runtime: Pick<ModelRuntime, 'streamS
   return (requested?: string | null) => { useProviderDefault = requested == null; };
 }
 
+// Pi uses a concrete thinking level for session state. Google defaults must leave
+// the level/budget to the server, even after an explicit selection in the previous turn.
+function configureGoogleThinking(runtime: Pick<ModelRuntime, 'streamSimple'>, model: Model<Api>,
+  binding: Extract<CoreReasoningBinding, { native: unknown }>) {
+  const stream = runtime.streamSimple.bind(runtime);
+  let selected: string | undefined;
+  runtime.streamSimple = (current, context, options) => {
+    if (current.provider !== model.provider || !coreReasoningMatchesEndpoint(binding, current.baseUrl, current.api, current.id)) {
+      return stream(current, context, options);
+    }
+    const value = selected;
+    const budgets = binding.native.googleBudgets;
+    return stream(current, context, { ...options, ...(budgets ? { thinkingBudgets: budgets } : {}),
+      onPayload: async (payload, actual) => {
+        const next = await options?.onPayload?.(payload, actual) ?? payload;
+        if (value !== undefined && value !== 'dynamic') return next;
+        if (!next || typeof next !== 'object' || !('config' in next) || !next.config || typeof next.config !== 'object') return next;
+        const config = next.config as Record<string, unknown>;
+        const { thinkingLevel: _level, thinkingBudget: _budget, ...rest } = (config.thinkingConfig ?? {}) as Record<string, unknown>;
+        const thinkingConfig = value === 'dynamic' ? { ...rest, thinkingBudget: -1 } : rest;
+        return { ...next, config: { ...config, thinkingConfig } };
+      }
+    });
+  };
+  return (value: string | undefined) => { selected = value; };
+}
+
 /**
  * Pi needs an internal slot for session state and request construction. The exact
  * value stays in the host's per-turn control, including values newer than Pi.
  */
 export function configurePiReasoning(runtime: Pick<ModelRuntime, 'streamSimple'>,
-  model: Model<Api>, binding: CoreReasoningBinding) {
-  if (!coreReasoningMatchesEndpoint(binding, model.baseUrl, model.api, model.id)) {
+  model: Model<Api>, binding?: CoreReasoningBinding, fixed?: RequestFields) {
+  const levels = binding && 'native' in binding ? binding.native.thinkingFields : undefined;
+  // Explicit patches are scoped to the exact configured route, including local HTTP gateways.
+  if (binding && (levels
+    ? binding.providerId !== model.provider || binding.modelId !== model.id || binding.protocol !== model.api ||
+      binding.baseUrl.replace(/\/+$/, '') !== model.baseUrl.replace(/\/+$/, '')
+    : !coreReasoningMatchesEndpoint(binding, model.baseUrl, model.api, model.id))) {
     throw new Error('Core reasoning capability does not match the model endpoint');
   }
+  const select = configurePiRequestFields(runtime, model, fixed, levels);
+  if (!binding) return;
   if ('native' in binding) {
+    // With explicit wire fields, let only the user's patch decide the reasoning format.
+    if (levels) return {
+      model: { ...model, reasoning: false, thinkingLevelMap: undefined },
+      setLevel(requested?: string | null, modeLevel?: string): ModelThinkingLevel {
+        select(supportsCoreReasoning(binding, requested) ? requested : modeLevel);
+        return 'off';
+      }
+    };
+    const google = binding.native.compat?.thinkingConfig && binding.reasoning.defaultEffort === undefined
+      ? configureGoogleThinking(runtime, model, binding) : undefined;
     return {
       model: { ...model, reasoning: true, thinkingLevelMap: binding.native.thinkingLevelMap,
         compat: { ...model.compat, ...binding.native.compat } } as Model<Api>,
       setLevel(requested?: string | null, modeLevel?: string): ModelThinkingLevel {
         const desired = supportsCoreReasoning(binding, requested) ? requested : supportsCoreReasoning(binding, modeLevel)
           ? modeLevel : binding.reasoning.defaultEffort;
-        return PI_THINKING_LEVELS.find(level => level === desired) ?? 'off';
+        google?.(desired);
+        const fallback = google ? PI_THINKING_LEVELS.find(level => binding.reasoning.effort.includes(level)) : undefined;
+        return PI_THINKING_LEVELS.find(level => level === desired) ?? fallback ?? 'off';
       }
     };
   }

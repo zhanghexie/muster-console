@@ -39,7 +39,7 @@ test('真实设置连接模型、实际入口建区建会话、导览完成并�
     Object.entries(process.env).filter((e): e is [string, string] => typeof e[1] === 'string')
   );
   for (const key of [
-    'ELECTRON_RUN_AS_NODE', 'ELECTRON_RENDERER_URL', 'MUSTER_SANDBOX', 'MUSTER_DEV',
+    'NODE_ENV_ELECTRON_VITE', 'ELECTRON_RUN_AS_NODE', 'ELECTRON_RENDERER_URL', 'MUSTER_SANDBOX', 'MUSTER_DEV',
     'MUSTER_DEVTOOLS_PORT', 'MUSTER_WEB_PORT', 'MUSTER_DEV_MOBILE_WS', 'MUSTER_NO_SANDBOX'
   ]) delete env[key];
   env.MUSTER_NO_SANDBOX = '1';
@@ -157,10 +157,15 @@ test('真实设置连接模型、实际入口建区建会话、导览完成并�
     };
     await checkGuideCard();
     await shot('01-本机检测-深色.png');
-    await win.getByRole('button', { name: '检测本机工具', exact: true }).click();
+    await win.keyboard.press('Escape');
+    await expect(win.locator('.setup-dialog')).toBeVisible();
+    await expect(win.getByRole('button', { name: /跳过检测|稍后继续/ })).toHaveCount(0);
     await expect(win.getByRole('button', { name: '重新检测' })).toBeVisible({ timeout: 45_000 });
     await shot('02-本机检测结果-深色.png');
     await win.getByRole('button', { name: '继续', exact: true }).click();
+    await win.getByRole('button', { name: '稍后配置', exact: true }).click();
+    await expect(win.getByRole('heading', { name: '在工作台创建工作区' })).toBeVisible();
+    await win.locator('[data-setup-coachmark]').getByRole('button', { name: '上一步' }).click();
     await win.getByRole('button', { name: '去模型设置', exact: true }).click();
     let settings = win.getByRole('dialog', { name: '设置' });
     await expect(settings).toBeVisible();
@@ -195,6 +200,8 @@ test('真实设置连接模型、实际入口建区建会话、导览完成并�
     await expect(keyInput).toBeInViewport({ ratio: 1 });
     await shot('02a-填写连接配置.png');
     await expect(manualAdd).not.toHaveAttribute('aria-describedby', /.+/);
+    // The loopback probe speaks Chat Completions regardless of the product's default protocol.
+    await provider.locator('[data-settings-item="agent-api-format"] select').selectOption('openai-completions');
     await provider.getByLabel('Base URL', { exact: true }).fill(baseUrl);
     await keyInput.fill('onboarding-fixture-key');
     await expect(modelGuide).toContainText('2 / 4');
@@ -294,6 +301,11 @@ test('真实设置连接模型、实际入口建区建会话、导览完成并�
     await expect(workspaceDialog.getByRole('button', { name: '一键填入' })).toHaveCount(0);
     expect(fs.existsSync(initial.recommendedRoot)).toBe(false);
     await shot('05b-工作台新建工作区.png');
+    await win.keyboard.press('Escape');
+    await expect(workspaceDialog).toBeHidden();
+    await expect(coachmark.getByRole('heading', { name: '在工作台创建工作区' })).toBeVisible();
+    await expect(coachmark.getByRole('button', { name: /跳过|继续|使用当前工作区/ })).toHaveCount(0);
+    await workspaceAdd.click();
     await workspaceDialog.getByRole('button', { name: '创建', exact: true }).click();
     await expect(win.getByRole('heading', { name: '打开第一条会话' })).toBeVisible();
     expect(fs.statSync(initial.recommendedRoot).isDirectory()).toBe(true);
@@ -303,9 +315,34 @@ test('真实设置连接模型、实际入口建区建会话、导览完成并�
     expect(created.llm?.activeModelId).toBe('onboarding-model');
     expect(created.llm?.providers.find(item => item.id === 'custom')?.models.map(item => item.id))
       .toEqual(['onboarding-model', 'onboarding-secondary']);
+    // The session can wait. Even a narrow window must provide a real two-way virtual screen.
+    await coachmark.getByRole('button', { name: '稍后创建会话' }).click();
+    const next = coachmark.getByRole('button', { name: '下一步', exact: true });
+    await next.click();
+    await next.click();
+    await expect(coachmark.getByText(/第 1 步/)).toBeVisible();
+    await expect(next).toBeDisabled();
+    await expect(coachmark.getByRole('button', { name: /跳过|稍后/ })).toHaveCount(0);
+    const keyboardPeek = win.locator('[data-h-page][data-h-peek]');
+    await expect(keyboardPeek).toHaveAttribute('data-h-page', 'git');
+    await shot('05c-窄窗练习虚拟屏.png');
+    await keyboardPeek.press('Enter');
+    await expect(coachmark.getByText(/第 2 步/)).toBeVisible();
+    await expect(next).toBeDisabled();
+    await expect(keyboardPeek).toHaveAttribute('data-h-page', 'terminal');
+    // A partial trip cannot satisfy the lesson, even on reload.
+    await win.reload();
+    await expect(coachmark.getByText(/第 1 步/)).toBeVisible({ timeout: 30_000 });
+    await expect(next).toBeDisabled();
+    await expect(keyboardPeek).toBeFocused();
+    await win.keyboard.press('Enter');
+    await expect(coachmark.getByText(/第 2 步/)).toBeVisible();
+    await expect(keyboardPeek).toBeFocused();
+    await win.keyboard.press('Space');
+    await expect(next).toBeEnabled();
+    await next.click();
+    await expect(win.locator('html')).toHaveClass(/\bis-narrow\b/);
     // No work session exists yet: the real board must show its complete empty artwork and copy.
-    await win.locator('[data-setup-coachmark]').getByRole('button', { name: '稍后继续', exact: true }).click();
-    await expect(win.getByRole('button', { name: '继续新手引导', exact: true })).toBeVisible();
     const boardToggle = win.locator('button[data-setup-target="global-board"]:visible');
     await boardToggle.click();
     const emptyBoard = win.getByRole('dialog', { name: '全局看板', exact: true });
@@ -324,17 +361,33 @@ test('真实设置连接模型、实际入口建区建会话、导览完成并�
     expect(artwork.height).toBeGreaterThanOrEqual(55);
     expect(artwork.contained).toBe(true);
     await shot('06a-窄窗空看板完整标志.png');
-    await boardToggle.click();
+    await coachmark.getByRole('button', { name: '跳过剩余介绍' }).click();
     await expect(emptyBoard).toBeHidden();
-    await win.getByRole('button', { name: '继续新手引导', exact: true }).click();
+    await win.keyboard.press('Escape');
+    await expect(win.getByText('已练习虚拟屏切换', { exact: true })).toBeVisible();
+    await win.getByRole('button', { name: '开始使用集序' }).click();
+    await expect(win.locator('.setup-finish-dialog')).toHaveCount(0);
+    // Replaying from General keeps the model and workspace, and re-runs detection.
+    await win.locator('button[data-setup-target="theme"]:visible').click();
+    await settings.getByRole('button', { name: '通用', exact: true }).click();
+    await settings.getByRole('button', { name: '重新开始新手引导' }).click();
+    const setupDialog = win.locator('.setup-dialog');
+    await setupDialog.getByRole('button', { name: '继续', exact: true }).click({ timeout: 60_000 });
+    await expect(setupDialog.getByText('已配置模型，可随时继续调整。')).toBeVisible();
+    await setupDialog.getByRole('button', { name: '继续', exact: true }).click();
+    await expect(workspaceAdd).toBeVisible();
+    await expect(coachmark.getByRole('button', { name: '使用当前工作区' })).toHaveCount(0);
+    await workspaceAdd.click();
+    await expect(workspaceDialog).toBeVisible();
+    await shot('06d-复习新建工作区.png');
+    await workspaceDialog.getByRole('button', { name: '使用当前工作区' }).click();
+    await expect(workspaceDialog).toBeHidden();
+    expect((await win.evaluate(() => window.api.workspaces.list())).workspaces).toHaveLength(1);
+    await win.keyboard.press('Escape');
     await expect(win.getByRole('heading', { name: '打开第一条会话' })).toBeVisible();
     const leftDrawerToggle = () => win.locator('button[data-setup-target="left-sidebar"]:visible');
     await expect(leftDrawerToggle()).toBeInViewport({ ratio: 1 });
     await shot('06-窄窗先打开左栏.png');
-    await win.getByRole('button', { name: '稍后继续', exact: true }).click();
-    await expect(win.locator('[data-setup-coachmark]')).toHaveCount(0);
-    await win.getByRole('button', { name: '继续新手引导', exact: true }).click();
-    await expect(win.getByRole('heading', { name: '打开第一条会话' })).toBeVisible();
     await win.evaluate(() => { void window.api.app.quit(); }).catch(() => {});
     await app.close();
     app = await launch();
@@ -370,38 +423,42 @@ test('真实设置连接模型、实际入口建区建会话、导览完成并�
       }
       const targetButton = win.locator(`[data-setup-target="${target}"]:visible`).first();
       if (target === 'virtual-screen') {
-        await expect(tourCoachmark.getByText('宽窗口中可以体验虚拟屏。', { exact: true })).toBeVisible();
+        const practiceNext = tourCoachmark.getByRole('button', { name: '下一步' });
+        await expect(practiceNext).toBeDisabled();
         await resumedWindow.evaluate(window => window.setContentSize(1250, 760));
         await expect.poll(() => win.evaluate(() => innerWidth)).toBe(1250);
-        const rightToggle = win.locator('button[data-setup-target="right-sidebar"]:visible');
-        await expect(rightToggle).toHaveCount(1);
-        if ((await rightToggle.getAttribute('aria-pressed')) !== 'true') await rightToggle.click();
         const peek = win.locator('[data-h-page][data-h-peek]');
-        await expect(peek).toHaveCount(1);
-        await expect.poll(() => win.locator('.h-strip').evaluate(strip =>
-          strip.getAnimations().filter(animation => animation.playState === 'running').length)).toBe(0);
-        const previousPeek = await peek.getAttribute('data-h-page');
-        const point = await peek.evaluate(element => {
-          const page = element.getBoundingClientRect();
-          const work = document.querySelector('.work-area')!.getBoundingClientRect();
-          const coach = document.querySelector('.setup-coachmark-card')!.getBoundingClientRect();
-          const left = Math.max(0, page.left, work.left);
-          const right = Math.min(innerWidth, page.right, work.right);
-          const x = (left + right) / 2;
-          const top = Math.max(0, page.top, work.top);
-          const bottom = Math.min(innerHeight, page.bottom, work.bottom);
-          const y = [bottom - 36, top + 72, (top + bottom) / 2].find(candidate =>
-            candidate > top && candidate < bottom &&
-            !(x >= coach.left && x <= coach.right && candidate >= coach.top && candidate <= coach.bottom));
-          if (right <= left || y === undefined) throw new Error('No exposed virtual-screen point outside coachmark');
-          return { x, y };
-        });
-        await win.mouse.click(point.x, point.y);
-        await expect(peek).toHaveAttribute('data-h-page', previousPeek === 'git' ? 'terminal' : 'git');
+        const clickPeek = async () => {
+          await expect(peek).toHaveCount(1);
+          await expect.poll(() => win.locator('.h-strip').evaluate(strip =>
+            strip.getAnimations().filter(animation => animation.playState === 'running').length)).toBe(0);
+          const previousPeek = await peek.getAttribute('data-h-page');
+          const point = await peek.evaluate(element => {
+            const page = element.getBoundingClientRect();
+            const work = document.querySelector('.work-area')!.getBoundingClientRect();
+            const coach = document.querySelector('.setup-coachmark-card')!.getBoundingClientRect();
+            const left = Math.max(0, page.left, work.left);
+            const right = Math.min(innerWidth, page.right, work.right);
+            const x = (left + right) / 2;
+            const top = Math.max(0, page.top, work.top);
+            const bottom = Math.min(innerHeight, page.bottom, work.bottom);
+            const y = [bottom - 36, top + 72, (top + bottom) / 2].find(candidate =>
+              candidate > top && candidate < bottom &&
+              !(x >= coach.left && x <= coach.right && candidate >= coach.top && candidate <= coach.bottom));
+            if (right <= left || y === undefined) throw new Error('No exposed virtual-screen point outside coachmark');
+            return { x, y };
+          });
+          await win.mouse.click(point.x, point.y);
+          await expect(peek).toHaveAttribute('data-h-page', previousPeek === 'git' ? 'terminal' : 'git');
+        };
+        await clickPeek();
+        await expect(tourCoachmark.getByText(/第 2 步/)).toBeVisible();
+        await expect(practiceNext).toBeDisabled();
         await shot('tour-virtual-screen-wide-switched.png');
+        await clickPeek();
         await resumedWindow.evaluate(window => window.setContentSize(688, 680));
         await expect.poll(() => win.evaluate(() => innerWidth)).toBe(688);
-        await expect(tourCoachmark.getByText('宽窗口中可以体验虚拟屏。', { exact: true })).toBeVisible();
+        await expect(practiceNext).toBeEnabled();
       } else {
         await expect(targetButton).toBeInViewport();
         await expect(win.locator('[data-setup-spotlight]')).toBeVisible();
@@ -509,6 +566,8 @@ test('真实设置连接模型、实际入口建区建会话、导览完成并�
     expect(rebooted.workspaces).toHaveLength(0);
     expect(rebooted.activeWorkspaceId).toBe('');
     await shot('09-删空重启.png');
+    await win.getByRole('button', { name: '重新开始新手引导' }).click();
+    await expect(win.getByRole('heading', { name: '检测本机 AI 工具' })).toBeVisible();
   } finally {
     await app?.close().catch(() => {});
     server.closeAllConnections();

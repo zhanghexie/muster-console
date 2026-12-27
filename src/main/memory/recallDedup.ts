@@ -27,10 +27,17 @@ export function finishRecall(owner:object,connection:object|null,epoch:string|un
 }
 export function clearRecall(owner:object):void {states.delete(owner);}
 
-/** A Pi context must expose its compaction entries; unknown state disables deduplication. */
-export function piRecallEpoch(session:{sessionManager?:{getEntries?:()=>unknown[]}}|null):string|undefined {
+type RecallSession = { sessionManager?: { getEntries?: () => unknown[] } } | null;
+/** Read once per checkpoint. Do not retain the returned entries in a cross-turn cache. */
+export function piRecallSnapshot(session: RecallSession): { epoch: string; entries: unknown[] } | undefined {
   try {
     const entries=session?.sessionManager?.getEntries?.();if(!Array.isArray(entries))return undefined;
-    return JSON.stringify(entries.filter((item):item is {type:string;id?:string}=>!!item&&typeof item==='object'&&(item as {type?:unknown}).type==='compaction').map(item=>item.id??''));
+    const epoch = JSON.stringify(entries.filter((item):item is {type:string;id?:string}=>!!item&&typeof item==='object'&&(item as {type?:unknown}).type==='compaction').map(item=>item.id??''));
+    return { epoch, entries };
   }catch{return undefined;}
+}
+
+/** A Pi context must expose its compaction entries; unknown state disables deduplication. */
+export function piRecallEpoch(session: RecallSession): string | undefined {
+  return piRecallSnapshot(session)?.epoch;
 }

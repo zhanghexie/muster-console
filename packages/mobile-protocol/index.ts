@@ -1,3 +1,4 @@
+export * from './board';
 export const MOBILE_PROTOCOL_VERSION = 1;
 export const MOBILE_CONNECT_PATH = '/mobile/v1/connect';
 export const MOBILE_PAIR_SCHEME = 'muster-mobile:';
@@ -49,6 +50,10 @@ export interface MobileConversation {
   workspaceName: string;
   title: string;
   phase: MobilePhase;
+  /** Optional on hosts predating the next-action board. No tool data, names or action tokens. */
+  board?: import('./board').BoardSummary;
+  /** Workspace aggregate is carried only by its scheduler. */
+  boardQueue?: import('./board').BoardQueue;
   updatedAt: number;
   preview?: string;
   /** The host has observed a user-facing exchange, even if there is no text preview. */

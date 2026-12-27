@@ -23,6 +23,7 @@ let revertImpl;
 const service = { setCollisionHandler() {}, diff: () => 'unexpected legacy diff', revert: (...args) => revertImpl(...args) };
 const module = new Module(file);
 module.require = name => {
+  if (name === '../../shared/ipcRequests') return require('../src/shared/ipcRequests.ts');
   if (name === '../../shared/i18n') return { t: (key, values = {}) => key.replace(/\{\{(\w+)\}\}/g, (_match, field) => String(values[field] ?? '')) };
   if (name === '../workspaceExecutionContext') return { pathWritableInContext: () => true }; // Path policy has real-filesystem coverage in workspace-execution-context.
   if (name === '../ipc/handle') return { handle: (name, callback) => handlers.set(name, callback) };

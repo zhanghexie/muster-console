@@ -113,7 +113,15 @@ export async function buildBriefWithNamedSkills(
 }
 
 export const chatHost = {
-  'sessions.interrupt': async (ctx: AppContext, args: { sessionId: string }) => {
+  'sessions.interrupt': async (ctx: AppContext, args: { sessionId?: string; queueId?: string; queueRevision?: number }) => {
+    if (args?.queueId !== undefined || args?.queueRevision !== undefined) {
+      if (args.sessionId !== undefined || typeof args.queueId !== 'string' || !args.queueId.trim() || args.queueRevision === undefined) {
+        throw new Error('Choose sessionId or the exact pair queueId and queueRevision.');
+      }
+      const { cancelDelegateRequest } = await import('../../tasks/delegateQueue');
+      return cancelDelegateRequest(ctx, args.queueId, args.queueRevision);
+    }
+    if (args && '__actorSessionId' in args) throw new Error('Workers may only cancel their own pending delegation.');
     if (!args?.sessionId?.trim()) throw new Error('sessionId is required');
     const resolved = ctx.sessions.resolveSessionRef({ sessionId: args.sessionId });
     const s = resolveTerminalSession(ctx, resolved.id);

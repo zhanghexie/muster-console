@@ -1,10 +1,12 @@
 import { executeSchedulerCatalogTool } from './schedulerCatalogTool';
 import { desktopTurnGrants } from '../../desktop/turnGrant';
 import { desktopEngineDeliveryFromContext } from '../../desktop/globalEngineDelivery';
-import type { HostNotificationDelivery } from '../../../shared/hostNotification';
+import type { HostNotificationBatch, HostNotificationDelivery } from '../../../shared/hostNotification';
+import type { DeliveryDeltaTurn } from '../orchestrator/deliveryDelta';
 import { hostNotificationDelivery } from '../../messages/hostNotifications';
 import { sendHostNotification } from './hostNotification';
 import { app } from 'electron';
+import { runtimeCredentials } from '../piRuntimeCredentials';
 import { installAttachmentPayload } from '../../attachments/piExtension';
 import { captureModelRequests } from '../../agentSession/drivers/pi/modelRequestCapture';
 import { traceRequestCompression } from '../../agentSession/drivers/pi/requestCompression';
@@ -54,6 +56,7 @@ import { persistSchedulerConversation } from './schedulerPiStorage';
 import { isUiRenderToolName } from '../../../shared/uiArtifactLink';
 import { createSchedulerDirectoryExtension } from './directoryExtension';
 import { createSchedulerWorkerRoutingExtension } from './workerRoutingExtension';
+import { remoteDeliveryDeltaExtension, withRemoteDeliveryDelta } from './remoteDeliveryDelta';
 import { summarizeWorkerRoutingTiers } from '../../tasks/workerRouting';
 import { writeSchedulerForkFile } from './forkSessionFile';
 import { beginSchedulerWorkspaceContext, bindSchedulerSessionContext, captureSchedulerWorkspaceContext,
@@ -78,8 +81,10 @@ function emitPiContext(
   session: unknown,
   emit: (channel: string, payload: unknown) => void,
   fallbackModel: string
-): void {
-  emit('agent:context', snapshotPiContext(session as object, fallbackModel));
+): ReturnType<typeof snapshotPiContext> {
+  const usage = snapshotPiContext(session as object, fallbackModel);
+  emit('agent:context', usage);
+  return usage;
 }
 
 let piMod: PiModule | null = null;
@@ -88,7 +93,7 @@ const sessionDeliveries = new WeakMap<object, SchedulerPiDelivery>();
 const sessionRequestCaptures = new WeakMap<object, () => void>();
 const sessionModeTools = new WeakMap<object, () => void>();
 const sessionLlmIdentities = new WeakMap<object, string>();
-const sessionReasoning = new WeakMap<object, { key: string; control: ReturnType<typeof configurePiReasoning> }>();
+const sessionReasoning = new WeakMap<object, { key: string; control: NonNullable<ReturnType<typeof configurePiReasoning>> }>();
 const reasoningKey = (binding?: CoreReasoningBinding | null) => binding ? JSON.stringify(binding) : undefined;
 /** 各工作区当前回合的 AbortController：手动停止时取消生成与在途 capability 工具 */
 const activeTurnAborts = new Map<string, AbortController>();
@@ -155,6 +160,7 @@ export async function disposePiSessionResources(session: unknown, wsId?: string)
 }
 
 export interface PiRunArgs {
+  deliveryDelta?: DeliveryDeltaTurn;
   notification?: HostNotificationDelivery;
   onNotification?: (summary: string, id: string) => void;
   onPiEvent?: (event: PiAgentEvent) => void;
@@ -220,15 +226,14 @@ type PiApi = {
   }) => void;
 };
 
-async function registerToolsFactory(
+function registerToolsFactory(
   ctx: AppContext,
   wsId: string | undefined,
   /** A4 轮级工具可见性：本会话隐藏面（prompt-task 轮非空；交互会话为空集全量） */
   hidden: TurnHiddenTools,
   opts: { workspaceContext: WorkspaceExecutionContext; callerId: string; delivery: SchedulerPiDelivery;
     supportsCaptureImages(): boolean }
-): Promise<(api: PiApi) => void> {
-  const { Type } = await import('@earendil-works/pi-ai');
+): (api: PiApi) => void {
   const projected = schedulerProjectedCatalog(hidden);
   const projectedNames = new Set(projected.map(entry => entry.name));
   const abortKey = turnAbortKey(wsId);
@@ -236,12 +241,8 @@ async function registerToolsFactory(
   const registerOneIn = (targetApi: PiApi) => (def: RegisteredTool): void => {
     if (!projectedNames.has(def.name) && !isSchedulerRegisterableTool(def.name)) return;
     const apiName = toApiName(def.name);
-    // A7：有命名参数的工具直接注册目录里的真实参数 JSON Schema（catalog 的 parameters
-    // 本就含 properties/required/中文参数说明；pi 校验层 validateToolArguments 对裸
-    // JSON Schema 有显式分支，非 TypeBox 形态走 coercion，亲验 130 工具全过）。模型
-    // 因此能看到参数结构，不再靠 description 文字猜。无 properties 的工具（无参
-    // list/status 类，静态 11 个）保持 arguments_json 泛型兜底。dangerous 工具经
-    // getToolDef 合入 confirmNote 参数（reason 只保留执行兼容）（与 getCatalogInfo 目录视图同源）。
+    // Pi 直接校验 JSON Schema。无命名参数的入口仍接受旧会话的 arguments_json。
+    // dangerous 工具经 getToolDef 合入 confirmNote，与目录视图同源。
     const registered = getToolDef(def.name) ?? def;
     targetApi.registerTool({
       name: apiName,
@@ -252,13 +253,15 @@ async function registerToolsFactory(
       promptSnippet: catalogSnippetFor(def),
       parameters: hasNamedParameters(registered)
         ? registered.parameters
-        : Type.Object({
-            arguments_json: Type.Optional(
-              Type.String({
+        : {
+            type: 'object',
+            properties: {
+              arguments_json: {
+                type: 'string',
                 description: 'JSON object string of the tool arguments; may be omitted or {} when there are none'
-              })
-            )
-          }),
+              }
+            }
+          },
       async execute(
         _id: string,
         params: { arguments_json?: string } & Record<string, unknown>,
@@ -416,7 +419,8 @@ async function runPiTurn(
   turnKind: 'user' | 'headless' | 'host' = 'user',
   originalUserText?: string,
   notification?: { delivery: HostNotificationDelivery; show: (summary: string, id: string) => void },
-  literalText = false
+  literalText = false,
+  composeInput?: (batch?: HostNotificationBatch) => string
 ): Promise<void> {
   const abortKey = turnAbortKey(wsId);
   const ac = new AbortController();
@@ -452,8 +456,8 @@ async function runPiTurn(
     // 证据面（runAsNonUserTurn），污点跟踪保留，直写门保守拒绝。
     const run = (): Promise<unknown> =>
       Promise.race([
-        notification ? sendHostNotification(session, notification.delivery, notification.show, true, text)
-          : session.prompt(text, literalText ? { ...(piImages?.length ? { images: piImages } : {}), expandPromptTemplates: false }
+        notification ? sendHostNotification(session, notification.delivery, notification.show, true, composeInput ?? text)
+          : session.prompt(composeInput?.() ?? text, literalText ? { ...(piImages?.length ? { images: piImages } : {}), expandPromptTemplates: false }
             : piImages?.length ? { images: piImages } : undefined),
         settled
       ]);
@@ -532,8 +536,12 @@ async function createPiSession(
   const providerId = provider.id;
   const modelId = resolvedModel.id;
 
+  const modelsPath = pathJoin(agentDir, 'models.json');
+  const providerDigest = synced.providerDigests?.[providerId];
+  if (!providerDigest) throw new Error(t('无法更新 Core 模型文件，请检查文件权限和 JSON 格式。'));
   const modelRuntime = await pi.ModelRuntime.create({
-    authPath: pathJoin(agentDir, 'auth.json'), modelsPath: pathJoin(agentDir, 'models.json'), allowModelNetwork: false
+    credentials: runtimeCredentials(providerId, { key: provider.apiKey, providerDigest }, modelsPath),
+    modelsPath, allowModelNetwork: false
   });
   useProviderOutputDefaults(modelRuntime, synced.providerDefaultOutput);
   const registeredModel = modelRuntime.getModel(providerId, modelId);
@@ -546,7 +554,7 @@ async function createPiSession(
   }
   const binding = args.coreReasoning === undefined
     ? getConfiguredCoreReasoning(ctx.coreReasoningCatalog?.snapshot, provider, resolvedModel) : args.coreReasoning;
-  const reasoning = binding ? configurePiReasoning(modelRuntime, registeredModel, binding) : undefined;
+  const reasoning = configurePiReasoning(modelRuntime, registeredModel, binding ?? undefined, resolvedModel.requestFields);
   const model = reasoning?.model ?? registeredModel;
   if (!reasoning) configurePiDefaultReasoning(modelRuntime, model);
   if (args.handoverSeeds?.length) {
@@ -589,7 +597,7 @@ async function createPiSession(
   let session: PiSessionHandle | undefined;
   let stopRequestCapture: (() => void) | undefined;
   let modeTools: ModeToolBinding | undefined;
-  const registerTools = await registerToolsFactory(
+  const registerTools = registerToolsFactory(
     ctx,
     args.headless?.abortKey ?? args.wsId,
     turnHidden,
@@ -608,6 +616,7 @@ async function createPiSession(
   // ask/plan 模式扩展：controller 按 wsId 常驻，session 重建后复用同一状态（无头任务不挂）
   if (!args.headless) {
     extensionFactories.push(schedulerPublicationExtension);
+    extensionFactories.push(remoteDeliveryDeltaExtension);
     extensionFactories.push(
       createModeExtensionFactory(ensureModeController(args.wsId, args.mode ?? 'default'), 'scheduler', tools => {
         modeTools = tools;
@@ -627,9 +636,11 @@ async function createPiSession(
   try {
     extensionFactories.push(createSchedulerWorkerRoutingExtension(workspaceContext.workspaceId,
       () => summarizeWorkerRoutingTiers(ctx.config.get(), workspaceContext.workspaceId)));
+    const settingsManager = pi.SettingsManager.create(args.cwd, agentDir);
     const resourceLoader = createSkillSourceLoader(pi, {
       cwd: args.cwd,
       agentDir,
+      settingsManager,
       additionalSkillPaths: skillPaths,
       appendSystemPrompt: appendSegments,
       extensionFactories
@@ -639,6 +650,10 @@ async function createPiSession(
     await resourceLoader.reload({
       resolveProjectTrust: async () => true
     });
+    // reload 会重读设置。只覆盖缺省值，不写入用户或项目的 settings.json。
+    if (settingsManager.getSettings().steeringMode === undefined) {
+      settingsManager.applyOverrides({ steeringMode: 'all' });
+    }
     assertLlmCurrent();
     assertWorkspaceExecutionContextCurrent(ctx.config.get(), workspaceContext);
 
@@ -683,6 +698,7 @@ async function createPiSession(
       model,
       modelRuntime,
       resourceLoader,
+      settingsManager,
       sessionManager,
       tools: toolNames,
       // A4 轮级工具可见性：prompt-task 轮排除被裁工具（pi「Applies after tools」，下一回合/
@@ -772,6 +788,7 @@ async function runScopedPiProvider(args: PiRunArgs, workspaceContext: WorkspaceE
       session = null;
     }
   }
+  let usage: ReturnType<typeof snapshotPiContext>;
   if (!session) {
     const created = await createPiSession(ctx, pi, {
       cwd,
@@ -790,27 +807,32 @@ async function runScopedPiProvider(args: PiRunArgs, workspaceContext: WorkspaceE
     session = created.session;
     setSession(session);
     args.onSessionCreated?.(created.sessionFile);
-    emitPiContext(session, emit, created.modelId);
+    usage = emitPiContext(session, emit, created.modelId);
   } else {
-    emitPiContext(session, emit, modelId);
+    usage = emitPiContext(session, emit, modelId);
   }
 
   const unsub = subscribePiTurn(session, args.getAssistant ?? (() => assistant), emit, modelId,
     event => {
       if (wsId) desktopTurnGrants.observePiMessage(`orchestrator:${wsId}`, event);
+      args.deliveryDelta?.observePi(event);
       args.onPiEvent?.(event);
     });
   try {
     assertWorkspaceExecutionContextCurrent(ctx.config.get(), workspaceContext);
     // Digest is consumed by the next real turn, without scheduling an extra loop.
+    let included: HostNotificationBatch | undefined;
     if (!args.notification && wsId && args.onNotification) {
-      await sendHostNotification(session, hostNotificationDelivery(ctx, wsId), args.onNotification, false);
+      await sendHostNotification(session, hostNotificationDelivery(ctx, wsId), args.onNotification, false, '',
+        batch => { included = batch; });
     }
     assertLlmConnectionCurrent(ctx, args.targetModel, llmIdentity);
     const activeSession = session;
-    await withSchedulerPublication(args.turnKind === 'host' ? args.onPublish : undefined, () =>
+    await withRemoteDeliveryDelta(args.deliveryDelta, () => withSchedulerPublication(args.turnKind === 'host' ? args.onPublish : undefined, () =>
       runPiTurn(activeSession, text, wsId, args.images, () => requestedThinking, args.turnKind ?? 'user', args.originalUserText,
-        args.notification ? { delivery: args.notification, show: args.onNotification ?? (() => {}) } : undefined, args.literalText));
+        args.notification ? { delivery: args.notification, show: args.onNotification ?? (() => {}) } : undefined, args.literalText,
+        batch => args.deliveryDelta?.preparePi(activeSession, text, batch ?? included, !!args.notification,
+          { tokens: usage.tokens, contextWindow: usage.contextWindow ?? 0 }) ?? text)));
   } finally {
     emitPiContext(session, emit, modelId);
     unsub();

@@ -3,38 +3,35 @@
  * 期间 store 每帧都在变（rAF 合批），列表页若 useSyncExternalStore 直订会跟着
  * 满帧重渲。这里 1.5s 轮询快照（busy + 末条消息预览），进 L3 对话页才订阅实况。
  */
+import { previewSource } from '../../../shared/markdownPreview';
 import { useInterval } from '../hooks/useInterval';
 import { useScopedState } from '../hooks/useScopedState';
 import { getOrchestratorSurface } from '../chatSurface/orchestratorSurface';
-import type { ChatMessage } from '../../../shared/types';
+import { useChatStore } from '../store';
+import type { SchedulerStatus } from '../../../shared/schedulerStatus';
+import type { BoardSummary } from '../../../shared/boardNext';
+import { dispatchItem } from './sessionStatus';
 
 export interface DispatchDigest {
-  busy: boolean;
+  board: BoardSummary;
   preview: string;
 }
 
-function readDigest(wsId: string): DispatchDigest {
-  const snap = getOrchestratorSurface(wsId).getSnapshot();
-  const last = [...snap.messages]
-    .reverse()
-    .find((raw) => {
-      const m = raw as ChatMessage;
-      return !m.local && (m.content?.trim() || m.parts?.some((p) => p.kind !== 'tool'));
-    }) as ChatMessage | undefined;  let preview = last?.content?.trim() ?? '';
-  if (!preview && last?.parts?.length) {
-    preview = last.parts
-      .filter((p) => p.kind !== 'tool')
-      .map((p) => p.text)
-      .join(' ')
-      .trim();
-  }
-  // 单行化 + 截断：列表预览不换行
-  preview = preview.replace(/\s+/g, ' ').slice(0, 80);
-  return { busy: snap.busy, preview };
+function readDigest(wsId: string, status?: SchedulerStatus): DispatchDigest {
+  const { last, board } = dispatchItem(getOrchestratorSurface(wsId).getSnapshot(), status);
+  const text = last?.content?.trim() || last?.parts?.filter(p => p.kind === 'text').map(p => p.text).join(' ') || '';
+  // The one-line card clips the rendered text. Cutting at 80 raw characters
+  // can turn a short link label into a visible, incomplete URL.
+  return { board, preview: board.desktopOnly ? '' : previewSource(text.trim()) };
 }
 
 export function useDispatchDigest(wsId: string | null): DispatchDigest {
-  const [digest, setDigest] = useScopedState<DispatchDigest>([wsId], { busy: false, preview: '' });
-  useInterval(wsId ? 1500 : null, () => { if (wsId) setDigest(readDigest(wsId)); }, { immediate: true, restartKey: wsId });
+  const { schedulerByWs } = useChatStore();
+  const [digest, setDigest] = useScopedState<DispatchDigest>([wsId], {
+    board: { state: 'idle', group: 'other', since: 0 }, preview: ''
+  });
+  useInterval(wsId ? 1500 : null, () => {
+    if (wsId) setDigest(readDigest(wsId, schedulerByWs?.[wsId]));
+  }, { immediate: true, restartKey: wsId });
   return digest;
 }

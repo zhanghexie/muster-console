@@ -10,6 +10,7 @@ import { WorktreeDiskSpaceError } from '../git/worktreeDiskSpace';
  * 先物化会话行并 broadcast；CLI/Shell 后台拉起，GUI 等目录校验与 host.open 完成再返回。
  */
 import { randomUUID } from 'node:crypto';
+import { parseDeliveryGoal, workerTaskMessageId } from '../../shared/workerDelivery';
 import { assertLaunchModel } from '../../shared/guiInheritMeta';
 import { cliArgsForSession, effectiveCliLaunchOptions } from '../../shared/cliLaunchOptions';
 import { validateCliModelReasoning } from '../agentSession/cliModelReasoning';
@@ -60,10 +61,14 @@ export type SessionServiceAgentSessions = {
 };
 
 export interface CreateTerminalOptions {
+  queueControl?: import('../tasks/delegateProtection').DelegateLaunchControl;
   /** Internal expert creation. Public session creation never supplies this profile. */
   expertFriend?: SessionMeta['expertFriend'];
   /** Host-owned route attempt and source recheck, outside the public IPC schema. */
   workerRouting?: SessionMeta['workerRouting'];
+  deliveryOrigin?: Omit<import('../../shared/workerDelivery').DeliveryOrigin, 'inputId'>;
+  requirementsRef?: string;
+  validateDeliverySource?: () => void;
   assertRoutingCurrent?: () => void;
   cliLaunchOptions?: import('../../shared/cliLaunchOptions').CliLaunchOptions;
   configurePermissions?: boolean;
@@ -156,7 +161,8 @@ export interface CreateTerminalFlowCtx {
     mode: 'start' | 'resume' | 'fork',
     initialPrompt?: string,
     forkFromExternalSessionId?: string,
-    injectHostIntro?: boolean
+    injectHostIntro?: boolean,
+    queueControl?: CreateTerminalOptions['queueControl']
   ): Promise<void>;
 }
 
@@ -325,6 +331,7 @@ export async function createAgentTerminalSession(
   target: SessionTarget
 ): Promise<SessionMeta> {
   const assertParentCurrent = (): void => {
+    opts.queueControl?.assertCurrent();
     opts.assertRoutingCurrent?.();
     if (!opts.parentSessionId) return;
     const parent = ctx.sessions.find(s => s.id === opts.parentSessionId);
@@ -431,6 +438,8 @@ export async function createAgentTerminalSession(
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(sessionId) || ctx.sessions.some(s => s.id === sessionId)) {
     throw new Error('交接会话标识无效或已被使用');
   }
+  if (opts.queueControl && (!ctx.persistStrict || opts.hidden)) throw new Error('Queued Workers require strict registration.');
+  opts.queueControl?.creating();
   if (opts.isolate) {
     if (!ctx.git) throw new Error(t('isolate 需要 GitService（应用初始化异常）'));
     const preparation = readWorkspaceFile(target.controlRoot).git;
@@ -521,8 +530,9 @@ export async function createAgentTerminalSession(
     meta: opts.meta,
     hidden: opts.hidden
   });
-  const persistBeforePublish = !opts.hidden && (opts.workerRouting || opts.expertFriend) ? ctx.persistStrict : undefined;
+  const persistBeforePublish = !opts.hidden && (opts.workerRouting || opts.expertFriend || opts.deliveryOrigin || opts.queueControl) ? ctx.persistStrict : undefined;
   const assertCreationCurrent = (): void => {
+    opts.validateDeliverySource?.();
     assertParentCurrent();
     assertSessionTargetCurrent(ctx.config.get(), target);
     assertInheritedSourceCurrent();
@@ -548,6 +558,19 @@ export async function createAgentTerminalSession(
     if (configurePermissions !== undefined) session.configurePermissions = configurePermissions;
     if (cliLaunchOptions) session.cliLaunchOptions = { ...cliLaunchOptions };
     if (opts.workerRouting) session.workerRouting = structuredClone(opts.workerRouting);
+    if (opts.deliveryOrigin && !session.parentSessionId && session.meta?.workerCompletionNotice) {
+      session.workerDelivery = {
+        assignmentId: `worker:${session.id}`, round: 1, revision: 1, deliveryRef: randomUUID(), review: 'working',
+        goal: parseDeliveryGoal(session.meta.deliveryGoal, !!session.worktreePath),
+        origin: { ...opts.deliveryOrigin, inputId: workerTaskMessageId(session.id) },
+        ...(opts.requirementsRef ? { requirementsRef: opts.requirementsRef } : {})
+      };
+      delete session.meta.deliveryGoal;
+      delete session.meta.deliveryRequirements;
+      delete session.meta.deliveryBranch;
+      delete session.meta.deliveryRemote;
+      delete session.meta.deliveryRemoteScope;
+    }
     if (opts.expertFriend) session.expertFriend = structuredClone(opts.expertFriend);
     if (opts.prepareGuiSession) {
       if (!ctx.isChatRuntime(runtime) || !opts.sourceSessionId) throw new Error('GUI fork preparation requires a source session');
@@ -557,8 +580,10 @@ export async function createAgentTerminalSession(
     if (persistBeforePublish) await persistBeforePublish(assertCreationCurrent, rows => [...rows, session], register);
     else register();
   } catch (error) {
+    let rolledBack = !opts.isolate;
     if (taskCreation) {
       const leftovers = await taskCreation.rollback();
+      rolledBack = !leftovers.length;
       if (leftovers.length) ctx.notify.push({ workspaceId: target.workspaceId, sessionId, sessionName: session.name, kind: 'error', toast: true,
         text: t('任务源目录失效，隔离资源保留待清理：{{details}}', { details: leftovers.map(item => `${item.path}；${item.mainRepo}；${item.branch}；${item.message}`).join('\n') }) });
     } else if (worktreePath && ctx.git && worktreeSource) {
@@ -566,10 +591,16 @@ export async function createAgentTerminalSession(
       // Do not delete a container when nested removal failed.
       const removed = leftovers.length ? { ok: false, message: leftovers.join('；') } : await ctx.git.worktreeRemove(worktreePath, { force: true }).catch((err) => ({ ok: false, message: String(err) }));
       const deleted = removed.ok && worktreeBranch ? await ctx.git.deleteMergedBranch(worktreeSource.mainRepo, worktreeBranch, worktreeBaseBranch).catch((err) => ({ ok: false, message: String(err) })) : removed;
+      rolledBack = removed.ok && deleted.ok;
       if (!removed.ok || !deleted.ok) ctx.notify.push({ workspaceId: target.workspaceId, sessionId, sessionName: session.name, kind: 'error', toast: true, text: t('任务源目录失效，隔离资源保留待清理：{{path}}；{{branch}}；{{message}}', { path: removed.ok ? '' : worktreePath, branch: deleted.ok ? '' : worktreeBranch ?? '', message: deleted.message ?? '' }) });
+    }
+    if (opts.queueControl && rolledBack && error instanceof Error && !ctx.sessions.includes(session)) {
+      Object.assign(error, { queueSafeToRetry: true });
     }
     throw error;
   }
+  // A failed queue write after strict registration must never roll back an already published Worker.
+  opts.queueControl?.registered(session);
   if (launchParameterContext) ctx.agentSessionsRef?.rememberLaunchParameterContext?.(session, launchParameterContext);
   if (worktreeSetupWarning) {
     ctx.notify.push({ workspaceId: target.workspaceId, sessionId: session.id, sessionName: session.name,
@@ -610,12 +641,14 @@ export async function createAgentTerminalSession(
   }
 
   const forkFrom = opts.forkFromExternalSessionId?.trim();
-  void ctx.launchTerminal(
+  const launch = ctx.launchTerminal(
     session,
     forkFrom ? 'fork' : 'start',
     opts.initialPrompt,
     forkFrom,
-    opts.injectHostIntro !== false
+    opts.injectHostIntro !== false,
+    opts.queueControl
   );
+  if (opts.queueControl) await launch;
   return ctx.get(session.id)!;
 }

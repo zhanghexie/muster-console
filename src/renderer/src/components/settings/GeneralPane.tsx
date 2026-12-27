@@ -27,8 +27,12 @@ import { Segmented, SettingRow, SettingsRows, SettingsSection, Switch } from './
  */
 export function GeneralPane({
   cfg,
-  set
+  set,
+  onRestartSetup,
+  restartBlocked
 }: {
+  onRestartSetup?: () => void;
+  restartBlocked?: boolean;
   cfg: AppConfig;
   set: (patch: Partial<AppConfig>) => void;
 }): React.JSX.Element {
@@ -120,6 +124,15 @@ export function GeneralPane({
           </SettingRow>
         </SettingsRows>
       </SettingsSection>
+
+      {onRestartSetup && <SettingsSection title={t('新手引导')}>
+        <SettingsRows>
+          <SettingRow item="restart-setup" title={t('熟悉工作台')}
+            desc={restartBlocked ? t('请先保存或撤销设置更改。') : t('重新检测本机工具并练习切换虚拟屏。已有的工作区、会话和模型配置会保留。')}>
+            <button type="button" className="btn tiny" disabled={restartBlocked} onClick={onRestartSetup}>{t('重新开始新手引导')}</button>
+          </SettingRow>
+        </SettingsRows>
+      </SettingsSection>}
 
       <SettingsSection title={t('会话与记录')}>
         <SettingsRows>

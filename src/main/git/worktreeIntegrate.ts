@@ -16,7 +16,7 @@ import type {
 } from '../../shared/types';
 import { usesTaskWorktreeLifecycle, assertSingleWorktreeGroup, projectPrimaryWorktree, syncSingleWorktreeGroup } from '../../shared/sessionWorktrees';
 import { buildIntegrateFailNotifyPush } from '../../shared/integrateNotifications';
-import type { ReviewDecision } from '../../shared/boardReview';
+import type { SessionAcceptance } from '../../shared/boardReview';
 import type { RuntimeFact } from '../../shared/runtimeFacts';
 import { t } from '../../shared/i18n';
 import type { RuntimeAwarenessStore } from '../awareness/store';
@@ -24,6 +24,7 @@ import { integrateRepoGroup, nestedRepoMainPath, nestedWorktreePath } from './ne
 import { resolveSessionMainRepo, type SessionWorktreeCtx } from './worktreeSessionOps';
 import { integrateTaskWorktrees } from './worktreeTaskIntegrate';
 import type { ApprovedIntegration } from './approvedIntegration';
+import { versionedDelivery, type DeliveryRepositoryResult } from '../../shared/workerDelivery';
 
 /** integrate 后留给用户看一眼「已完成」再自动归档的时间 */
 export const INTEGRATE_ARCHIVE_DELAY_MS = 2_500;
@@ -40,11 +41,22 @@ export type IntegrateWorktreeOpts = {
 } & MergeIsolateOptions;
 
 export class WorktreeIntegrationError extends Error {
-  constructor(message: string, readonly partial: boolean) { super(message); }
+  constructor(message: string, readonly partial: boolean, readonly results?: DeliveryRepositoryResult[]) { super(message); }
+}
+
+function repositoryResults(repos: DeliveryRepositoryResult[], group?: string): DeliveryRepositoryResult[] {
+  return repos.map(({ repo, status, target, mergedCommit, headCommit, targetCommit }) =>
+    ({ repo, status, target, group, mergedCommit, headCommit, targetCommit }));
+}
+
+export interface DeliveryIntegration {
+  validate(): void;
+  commit(results: DeliveryRepositoryResult[], warnings?: string[], note?: string): Promise<void>;
 }
 
 /** integrate 收尾额外回接的服务回调（setPhase/setArchived 等公开方法转发） */
 export interface SessionIntegrateCtx extends SessionWorktreeCtx {
+  delivery?: DeliveryIntegration;
   isExecuting?(session: SessionMeta): boolean;
   awareness: RuntimeAwarenessStore | null;
   emitRuntimeFacts(facts: RuntimeFact[]): void;
@@ -53,7 +65,7 @@ export interface SessionIntegrateCtx extends SessionWorktreeCtx {
     phase: { value: SessionPhaseKind; source: SessionPhase['source']; ts?: number }
   ): SessionMeta;
   setLiveStatus(id: string, live: LiveStatus): SessionMeta;
-  recordAcceptance(id: string, rec: { at: number; decision: ReviewDecision; note?: string }): SessionMeta;
+  recordAcceptance(id: string, rec: SessionAcceptance): SessionMeta;
   setArchived(id: string, archived: boolean): SessionMeta;
   archiveReleaseThenCleanup(s: SessionMeta): Promise<void>;
 }
@@ -91,10 +103,11 @@ export function acceptanceNoteFor(opts: Pick<IntegrateWorktreeOpts, 'initiatedBy
 /**
  * integrate 成功后的共同收尾：结任务 done、验收留痕、延时归档（归档清理逐仓拆树）
  */
-function finishIntegrate(
+async function finishIntegrate(
   ctx: SessionIntegrateCtx,
   s: SessionMeta,
   result: {
+    actor?: 'human' | 'scheduler';
     merged: boolean;
     cleanup: 'scheduled' | 'retained';
     message: string;
@@ -103,11 +116,12 @@ function finishIntegrate(
     repos?: GitRepoIntegrateEntry[];
     groups?: SessionWorktreeGroupIntegrationResult[];
     alreadyMerged?: boolean;
+    mergedCommit?: string;
     target?: string;
     branch?: string;
     acceptanceNote?: string;
   }
-): {
+): Promise<{
   merged: boolean;
   alreadyMerged?: boolean;
   target?: string;
@@ -118,7 +132,15 @@ function finishIntegrate(
   gates?: GitMergeIsolateResult['gates'];
   repos?: GitRepoIntegrateEntry[];
   groups?: SessionWorktreeGroupIntegrationResult[];
-} {
+}> {
+  const delivery = versionedDelivery(s);
+  const results = result.groups?.flatMap(group => repositoryResults(group.repos, group.groupId)) ??
+    (result.repos ? repositoryResults(result.repos) : [{ repo: '', target: result.target, mergedCommit: result.mergedCommit,
+      status: result.alreadyMerged ? 'already-merged' as const : 'merged' as const }]);
+  if (delivery) {
+    if (!ctx.delivery || delivery.operation?.stage !== 'running') throw new Error('outcome_unknown: missing integration operation');
+    await ctx.delivery.commit(results, result.warnings, result.acceptanceNote);
+  }
   if (result.target) s.worktreeBaseBranch = result.target;
   for (const entry of result.repos ?? []) {
     if (!entry.target) continue;
@@ -144,19 +166,23 @@ function finishIntegrate(
   } else syncSingleWorktreeGroup(s);
   ctx.persist();
   const sessionId = s.id;
-  ctx.setPhase(sessionId, { value: 'done', source: 'model' });
-  ctx.setLiveStatus(s.id, { label: t('已完成'), kind: 'done', ts: Date.now() });
-  ctx.recordAcceptance(s.id, {
-    at: Date.now(),
-    decision: 'passed',
+  const at = Date.now();
+  if (!delivery) ctx.recordAcceptance(s.id, {
+    at, actor: result.actor, decision: 'passed', results,
+    repositoryCount: result.groups && s.worktreeGroups
+      ? s.worktreeGroups.groups.reduce((n, group) => n + 1 + group.repos.length, 0)
+      : 1 + (s.worktreeRepoSet?.length ?? 0),
     ...(result.acceptanceNote ? { note: result.acceptanceNote } : {})
   });
+  ctx.setPhase(sessionId, { value: 'done', source: result.actor === 'human' ? 'user' : 'model', ts: at });
+  ctx.setLiveStatus(s.id, { label: t('已合入'), kind: 'done', ts: at });
   const completedPhase = ctx.findSession(sessionId)?.phase;
+  const completedRef = versionedDelivery(s)?.deliveryRef;
   if (result.cleanup === 'scheduled') setTimeout(() => {
     void (async () => {
       try {
         const cur = ctx.findSession(s.id);
-        if (!cur) return;
+        if (!cur || versionedDelivery(cur)?.deliveryRef !== completedRef) return;
         // 人手动先归档但清理因锁失败时：定时器再跑一遍拆链+删树（release 幂等）
         if (cur.archived) {
           if (cur.worktreePath) await ctx.archiveReleaseThenCleanup(cur);
@@ -210,6 +236,7 @@ export async function integrateSessionWorktree(
 }> {
   const s = ctx.findSession(sessionId);
   if (!s) throw new Error(t('会话不存在: {{id}}', { id: sessionId }));
+  if (versionedDelivery(s) && !ctx.delivery) throw new Error('delivery_ref_required');
   try {
     if (usesTaskWorktreeLifecycle(s)) {
       if (!ctx.git) throw new Error(t('GitService 不可用'));
@@ -217,8 +244,9 @@ export async function integrateSessionWorktree(
       const fact = ctx.awareness?.recordIntegrate({ ts: Date.now(), sessionId: s.id, workspaceId: s.workspaceId,
         ok: task.ok, message: task.message, branch: s.worktreeBranch });
       if (fact) ctx.emitRuntimeFacts([fact]);
-      if (!task.ok) throw new WorktreeIntegrationError(task.message, task.groups.some(group => group.repos.some(repo => repo.status === 'merged')));
-      return finishIntegrate(ctx, s, { merged: true, cleanup: 'scheduled', ...(opts && acceptanceNoteFor(opts)),
+      if (!task.ok) throw new WorktreeIntegrationError(task.message, task.groups.some(group => group.repos.some(repo => repo.status === 'merged')),
+        task.groups.flatMap(group => repositoryResults(group.repos, group.groupId)));
+      return finishIntegrate(ctx, s, { actor: opts?.initiatedBy, merged: true, cleanup: 'scheduled', ...(opts && acceptanceNoteFor(opts)),
         groups: task.groups, ...(task.warnings.length ? { warnings: task.warnings } : {}),
         message: t('{{message}}。本会话即将归档并安全清理 worktree；无法安全清理的内容会保留。', { message: task.message }) });
     }
@@ -285,7 +313,7 @@ export async function integrateSessionWorktree(
       });
       if (fail) ctx.emitRuntimeFacts([fail]);
       notifyIntegrateFail(ctx, s, group.message, opts?.notifyUserOnFail);
-      throw new WorktreeIntegrationError(group.message, group.entries.some(repo => repo.status === 'merged'));
+      throw new WorktreeIntegrationError(group.message, group.entries.some(repo => repo.status === 'merged'), repositoryResults(group.entries));
     }
     const okFact = ctx.awareness?.recordIntegrate({
       ts: Date.now(),
@@ -297,7 +325,7 @@ export async function integrateSessionWorktree(
     });
     if (okFact) ctx.emitRuntimeFacts([okFact]);
     return finishIntegrate(ctx, s, {
-      merged: true,
+      actor: opts?.initiatedBy, merged: true,
       cleanup: 'scheduled',
       ...(opts && acceptanceNoteFor(opts)),
       repos: group.entries,
@@ -330,7 +358,7 @@ export async function integrateSessionWorktree(
     });
     if (fail) ctx.emitRuntimeFacts([fail]);
     notifyIntegrateFail(ctx, s, merge.message, opts?.notifyUserOnFail);
-    throw new Error(merge.message);
+    throw new WorktreeIntegrationError(merge.message, !!merge.mergedCommit || !merge.blockReason);
   }
   const okFact = ctx.awareness?.recordIntegrate({
     ts: Date.now(),
@@ -344,8 +372,9 @@ export async function integrateSessionWorktree(
   });
   if (okFact) ctx.emitRuntimeFacts([okFact]);
   return finishIntegrate(ctx, s, {
-    merged: true,
+    actor: opts?.initiatedBy, merged: true,
     alreadyMerged: merge.alreadyMerged,
+    mergedCommit: merge.mergedCommit,
     target: merge.target,
     branch: merge.branch,
     cleanup: 'scheduled',

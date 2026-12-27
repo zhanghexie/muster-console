@@ -1,3 +1,4 @@
+import { isModelKeyRef } from '../../../../shared/accountSync';
 import { useAsyncQuery } from '../../hooks/useAsyncQuery';
 import { useIpcEvent } from '../../hooks/useIpcEvent';
 import { useScopedState } from '../../hooks/useScopedState';
@@ -19,7 +20,9 @@ import type {
   LlmTestResult,
   LlmThinkingFormat
 } from '../../../../shared/types';
+import { supportsModelRequestFields } from '../../../../shared/modelRequestFields';
 import { LLM_THINKING_FORMATS, NEW_LLM_PROVIDER_API } from '../../../../shared/types';
+import { googleThinkingModelId } from '../../../../shared/googleThinking';
 import { configuredLlmModel } from '../../../../shared/llmModelSelection';
 import type { PiCatalogModel } from '../../../../shared/piCatalog';
 import { indexModelInputSpecifications, normalizePiBaseUrl, piAccountEndpoint, piProviderPresetId, resolveCoreModelInput } from '../../../../shared/piCatalog';
@@ -231,7 +234,10 @@ const PRESET_PROVIDERS: Array<{
 
 import { AttachmentPolicyFields } from './AttachmentPolicyFields';
 
-interface ModelModalState {
+import { ModelRequestFields, readRequestFields, type RequestFieldsDraft } from './ModelRequestFields';
+
+interface ModelModalState extends RequestFieldsDraft {
+  googleThinkingModel?: string;
   attachments?: LlmModelConfig['attachments'];
   providerId: string;
   isNew: boolean;
@@ -359,6 +365,7 @@ export function ModelProviderPane({
   };
   const baseUrlInputId = useId();
   const modelContextInputId = useId();
+  const googleThinkingId = useId();
 
   /** 添加菜单条目统一形状：目录项（api 不预填——pi 侧由目录决定协议）或静态 preset */
   interface AddMenuEntry {
@@ -407,7 +414,8 @@ export function ModelProviderPane({
           name: p.name,
           baseUrl: p.baseUrl || '',
           modelCount: p.models.length,
-          ...(p.id === 'openai' ? { api: NEW_LLM_PROVIDER_API } : {}),
+          ...(p.id === 'openai' ? { api: NEW_LLM_PROVIDER_API } :
+            p.id === 'google' ? { api: 'google-generative-ai' as const } : {}),
           fromCatalog: true,
           models: p.models.map((m) => ({ id: m.id, name: m.name || m.id }))
         })),
@@ -559,13 +567,15 @@ export function ModelProviderPane({
     };
     try {
       const model = configuredLlmModel(provider, currentLlm.activeProviderId === provider.id ? currentLlm.activeModelId : undefined);
-      const catalogApi = model && isCatalogProvider(provider)
-        ? catalogModelOf(provider.id, model.id)?.api : undefined;
+      const catalogApi = isCatalogProvider(provider)
+        ? (model ? catalogModelOf(provider.id, model.id)?.api : catalog?.providers.find(p => p.id === piProviderPresetId(provider.id))?.api)
+        : undefined;
       const res = await window.api.config.testLlm({
         baseUrl: provider.baseUrl,
         apiKey: provider.apiKey,
         model: model?.id,
-        api: catalogApi === 'openai-responses' || catalogApi === 'openai-completions' || catalogApi === 'anthropic-messages'
+        ...(model?.requestFields && { requestFields: model.requestFields }),
+        api: catalogApi === 'google-generative-ai' || catalogApi === 'openai-responses' || catalogApi === 'openai-completions' || catalogApi === 'anthropic-messages'
           ? catalogApi : provider.api
       });
       const result = res.ok ? res : { ...res, error: redactKey(res.error ?? '') };
@@ -610,7 +620,11 @@ export function ModelProviderPane({
       multimodal: model.multimodal,
       multimodalExplicit: model.multimodalExplicit,
       attachments: model.attachments,
+      requestFields: JSON.stringify(model.requestFields, null, 2),
+      thinkingFields: JSON.stringify(model.thinkingFields, null, 2),
+      googleThinkingModel: model.googleThinkingModel,
       advancedOpen: !!(
+        model.requestFields || model.thinkingFields || model.googleThinkingModel ||
         model.maxTokens ||
         model.reasoning ||
         model.multimodal ||
@@ -623,6 +637,11 @@ export function ModelProviderPane({
   const handleSaveModelModal = (): void => {
     if (!modelModal || !modelModal.id.trim()) return;
     const { providerId, isNew, originalId, id, name, contextWindow, maxTokens, reasoning, baseline } = modelModal;
+    const { invalidField, requestFields, thinkingFields } = readRequestFields(modelModal);
+    if (invalidField) {
+      setModelModal({ ...modelModal, advancedOpen: true, invalidField });
+      return;
+    }
     const cleanId = id.trim();
     const cleanName = name.trim() || cleanId;
     // F-06：新增命中同 ID 不再静默覆盖——第一次保存只亮提示，再次保存才覆盖（与删除供应商同款两步确认）
@@ -669,6 +688,9 @@ export function ModelProviderPane({
         contextWindow: ctxVal,
         maxTokens: maxFinal,
         reasoning: reasoningFinal,
+        ...(requestFields && { requestFields }),
+        ...(thinkingFields && { thinkingFields }),
+        ...(modelModal.googleThinkingModel ? { googleThinkingModel: modelModal.googleThinkingModel } : {}),
         multimodal,
         ...(multimodal !== undefined && modelModal.multimodalExplicit ? { multimodalExplicit: true } : {}),
         attachments: modelModal.attachments
@@ -760,6 +782,12 @@ export function ModelProviderPane({
 
   const currentProvider = llmProviders.find((p) => p.id === effectiveSelectedId) || llmProviders[0];
   const modalProvider = modelModal && llmProviders.find(provider => provider.id === modelModal.providerId);
+  const modalApi = modalProvider && isCatalogProvider(modalProvider)
+    ? catalogModelOf(modalProvider.id, modelModal!.id.trim())?.api ?? modalProvider.api : modalProvider?.api;
+  const hasCustomLevels = !!modelModal?.thinkingFields?.trim();
+  const googleRelay = modalProvider?.api === 'google-generative-ai' && !isCatalogProvider(modalProvider);
+  const googleModels = googleRelay ? catalog?.providers.find(p => p.id === 'google')?.models.filter(m =>
+    m.reasoning && m.api === 'google-generative-ai' && googleThinkingModelId(m.id)) ?? [] : [];
   const modalInput = modelModal && modalProvider && modelInput(modalProvider, {
     ...modalProvider.models.find(model => model.id === modelModal.originalId),
     id: modelModal.id.trim(), multimodal: modelModal.multimodal, multimodalExplicit: modelModal.multimodalExplicit
@@ -1029,8 +1057,9 @@ export function ModelProviderPane({
                           type={isShowKey ? 'text' : 'password'}
                           aria-label="API Key"
                           className="s-input llm-password-input"
-                          value={currentProvider.apiKey}
-                          placeholder="sk-…"
+                          value={isModelKeyRef(currentProvider.apiKey) ? '' : currentProvider.apiKey}
+                          autoComplete="off"
+                          placeholder={isModelKeyRef(currentProvider.apiKey) ? t('已安全保存，输入新 Key 可替换') : 'sk-…'}
                           onChange={(e) => {
                             const val = e.target.value;
                             updateLlm((llm) => {
@@ -1040,7 +1069,13 @@ export function ModelProviderPane({
                             });
                           }}
                         />
-                        <button
+                        {isModelKeyRef(currentProvider.apiKey) ? (
+                          <button type="button" className="btn tiny" onClick={() => updateLlm(llm => {
+                            const target = llm.providers.find(p => p.id === currentProvider.id);
+                            if (target) target.apiKey = '';
+                            return llm;
+                          })}>{t('清除 Key')}</button>
+                        ) : <button
                           type="button"
                           className="btn tiny"
                           title={isShowKey ? t('隐藏明文') : t('显示明文')}
@@ -1052,7 +1087,7 @@ export function ModelProviderPane({
                           }
                         >
                           {isShowKey ? t('隐藏') : t('显示')}
-                        </button>
+                        </button>}
                       <button
                         type="button"
                         className="btn tiny"
@@ -1069,7 +1104,7 @@ export function ModelProviderPane({
                       ) : <ErrorTip message={connectionErrorMessage(testState.result)} />)}
                     </FieldRow>
 
-                    {!isCatalog && (
+                    {!isCatalog && (currentProvider.api !== 'google-generative-ai' || currentProvider.thinking?.levels) && (
                       <AdvancedDetails item="agent-thinking-map" summary={t('高级 · 思考强度映射')}>
                       {(currentProvider.api || 'openai-completions') === 'openai-completions' && (
                         <SettingRow title={t('developer 角色支持')} desc={t('自定义端点默认使用 system；服务商明确支持时，可为推理模型启用 developer。')}>
@@ -1226,7 +1261,7 @@ export function ModelProviderPane({
                           currentLlm.activeModelId === m.id;
                         const cat = catalogModelOf(currentProvider.id, m.id);
                         const input = modelInput(currentProvider, m);
-                        const isReasoning = m.reasoning ?? cat?.reasoning ?? false;
+                        const isReasoning = !!m.thinkingFields || (prov.api === 'google-generative-ai' && !!m.googleThinkingModel) || (m.reasoning ?? cat?.reasoning ?? false);
                         const ctxTokens = input.contextWindow;
                         const contextDisplay = ctxTokens >= 1_000_000
                           ? `${Number((ctxTokens / (ctxTokens % 1048576 === 0 ? 1048576 : 1_000_000)).toFixed(2))}M`
@@ -1459,11 +1494,35 @@ export function ModelProviderPane({
                       />
                     </div>
 
+                    {googleRelay && (
+                      <div className="llm-dialog-field">
+                        <label className="llm-dialog-label" htmlFor={googleThinkingId}>{t('Google 思考规格')}</label>
+                        <CustomSelect id={googleThinkingId} className="s-select is-wide" ariaLabel={t('Google 思考规格')}
+                          disabled={hasCustomLevels} value={modelModal.googleThinkingModel ?? ''}
+                          onChange={value => setModelModal(prev => prev ? { ...prev, googleThinkingModel: value || undefined } : null)}
+                          options={[
+                            { value: '', label: t('按模型 ID 自动识别') },
+                            ...googleModels.map(m => ({ value: m.id, label: m.id })),
+                            ...(modelModal.googleThinkingModel && !googleModels.some(m => m.id === modelModal.googleThinkingModel)
+                              ? [{ value: modelModal.googleThinkingModel, label: modelModal.googleThinkingModel, disabled: true }] : [])
+                          ]} />
+                        <span className="llm-dialog-label">{hasCustomLevels
+                          ? t('正在使用自定义档位。清空档位 JSON 可恢复此规格。')
+                          : t('中转站使用别名时，选择对应的 Gemini 模型。')}</span>
+                      </div>
+                    )}
+                    {(!modalApi || supportsModelRequestFields(modalApi) ||
+                      modelModal.requestFields || modelModal.thinkingFields) && (
+                      <ModelRequestFields draft={modelModal} api={modalApi}
+                        onChange={(field, text) => setModelModal(prev => prev ? { ...prev, [field]: text,
+                          invalidField: prev.invalidField === field ? undefined : prev.invalidField } : null)} />
+                    )}
                     <div className="llm-dialog-checkbox-group">
-                      <label className="settings-check">
+                      {!googleRelay && <label className="settings-check">
                         <input
                           type="checkbox"
-                          checked={modelModal.reasoning ?? false}
+                          disabled={hasCustomLevels}
+                          checked={hasCustomLevels || (modelModal.reasoning ?? false)}
                           onChange={(e) =>
                             setModelModal((prev) =>
                               prev ? { ...prev, reasoning: e.target.checked } : null
@@ -1471,7 +1530,7 @@ export function ModelProviderPane({
                           }
                         />
                         <span>{t('深度思考模型 (Reasoning)')}</span>
-                      </label>
+                      </label>}
 
                       <div className="llm-dialog-label-row">
                         <label className="settings-check">

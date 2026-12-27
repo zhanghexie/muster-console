@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react-native';
 import { Animated, Clipboard, FlatList, Image, StyleSheet } from 'react-native';
-import type { MobileMessage } from '@muster/mobile-protocol';
+import type { MobileConversation, MobileMessage } from '@muster/mobile-protocol';
 import type { MobileModel, MobileOpenThread } from '../../model';
 import { ThreadScreen } from '../Thread';
 import { useMobileTheme } from '../theme';
@@ -11,7 +11,8 @@ jest.mock('react-native-safe-area-context', () => jest.requireActual('react-nati
 const reference = { hostId: 'desktop', kind: 'agent', id: 'team' } as const;
 const uri = 'file:///cache/picture.png';
 
-function Preview({ message, messages, olderThan, loadOlder, loadImage = async () => uri, onInitialViewportReady, loading = false }: {
+function Preview({ message, messages, board, unreadAfter, unreadThrough, olderThan, loadOlder, loadImage = async () => uri, onInitialViewportReady, loading = false }: {
+  board?: MobileConversation['board']; unreadAfter?: number; unreadThrough?: number;
   message?: MobileMessage; messages?: MobileMessage[]; olderThan?: number; loadOlder?: MobileModel['loadOlder'];
   loadImage?: MobileModel['loadImage']; onInitialViewportReady?: () => void; loading?: boolean;
 }) {
@@ -23,9 +24,9 @@ function Preview({ message, messages, olderThan, loadOlder, loadImage = async ()
     draftText: () => undefined, rememberDraftText: jest.fn(), approve: noop, answer: noop,
   };
   const thread: MobileOpenThread = {
-    ref: reference, loading, hostName: '桌面', data: loading ? undefined : {
+    ref: reference, loading, unreadAfter, unreadThrough, hostName: '桌面', data: loading ? undefined : {
       type: 'thread', target: reference, workspaceId: 'team', workspaceName: '工作区', title: '消息',
-      phase: 'idle', updatedAt: 1, canSend: true, messages: messages ?? (message ? [message] : []), olderThan,
+      phase: 'idle', board, updatedAt: 1, canSend: true, messages: messages ?? (message ? [message] : []), olderThan,
     },
   };
   return <ThreadScreen colors={colors} model={model} thread={thread} initialDraft="" rememberDraft={jest.fn()} close={jest.fn()}
@@ -58,11 +59,23 @@ function readEarlier(height: number) {
 }
 
 beforeEach(() => {
+  jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask', 'setImmediate'] });
   jest.spyOn(Animated, 'timing').mockImplementation(() => ({
     start: complete => complete?.({ finished: true }), stop: () => {}, reset: () => {},
   }));
 });
-afterEach(() => jest.restoreAllMocks());
+afterEach(() => {
+  jest.useRealTimers();
+  jest.restoreAllMocks();
+});
+
+test('the thread header follows the same board summary as the list even with a legacy idle phase', () => {
+  const view = render(<Preview board={{ state: 'approval', group: 'needsYou', since: 1 }} />);
+  expect(screen.getByText('待授权 · 桌面 · 工作区')).toBeOnTheScreen();
+  view.rerender(<Preview board={{ state: 'reply', group: 'done', since: 2 }} />);
+  expect(screen.queryByText(/待授权/)).toBeNull();
+  expect(screen.getByText('已回复 · 桌面 · 工作区')).toBeOnTheScreen();
+});
 
 test('shows the full Chinese list item in a user bubble with a separate image attachment', async () => {
   const bodyText = '手机端打开会话后应显示这段完整说明，2.翻阅较早的消息时保留正在看的位置，3.长按正文可以复制，回到会话后仍能查看图片4.最后检查图片下方的中文长文本能在窄屏自然换行。';
@@ -118,7 +131,7 @@ test('a tap during an authenticated Markdown image load opens its preview after 
   fireEvent.press(screen.getByTestId('message-image-pending'));
   expect(screen.queryByTestId('thread-image-preview')).toBeNull();
   await waitFor(() => expect(request).toHaveBeenCalledWith(reference, 'embedded', 'pending'));
-  finish(uri);
+  await act(async () => finish(uri));
   const viewer = await screen.findByTestId('thread-image-preview');
   expect(within(viewer).UNSAFE_getByType(Image).props.source).toEqual({ uri });
   expect(request).toHaveBeenCalledTimes(1);
@@ -134,6 +147,9 @@ test('long-press offers copy and explicit native text selection while ordinary p
   expect(copy).not.toHaveBeenCalled();
   fireEvent.press(screen.getByRole('menuitem', { name: '复制' }));
   expect(copy).toHaveBeenCalledWith(text);
+  expect(screen.getByText('已复制', { includeHiddenElements: true })).toBeOnTheScreen();
+  act(() => jest.advanceTimersByTime(2000));
+  expect(screen.queryByText('已复制', { includeHiddenElements: true })).toBeNull();
 
   fireEvent(prose, 'longPress');
   fireEvent.press(screen.getByRole('menuitem', { name: '选择文本' }));
@@ -274,4 +290,155 @@ test('prepending older history or receiving a reply while reading does not force
   scrollFeed(1550, 1250);
   expect(screen.queryByTestId('thread-jump-latest')).toBeNull();
   readEarlier(1550);
+});
+
+test('double tap, pinch and buttons preserve the inspected region and reset at fit', async () => {
+  const transform = () => Object.assign({}, ...StyleSheet.flatten(screen.getByTestId('image-transform').props.style).transform);
+  render(<Preview message={{ id: 'photo', role: 'assistant', text: '', createdAt: 1, images: [{ id: 'one' }] }} />);
+  const card = screen.getByTestId('message-image-one');
+  await waitFor(() => expect(within(card).UNSAFE_getByType(Image).props.source).toEqual({ uri }));
+  fireEvent.press(card);
+  const viewport = screen.getByTestId('image-viewport');
+  fireEvent(viewport, 'layout', { nativeEvent: { layout: { width: 300, height: 400 } } });
+  const touch = (event: string, timestamp: number, ...xs: number[]) => fireEvent(viewport, event, {
+    nativeEvent: { timestamp, touches: xs.map(locationX => ({ locationX, locationY: 200 })) },
+  });
+  touch('responderStart', 10, 200);
+  touch('responderRelease', 60);
+  touch('responderStart', 200, 200);
+  touch('responderRelease', 260);
+  expect(screen.getByText('200%')).toBeOnTheScreen();
+  expect(transform()).toEqual({ translateX: -50, translateY: 0, scale: 2 });
+  fireEvent.press(screen.getByRole('button', { name: '放大' }));
+  expect(transform()).toEqual({ translateX: -75, translateY: 0, scale: 3 });
+  touch('responderStart', 500, 100, 200);
+  touch('responderMove', 510, 50, 250);
+  expect(screen.getByText('400%')).toBeOnTheScreen();
+  expect(transform()).toEqual({ translateX: -100, translateY: 0, scale: 4 });
+  touch('responderEnd', 520, 50);
+  touch('responderMove', 530, 85);
+  expect(transform()).toEqual({ translateX: -65, translateY: 0, scale: 4 });
+  touch('responderRelease', 540);
+  touch('responderStart', 800, 200);
+  touch('responderRelease', 860);
+  touch('responderStart', 970, 200);
+  touch('responderRelease', 990);
+  expect(screen.getByText('100%')).toBeOnTheScreen();
+  expect(transform()).toEqual({ translateX: 0, translateY: 0, scale: 1 });
+});
+
+test('paragraph copy offers plain text once per line, preserving the native selection action', () => {
+  const copy = jest.spyOn(Clipboard, 'setString').mockImplementation(() => {});
+  render(<Preview message={{ id: 'message', role: 'assistant', text: '**第一段**\n\n第二段', createdAt: 1 }} />);
+  fireEvent(screen.getByText('第一段'), 'longPress');
+  expect(screen.getByRole('menuitem', { name: '选择文本' })).toBeOnTheScreen();
+  fireEvent.press(screen.getByRole('menuitem', { name: '按段复制' }));
+  fireEvent.press(screen.getByRole('button', { name: '复制段落，第一段' }));
+  expect(copy).toHaveBeenCalledWith('第一段');
+  expect(screen.queryByRole('button', { name: '复制段落，第二段' })).toBeNull();
+});
+
+test('long messages can expand and open an independent reader, show the time, and add a removable quote without replacing a draft', () => {
+  const text = ['执行日志', ...Array.from({ length: 19 }, (_, i) => '第' + i + '轮，任务重新执行。'), '最后一步已完成'].join('\n\n');
+  render(<Preview messages={[reply('first'), { ...reply('long'), text }]} loadOlder={jest.fn()} />);
+  const id = 'message-long-0';
+  const input = screen.getByTestId('composer-input');
+  fireEvent.changeText(input, '原有草稿');
+  expect(screen.queryByTestId('message-time-long')).toBeNull();
+  const expectedTime = new Date(1).toLocaleString('zh-CN');
+  // Some Android runtimes ignore the locale argument on Date.toLocaleString.
+  jest.spyOn(Date.prototype, 'toLocaleString').mockReturnValue('1/1/1970, 8:00:00 AM');
+  fireEvent.press(screen.getByTestId(id));
+  expect(screen.getByTestId('message-time-long')).toHaveTextContent(expectedTime);
+  expect(screen.getByTestId(id + '-expand')).toBeCollapsed();
+  fireEvent.press(screen.getByTestId(id + '-expand'));
+  expect(screen.getByTestId(id + '-expand')).toBeExpanded();
+  fireEvent.press(screen.getByTestId(id + '-read'));
+  expect(within(screen.getByTestId('message-reader')).getByText('最后一步已完成')).toBeOnTheScreen();
+  fireEvent.press(screen.getByLabelText('关闭全屏阅读'));
+  fireEvent.press(screen.getByTestId(id + '-expand'));
+  fireEvent(screen.getByTestId(id), 'longPress');
+  fireEvent.press(screen.getByTestId('message-quote'));
+  expect(screen.getByTestId('composer-quote')).toBeOnTheScreen();
+  expect(input).toHaveProp('value', '原有草稿');
+  fireEvent.changeText(input, '保留后来修改');
+  fireEvent.press(screen.getByTestId('remove-quote'));
+  expect(screen.queryByTestId('composer-quote')).toBeNull();
+  expect(input).toHaveProp('value', '保留后来修改');
+});
+
+test('only explicit unread navigation loads earlier history, skipping user messages when locating the boundary', async () => {
+  let done!: () => void;
+  const earlier = jest.fn(() => new Promise<void>(resolve => { done = resolve; }));
+  const jump = jest.spyOn(FlatList.prototype, 'scrollToIndex').mockImplementation(() => {});
+  const rows = [4, 5, 6].map(createdAt => ({ ...reply('msg' + createdAt), createdAt }));
+  const view = render(<Preview messages={rows} unreadAfter={1} olderThan={4} loadOlder={earlier} />);
+  expect(earlier).not.toHaveBeenCalled();
+  fireEvent.press(screen.getByTestId('thread-jump-unread'));
+  expect(earlier).toHaveBeenCalledTimes(1);
+  await act(async () => {
+    view.rerender(<Preview messages={[reply('read'), { ...reply('own'), role: 'user', createdAt: 2 }, { ...reply('unread'), createdAt: 3 }, ...rows]}
+      unreadAfter={1} loadOlder={earlier} />);
+    done();
+  });
+  expect(earlier).toHaveBeenCalledTimes(1);
+  expect(screen.getByTestId('first-unread')).toBeOnTheScreen();
+  expect(jump).toHaveBeenCalledWith(expect.objectContaining({ index: 2, viewPosition: 0 }));
+  expect(screen.queryByTestId('thread-jump-unread')).toBeNull();
+});
+
+test('sending or receiving a reply during this visit cannot turn one unread message into a first-unread jump', () => {
+  const rows = [reply('read'), { ...reply('unread'), createdAt: 2 }];
+  const view = render(<Preview messages={rows} unreadAfter={1} unreadThrough={2} />);
+  expect(screen.queryByTestId('thread-jump-unread')).toBeNull();
+  rows.push({ ...reply('own'), role: 'user', createdAt: 3 });
+  view.rerender(<Preview messages={[...rows]} unreadAfter={1} unreadThrough={2} />);
+  expect(screen.queryByTestId('thread-jump-unread')).toBeNull();
+  view.rerender(<Preview messages={[...rows, { ...reply('response'), createdAt: 4 }]} unreadAfter={1} unreadThrough={2} />);
+  expect(screen.queryByTestId('thread-jump-unread')).toBeNull();
+});
+
+test.each([1200, 180])('first unread settles at offset %i and offers latest only in history', offset => {
+  jest.spyOn(FlatList.prototype, 'scrollToIndex').mockImplementation(() => {});
+  const rows = [reply('read'), { ...reply('first'), createdAt: 2 }, { ...reply('end'), createdAt: 3 }];
+  render(<Preview messages={rows} unreadAfter={1} />);
+  measureFeed(1500);
+  scrollFeed(1500, 1200);
+  fireEvent.press(screen.getByTestId('thread-jump-unread'));
+  fireEvent(screen.getByTestId('first-unread'), 'layout', { nativeEvent: { layout: { height: 35 } } });
+  act(() => { jest.advanceTimersToNextTimer(); });
+  scrollFeed(1500, offset);
+  act(() => { jest.advanceTimersByTime(350); });
+  expect(!!screen.queryByTestId('thread-jump-latest')).toBe(offset < 1200);
+  expect(screen.getByTestId('first-unread')).toBeOnTheScreen();
+});
+
+test.each(['scroll', 'layout'])('the unread jump settles after the native %s event that follows the marker', source => {
+  jest.spyOn(FlatList.prototype, 'scrollToIndex').mockImplementation(() => {});
+  const rows = [reply('read'), { ...reply('first'), createdAt: 2 }, { ...reply('end'), createdAt: 3 }];
+  render(<Preview messages={rows} unreadAfter={1} />);
+  measureFeed(1500);
+  scrollFeed(1500, 1200);
+  fireEvent.press(screen.getByTestId('thread-jump-unread'));
+  fireEvent(screen.getByTestId('first-unread'), 'layout', { nativeEvent: { layout: { height: 35 } } });
+  scrollFeed(1544, 1200);
+  act(() => { jest.advanceTimersByTime(300); });
+  if (source === 'scroll') scrollFeed(1544, 1244);
+  else fireEvent(screen.getByTestId('thread-feed'), 'layout', { nativeEvent: { layout: { width: 380, height: 344 } } });
+  expect(screen.queryByTestId('thread-jump-latest')).toBeNull();
+  readEarlier(1544);
+});
+
+test('while reading, prepended history is excluded from the new message count and jumping to latest resets it', () => {
+  const rows = [reply('present'), reply('last')];
+  const view = render(<Preview messages={rows} />);
+  measureFeed(1700);
+  scrollFeed(1700, 1400);
+  readEarlier(1700);
+  view.rerender(<Preview messages={[reply('older'), ...rows]} />);
+  expect(screen.getByTestId('thread-jump-latest')).toHaveAccessibleName('返回最新消息');
+  view.rerender(<Preview messages={[reply('older'), ...rows, reply('one'), reply('two'), reply('three')]} />);
+  expect(screen.getByTestId('thread-jump-latest')).toHaveAccessibleName('3 条新消息');
+  fireEvent.press(screen.getByTestId('thread-jump-latest'));
+  expect(screen.queryByText('3 条新消息')).toBeNull();
 });

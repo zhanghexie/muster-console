@@ -52,13 +52,16 @@ visibility = 'visible';
 const recording = await recordings.start('tab-a');
 const emitFrame = (timestamp, sessionId) => debug.emit('message', {}, 'Page.screencastFrame', {
   data: Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString('base64'),
-  metadata: { timestamp, deviceWidth: 64, deviceHeight: 48 }, sessionId
+  // Electron can report fractional device-independent pixels on a scaled display.
+  metadata: { timestamp, deviceWidth: 855.5, deviceHeight: 800.75 }, sessionId
 });
 emitFrame(100, 1); emitFrame(100.25, 2); emitFrame(101.5, 3);
 const completed = await recordings.stop(recording.id);
 assert.equal(completed.status, 'completed');
 assert.equal(completed.artifact.durationMs, 1500);
 assert.equal(completed.artifact.frameCount, 3);
+assert.deepEqual([completed.artifact.width, completed.artifact.height], [855, 800]);
+assert.ok(encodes[0].includes('"width":855,"height":800'), 'encoder and WebM metadata must agree');
 assert.ok(encodes[0].includes('"timestampMs":250'));
 assert.ok(encodes[0].includes('"timestampMs":1500'));
 assert.ok(fs.existsSync(completed.artifact.path));

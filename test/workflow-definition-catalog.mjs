@@ -49,6 +49,9 @@ try {
   const initial = details();
   assert.deepEqual(runtime.navigation('ws').definitions, [{ workflowId: 'inspection', name: 'Initial display name', available: true, activeCount: 0, needsInput: false }]);
   assert.deepEqual(initial.inputs, definition.inputs);
+  assert.deepEqual(initial.topology.nodes[0].predicate, { path: 'input.flag', equals: true });
+  assert.equal(initial.topology.nodes[0].config, undefined);
+  assert.equal(initial.nodes.length, 0, 'displaying a predicate must not make the condition editable');
   assert.equal(initial.schedule, 'every 5m');
   assert.equal(initial.scheduleSessionMode, 'new', 'legacy schedules keep creating fresh Workers');
   assert.equal(initial.definition.name, definition.id);

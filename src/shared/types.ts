@@ -216,6 +216,9 @@ export interface TaskDelegateResult {
   notified: boolean;
   queued?: boolean;
   queueId?: string;
+  queueRevision?: number;
+  requestId?: string;
+  previousQueueId?: string;
   queuePosition?: number;
   maxConcurrentWorkers?: number;
   activeWorkers?: number;
@@ -250,6 +253,12 @@ export interface SessionMeta {
   lastUsedAt?: number;
   /** 最近助手正文的有界预览；正常打开历史时可补齐或刷新。 */
   boardReplyPreview?: string;
+  /** Runtime projections are never treated as durable proof after a restart. */
+  boardVerifyingSince?: number;
+  boardRequests?: import('./boardNext').BoardRequest[];
+  boardGatePending?: boolean;
+  /** A successful user-facing assistant reply, never a progress preview. */
+  boardReply?: { id: string; finishedAt: number };
   /** Latest mobile-visible GUI activity. Null records a history with no visible messages. */
   mobileActivity?: { updatedAt: number; preview: string } | null;
   /** terminal：agent（CLI）或 shell；缺省 agent */
@@ -387,7 +396,7 @@ export interface SessionMeta {
    */
   escalateBudget?: Record<string, number>;
   /**
-   * 待验收搁置（R4）：仍可在「需要你」列看到，但不进探出条/轮播，批量清理可一并收走。
+   * 待验收搁置（R4）：保留在其他会话，新请求、交付或用户恢复时重新判断。
    */
   reviewDeferred?: boolean;
   /** 验收留痕（通过/打回/搁置/标记已处理） */
@@ -606,6 +615,8 @@ export interface ToolCallRecord {
   status: 'running' | 'ok' | 'error' | 'cancelled';
   /** 仅 UI：终端截图本地路径，不回传模型 */
   previewPath?: string;
+  /** 仅展示。宿主已核验的读图来源，与截图产物和生成图片分开。 */
+  viewedImagePath?: string;
   /** 仅 UI：编辑类工具的 unified patch（git-diff 展示） */
   patch?: string;
 }
@@ -846,6 +857,12 @@ export interface OpenAIConfig {
 }
 
 export interface LlmModelConfig {
+  /** Gemini model whose native thinking controls apply to this deployment. */
+  googleThinkingModel?: string;
+  /** JSON Merge Patch applied to the outgoing inference body. */
+  requestFields?: import('./modelRequestFields').RequestFields;
+  /** Explicit thinking choices and their per-turn request patches. */
+  thinkingFields?: import('./modelRequestFields').ThinkingFields;
   attachments?: import('./attachmentPolicy').AttachmentPolicy;
   id: string;
   name?: string;

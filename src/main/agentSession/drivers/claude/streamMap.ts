@@ -13,6 +13,7 @@
  * 子代理（parent_tool_use_id 非空）不摊进主聊天流（forwardSubagentText=false）。
  */
 import type { GuiDriverStreamEvent } from '../../types';
+import { imageReadResult } from '../toolImages';
 import type { SDKAssistantMessage, SDKMessage, SDKResultMessage } from '@anthropic-ai/claude-agent-sdk';
 
 /** 回放状态：跨消息的 toolCallId→toolName 与「已流式送达文本」账本（去重定稿块） */
@@ -165,11 +166,13 @@ export function mapClaudeUser(state: ClaudeStreamState, msg: SDKMessage): GuiDri
   const out: GuiDriverStreamEvent[] = [];
   for (const block of blocksOf(content)) {
     if (block.type !== 'tool_result' || typeof block.tool_use_id !== 'string') continue;
+    const toolName = state.toolNames.get(block.tool_use_id) ?? '';
     out.push({
       type: 'tool-result',
       toolCallId: block.tool_use_id,
-      toolName: state.toolNames.get(block.tool_use_id) ?? '',
+      toolName,
       ok: block.is_error !== true,
+      ...imageReadResult(toolName, block.content),
       output: toolResultOutput(block.content)
     });
   }

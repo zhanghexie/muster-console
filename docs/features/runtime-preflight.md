@@ -28,7 +28,7 @@
 | `src/main/agentSession/types.ts` | `GuiRuntimeDriver.probe?()` driver 合同 |
 | `drivers/{pi,cursor,claude,codex,acp}/driver.ts` | 各 driver 的 `probe()` 实现（不 spawn 引擎） |
 | `src/main/capabilities/hosts/runtimes.ts` + catalog | `runtimes.preflight` 工具（只读）；`sessions.create` 新增 `force` 参数 |
-| `src/main/ipc/workspaces.ts` + `src/preload/index.ts` | `runtimes:preflight` IPC 与 `window.api.runtimes.preflight(id?)` |
+| `src/main/ipc/workspaces.ts` + `src/shared/ipcRequests.ts` | 桌面和 Web 都将 `window.api.runtimes.preflight(id?)` 编为 `runtimes:preflight` 请求。指定运行时传 `{ id }`，全量预检传 `{}` |
 | `src/renderer/src/hooks/useRuntimeAvailability.ts` | 新建任务、手机入口、定时任务共用；从主进程读取已有快照，只有手动刷新执行全量检测 |
 | `src/renderer/src/components/settings/WorkerPane.tsx` | 产品列表/详情中的发现状态、问题与指引；显式重新检测刷新快照，失败就近显示；高级设置仍可单项调用预检 |
 

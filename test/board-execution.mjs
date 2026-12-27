@@ -27,14 +27,14 @@ function findOutputCallback(node) {
 }
 findOutputCallback(ast);
 assert.ok(outputCallback, 'exercise the actual production PTY callback');
-const names = ['applyActivitySignal', 'applyLifecycle', 'touchUsed', 'setPhase', 'pollOutputLifecycle', 'runScreenClassify', 'runScreenClassifyOwned', 'refreshFresh'];
+const names = ['applyActivitySignal', 'applyLifecycle', 'touchUsed', 'clearDonePhase', 'setPhase', 'pollOutputLifecycle', 'runScreenClassify', 'runScreenClassifyOwned', 'refreshFresh'];
 const members = names.map((name) => cls.members.find((n) => n.name?.getText(ast) === name).getText(ast)).join('\n');
 let resolveLlm;
 let now = 1_800_000_000_000;
 const oldNow = Date.now;
 Date.now = () => now;
 const env = {
-  ...board, ...activity, ...gate, ...review,
+  ...board, ...activity, ...gate, ...review, ...await load('shared/workerDelivery.ts'),
   SCREEN_CLASSIFY_MAX_BACKOFF_MS: 600_000, LIFECYCLE_BUFFER_TAIL_CHARS: 12_000,
   t: (s) => s, notifyDelegateSlotFreed() {}, formatNotifyText() {}, errorMessage: String,
   plainTextFromPtyBuffer: (text) => ({ text }), resolveLlmConfig: () => ({ openai: {} }),
@@ -43,7 +43,8 @@ const env = {
 const evaluate = (code) => new Function(...Object.keys(env), ts.transpileModule(code, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS }
 }).outputText)(...Object.values(env));
-const Probe = evaluate(`return class Probe { ${members} }`);
+const helpers = ast.statements.filter(n => ts.isFunctionDeclaration(n) && n.name?.text === 'requireSessionRow');
+const Probe = evaluate(`${helpers.map(n => n.getText(ast)).join('\n')}\nreturn class Probe { ${members} }`);
 function setup(extra = {}) {
   const s = { id: 's', name: 'task', type: 'terminal', launchKind: 'agent', workspaceId: 'w', createdAt: now - 90_000, status: 'running', lifecycle: 'idle', ...extra };
   const svc = new Probe();
@@ -54,7 +55,7 @@ function setup(extra = {}) {
     monitorTasks: new Set(), monitorController: new AbortController(),
     resolveSessionRef: () => ({ id: s.id }), workspaceIdFor: () => 'w', get: () => s,
     persist() {}, broadcast() { this.broadcasts.push(structuredClone(s)); },
-    emitSessionFactKind() {}, notifyPhaseListeners() {}, notifyBus: { report() {} }, notify: { push() {} }, maybeClassifyScreen() {},
+    emitSessionFactKind() {}, noteSchedulerDeliveryChange() {}, notifyPhaseListeners() {}, notifyBus: { report() {} }, notify: { push() {} }, maybeClassifyScreen() {},
     worktreeCtx: () => ({ config: { get: () => ({}) }, git: null, notify: { push() {} }, persist() {}, broadcast() {} }),
     ptyMgr: { getLastOutputAt: () => pty.outputAt, getBufferTail: () => pty.buffer }
   });
@@ -72,6 +73,9 @@ try {
   stopped.svc.touchUsed('s');
   assert.equal(stopped.s.activity, undefined, 'actual user input revokes old Stop');
   assert.equal(stopped.s.lifecycle, 'working');
+  const resumed = setup({ phase: { value: 'needs_you', source: 'model', ts: now }, reviewDeferred: true });
+  resumed.svc.clearDonePhase('s');
+  assert.equal(resumed.s.reviewDeferred, undefined, 'a new injection must release the previous review deferral');
   const awaitingReview = setup({ phase: { value: 'needs_you', source: 'model', ts: now },
     liveStatus: { label: '等待验收', ts: now }, reviewDeferred: true });
   awaitingReview.svc.touchUsed('s');
@@ -185,7 +189,8 @@ try {
   ]) {
     const { s } = setup(extra);
     assert.equal(review.canReviewSession(s), false);
-    assert.equal(review.isNeedsYouPeekSession(s), true);
+    assert.equal(review.isNeedsYouPeekSession(s), extra.lifecycle !== 'starting',
+      'a startup timeout needs reconciliation, not a request to the user');
     assert.equal(board.sessionBoardColumn(s), 'needsYou');
   }
   assert.equal(review.reviewFactsOf(setup({ liveStatus: { label: '等待 API key', ts: now } }).s).summary, '');

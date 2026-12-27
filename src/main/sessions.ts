@@ -1,4 +1,5 @@
 import { userDataStorage } from './runtimeKernel/storageRootResolver';
+import { measureDelivery, measuringDelivery } from './tasks/deliveryDiagnostics';
 import { attachTaskWorktrees } from './git/worktreeAttach';
 import { randomUUID } from 'node:crypto';
 import { sessionSubtreePostOrder } from '../shared/sessionTree';
@@ -36,7 +37,7 @@ import { assertTaskWorktreeOperationIdle, beginTaskWorktreeOperation, taskWorktr
 import { worktreeSessionReferences } from './storage/sessionDependencies';
 import {
   appendAcceptanceLog,
-  type ReviewDecision
+  type SessionAcceptance
 } from '../shared/boardReview';
 import type { Store } from './store';
 import type { ConfigManager } from './config';
@@ -44,6 +45,7 @@ import { resolveLlmConfig } from './config';
 import type { PtyManager } from './pty/manager';
 import type { NotifyStore } from './notify/store';
 import { SessionPersister } from './sessions/persister';
+import { SchedulerDeliveryIndex, type DeliveryPageRequest } from './sessions/deliveryIndex';
 import {
   createAgentTerminalSession,
   createShellTerminalSession
@@ -58,7 +60,9 @@ import { deleteSessionHandover, sweepOrphanHandovers } from './handover/paths';
 import { purgeEndedSessionReminders, purgeSessionReminders } from './sessionReminders/service';
 import { recoverWorkerRouteAfterRestart, type WorkerRouteFailureDetails } from '../shared/workerRouting';
 import { noteWorkerCandidate } from './tasks/workerCandidateDiagnostics';
-import { currentWorkerDelivery, workerDeliveryAssignmentId, type WorkerDeliveryState } from '../shared/workerDelivery';
+import { liveVerificationSince } from './tasks/deliveryVerification';
+import { currentWorkerDelivery, requiresHumanReview, workerDeliveryAssignmentId, versionedDelivery, type VersionedDelivery, type WorkerDeliveryState } from '../shared/workerDelivery';
+import { deliveryCandidateRefs, deliveryRepositoryKey } from './git/approvedIntegration';
 import { releaseThenCleanup } from './sessions/releaseThenCleanup';
 import { GuiSessionDataCleanupError } from './agentSession/cleanupError';
 import { holdPendingSource } from './workspaceRootUses';
@@ -77,6 +81,8 @@ import {
 } from './git/worktreeSessionOps';
 import {
   integrateSessionWorktree,
+  WorktreeIntegrationError,
+  type DeliveryIntegration,
   type IntegrateWorktreeOpts,
   type SessionIntegrateCtx
 } from './git/worktreeIntegrate';
@@ -115,6 +121,7 @@ import {
 import { matchFlexibleSessionId } from '../shared/sessionQuery';
 import { adjacentSessionId, decideAdoptActive, decideSelectDisplay, railFirstTerminalId, sessionIdsByRail,
   type ArchiveSelectionHint } from '../shared/workspaceActiveSession';
+import { hasQueueReceipts, listBoardQueues } from './tasks/delegateProblems';
 import { notifyDelegateSlotFreed } from './tasks/delegateQueue';
 import { turnChangesDir } from './turnChanges/runtime';
 import { purgeTurnChangesForSessions } from './turnChanges/cleanup';
@@ -184,6 +191,7 @@ function storageRecoveryError(id: string, error: unknown): Error {
 export type { CreateTerminalOptions } from './sessions/createTerminal';
 
 type SessionServiceAgentSessions = {
+  boardRequests?(id: string): SessionMeta['boardRequests'];
   isBusy?(id: string): boolean;
   observe?(id: string): { lastReply: { text: string } | null };
   validateLaunchModel?(runtime: string, cwd: string, model: SessionMeta['modelOverride'], piModeId?: string): Promise<void>;
@@ -264,6 +272,12 @@ export class SessionsService {
 
   private markArchived(row: SessionMeta): void {
     this.sessionScopeTokens?.delete(row);
+    const delivery = versionedDelivery(row);
+    if (delivery && delivery.review !== 'passed' && delivery.review !== 'stopped') {
+      row.workerDelivery = { ...delivery, review: 'stopped', revision: delivery.revision + 1, deliveryRef: randomUUID(),
+        lastDecision: undefined };
+      this.noteSchedulerDeliveryChange(row);
+    }
     row.archived = true;
     if (row.workerRouting && ['starting', 'running', 'switching'].includes(row.workerRouting.phase)) {
       row.workerRouting.phase = 'cancelled';
@@ -433,9 +447,7 @@ export class SessionsService {
     this.operationConfirmation = confirm;
   }
 
-  private async captureIntegrationRefs(row: SessionMeta, targetOverride?: string): Promise<IntegrationRepositoryRefs[]> {
-    const git = this.git;
-    if (!git) throw new Error(t('GitService 不可用'));
+  private integrationRepositories(row: SessionMeta) {
     const repositories = new Map<string, { root: string; main?: string; branch: string; target?: string }>();
     const addGroup = (tree: string | undefined, main: string | undefined, branch: string | undefined, target: string | undefined,
       repos: NonNullable<SessionMeta['worktreeRepoSet']>) => {
@@ -455,12 +467,59 @@ export class SessionsService {
       addGroup(group.path, group.source?.mainRepo, group.branch, mainTarget ?? group.baseBranch,
         group.repos.map(repo => ({ ...repo, baseBranch: savedTarget(repo.path, repo.branch) ?? repo.baseBranch })));
     }
-    return Promise.all([...repositories.values()].map(async ({ root, main, branch, target }) => {
+    return [...repositories.values()];
+  }
+
+  private async captureIntegrationRefs(row: SessionMeta, targetOverride?: string): Promise<IntegrationRepositoryRefs[]> {
+    const git = this.git;
+    if (!git) throw new Error(t('GitService 不可用'));
+    return Promise.all(this.integrationRepositories(row).map(async ({ root, main, branch, target }) => {
       const mainRepo = main ?? await git.resolveMainRepoFor(root);
       if (!mainRepo) throw new Error('Cannot resolve the integration target repository');
       return git.integrationRefs(root, mainRepo, branch, targetOverride?.trim() || target?.trim() || await resolveDefaultBranch(mainRepo));
     }));
   }
+
+  async reconcileDeliveryIntegration(row: SessionMeta, d: VersionedDelivery) {
+    const ownership = taskWorktreeOwnership(row);
+    const repos = this.integrationRepositories(row);
+    const git = this.git;
+    const results: NonNullable<NonNullable<VersionedDelivery['operation']>['reconciliation']> = [];
+    for (const reviewed of d.operation?.candidate ?? []) {
+      const repository = reviewed.repository;
+      const repo = repos.find(item => deliveryRepositoryKey(item.root, 'refs/heads/' + item.branch, ownership) === repository);
+      const item: (typeof results)[number] = { repository };
+      results.push(item);
+      if (!repo || !git || row.archived || versionedDelivery(row) !== d) continue;
+      try {
+        const main = repo.main ?? await git.resolveMainRepoFor(repo.root);
+        if (!main) continue;
+        const refs = await git.integrationRefs(repo.root, main, repo.branch, reviewed.target);
+        item.currentTarget = refs.target;
+        item.unchangedSource = refs.head === reviewed.sourceCommit && refs.source === reviewed.sourceCommit;
+        item.containsSource = await git.containsDeliveryCommit(main, refs.target, reviewed.sourceCommit);
+      } catch (error) {
+        console.warn('[worker-delivery] integration evidence unavailable', row.id, repository, error);
+      }
+    }
+    if (row !== this.peek(row.id) || taskWorktreeOwnership(row) !== ownership) throw new Error('stale_delivery');
+    return results;
+  }
+
+  async deliveryCandidates(row: SessionMeta, target?: string) {
+    if (!row.worktreePath || !row.worktreeBranch) return undefined;
+    const ownership = taskWorktreeOwnership(row);
+    const refs = await this.captureIntegrationRefs(row, target);
+    for (const repo of refs) {
+      const status = await this.git!.status(repo.root, true);
+      if (status.files.length || `refs/heads/${status.branch}` !== repo.sourceRef)
+        throw new Error('evidence_missing: commit and clean the selected worktrees first.');
+    }
+    if (row !== this.peek(row.id) || row.archived || taskWorktreeOwnership(row) !== ownership) throw new Error('stale_delivery');
+    return deliveryCandidateRefs(refs, ownership);
+  }
+
+  deliveryGatePending(id: string): boolean { return !!this.dimGateInFlight?.has(id); }
 
   private isExecuting(session: SessionMeta): boolean {
     return !session.archived && (!!this.agentSessionsRef?.isBusy?.(session.id) || sessionMayInterrupt(this.project(session)));
@@ -857,6 +916,7 @@ export class SessionsService {
     }
     const orphans = this.dropOrphanWorkspaceSessions();
     this.hydrateEndedRefs(orphans);
+    (this.deliveryIndex ??= new SchedulerDeliveryIndex()).sync(this.sessions);
     // 回填 workspaceId 后落盘一次
     this.persist();
     // 启动清扫 inject 残留（M-11）：契约是「启动/派活时扫掉 >2h 残留」——此前只有
@@ -865,9 +925,6 @@ export class SessionsService {
     // 同处启动清扫交接临时文档（X2-F07）：runHandover 三路清理之外，宿主崩溃/断电
     // 残留在 %TMP%/muster-handover 的文档只能等这里兜底（>2h 同口径）
     sweepHandoverFiles();
-    void sweepOrphanHandovers(app.getPath('userData'), new Set(this.sessions.flatMap(session =>
-      session.guiHarnessHandoff?.hasHistory ? [session.id, session.guiHarnessHandoff.id] : [session.id])))
-      .catch(error => console.warn('[handover] 清理遗留交接文档失败', error));
     ptyMgr.onReclamationError = (sessionId, error) => {
       const row = this.sessions.find(session => session.id === sessionId);
       this.notify.push({ workspaceId: row?.workspaceId || this.config.get().activeWorkspaceId || 'app', sessionId,
@@ -884,6 +941,17 @@ export class SessionsService {
       this.applyLifecycle(s, 'working', { notify: false });
     };
     this.startLifecyclePoll();
+  }
+
+  /** Run after queue reconstruction. A queued canvas handover can outlive the draft expiry window. */
+  sweepUnclaimedHandovers(reservedIds: ReadonlySet<string>): void {
+    const live = new Set(reservedIds);
+    for (const session of this.sessions) {
+      live.add(session.id);
+      if (session.guiHarnessHandoff?.hasHistory) live.add(session.guiHarnessHandoff.id);
+    }
+    void sweepOrphanHandovers(app.getPath('userData'), live)
+      .catch(error => console.warn('[handover] 清理遗留交接文档失败', error));
   }
 
   private handlePtyExit(sessionId: string): void {
@@ -921,6 +989,7 @@ export class SessionsService {
     }
     const orphans = this.dropOrphanWorkspaceSessions();
     this.hydrateEndedRefs(orphans);
+    (this.deliveryIndex ??= new SchedulerDeliveryIndex()).sync(this.sessions);
     if (this.activeId && !this.sessions.some((s) => s.id === this.activeId)) {
       this.activeId = this.sessions[0]?.id ?? null;
     }
@@ -1117,6 +1186,7 @@ export class SessionsService {
       this.persist();
       this.broadcast();
     }
+    this.noteSchedulerDeliveryChange(s);
     for (const fn of this.lifecycleListeners) {
       try {
         fn(s, prev, next);
@@ -1172,6 +1242,7 @@ export class SessionsService {
   }
 
   private notifyPhaseListeners(s: SessionMeta, next: SessionPhaseKind, prev: SessionPhaseKind | undefined): void {
+    this.noteSchedulerDeliveryChange(s);
     for (const fn of this.phaseListeners) {
       try {
         fn(s, next, prev);
@@ -1194,6 +1265,7 @@ export class SessionsService {
   }
 
   private notifySessionRemoved(s: SessionMeta): void {
+    this.deliveryIndex?.sync(this.sessions);
     for (const fn of this.removedListeners) {
       try {
         fn(s);
@@ -1270,6 +1342,16 @@ export class SessionsService {
    */
   resolveWorkspaceId(cwd?: string): string {
     return legacySessionWorkspaceId(this.config.get(), { cwd });
+  }
+
+  private deliveryIndex?: SchedulerDeliveryIndex;
+
+  noteSchedulerDeliveryChange(row: SessionMeta): void {
+    this.deliveryIndex?.change(row);
+  }
+
+  schedulerDeliveryPage(workspaceId: string, branch: string, request: DeliveryPageRequest) {
+    return (this.deliveryIndex ??= new SchedulerDeliveryIndex()).page(this.sessions, workspaceId, branch, request);
   }
 
   listByWorkspace(workspaceId: string): SessionMeta[] {
@@ -1368,9 +1450,15 @@ export class SessionsService {
     return 'skip';
   }
 
+  boardQueues(): import('../shared/boardNext').BoardQueue[] {
+    if (!hasQueueReceipts()) return [];
+    return listBoardQueues(new Set(this.config.get().workspaces.map(ws => ws.id)), new Set(this.sessions.map(s => s.id)));
+  }
+
   broadcast(): void {
     this.getWindow()?.webContents.send('sessions:changed', {
       sessions: this.list(),
+      boardQueues: this.boardQueues(),
       activeId: this.activeId
     });
   }
@@ -1402,7 +1490,8 @@ export class SessionsService {
     mode: 'start' | 'resume' | 'fork' | 'new',
     initialPrompt?: string,
     forkFromExternalSessionId?: string,
-    injectHostIntro = false
+    injectHostIntro = false,
+    queueControl?: import('./tasks/delegateProtection').DelegateLaunchControl
   ): Promise<CliPromptLaunchReceipt | undefined> {
     const gen = this.bumpLaunchGen(s.id);
     const restarting = mode === 'resume' || mode === 'new';
@@ -1507,6 +1596,7 @@ export class SessionsService {
         const used = await this.runtimes.appendPrompt(runtime, prompt, extraArgs);
         if (!used) {
           const written = writeInjectPrompt(prompt);
+          if (!written && queueControl) throw new Error(t('未能写入任务文件'));
           if (written) {
             typeAfterSpawn = written.promptArg;
             this.scheduleInjectFileDelete(written.file);
@@ -1520,6 +1610,8 @@ export class SessionsService {
       this.ensureStatusToken(s.id);
       assertSessionTargetCurrent(this.config.get(), target);
       assertWorkspaceExecutionContextCurrent(this.config.get(), cliContext?.workspaceContext);
+      // Launch adapters can consume argv while resolving their process. Commit the ambiguity boundary first.
+      queueControl?.submitting('pty');
       const launch = await this.runtimes.resolveLaunch(
         runtime,
         mode,
@@ -1563,6 +1655,7 @@ export class SessionsService {
         delete s.firstSignalAt;
       }
       s.runtimeStartedAt = Date.now();
+      queueControl?.assertCurrent();
       const ptyGeneration = await this.ptyMgr.spawn(s.id, launch, executionCwd, undefined, undefined, cliContext?.dispose,
         worktreeExecution ? () => assertWorktreeExecutionCurrent(worktreeExecution) : undefined);
       if (!this.isCurrentLaunch(s.id, gen) || !this.sessions.some(row => row.id === s.id) || this.ptyMgr.desktopProcessGeneration(s.id) !== ptyGeneration) { cliContext?.dispose(); await this.ptyMgr.killAndWait(s.id, ptyGeneration); return; }
@@ -1576,6 +1669,7 @@ export class SessionsService {
       cliContext?.commit(directoryOptions.note, launch.receiveMessage, launch.interruptInput, launch.prepareInterrupt, launch.deliveryCapabilities);
       s.status = 'running';
       runningContext = getCliWorkspaceContext(this.config, s.id);
+      if (!typeAfterSpawn) queueControl?.delivered();
       cliContext?.own(launch.onActivity?.((kind, event) => {
         if (runningContext && getCliWorkspaceContext(this.config, s.id) === runningContext && this.sessions.includes(s) && s.status === 'running' &&
             !(event === 'codex-turn-heartbeat' && (s.activity?.kind === 'blocked' || s.activity?.kind === 'waiting_input')))
@@ -1590,7 +1684,8 @@ export class SessionsService {
           sessionName: s.name, kind: 'error', text: launch.warning, toast: true });
       }
       if (typeAfterSpawn) {
-        void this.deferTypePrompt(s.id, typeAfterSpawn);
+        const submitted = this.deferTypePrompt(s.id, typeAfterSpawn, queueControl);
+        if (queueControl) await submitted;
       }
       return promptReceipt;
     })()
@@ -1599,7 +1694,7 @@ export class SessionsService {
         if (!this.isCurrentLaunch(s.id, gen)) return;
         const still = this.sessions.find((x) => x.id === s.id);
         if (still) {
-          const running = restarting && this.ptyMgr.isRunning(s.id);
+          const running = (restarting || !!queueControl) && this.ptyMgr.isRunning(s.id);
           still.status = running ? 'running' : 'exited';
           still.meta = {
             ...(still.meta ?? {}),
@@ -1623,7 +1718,7 @@ export class SessionsService {
           }
         }
         console.error('[sessions] launch failed', s.id, err);
-        if (restarting) throw err;
+        if (restarting || queueControl) throw err;
       })
       .finally(() => {
         cliContext?.finishLaunch();
@@ -1640,7 +1735,8 @@ export class SessionsService {
    * 只剩 Enter 在输入框堆空行。改判定（30s 超时放行；TUI 千差万别不做特征匹配）：
    * 进程起 ≥3s、输出静默 ≥1.2s、累计输出 ≥1.5KB。声明 pasteInput 的 runtime 走粘贴。
    */
-  private async deferTypePrompt(sessionId: string, prompt: string): Promise<void> {
+  private async deferTypePrompt(sessionId: string, prompt: string,
+      queueControl?: import('./tasks/delegateProtection').DelegateLaunchControl): Promise<void> {
     const writer = this.ptyMgr.captureWriter(sessionId);
     try {
       const t0 = Date.now();
@@ -1654,13 +1750,14 @@ export class SessionsService {
       if (!this.ptyMgr.isRunning(sessionId)) return;
       const runtime = this.sessions.find((x) => x.id === sessionId)?.runtime;
       const paste = runtime ? await this.pasteInput(runtime) : false;
-      await typeAndSubmit(writer, sessionId, prompt, paste ? { paste: true } : {
-        afterTypeMs: 400,
-        enterGapMs: 250,
-        enterCount: 2
+      queueControl?.assertCurrent();
+      await typeAndSubmit(writer, sessionId, prompt, {
+        ...(paste ? { paste: true } : { afterTypeMs: 400, enterGapMs: 250, enterCount: 2 }),
+        ...(queueControl ? { onFirstSubmit: () => queueControl.delivered() } : {})
       });
     } catch (err) {
       console.error('[sessions] deferTypePrompt failed', sessionId, err);
+      if (queueControl) throw err;
     }
   }
 
@@ -1704,6 +1801,14 @@ export class SessionsService {
       base.meta = meta;
     }
     if (live !== s.liveStatus) base.liveStatus = live;
+    const requests = !s.archived && this.agentSessionsRef?.boardRequests?.(s.id);
+    if (requests && requests.length) base.boardRequests = requests;
+    else delete base.boardRequests;
+    if (this.dimGateInFlight?.has(s.id)) base.boardGatePending = true;
+    else delete base.boardGatePending;
+    const checking = liveVerificationSince(s.workerDelivery);
+    if (checking !== undefined) base.boardVerifyingSince = checking;
+    else delete base.boardVerifyingSince;
     if (this.archiveCleanupPending?.has(s.id) || this.deletingSessions?.has(s.id)) base.worktreeCleanupPending = true;
     if (s.type !== 'terminal') return base;
     // GUI 会话无 pty：未结束时 status 由 AgentSessionHost 维护（open 后恒 running）。
@@ -1759,13 +1864,19 @@ export class SessionsService {
   }
 
   /** Refresh summaries when the GUI history is already loaded. */
-  setBoardReplyPreview(id: string, preview: string, mobileActivity?: SessionMeta['mobileActivity']): void {
+  setBoardReplyPreview(id: string, preview: string, mobileActivity?: SessionMeta['mobileActivity'],
+    reply: SessionMeta['boardReply'] | null = mobileActivity === null ? null : undefined): void {
     const session = this.sessions.find(item => item.id === id);
     if (!session) return;
     const previous = session.mobileActivity;
     const activityChanged = mobileActivity !== undefined && (mobileActivity === null ? previous !== null :
       mobileActivity.updatedAt !== previous?.updatedAt || mobileActivity.preview !== previous?.preview);
-    if ((session.boardReplyPreview ?? '') === preview && !activityChanged) return;
+    const replyChanged = reply !== undefined && (reply?.id !== session.boardReply?.id || reply?.finishedAt !== session.boardReply?.finishedAt);
+    if ((session.boardReplyPreview ?? '') === preview && !activityChanged && !replyChanged) return;
+    if (replyChanged) {
+      if (reply) session.boardReply = reply;
+      else delete session.boardReply;
+    }
     if (preview) session.boardReplyPreview = preview;
     else delete session.boardReplyPreview;
     if (activityChanged) session.mobileActivity = mobileActivity;
@@ -1773,10 +1884,87 @@ export class SessionsService {
     this.broadcast();
   }
 
+  /** Serialize on the registry tail. Nothing is published until the exact snapshot has committed. */
+  async commitDelivery(row: SessionMeta, expected: VersionedDelivery | undefined, next: VersionedDelivery,
+    options: { record?: import('../shared/boardReview').AcceptanceRecord; reset?: boolean; deferred?: boolean;
+      archive?: boolean; validate?: () => void } = {}): Promise<void> {
+    const phase = row.phase, previousLog = row.acceptanceLog, ws = row.workspaceId;
+    const ownership = taskWorktreeOwnership(row);
+    if (next.review === 'pending') next.pendingSince = expected?.review === 'pending' && expected.round === next.round &&
+      expected.requirementsRef === next.requirementsRef ? expected.pendingSince ?? Date.now() : Date.now();
+    else delete next.pendingSince;
+    const changes: Partial<SessionMeta> = { workerDelivery: next };
+    if (options.record) changes.acceptanceLog = appendAcceptanceLog(previousLog, options.record);
+    const requestHumanReview = options.record?.decision === 'verified' && requiresHumanReview(next) && !options.archive;
+    const previousStatus = requestHumanReview ? boardStatusOfSession(row) : null;
+    if (requestHumanReview) {
+      changes.phase = { value: 'needs_you', source: 'model', ts: options.record!.at };
+      changes.reviewDeferred = undefined;
+    }
+    if (options.reset) {
+      changes.dimensionGates = undefined;
+      changes.reviewDeferred = undefined;
+      if (phase?.value === 'needs_you' || phase?.value === 'done') {
+        changes.phase = undefined;
+        changes.liveStatus = undefined;
+      }
+    } else if (options.deferred !== undefined) changes.reviewDeferred = options.deferred || undefined;
+    const validate = () => {
+      if (this.peek(row.id) !== row || !ws || row.workspaceId !== ws || taskWorktreeOwnership(row) !== ownership ||
+          row.archived || row.hidden || row.launchKind === 'shell' ||
+          versionedDelivery(row) !== expected || next.assignmentId !== (expected?.assignmentId ?? workerDeliveryAssignmentId(row)) ||
+          !expected && (next.round !== 1 || next.operation?.stage !== 'release' || !options.reset ||
+            options.record?.decision !== 'superseded' || !options.validate) ||
+          (options.reset || options.record) && row.phase !== phase || options.record && row.acceptanceLog !== previousLog)
+        throw new Error('stale_delivery: refresh the delivery before deciding.');
+      options.validate?.();
+    };
+    const published = () => {
+      if (options.reset) this.dimGateLastRunAt.delete(row.id);
+      if (requestHumanReview) {
+        if (row.orchestrated && row.type === 'terminal') this.scheduleDimensionGates(row);
+        this.emitSessionFactKind(row, 'session.phase');
+        this.notifyBus.report({
+          session: row, snapshot: () => this.project(row), workspaceId: this.workspaceIdFor(row),
+          prev: previousStatus, next: boardStatusOfSession(row), source: 'system'
+        });
+      }
+      this.noteSchedulerDeliveryChange(row);
+    };
+    const started = measuringDelivery() ? performance.now() : undefined;
+    if (options.archive) {
+      // Shared-tree acceptance and explicit processing have no separate Git close-out.
+      // Include the archive tombstones in the decision write before releasing live resources.
+      let targets: SessionMeta[] = [];
+      if (!options.record) throw new Error('Archiving a delivery requires a decision.');
+      const done = { value: 'done', source: 'user', ts: options.record.at } as const;
+      changes.dimensionGates = undefined;
+      changes.reviewDeferred = undefined;
+      await this.persister.flushStrict(() => {
+        validate();
+        targets = this.prepareArchive(row.id).targets;
+      }, rows => {
+        const closing = new Set(targets);
+        return rows.map(item => closing.has(item) ? { ...item, ...(item === row ? { ...changes, phase: done } : {}),
+          archived: true, status: 'exited' as const, lifecycle: 'exited' as const, pinned: undefined, pinnedAt: undefined } : item);
+      }, () => {
+        Object.assign(row, changes);
+        published();
+        this.setPhase(row.id, done);
+        this.transitionArchiveRows(targets);
+        this.startArchiveCleanup(targets);
+      });
+    } else await this.persister.commitChanges(row, changes, validate, published);
+    if (started !== undefined) measureDelivery({ kind: 'commit', ms: performance.now() - started,
+      pending: next.review === 'pending', remote: !!next.origin.remote, unknown: next.operation?.stage === 'unknown' });
+    this.broadcast();
+  }
+
   updateWorkerDelivery(id: string, assignmentId: string, update: (current: WorkerDeliveryState) => WorkerDeliveryState): boolean {
     const session = this.peek(id);
     if (!session || workerDeliveryAssignmentId(session) !== assignmentId) return false;
     const current = currentWorkerDelivery(session) ?? { assignmentId };
+    if (versionedDelivery(session)) throw new Error('A versioned delivery needs a strict commit');
     const next = update(current);
     if (next === current) return true;
     session.workerDelivery = { ...next, assignmentId };
@@ -1905,6 +2093,21 @@ export class SessionsService {
     } finally { release(); }
   }
 
+  /** Recovery only. A registered PTY with no start evidence may finish its original initial launch. */
+  async resumePendingDelegate(sessionId: string, initialPrompt: string,
+      control: import('./tasks/delegateProtection').DelegateLaunchControl): Promise<void> {
+    control.assertCurrent();
+    const session = this.sessions.find(row => row.id === sessionId);
+    if (!session || session.id !== control.sessionId || session.archived || session.runtimeStartedAt || session.externalSessionId ||
+        session.firstSignalAt || session.phase || this.ptyMgr.isRunning(sessionId) || this.isChatRuntime(session.runtime) ||
+        session.launchKind === 'shell' || this.launchTasks.has(sessionId) || !initialPrompt.trim()) {
+      throw new Error('Cannot prove the original Worker has not started.');
+    }
+    session.status = 'starting';
+    session.lifecycle = 'starting';
+    await this.launchTerminal(session, 'start', initialPrompt, undefined, true, control);
+  }
+
   /** createTerminal 分支函数的状态回接（this 转发；sessions 走 getter，重赋值后仍拿新引用） */
   private createTerminalCtx(): CreateTerminalFlowCtx {
     const svc = this;
@@ -1924,8 +2127,8 @@ export class SessionsService {
       persistStrict: (validate, project, commit) => this.persister.flushStrict(validate, project, commit),
       broadcast: () => this.broadcast(),
       get: (id) => this.get(id),
-      launchTerminal: async (s, mode, initialPrompt, forkFrom, injectHostIntro) => {
-        await this.launchTerminal(s, mode, initialPrompt, forkFrom, injectHostIntro);
+      launchTerminal: async (s, mode, initialPrompt, forkFrom, injectHostIntro, queueControl) => {
+        await this.launchTerminal(s, mode, initialPrompt, forkFrom, injectHostIntro, queueControl);
       }
     };
   }
@@ -1961,6 +2164,7 @@ export class SessionsService {
 
   removeScheduledSession(serviceId: string): void {
     this.sessions = this.sessions.filter((s) => s.serviceId !== serviceId);
+    this.deliveryIndex?.sync(this.sessions);
     if (this.activeId && !this.sessions.some((s) => s.id === this.activeId)) this.activeId = null;
     this.persist();
     this.broadcast();
@@ -2949,13 +3153,15 @@ export class SessionsService {
   /** 验收留痕：append-only，截断上限见 ACCEPTANCE_LOG_MAX */
   recordAcceptance(
     id: string,
-    rec: { at: number; decision: ReviewDecision; note?: string }
+    rec: SessionAcceptance
   ): SessionMeta {
     const s = requireSessionRow(this.sessions, id);
     const note = rec.note?.trim();
     s.acceptanceLog = appendAcceptanceLog(s.acceptanceLog, {
       at: rec.at,
       decision: rec.decision,
+      ...(rec.actor ? { actor: rec.actor } : {}),
+      ...(rec.results ? { results: rec.results, repositoryCount: rec.repositoryCount } : {}),
       ...(note ? { note } : {})
     });
     this.persist();
@@ -2977,6 +3183,7 @@ export class SessionsService {
    */
   markProcessed(id: string, opts?: { note?: string; source?: SessionPhase['source'] }): SessionMeta {
     const s = requireSessionRow(this.sessions, id);
+    if (versionedDelivery(s)) throw new Error('delivery_ref_required');
     if (!s.archived) this.setArchived(id, true);
     this.setPhase(id, { value: 'done', source: opts?.source ?? 'user' });
     this.recordAcceptance(id, {
@@ -2985,6 +3192,20 @@ export class SessionsService {
       note: opts?.note
     });
     return this.get(id)!;
+  }
+
+  private prepareArchive(id: string) {
+    const rows = sessionSubtreePostOrder(this.sessions, id);
+    if (!rows.length) throw new Error(t('会话不存在: {{id}}', { id }));
+    if (this.archiveCleanupPending?.has(id) || this.deletingSessions?.has(id)) throw new Error(t('会话正在归档，请等待资源清理完成'));
+    const targets = rows.filter(s => !s.archived);
+    // 先检查整个子树，再开始改状态与释放资源。
+    for (const row of targets) {
+      if (row.type !== 'terminal') throw new Error(t('仅终端/工作会话支持归档'));
+      assertTaskWorktreeOperationIdle(this.config, row.id);
+    }
+    this.assertArchiveAllowed(targets);
+    return { rows, targets };
   }
 
   setArchived(id: string, archived: boolean, selectionHint?: ArchiveSelectionHint): SessionMeta {
@@ -2996,16 +3217,7 @@ export class SessionsService {
       this.subtreeCloseWaiters?.delete(id);
       return this.setArchivedOne(id, false);
     }
-    const rows = sessionSubtreePostOrder(this.sessions, id);
-    if (!rows.length) throw new Error(t('会话不存在: {{id}}', { id }));
-    if (this.archiveCleanupPending?.has(id) || this.deletingSessions?.has(id)) throw new Error(t('会话正在归档，请等待资源清理完成'));
-    const targets = rows.filter(s => !s.archived);
-    // 先检查整个子树，再开始改状态与释放资源。
-    for (const row of targets) {
-      if (row.type !== 'terminal') throw new Error(t('仅终端/工作会话支持归档'));
-      assertTaskWorktreeOperationIdle(this.config, row.id);
-    }
-    this.assertArchiveAllowed(targets);
+    const { rows, targets } = this.prepareArchive(id);
     this.transitionArchiveRows(targets, selectionHint);
     if (targets.length) this.startArchiveCleanup(targets);
     // 归档重试：子树过滤后已归档的目标会话不再走 setArchivedOne。任务 worktree 会话首次
@@ -3307,6 +3519,7 @@ export class SessionsService {
     this.emitSessionFactKind(s, 'session.activity');
     this.notifyBus.report({
       session: s,
+      snapshot: () => this.project(s),
       workspaceId: this.workspaceIdFor(s),
       prev: prevStatus,
       next: boardStatusOfSession(s),
@@ -3354,8 +3567,9 @@ export class SessionsService {
     };
   }
 
-  private integrateCtx(): SessionIntegrateCtx {
+  private integrateCtx(delivery?: DeliveryIntegration): SessionIntegrateCtx {
     return {
+      delivery,
       ...this.worktreeCtx(),
       awareness: this.awareness,
       emitRuntimeFacts: (facts) => this.emitRuntimeFacts(facts),
@@ -3438,10 +3652,14 @@ export class SessionsService {
     sessionId: string,
     opts?: IntegrateWorktreeOpts,
     initiatedBy: 'human' | 'scheduler' = 'scheduler',
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    delivery?: DeliveryIntegration
   ): ReturnType<typeof integrateSessionWorktree> {
     const row = this.peek(sessionId);
     if (!row) throw new Error('Session not found');
+    const bound = versionedDelivery(row);
+    if (bound && (!delivery || bound.operation?.kind !== 'integrate' || bound.operation.stage !== 'running'))
+      throw new Error('delivery_ref_required');
     const workspaceId = row.workspaceId ?? this.resolveWorkspaceId(row.cwd);
     const boundWorkspaceId = currentAgentWorkspaceId();
     if (!workspaceId || (initiatedBy === 'scheduler' && boundWorkspaceId && boundWorkspaceId !== workspaceId)) {
@@ -3453,6 +3671,8 @@ export class SessionsService {
     const rootsRevision = workspace?.rootsRevision;
     const assertCurrent = () => {
       signal?.throwIfAborted();
+      if (versionedDelivery(row) !== bound) throw new Error('stale_delivery');
+      delivery?.validate();
       const currentWorkspace = this.config.get().workspaces.find(item => item.id === workspaceId);
       if (!workspace || !currentWorkspace || currentWorkspace.rootsError || currentWorkspace.path !== workspacePath ||
         currentWorkspace.rootsRevision !== rootsRevision || this.peek(sessionId) !== row || taskWorktreeOwnership(row) !== ownership) {
@@ -3461,15 +3681,23 @@ export class SessionsService {
     };
     const optionsSnapshot = { ...opts };
     assertCurrent();
-    const repositories = await this.captureIntegrationRefs(row, optionsSnapshot.targetBranch);
-    assertCurrent();
+    let repositories: IntegrationRepositoryRefs[];
+    try {
+      repositories = await this.captureIntegrationRefs(row, optionsSnapshot.targetBranch);
+      assertCurrent();
+      if (bound && JSON.stringify(deliveryCandidateRefs(repositories, ownership)) !== JSON.stringify(bound.operation?.candidate))
+        throw new Error('stale_delivery: integration candidate changed.');
+    } catch (error) {
+      if (bound) throw new WorktreeIntegrationError(String(error), false);
+      throw error;
+    }
     const approvedIntegration = bindApprovedIntegration({ repositories }, assertCurrent);
     const options: IntegrateWorktreeOpts = { ...optionsSnapshot, initiatedBy, approvedIntegration };
     const current = this.get(sessionId);
     if (!current) throw new Error('Session not found');
-    if (usesTaskWorktreeLifecycle(current)) return integrateSessionWorktree(this.integrateCtx(), sessionId, options);
+    if (usesTaskWorktreeLifecycle(current)) return integrateSessionWorktree(this.integrateCtx(delivery), sessionId, options);
     const operation = beginTaskWorktreeOperation(this.config, sessionId, 'integrate');
-    try { assertCurrent(); return await integrateSessionWorktree(this.integrateCtx(), sessionId, options); }
+    try { assertCurrent(); return await integrateSessionWorktree(this.integrateCtx(delivery), sessionId, options); }
     finally { operation.release(); }
   }
 
@@ -3514,6 +3742,7 @@ export class SessionsService {
     // （needs_you/done 触发规则见 shared/notifyDecision）
     this.notifyBus.report({
       session: s,
+      snapshot: () => this.project(s),
       workspaceId: this.workspaceIdFor(s),
       prev: prevStatus,
       next: nextStatus,
@@ -3539,6 +3768,7 @@ export class SessionsService {
     if (!s) return;
     if (s.phase?.value !== 'done' && s.phase?.value !== 'needs_you') return;
     delete s.phase;
+    delete s.reviewDeferred;
     delete s.liveStatus;
     this.persist();
     this.broadcast();
@@ -3560,6 +3790,12 @@ export class SessionsService {
       if (Date.now() - last < DIM_GATE_COOLDOWN_MS) return;
     }
     this.dimGateInFlight.add(s.id);
+    const started = versionedDelivery(s);
+    const gateCurrent = () => {
+      const current = versionedDelivery(s);
+      return !started || !!current && current.round === started.round && current.requirementsRef === started.requirementsRef &&
+        current.execution?.turnId === started.execution?.turnId && !s.archived && s.phase?.value === 'needs_you';
+    };
     this.dimGateLastRunAt.set(s.id, Date.now());
     const members = s.worktreeGroups?.groups.flatMap(group => [
       { cwd: group.path, branch: group.branch, baseBranch: group.baseBranch },
@@ -3577,13 +3813,17 @@ export class SessionsService {
       }
       return { at: Date.now(), trigger: 'needs_you' as const, results };
     })()
-      .then((snapshot) => { if (taskWorktreeOwnership(s) === fingerprint) this.applyDimensionGates(s.id, snapshot); })
+      .then((snapshot) => { if (gateCurrent() && taskWorktreeOwnership(s) === fingerprint) this.applyDimensionGates(s.id, snapshot); })
       .catch((e) => {
         // 门失败不挡 needs_you（fail-open）：留错误日志，看板按无门处理
         console.error('[sessions] 维度门执行失败', s.id, e);
-        this.applyDimensionGates(s.id, null);
+        if (gateCurrent()) this.applyDimensionGates(s.id, null);
       })
-      .finally(() => this.dimGateInFlight.delete(s.id));
+      .finally(() => {
+        this.dimGateInFlight.delete(s.id);
+        if (!gateCurrent() && !s.archived && s.phase?.value === 'needs_you') this.scheduleDimensionGates(s);
+        if (!s.archived && s.phase?.value === 'needs_you') this.broadcast();
+      });
   }
 
   /** 维度门结果落盘 + 广播；红灯另发编排事件（通知调度建议打回）与通知中心纠正条 */

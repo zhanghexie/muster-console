@@ -1257,3 +1257,19 @@ test('a durable thread tombstone hides unfinished or undeletable media but prese
   expect(await afterRevoke.readMedia(second, remoteImage)).toEqual(media);
   expect([...mockFiles.keys()].some(path => path.includes(idFor(first)))).toBe(false);
 });
+
+test('draft indicators use only the scoped index, even after a restart and when empty records remain', async () => {
+  const cache = new ConversationCache();
+  await cache.initialize([first, replacement]);
+  await cache.writeDraft(first, attachmentTarget, '我还没写完');
+  const [file] = await cache.writeAttachmentDraft(first, attachmentTarget, [diskAttachment('a', 'notes.txt', 'private')]);
+  mockFiles.delete(file!.uri);
+  const restart = new ConversationCache();
+  await restart.initialize([first, replacement]);
+  expect(restart.draftStatus(first, attachmentTarget)).toEqual({ text: true, attachments: true });
+  expect(restart.draftStatus(replacement, attachmentTarget)).toEqual({ text: false, attachments: false });
+  expect(mockFiles.has(file!.uri)).toBe(false);
+  await restart.writeAttachmentDraft(first, attachmentTarget, []);
+  await restart.writeDraft(first, attachmentTarget, '');
+  expect(restart.draftStatus(first, attachmentTarget)).toEqual({ text: false, attachments: false });
+});

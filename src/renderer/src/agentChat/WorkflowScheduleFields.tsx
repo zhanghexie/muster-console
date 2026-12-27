@@ -1,3 +1,4 @@
+import { Segmented } from '../components/settings/shared';
 import React from 'react';
 import { t } from '../../../shared/i18n';
 import { parseWorkflowSchedule, WORKFLOW_LIMITS, type WorkflowScheduleSessionMode } from '../../../shared/workflow';
@@ -66,11 +67,9 @@ export function WorkflowScheduleFields({ prefix, value, sessionMode, disabled, v
   const weekdays = [[1, t('周一')], [2, t('周二')], [3, t('周三')], [4, t('周四')], [5, t('周五')], [6, t('周六')], [0, t('周日')]] as const;
   return <fieldset className="workflow-schedule-fields">
     <legend>{t('定时触发')}</legend>
-    <div className="workflow-definition-field">
-      <label htmlFor={bind('frequency')}>{t('定时频率')}</label>
-      <CustomSelect id={bind('frequency')} ariaLabel={t('定时频率')} value={value.kind} placeholder={t('选择频率')}
-        disabled={disabled} menuEnabled={visible} ariaInvalid={error?.field === 'frequency'}
-        ariaDescribedBy={error?.field === 'frequency' ? errorId : undefined}
+    <div id={bind('frequency')} tabIndex={-1}>
+      {value.kind === 'invalid' && <p className="workflow-definition-warning">{t('现有规则无法识别，请重新选择定时频率。')}</p>}
+      <Segmented label={t('定时频率')} value={value.kind} disabled={disabled}
         options={[
           { value: 'none', label: t('不定时') }, { value: 'daily', label: t('每天') },
           { value: 'weekly', label: t('每周') }, { value: 'interval', label: t('固定间隔') }

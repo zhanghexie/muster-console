@@ -3,10 +3,12 @@
  *
  * 桌面调用是多位置参数、preload/主进程收单对象。漏打包会让 handler 解构出的
  * 字段全为 undefined——GUI 聊天消息静默发不出去 / 忙时误插话的根因。
- * 契约以 src/preload/index.ts 为准；纯函数便于 test/web-api-packing.mjs 守字段齐全。
+ * 已迁移的方法与 preload 共用 ipcRequests 或 agentSessionIpc 的编码器。
+ * test/web-api-packing.mjs 核对字段，test/unit/web-ipc-transport.spec.ts 验证实际传输。
  */
 
 import { abortPayload, planActionPayload, recallAbortedPayload, sessionPayloads } from './agentSessionIpc';
+import { extensionPackagePayload, extensionRefreshFlag, invokeChannels, preflightPayload, turnDiffPayload } from './ipcRequests';
 
 export type ArgPacker = (args: unknown[]) => unknown[];
 
@@ -21,6 +23,11 @@ function singlePayload<A extends unknown[]>(encode: (...args: A) => unknown): Ar
 }
 
 export const ARG_PACKERS: Record<string, ArgPacker> = {
+  [invokeChannels['turnChanges.diff']]: singlePayload(turnDiffPayload),
+  [invokeChannels['extensionCenter.list']]: singlePayload(extensionRefreshFlag),
+  [invokeChannels['extensionCenter.install']]: singlePayload(extensionPackagePayload),
+  [invokeChannels['extensionCenter.uninstall']]: singlePayload(extensionPackagePayload),
+  [invokeChannels['runtimes.preflight']]: singlePayload(preflightPayload),
   'agentSession:send': (a) => [withOpts({ sessionId: a[0], text: a[1], images: a[2] }, a[3])],
   'agentSession:setMode': singlePayload(sessionPayloads.setMode),
   'agentSession:setNativeConfig': singlePayload(sessionPayloads.setNativeConfig),

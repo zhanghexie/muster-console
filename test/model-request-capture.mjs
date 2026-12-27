@@ -19,7 +19,7 @@ const server = http.createServer(async (req, res) => {
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const baseUrl = 'http://127.0.0.1:' + server.address().port;
 try {
-  await build({ entryPoints: ['src/shared/modelRequest.ts', 'src/main/agent/piOutputLimit.ts', 'src/main/agentSession/modelRequestStore.ts', 'src/main/agentSession/drivers/pi/modelRequestCapture.ts'],
+  await build({ entryPoints: ['src/shared/modelRequest.ts', 'src/main/agent/piOutputLimit.ts', 'src/main/agent/piRequestFields.ts', 'src/main/agentSession/modelRequestStore.ts', 'src/main/agentSession/drivers/pi/modelRequestCapture.ts'],
     outdir: root, entryNames: '[name]', bundle: true, platform: 'node', format: 'esm', outExtension: { '.js': '.mjs' } });
   const { captureModelRequests } = await import(pathToFileURL(path.join(root, 'modelRequestCapture.mjs')));
   const { compressionFields, schedulerModelRequestId } = await import(pathToFileURL(path.join(root, 'modelRequest.mjs')));
@@ -27,6 +27,7 @@ try {
   const runtime = await ModelRuntime.create({ authPath: path.join(root, 'auth.json'), modelsPath: null,
     modelsStorePath: path.join(root, 'models'), allowModelNetwork: false, refreshOnCreate: false });
   const { useProviderOutputDefaults } = await import(pathToFileURL(path.join(root, 'piOutputLimit.mjs')));
+  const { configurePiRequestFields } = await import(pathToFileURL(path.join(root, 'piRequestFields.mjs')));
   const apis = ['openai-completions', 'openai-responses', 'anthropic-messages', 'mistral-conversations', 'azure-openai-responses', 'google-generative-ai'];
   useProviderOutputDefaults(runtime, apis.map(provider => ({ provider, id: 'fixture' })));
   const errors = [];
@@ -59,12 +60,20 @@ try {
       assert.deepEqual([...compressionFields(payload).values()], [checkpoint, excerpt], api + ' wire fields');
       const cap = p => p.max_completion_tokens ?? p.max_tokens ?? p.max_output_tokens ?? p.generationConfig?.maxOutputTokens;
       assert.equal(cap(payload), api === 'anthropic-messages' ? 512 : undefined, api + ' automatic');
+      assert.equal(payload.gateway, undefined, 'patches must not leak to another provider');
+      const select = configurePiRequestFields(runtime, runtime.getModel(api, 'fixture'),
+        { gateway: { api, enabled: true, remove: 1 }, ...(api === 'google-generative-ai' ? { generationConfig: { vendorFlag: true } } : {}) },
+        { ultra: { gateway: { stages: [1, 3], enabled: false, remove: null } } });
+      select('ultra');
       const count = bodies.length;
       await runtime.completeSimple(runtime.getModel(api, 'fixture'), {
         messages: [{ role: 'user', content: 'explicit output limit', timestamp: Date.now() }]
       }, { maxRetries: 0, timeoutMs: 5000, maxTokens: 257 });
       assert.ok(bodies.length > count);
       const limitedPayload = JSON.parse(bodies.at(-1));
+      assert.deepEqual(limitedPayload.gateway, { api, enabled: false, stages: [1, 3] }, api);
+      if (api === 'google-generative-ai') assert.equal(limitedPayload.generationConfig.vendorFlag, true);
+      select();
       assert.equal(cap(limitedPayload), 257, api + ' explicit');
       if (api === 'openai-completions') {
         assert.equal(limitedPayload.max_completion_tokens, 257);

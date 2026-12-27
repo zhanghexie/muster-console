@@ -42,6 +42,7 @@ assert.match(brief, /Respect explicit user instructions and existing tool permis
 // 0501efee（自动合入策略门）三处产品文案扩充后现为 2236 字符；上限留约 160 字符余量，
 // 再推入整段新规则时转红。
 assert.ok(intro.length < 2400, 'keep the static CLI introduction compact with the reminder workflow');
+assert.match(intro, /handoffs or integration requests.*deliveryRef from host\.sessions\.observe/);
 
 for (const input of [intro, brief]) {
   assert.match(input, /MUSTER_HOST=1/);

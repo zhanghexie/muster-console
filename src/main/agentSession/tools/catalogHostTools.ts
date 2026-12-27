@@ -7,6 +7,7 @@
  * 工具权限由原执行器及宿主可信身份边界判定。
  */
 import type { AppContext } from '../../context';
+import { currentGuiExecutionTurn } from '../../agent/agentScope';
 import { executeTool, serializeModelToolResult } from '../../capabilities/executor';
 import { getToolDef } from '../../capabilities/catalog';
 import { bindWorkerToolArgs } from '../../capabilities/workerBinding';
@@ -56,8 +57,10 @@ export function catalogHostTool(ctx: AppContext, dotName: string): GuiHostTool {
       const selfParams = { ...bound };
       delete selfParams.__actorSessionId;
       const executorArgs = route && targetName === dotName ? { ...args, params: selfParams } : bound;
+      const turn = currentGuiExecutionTurn();
       const result = await executeTool(ctx, targetName, JSON.stringify(executorArgs), {
         signal: exec.signal,
+        deliveryAuthority: turn?.sessionId && turn.sessionId === exec.sessionId ? turn.deliveryAuthority : undefined,
         // 会话作用域：asSubagent 等宿主自判场景据此取「父是谁」
         callingSessionId: exec.sessionId
       });

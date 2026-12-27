@@ -7,8 +7,8 @@
 export type FreeViewMode = 'status' | 'free';
 
 /** Global board filter dimensions. `null` in the layout means select all. */
-export type BoardFilterPanel = 'todo' | 'working' | 'needsYou' | 'done' | 'archived';
-export const BOARD_FILTER_PANEL_ORDER: BoardFilterPanel[] = ['todo', 'working', 'needsYou', 'done', 'archived'];
+export type BoardFilterPanel = 'todo' | 'working' | 'needsYou' | 'done' | 'attention' | 'other' | 'archived';
+export const BOARD_FILTER_PANEL_ORDER: BoardFilterPanel[] = ['needsYou', 'working', 'done', 'attention', 'todo', 'other', 'archived'];
 
 export interface FreePoint {
   x: number;

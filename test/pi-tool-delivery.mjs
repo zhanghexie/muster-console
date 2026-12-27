@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Agent } from '@earendil-works/pi-agent-core';
-import { AssistantMessageEventStream, Type } from '@earendil-works/pi-ai';
+import { AssistantMessageEventStream } from '@earendil-works/pi-ai';
+import { Type } from 'typebox';
 import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent';
 import { createSharedCompiler } from './helpers/shared-compile.mjs';
 import { removeWorkspaceFixture } from './helpers/workspace-fixture.mjs';
@@ -49,7 +50,7 @@ async function runFixture(options = {}) {
   const tool = { name: 'host_desktop_act', label: 'desktop', description: 'offline action fixture', parameters: Type.Object({}),
     async execute(id, _args, signal) {
       sdkToolSignal = signal;
-      assert.equal(signal, agent.signal, 'Pi 1.4.0 passes the active run signal into its tool');
+      assert.equal(signal, agent.signal, 'Pi passes the active run signal into its tool');
       known = await runtime.coordinator.run(context, async () => { effects++; return { fixture: 'acted' }; });
       assert.equal(known.outcome, 'known');
       output = JSON.stringify({ ok: true, result: known.value });

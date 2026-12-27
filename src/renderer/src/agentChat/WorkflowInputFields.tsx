@@ -1,4 +1,4 @@
-import React, { useId } from 'react';
+import React, { useId, useState } from 'react';
 import { t } from '../../../shared/i18n';
 import type { WorkflowGraphDefinition } from '../../../shared/workflowGraph';
 import { CustomSelect } from '../components/CustomSelect';
@@ -32,8 +32,14 @@ export function WorkflowInputFields({ inputs, mode, values, errors, busy, onChan
   onChange: (name: string, value: string | null) => void;
 }): React.JSX.Element {
   const prefix = useId();
+  const [filter, setFilter] = useState('');
+  const search = mode === 'default' && inputs.length > 6;
+  const matches = search ? inputs.filter(input => input.name.toLowerCase().includes(filter.toLowerCase()) || (Object.hasOwn(errors, input.name) && !!errors[input.name])) : inputs;
+  const types = { string: t('文本'), number: t('数字'), boolean: t('布尔值'), json: 'JSON' };
   return <div className="workflow-definition-fields">
-    {inputs.map(input => {
+    {search && <div className="workflow-definition-field"><input type="search" aria-label={t('查找参数')} placeholder={t('查找参数')} value={filter} onChange={event => setFilter(event.target.value)} /></div>}
+    {!matches.length && <small>{t('没有匹配的参数')}</small>}
+    {matches.map(input => {
       const id = `${prefix}-${input.name}`;
       const suppliedDefault = inputText(input);
       const raw = Object.hasOwn(values, input.name) ? values[input.name] : mode === 'default' ? suppliedDefault : undefined;
@@ -47,8 +53,9 @@ export function WorkflowInputFields({ inputs, mode, values, errors, busy, onChan
       return <div className="workflow-definition-field" key={input.name}>
         <div className="workflow-definition-label-row">
           <label htmlFor={id} data-workflow-input={input.name}>{input.name}</label>
-          {input.type !== 'boolean' && raw != null && <button type="button" className="btn tiny" disabled={busy}
-            aria-label={t('清除 {{name}}', { name: input.name })} onClick={() => onChange(input.name, null)}>{t('清除')}</button>}
+          <small className="workflow-parameter-type">{types[input.type]}</small>
+          {input.type !== 'boolean' && raw != null && <button type="button" className="bg-btn ghost" disabled={busy}
+            aria-label={t('清除 {{name}}', { name: input.name })} onClick={() => onChange(input.name, null)}>{mode === 'default' ? t('移除默认值') : t('清除')}</button>}
         </div>
         {input.type === 'boolean' ? <CustomSelect id={id} ariaLabel={input.name} value={raw ?? ''} disabled={busy}
           ariaInvalid={!!error} ariaDescribedBy={describedBy} onChange={change}

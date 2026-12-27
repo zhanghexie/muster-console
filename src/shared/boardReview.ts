@@ -2,7 +2,8 @@
  * 看板「需要你 / 待验收」纯函数（P12 + R4）。
  * 无 process：列过滤、验收快照、留痕拼接。
  */
-import { boardStatusOfSession, boardZoneOf, isGlobalBoardSession } from './boardStatus';
+import { currentBoardRequests, nextBoardItem } from './boardNext';
+import { boardStatusOfSession, isGlobalBoardSession } from './boardStatus';
 import { isDimensionGateRedSession } from './dimensionGates';
 import { t } from './i18n';
 import type { SessionMeta } from './types';
@@ -11,9 +12,25 @@ export type ReviewDecision = 'passed' | 'rejected' | 'deferred' | 'processed';
 
 export interface AcceptanceRecord {
   at: number;
-  decision: ReviewDecision;
+  decision: ReviewDecision | 'verified' | 'linked' | 'superseded' | 'amended';
+  round?: number;
+  deliveryRef?: string;
+  requirementsRef?: string;
+  actor?: 'scheduler' | 'human';
+  operationId?: string;
+  evidence?: string[];
+  candidate?: import('./workerDelivery').DeliveryCandidate[];
+  warnings?: string[];
+  judgments?: import('./workerDelivery').DeliveryJudgment[];
+  results?: import('./workerDelivery').DeliveryRepositoryResult[];
+  /** Expected members before an unversioned worktree is cleaned up. */
+  repositoryCount?: number;
   note?: string;
 }
+
+export type SessionAcceptance = Pick<AcceptanceRecord, 'at' | 'note' | 'actor' | 'results' | 'repositoryCount'> & {
+  decision: ReviewDecision;
+};
 
 export const ACCEPTANCE_LOG_MAX = 40;
 
@@ -30,10 +47,12 @@ export type BoardNeedsReason = 'approval' | 'question' | 'review' | 'failure' | 
 /** 用户注意与验收只看会话/审批状态；代理间未回信不产生人类待办或阻止验收。 */
 export function boardNeedsReason(s: SessionMeta, now = Date.now()): BoardNeedsReason | undefined {
   if (s.archived) return undefined;
+  const request = currentBoardRequests(s, now)[0];
+  if (request) return request.kind;
   const status = boardStatusOfSession(s, now);
   if (status === 'error') return 'failure';
   if (status === 'no_signal') return 'no_signal';
-  if (status === 'blocked') return 'approval';
+  if (status === 'blocked') return s.activity?.event === 'gui-user-question' ? 'question' : 'approval';
   if (status !== 'waiting') return undefined;
   if (s.activity?.kind === 'waiting_input') return 'question';
   return s.phase?.value === 'needs_you' ? 'review' : 'question';
@@ -44,7 +63,7 @@ export function canReviewSession(s: SessionMeta, now = Date.now()): boolean {
 }
 
 export function canCompleteAndArchiveSession(s: SessionMeta): boolean {
-  return !s.archived && ((canReviewSession(s) && !isDimensionGateRedSession(s)) || boardStatusOfSession(s) === 'done');
+  return !s.archived && !currentBoardRequests(s, Date.now()).length && ((canReviewSession(s) && !isDimensionGateRedSession(s)) || boardStatusOfSession(s) === 'done');
 }
 
 /**
@@ -64,9 +83,7 @@ export function isNeedsYouPeekSession(
 ): boolean {
   if (!isGlobalBoardSession(s)) return false;
   if (hiddenFromNeedsYouColumn(s)) return false;
-  if (s.reviewDeferred) return false;
-  if (gatedFromNeedsYouColumn(s, now)) return false;
-  return boardZoneOf(boardStatusOfSession(s, now)) === 'needsYou';
+  return nextBoardItem(s, now).group === 'needsYou';
 }
 
 export function appendAcceptanceLog(

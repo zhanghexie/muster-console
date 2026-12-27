@@ -27,11 +27,15 @@ export function useArchiveFlow(sessions: readonly SessionMeta[] = [], onDismiss?
     };
     setInFlight(count => count + 1);
     try {
-      const result = processed ? (active?.length ? window.api.sessions.markProcessed(session.id, active) : window.api.sessions.markProcessed(session.id))
+      const deliveryRef = session.workerDelivery?.deliveryRef;
+      const result = processed && deliveryRef
+        ? window.api.sessions.markProcessed(session.id, active?.length ? active : undefined, deliveryRef)
+        : processed ? (active?.length ? window.api.sessions.markProcessed(session.id, active) : window.api.sessions.markProcessed(session.id))
         : active?.length ? window.api.sessions.setArchived(session.id, archived, selectionHint, active)
           : selectionHint ? window.api.sessions.setArchived(session.id, archived, selectionHint)
             : window.api.sessions.setArchived(session.id, archived);
       void Promise.resolve(result).then(value => {
+        if (value?.ok === false) { report(value.error || value.message); return; }
         if (Array.isArray(value?.archiveConfirmation)) setPending({ session, selectionHint, active: value.archiveConfirmation, processed, hasWorktree });
       }).catch(report).finally(() => { applying.current.delete(session.id); setInFlight(count => count - 1); });
     } catch (error) { applying.current.delete(session.id); report(error); setInFlight(count => count - 1); }

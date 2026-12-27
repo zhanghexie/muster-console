@@ -7,9 +7,12 @@
  * 不再下载桌面代码（首屏体积见 docs/features/performance.md）；
  * 懒 chunk 加载期间保留 root 外的 HTML 品牌加载标记；真实树提交后 BootReady 移除。换表面 = 刷新页面（判定在加载时锁定）。
  */
+import { BootStatusBanner } from './components/BootStatusBanner';
 import { BootReady } from './components/BootReady';
 import React, { Suspense, useState, useSyncExternalStore } from 'react';
 import { useAsyncQuery } from './hooks/useAsyncQuery';
+import { useTimeoutAfter } from './hooks/useTimeoutAfter';
+import { BootFailure } from './components/BootFailure';
 import { useDocumentClass } from './hooks/useDocumentClass';
 import { useMobileSurface } from './mobile/useMobileSurface';
 import { PanelHistoryProvider } from './panelHistory';
@@ -20,7 +23,7 @@ import { isWebGateway } from './webGatewayEnvironment';
 import { getSetupModelIssue, type MoveSetup } from './onboarding/setupProgress';
 import { useSetupProgressRecord } from './onboarding/useSetupProgressRecord';
 import { useScopedState } from './hooks/useScopedState';
-import { bootStatusSnapshot, subscribeBootStatus } from './bootStatus';
+import { BOOT_WAIT_TIMEOUT_MS, bootStatusSnapshot, subscribeBootStatus } from './bootStatus';
 import { BrandBootLoader } from './components/BrandLoader';
 import { showTip } from './tips';
 import { t } from '../../shared/i18n';
@@ -33,7 +36,11 @@ const ExtensionDetachedWindow = React.lazy(() => import('./panels/ExtensionDetac
 /** 扩展独立窗口（加载时锁定，与表面判定同策略）：整个面板（iframe + AI 侧栏）一体。 */
 const detachedExtensionWindow = window.location.hash.startsWith('#extension-window');
 
-function DesktopSurface(): React.JSX.Element {
+function ready(surface: React.JSX.Element): React.JSX.Element {
+  return <><BootReady />{surface}</>;
+}
+
+function DesktopSurface(): React.JSX.Element | null {
   const { workspaces, activeWorkspaceId } = useWorkspaceStore();
   const { visibleSessions } = useSessionStore();
   const boot = useSyncExternalStore(subscribeBootStatus, bootStatusSnapshot);
@@ -42,38 +49,56 @@ function DesktopSurface(): React.JSX.Element {
   const hasWorkspace = workspaces.some(workspace => workspace.id === activeWorkspaceId);
   const hasSession = visibleSessions.some(session => session.type === 'terminal' && !!session.runtime &&
     !session.archived && !session.hidden && session.launchKind !== 'shell');
-  const { record: saved, deferred, progress, notice: setupNotice, setNotice: setSetupNotice, save: commit } =
-    useSetupProgressRecord(activeWorkspaceId !== null, workspaces.length > 0, hasWorkspace, hasSession);
+  const { record: saved, deferred, progress, checkingSandbox, notice: setupNotice, setNotice: setSetupNotice, save: commit } =
+    useSetupProgressRecord(activeWorkspaceId !== null, workspaces.length > 0, hasWorkspace ? activeWorkspaceId : null, hasSession);
   const [configuredModelOverride, setConfiguredModelOverride] = useScopedState<boolean | undefined>([progress], undefined);
+  const pending = activeWorkspaceId === null || checkingSandbox;
+  const [slowSnapshot, setSlowSnapshot] = useScopedState([pending], false);
+  useTimeoutAfter(pending ? BOOT_WAIT_TIMEOUT_MS : null, () => setSlowSnapshot(true));
+  const restart = (): void => {
+    setModelIssue(undefined);
+    commit({ step: 'tools', deferred: [] });
+  };
 
   const move: MoveSetup = (step, outcome) => {
+    if (step === 'done' && (progress !== 'finish' || !hasWorkspace || !saved?.virtualPracticed)) return;
     const remaining = outcome ? deferred.filter(item => item !== outcome.step) : [...deferred];
     if (outcome?.skipped) remaining.push(outcome.step);
     if (step !== 'model') setModelIssue(undefined);
-    commit({ step, deferred: remaining });
+    commit({
+      step, deferred: remaining,
+      ...(step !== 'tools' && saved?.toolsChecked && { toolsChecked: true }),
+      ...(saved?.virtualPracticed && { virtualPracticed: true }),
+      ...(step === 'workspace' && hasWorkspace && activeWorkspaceId && { existingWorkspaceId: activeWorkspaceId })
+    });
   };
 
   const configuredModelQuery = useAsyncQuery(progress === 'model' || progress === 'finish' ? [progress] : null,
     async () => !getSetupModelIssue((await window.api.config.get()).llm));
   const configuredModel = configuredModelOverride ?? configuredModelQuery.data ?? false;
 
-  if (activeWorkspaceId === null) {
-    return boot.phase === 'degraded' || boot.phase === 'failed' ? <DesktopApp onWorkspaceClosePendingChange={setClosingWorkspace} /> : <BrandBootLoader />;
-  }
+  if (boot.phase === 'failed') return ready(<BootFailure error={boot.error ?? t('工作台启动失败')} />);
+  if (boot.phase === 'degraded' || (pending && slowSnapshot)) return ready(<BootFailure waiting />);
+  // Preserve the original orbit through snapshot loading and lazy imports.
+  if (pending) return document.getElementById('boot-overlay') ? null : <BrandBootLoader />;
   // Keep the workbench alive until the close transaction releases its file views.
-  if (progress === 'done' && !workspaces.length && !closingWorkspace) return <WorkspaceRecovery />;
-  return <DesktopApp onWorkspaceClosePendingChange={setClosingWorkspace} setup={progress === 'done' ? undefined : {
+  if (progress === 'done' && !workspaces.length && !closingWorkspace) return ready(<WorkspaceRecovery onRestart={restart} />);
+  return ready(<DesktopApp onWorkspaceClosePendingChange={setClosingWorkspace}
+    onRestartSetup={progress === 'done' ? restart : undefined} setup={progress === 'done' ? undefined : {
       step: progress,
       deferred: [...deferred],
-      paused: saved?.paused,
       hasWorkspace,
       hasSession,
       configuredModel,
       notice: setupNotice ?? (progress === 'model' ? modelIssue?.message : undefined),
       modelSettingsItem: progress === 'model' ? modelIssue?.settingsItem : undefined,
       move,
-      onPause: () => commit({ step: progress, deferred: [...deferred], paused: true }),
-      onResume: () => move(progress),
+      onToolsChecked: () => commit({ step: 'model', toolsChecked: true, deferred: [...deferred] }),
+      onVirtualPracticed: () => {
+        if (progress === 'virtual' && saved?.toolsChecked && hasWorkspace) {
+          commit({ step: 'board', toolsChecked: true, virtualPracticed: true, deferred: [...deferred] });
+        }
+      },
       onModelReturn: async () => {
         try {
           const config = await window.api.config.get();
@@ -89,7 +114,7 @@ function DesktopSurface(): React.JSX.Element {
           else showTip(message, { tone: 'error' });
         }
       }
-    }} />;
+    }} />);
 }
 
 export function RootLayout(): React.JSX.Element {
@@ -100,7 +125,7 @@ export function RootLayout(): React.JSX.Element {
 
   return (
     <Suspense fallback={null}>
-      <BootReady />
+      {(detachedExtensionWindow || mobile || isWebGateway()) && <><BootReady /><BootStatusBanner /></>}
       {detachedExtensionWindow ? (
         <ExtensionDetachedWindow />
       ) : mobile ? (

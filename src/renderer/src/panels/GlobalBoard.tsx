@@ -62,14 +62,13 @@ interface Props {
 
 /**
  * 全局看板浮层：从窗口最上方滑下的居中面板（非全屏，约 3/4 屏宽）。
- * 「需要你」探出：任一会话进入 needsYou 区（blocked/waiting/error/no_signal，
- * 与看板同一套读时推导）后，面板从顶缘探出并上下轻浮，同时以 Beam 描边提醒。
+ * 新的待处理请求、需恢复或待验收事项触发顶缘探出。需核对的异常单独展示。
  * 探出区域任意位置点击、Enter/Space、顶栏图标钮、中键、快捷键均可展开；
  * 探出条和普通底栏共用数量摘要，不跳会话、不改变已读状态。
  * 展开后面板顶边贴在顶栏下沿，顶栏可点；
  * 持续语义：只要还有**未读**的 needsYou 项目就一直探出（展开/关闭看板都不打断提醒）；
  * 跳转到会话页（jumpToSession / sessions:reveal）即视为已读，全部已读探条收回、底栏未读数归零；
- * 会话重新进入需要你区是新边沿，清掉已读重新提醒；Esc 显式收起后等下一个新边沿
+ * 会话重新进入等你处理或待办身份变化时重新提醒。Esc 显式收起后等下一个新请求
  * 再探出；启动存量不触发（`suppressed` 初值 true，与已读集合是否落盘无关）。
  * 展开态点外空白关闭：仍有未压制的 needsYou 项则收回探条，否则完全隐藏；
  * 探出态点外不响应（提醒不能被顺手点掉）。
@@ -139,10 +138,10 @@ export function GlobalBoard({ open, onClose, onOpen, onOpenWorkerSettings }: Pro
 
   const peekText =
     unreadNeeds.length > 1
-      ? t('{{n}} 个项目需要你', { n: unreadNeeds.length })
+      ? t('{{n}} 项等你处理', { n: unreadNeeds.length })
       : unreadNeeds[0]
-        ? t('「{{name}}」需要你', { name: unreadNeeds[0].name })
-        : t('项目需要你');
+        ? t('「{{name}}」等你处理', { name: unreadNeeds[0].name })
+        : t('有事项等你处理');
 
   return (
     <div

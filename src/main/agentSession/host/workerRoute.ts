@@ -255,12 +255,14 @@ export function handleWorkerRouteFailure(host: HostCore, entry: SessionEntry, me
   }
 
   const owner = Symbol('worker-attempt');
+  const deliveryAuthority = entry.deliveryAuthority;
   const cancellation = new AbortController();
   entry.workerSwitch = owner;
   entry.workerSwitchAbort = cancellation;
   const current = (): boolean => {
     const session = host.ctx.sessions.get(entry.sessionId);
-    return entry.workerSwitch === owner && !entry.closed && !entry.clearing && !entry.abortRequested &&
+    return entry.workerSwitch === owner && (!deliveryAuthority || deliveryAuthority.isCurrent()) &&
+      !entry.closed && !entry.clearing && !entry.abortRequested &&
       host.entries.get(entry.sessionId) === entry && !!session && !session.archived && session.phase?.value !== 'done' &&
       session.cwd === originalCwd && session.worktreePath === originalWorktree && JSON.stringify(session.worktreeGroups ?? null) === originalGroups &&
       JSON.stringify(session.nativeConfig ?? null) === expectedNativeConfig &&

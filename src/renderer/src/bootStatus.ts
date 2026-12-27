@@ -1,6 +1,6 @@
 /**
  * 启动降级状态（X7-F01）：bootWait 15s 兜底超时后渲染层不再「当成功挂载了事」——
- * 以降级态挂载全量 UI 并在顶部横幅明示；主进程启动链真正收口（app:boot:ready 事件
+ * 桌面主窗口显示等待页，其他表面显示状态横幅。主进程启动链真正收口（app:boot:ready 事件
  * 或 bootWait promise 迟到 resolve）后转 ready，并广播 BOOT_REHYDRATE_EVENT 让
  * StoreProvider 重拉初始数据补齐「No handler registered」期间失败的快照。
  *
@@ -8,6 +8,8 @@
  * React 树外写入（超时/收口都发生在渲染周期之外），横幅组件经 useSyncExternalStore 订阅。
  */
 import type { BootResult } from '../../shared/boot';
+
+export const BOOT_WAIT_TIMEOUT_MS = 15_000;
 
 export type BootPhase = 'waiting' | 'degraded' | 'ready' | 'failed';
 

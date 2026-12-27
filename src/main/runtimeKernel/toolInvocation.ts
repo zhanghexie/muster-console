@@ -5,6 +5,9 @@ export interface ToolInvocation {
   sessionId: string;
   toolCallId: string;
   turnId?: string;
+  schedulerSessionId?: string;
+  remote?: boolean;
+  remoteScope?: string;
   actionId?: string;
 }
 const invocation = new AsyncLocalStorage<Readonly<ToolInvocation>>();

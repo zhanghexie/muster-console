@@ -1,5 +1,6 @@
 import { app, BrowserWindow, Menu, crashReporter, powerMonitor, powerSaveBlocker, shell, dialog, nativeTheme, screen, desktopCapturer, nativeImage, webContents, net } from 'electron';
 import { credentialCipher } from './credentialStorage';
+import { LocalProtection } from './accountSync/protection';
 import fs from 'node:fs';
 import path from 'node:path';
 import { controlRootFor } from '../shared/workspaceRoots';
@@ -95,7 +96,9 @@ import {
   bindSchedulerSituationContext,
   noteSchedulerSituationChanged
 } from './orchestrator/situationWriter';
-import { setDelegateSlotFreedListener } from './tasks/delegateQueue';
+import { attachDelegateQueue, setDelegateSlotFreedListener } from './tasks/delegateQueue';
+import { DelegateRecovery } from './tasks/delegateRecovery';
+import { hasStoredInitialAssignment } from './messages/assignment';
 import { setSettleNotifyListener } from './orchestrator/settleNotify';
 import { setAgentMessagesUserDataDir } from './metaAgent/messageStore';
 import { setDeclarationTrustUserDataDir } from './agent/declarationTrustStore';
@@ -560,6 +563,11 @@ app.whenReady().then(async () => {
   // 主进程自身可见文案（窗口标题/通知/对话框/错误串）随 config.locale；
   // 渲染层由 renderer/src/i18n.ts 独立接线（缓存先刷 + config 校正），不经此处
   applyLocaleSetting(config.get().locale, app.getLocale());
+  try {
+    config.attachModelProtection(new LocalProtection(credentialCipher('account-sync', getWindow)));
+  } catch {
+    dialog.showErrorBox(t('账号与同步'), t('已保护的模型密钥无法读取，请解锁系统凭据库并重启。原配置已保留。'));
+  }
 
   // ── 启动两段化：窗口先出（渲染层先显示内联骨架），重初始化后台串行 ──
   // 渲染层水合前 await app:boot:wait，保证所有 ipcMain.handle 已注册。
@@ -1290,8 +1298,19 @@ app.whenReady().then(async () => {
       orchEventPump = orchPump;
       runtimeKernel.scope.add(() => orchPump.shutdown());
       bindOrchestratorEventPump(orchPump);
+      // Queue recovery can only resume a remote request while the same pairing is still active.
+      const messagingDataDir = storage.resolve('app', 'messaging');
+      const messagingWorkbench = new WorkbenchMessagingHost(ctx);
+      const messagingBindings = new RemoteBindingService({
+        file: path.join(messagingDataDir, 'remote-bindings.json'),
+        dispatch: input => messagingWorkbench.handle(input),
+        releaseAuthorization: id => messagingWorkbench.releaseAuthorization(id)
+      });
+      ctx.isRemoteDeliveryAuthorized = scope => messagingBindings.isRemoteDeliveryAuthorized(scope);
       // 轻量动态工作流（W1）：waitFor 挂泵旁听点，进度以 workflow 事件进泵；
       // 未结束的 run 稍后续跑（等派活/会话等装配完成）
+      const delegateQueue = attachDelegateQueue(new DelegateRecovery(ctx, app.getPath('userData'), hasStoredInitialAssignment));
+      runtimeKernel.scope.add(() => delegateQueue.shutdown());
       const workerDelivery = new WorkerDeliveryService(ctx);
       ctx.workerDelivery = workerDelivery;
       runtimeKernel.scope.add(workerDelivery.attach());
@@ -1366,7 +1385,10 @@ app.whenReady().then(async () => {
         if (prev === 'working' && next === 'idle' && !s.hidden) orchPump.onTurnEnd(s.id);
       });
       // 普通邮件在空闲后合并提醒；订阅插话与一次性续接分别走各自的持久投递路径。
+      // Release only durable return reservations before starting the wake scanner.
+      await workerDelivery.recoverRounds('mail');
       const mailboxOwner = attachMailboxWakes(ctx);
+      void workerDelivery.recoverRounds('evidence').catch(error => console.error('[worker-delivery] recovery', error));
       mailboxOwnerRef = mailboxOwner;
       runtimeKernel.scope.add(() => mailboxOwner());
       const detachResumeWait = attachResumeWait(ctx, app.getPath('userData'));
@@ -1390,15 +1412,8 @@ app.whenReady().then(async () => {
         }
       };
       fsWatcherRef = fsWatcher;
-      const messagingDataDir = storage.resolve('app', 'messaging');
       // AI Office is an explicit task connector; IM channels remote the existing workbench.
       const messagingSessions = new MusterMessagingSessionHost(ctx);
-      const messagingWorkbench = new WorkbenchMessagingHost(ctx);
-      const messagingBindings = new RemoteBindingService({
-        file: path.join(messagingDataDir, 'remote-bindings.json'),
-        dispatch: input => messagingWorkbench.handle(input),
-        releaseAuthorization: id => messagingWorkbench.releaseAuthorization(id)
-      });
       const logicalChannels = new LogicalChannelService({
         file: path.join(messagingDataDir, 'logical-channels.sqlite'),
         workspaceIds: () => ctx.workspaces.list().map(workspace => workspace.id),
@@ -1504,6 +1519,7 @@ app.whenReady().then(async () => {
         disposeNodeRepl: disposeAllNodeRepl,
         backgroundTasks: { shutdown: () => bgTasksRef?.shutdown() },
         mailboxOwner,
+        delegateQueue,
         applyExtensions: () => runtimeKernel.apply({ id: 'muster.extensions', version: '1', apply: ({ domain }) => domain.register({
           id: 'extensions',
           dependsOn: ['background-tasks', 'mailbox-admission'],

@@ -1,5 +1,5 @@
 /**
- * 主进程是 CJS bundle：externalizeDepsPlugin 会把 dependencies 变成 require("pkg")。
+ * 主进程是 CJS bundle：build.externalizeDeps 会把 dependencies 变成 require("pkg")。
  * composition 静态 import 的 yaml 必须 exclude 打进 bundle；漏装或漏 exclude 时
  * 安装包一启动就「Cannot find module 'yaml'」。
  * 运行: node test/main-cjs-externals.mjs
@@ -20,8 +20,14 @@ assert.ok(pkg.dependencies?.yaml, 'yaml 须在 dependencies（打包生产依赖
 
 assert.match(
   viteCfg,
-  /externalizeDepsPlugin\(\s*\{[\s\S]*?exclude:\s*\[[^\]]*['"]yaml['"]/,
-  'yaml 须从 externalizeDepsPlugin exclude 打进 out/main/index.js；否则安装包 require("yaml") 在漏装/漏打包时启动即崩'
+  /externalizeDeps:\s*\{[\s\S]*?exclude:\s*\[[^\]]*['"]yaml['"]/,
+  'yaml 须从 build.externalizeDeps exclude 打进 out/main/index.js；否则安装包 require("yaml") 在漏装/漏打包时启动即崩'
+);
+
+assert.match(
+  viteCfg,
+  /externalizeDeps:\s*\{[^}]*include:\s*\[[^\]]*['"]@napi-rs\/canvas['"]/,
+  '原生 canvas 必须外置'
 );
 
 let yamlResolved;

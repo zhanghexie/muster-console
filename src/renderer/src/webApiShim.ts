@@ -15,6 +15,7 @@
 import { IPC_EVENT_CHANNELS } from '../../shared/ipcEvents';
 import { parseSessionStatusPush, type SessionStatusPush } from '../../shared/webPush';
 import { packInvokeArgs } from '../../shared/webApiPacking';
+import { invokeChannels } from '../../shared/ipcRequests';
 import type { WorkspaceFileRef } from '../../shared/types';
 import {
   HEARTBEAT_INTERVAL_MS,
@@ -60,9 +61,12 @@ export function subscribeSessionStatusPush(listener: (p: SessionStatusPush) => v
   return activeSocket ? activeSocket.subscribeSessionStatusPush(listener) : () => {};
 }
 
-/** invoke 通道名不等于 ns:method 的例外（其余默认 ns:method） */
+/** 桌面共用的请求通道和 Web 特例。其余方法默认 ns:method。 */
 const CHANNEL_OVERRIDES: Record<string, string> = {
+  ...invokeChannels,
   'sessions.delegate': 'tasks:delegate',
+  'sessions.observeDelegations': 'tasks:observeDelegations',
+  'sessions.cancelDelegation': 'tasks:cancelDelegation',
   'agentSession.historyRange': 'agentSession:getHistoryRange',
   'agentSession.listCodexModels': 'codex:listModels',
   'workspaces.listFiles': 'workspace:listFiles',

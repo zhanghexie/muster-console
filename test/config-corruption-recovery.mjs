@@ -58,14 +58,15 @@ try {
   migrated.update({ openai: previousDeepSeek });
   assert.deepEqual(new ConfigManager().get().openai, previousDeepSeek, 'legacy updates can configure the first model');
 
-  // 1) 损坏文件：含机密的半截 JSON → .bad 现场保留 + 诊断日志 + 回默认不抛
-  fs.writeFileSync(path.join(userData, 'config.json'), '{"openai":{"apiKey":"sk-CORRUPT-SECRET"},"broken":', 'utf8');
+  // 1) 损坏文件：含机密的非法 JSON → .bad 现场保留 + 诊断日志 + 回默认不抛
+  fs.writeFileSync(path.join(userData, 'config.json'), '{"apiKey":sk-CORRUPT-SECRET}', 'utf8');
   const mgr = new ConfigManager();
   assert.equal(mgr.get().openai.apiKey, '', '损坏后内存回落默认空 Key');
   const bads = fs.readdirSync(userData).filter((f) => f.startsWith('config.json.') && f.endsWith('.bad'));
   assert.equal(bads.length, 1, `必须恰好保留一个 .bad 现场副本，实际: ${bads}`);
   assert.ok(fs.readFileSync(path.join(userData, bads[0]), 'utf8').includes('sk-CORRUPT-SECRET'), '.bad 副本含原机密可人工找回');
   assert.ok(errors.some((e) => e.includes('损坏')), '必须输出损坏诊断日志');
+  assert.ok(!errors.join(' ').includes('sk-CORRUPT'), 'JSON.parse 的原文片段不能进入日志');
 
   // 2) 正常路径：带 BOM 的有效配置照常加载（既有行为不回退）
   errors.length = 0;

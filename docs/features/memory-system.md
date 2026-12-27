@@ -48,7 +48,7 @@ GUI/PTY执行器通过`callingSessionId`绑定会话ALS，记忆入口优先据�
 
 ## 专用 Pi 会话
 
-`curator/pi.ts` 使用真正的 Pi SDK `createAgentSession`，purpose 固定为 memory。资源加载器显式返回空 skills、AGENTS 文件、prompt templates、extensions、packages、themes；关闭 SDK 自动压缩、自动重试、遥测与图片，禁用内置文件/Shell工具。会话创建后再次核对实际工具目录，只允许以下五个工具：
+`curator/pi.ts` 使用真正的 Pi SDK `createAgentSession`，purpose 固定为 memory。资源加载器显式返回空 skills、AGENTS 文件、prompt templates、extensions、packages、themes；关闭 SDK 自动压缩、自动重试、分析统计与图片，禁用内置文件/Shell工具。Pi 1.10.0 已移除安装遥测和对应的 `enableInstallTelemetry` 设置。会话创建后再次核对实际工具目录，只允许以下五个工具：
 
 | 工具 | 职责 |
 |---|---|

@@ -69,7 +69,7 @@ try {
     const pump = makePump(() => now + 90 * 60_000); pump.tickGuards();
     assert.equal(pump.peek('ws').filter(e => e.kind === 'heartbeat_stale').length, 0);
     assert.equal(launches, 0, 'loading/observing/scanning must not spawn a TUI');
-    pump.stop();
+    await pump.shutdown();
   }
   assert.equal(service.sessions.find(s => s.id === 'working').lifecycle, 'working', 'history remains for interrupt snapshots');
   await service.select('working');
@@ -105,7 +105,7 @@ try {
     row.activity = activity;
     assert.equal((await new PipelineStallScanner({ ctx }).scanOnce(now)).facts.filter(f => f.data.stalled).length, 0);
     const pump = makePump(); pump.tickGuards();
-    assert.equal(pump.peek('ws').filter(e => e.kind === 'heartbeat_stale').length, 0); pump.stop();
+    assert.equal(pump.peek('ws').filter(e => e.kind === 'heartbeat_stale').length, 0); await pump.shutdown();
   }
   row.activity = { kind: 'active', ts: old };
   ctx.agentSessions.isBusy = () => true;
@@ -130,12 +130,13 @@ try {
   assert.ok(state.fired[`heartbeat_stale:ws:${row.id}`]);
   clock += stall * 3; pump.onFsChanged('ws', ['some-other-worker.txt']); pump.tickGuards();
   assert.equal(pump.peek('ws').find(e => e.kind === 'heartbeat_stale').ts, alert.ts);
-  pump.stop(); pump = makePump(() => clock, guardDir); pump.tickGuards();
-  assert.equal(pump.peek('ws').filter(e => e.kind === 'heartbeat_stale').length, 0);
+  await pump.shutdown(); pump = makePump(() => clock, guardDir); pump.tickGuards();
+  assert.deepEqual(pump.peek('ws').filter(e => e.kind === 'heartbeat_stale'), [alert], 'resume the same alert pending delivery');
   outputAt = clock; pump.tickGuards();
   clock += stall + 1; pump.tickGuards();
   assert.equal(pump.peek('ws').filter(e => e.kind === 'heartbeat_stale').length, 1, 'real fresh output permits a later distinct stall');
-  pump.stop();
+  assert.notEqual(pump.peek('ws').find(e => e.kind === 'heartbeat_stale').id, alert.id);
+  await pump.shutdown();
 
   // The candidate list may become stale while the previous notification is delivered.
   const changing = [{ ...row, id: 'first', phase: undefined, runtimePresence: 'running', lastOutputAt: old },

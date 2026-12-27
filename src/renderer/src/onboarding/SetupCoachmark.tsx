@@ -150,7 +150,9 @@ export function SetupCoachmark({ target, fallbackTarget, title, children, progre
     const controls = () => {
       const selector = 'button:not(:disabled), a[href], input:not(:disabled), textarea:not(:disabled), select:not(:disabled), [tabindex="0"]';
       const anchor = activeAnchor.current;
-      return [...(anchor?.matches(selector) ? [anchor] : []), ...Array.from(anchor?.querySelectorAll<HTMLElement>(selector) ?? []), ...Array.from(card.current?.querySelectorAll<HTMLElement>(selector) ?? [])]
+      // A page used as a single practice control may contain a full workbench.
+      const nested = focusTarget === true ? [] : Array.from(anchor?.querySelectorAll<HTMLElement>(selector) ?? []);
+      return [...(anchor?.matches(selector) ? [anchor] : []), ...nested, ...Array.from(card.current?.querySelectorAll<HTMLElement>(selector) ?? [])]
         .filter(node => !node.closest('[hidden], [inert], [aria-hidden="true"]') && getComputedStyle(node).display !== 'none' && getComputedStyle(node).visibility !== 'hidden');
     };
     const focusFirst = () => controls()[0]?.focus({ preventScroll: true });
@@ -184,7 +186,7 @@ export function SetupCoachmark({ target, fallbackTarget, title, children, progre
       document.removeEventListener('focusin', onFocus, true);
       document.removeEventListener('keydown', onKey, true);
     };
-  }, [lockOutside, allowBoardToggle, geometry !== null, target, fallbackTarget, onDismiss]);
+  }, [lockOutside, allowBoardToggle, geometry !== null, target, fallbackTarget, focusTarget, onDismiss]);
 
   const box = geometry ?? lastGeometry.current;
   if (!presence.mounted || !box) return null;

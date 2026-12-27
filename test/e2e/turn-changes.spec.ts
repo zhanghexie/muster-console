@@ -1,5 +1,5 @@
-/** Production turn snapshot + IPC handlers + preload + React card in an isolated Electron window.
- * A deterministic writer replaces the model; no network, user profile or project files are changed.
+/** Production turn snapshot + IPC handlers + preload + Web gateway + React card.
+ * Isolated profile, deterministic writer and loopback only. No external services.
  */
 import { test, expect, _electron as electron } from '@playwright/test';
 import fs from 'node:fs';
@@ -23,6 +23,7 @@ test('轮末 Diff 经真实 IPC 展示，并发冲突只在回退时提示', asy
     import fs from 'node:fs'; import path from 'node:path';
     import { beginFileChanges, finishFileChanges } from ${source('src/main/agentSession/host/fileChanges.ts')};
     import { registerTurnChangesIpc } from ${source('src/main/turnChanges/ipc.ts')};
+    import { WebAccessServer } from ${source('src/main/webAccess/server.ts')};
     import { turnChanges } from ${source('src/main/turnChanges/runtime.ts')};
     import { sourcePathKey } from ${source('src/main/workspacePaths.ts')};
     fs.mkdirSync(path.join(__dirname, 'profile'), { recursive: true });
@@ -71,6 +72,19 @@ test('轮末 Diff 经真实 IPC 展示，并发冲突只在回退时提示', asy
       const summary = message.turnChanges;
       fs.writeFileSync(path.join(work, 'later.txt'), 'new\\nmy later edit\\n');
       registerTurnChangesIpc(ctx);
+      // The second window has no preload. Its only route to the snapshot is
+      // the production WebSocket gateway, with a disposable token and port.
+      (globalThis as any).__openWebReview = async () => {
+        const gateway = new WebAccessServer();
+        (gateway as any).startMobile = () => {}; // No device pairing or external signaling in this fixture.
+        (gateway as any).printUrls = () => {};
+        const remote = new BrowserWindow({ show: false, webPreferences: { sandbox: true, contextIsolation: true } });
+        (globalThis as any).__closeWebReview = async () => { remote.destroy(); await gateway.stop(); };
+        await gateway.start(ctx);
+        const { running, disabledReason, port, token } = gateway.getStatusInfo();
+        if (!running) throw new Error(disabledReason);
+        await remote.loadFile(path.join(__dirname, 'web.html'), { query: { token, ws: 'ws://127.0.0.1:' + port + '/ws' } });
+      };
       (globalThis as any).__simulateFileCollision = async () => {
         fs.writeFileSync(path.join(work, 'concurrent.txt'), 'old');
         const entries = ['a', 'b'].map(id => ({ sessionId: 'collision-' + id, cwd: work, messages: [{ id: 'collision-message-' + id, role: 'assistant', parts: [], ts: Date.now() }], closed: false, injections: [], compactions: [] }));
@@ -152,10 +166,13 @@ test('轮末 Diff 经真实 IPC 展示，并发冲突只在回退时提示', asy
     buildSync({ entryPoints: [main], outfile: path.join(dir, 'main.cjs'), platform: 'node', format: 'cjs',
       bundle: true, packages: 'external' });
     buildSync({ entryPoints: [path.join(root, 'src/preload/index.ts')], outfile: path.join(dir, 'preload.cjs'), platform: 'node', format: 'cjs', bundle: true, external: ['electron'] });
+    buildSync({ entryPoints: [path.join(root, 'src/renderer/src/webApiShim.ts')], outfile: path.join(dir, 'web.js'), platform: 'browser', format: 'iife', bundle: true });
+    fs.writeFileSync(path.join(dir, 'web.html'), '<!doctype html><body><script src="web.js"></script></body>');
     buildSync({ entryPoints: [renderer], outfile: path.join(dir, 'renderer.js'), platform: 'browser', format: 'iife', bundle: true, jsx: 'automatic', loader: { '.woff2': 'file', '.woff': 'file' }, define: { 'process.env.NODE_ENV': '"production"' } });
     const env: Record<string, string> = {};
     for (const [key, value] of Object.entries(process.env)) if (value !== undefined) env[key] = value;
     for (const key of ['ELECTRON_RUN_AS_NODE', 'ELECTRON_RENDERER_URL', 'NODE_OPTIONS']) delete env[key];
+    Object.assign(env, { MUSTER_WEB: '1', MUSTER_WEB_HOST: '127.0.0.1', MUSTER_WEB_PORT: '0' });
     app = await electron.launch({ executablePath: electronPath, args: [path.join(dir, 'main.cjs')], env });
     const win = await app.firstWindow();
     expect(await app.evaluate(() => !!(globalThis as any).__preparationObserved.id)).toBe(true);
@@ -172,6 +189,24 @@ test('轮末 Diff 经真实 IPC 展示，并发冲突只在回退时提示', asy
     const listed = await win.evaluate(() => window.api.turnChanges.list({ kind: 'gui', id: 'fixture-session' }));
     expect(listed.ok).toBe(true); expect(listed.entries).toHaveLength(2);
     expect(listed.entries.find(entry=>entry.target.messageId==='cold-message')?.summary.warnings).not.toHaveLength(0);
+    const readDiff = (messageId: string) =>
+      window.api.turnChanges.diff({ kind: 'gui', id: 'fixture-session', messageId }, 'safe.txt');
+    try {
+      const [web] = await Promise.all([
+        app.waitForEvent('window'),
+        app.evaluate(() => (globalThis as any).__openWebReview())
+      ]);
+      const diff = await web.evaluate(readDiff, 'fixture-message');
+      expect(diff).toEqual(await win.evaluate(readDiff, 'fixture-message'));
+      expect(diff.ok).toBe(true);
+      expect(diff.diff).toContain('-old');
+      expect(diff.diff).toContain('+new');
+      const removed = await web.evaluate(readDiff, 'removed');
+      expect(removed.ok).toBe(false);
+      expect(removed).toEqual(await win.evaluate(readDiff, 'removed'));
+    } finally {
+      await app.evaluate(() => (globalThis as any).__closeWebReview?.());
+    }
     const card = win.locator('.turn-changes-card');
     await card.getByRole('button', { name: /safe.txt/ }).hover();
     await expect(win.locator('.turn-diff-preview .diff-code').filter({ hasText: 'new' })).toBeVisible();

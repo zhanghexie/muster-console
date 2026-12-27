@@ -40,7 +40,6 @@ export default defineConfig({
     // vmThreads：每个 spec 仍是独立 vm 上下文（隔离不变），但 jsdom 等模块跨文件复用，
     // 全套 28s → 17s。--no-isolate 更快但会让 175 个用例互相污染，不可用。
     pool: 'vmThreads',
-    minWorkers: 1,
     maxWorkers: testJobs(),
     // 仅 `npm run test:coverage`（--coverage）时生效；未覆盖清单由 scripts/coverage-report.mjs 出
     coverage: {

@@ -65,7 +65,7 @@ beforeAll(async () => {
   (Element.prototype as { scrollIntoView?: () => void }).scrollIntoView = () => {};
 });
 
-function makeServices(): SelectionMenuServices & { tip: ReturnType<typeof vi.fn> } {
+function makeServices(): SelectionMenuServices {
   return { tip: vi.fn(), insertComposer: vi.fn(), openFile: vi.fn() };
 }
 

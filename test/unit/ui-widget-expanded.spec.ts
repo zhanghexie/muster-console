@@ -4,6 +4,12 @@ import { runtimeFixture } from './helpers/ui-runtime-fixture';
 import { UI_WIDGET_STATE_MAX_BYTES } from '../../src/shared/uiWidgetProtocol';
 
 describe('expanded interactive UI runtime', () => {
+  it('keeps jsdom script errors local to the widget fixture', async () => {
+    const broken = await runtimeFixture('<script>throw new Error("widget fixture failure")</script>');
+    expect(broken.errors).toEqual([expect.stringContaining('widget fixture failure')]);
+    expect((await runtimeFixture('')).errors).toEqual([]);
+  });
+
   it('supports string/array functions and strict equality without eval or prototype access', async () => {
     const { api } = await runtimeFixture('');
     const values: any = { a: '2', rows: [{ status: 'done' }, { status: 'todo' }], title: 'Alpha' };

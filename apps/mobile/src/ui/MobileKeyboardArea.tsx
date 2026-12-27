@@ -18,6 +18,10 @@ function keyboardTop() {
   return Keyboard.metrics()?.screenY ?? Infinity;
 }
 
+export function useMobileKeyboardVisible() {
+  return useSyncExternalStore(subscribeKeyboard, keyboardTop) !== Infinity;
+}
+
 function AndroidKeyboardArea(props: Props) {
   const { top } = useSafeAreaInsets();
   const [height, setHeight] = useState(0);

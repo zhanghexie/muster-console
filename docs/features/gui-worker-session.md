@@ -87,6 +87,8 @@ Windows 启动内置 Pi 时，守护程序打开目标进程后、分配 Job 前
 
 ### 内置 Driver 的当前边界
 
+Core 从宿主的私有 Pi Worker 通道接收当前连接所需的凭据与服务商摘要。`agent/piRuntimeCredentials.ts` 校验服务商和目标配置后，通过只读 `CredentialStore` 按当前 ID 取用。凭据不进入任务、命令行、渲染层事件或 Worker 日志。配置变化时重新准备连接，详见[模型服务商](model-providers.md)。
+
 - 内置 Pi 运行在受管子进程；各 GUI 协议由对应内置 Driver 适配，宿主工具调用走统一网关。
 - 所有 GUI Agent 的续接均复用普通 send，`waitFor` 不要求唤醒能力声明。Driver 只声明可选的忙时插话/快照抢占：内置 Pi 支持可信宿主事件原生隐藏插话，Codex GUI 使用快照后中断及同会话发送；没有抢占能力就等空闲。Host 按当前已发送输入关联的启动、正文/思考/工具活动或成功终态确认续接，排除准备期、旧连接、错误和取消；Pi 插话以隐藏消息进入原生上下文的回执确认。详见 [会话续接与抢占投递](resume-wait.md)。
 - GUI 用户插话被接入接受后建立新桌面回合，沿用当前引擎回合的工作区快照；插话期间会话转移不能让旧引擎借新工作区签发续接来源。
@@ -238,7 +240,7 @@ GUI 每次开始回合同步捕获 `WorkspaceExecutionContext`：工作区 ID/�
 - **审批与提问**：输入区展示带截止时间的待处理卡。转写用请求到达时的 `anchorPartIndex` 插入答复、审批决定或超时结果。回合出错、流中断或宿主恢复时结算遗留等待。执行物化和冷范围读取分别消毒，范围页保留绝对位置。恢复还会处理 queued 标记、空壳 assistant 与 Cursor task 的历史碎片。 [会话提问与审批](human-interactions.md)
 - **工具卡收口兜底**：回合结束时把仍在运行的工具卡终态化为 cancelled；恢复历史时也把遗留 running 卡标为 cancelled。回归 `test/gui-tool-sweep.mjs`。
 - **邮箱确认**：宿主内部传入 mailbox 时，空闲发送等待当前 executionTurnId 和消息 ID 对应的原生回执。普通聊天仍在写入历史后立即返回。启动失败可复用原历史行，远程用户回合期间暂缓。见 [会话邮箱](session-mailbox.md)。
-- **回合中续发**：Host 先按 `getChatCapabilities(runtimeId).steer` 判断当前 GUI 是否声明真实 turn-scoped steer；只有声明支持的用户「立即」才调用 driver 的 `receiveMessage`，并且必须返回 `steered` 才算成功。Harness 自己的 `queued` 不满足用户插话合同，普通后续消息统一进入工作台队列；宿主邮箱仍可按自己的 RuntimeMessage 合同使用原生队列。内置 Pi GUI 的用户插话经 Pi SDK `steer()` 进入当前回合；`idleOnly` 等待空闲后重新确认。外部 Pi、其他引擎按各自能力处理。聊天输入框普通发送传 `steerOnBusy: false`，忙时一律排队；显式「立即」在确认不支持原生插话时返回 `steerUnsupported`，消息尚未入队，由 GUI 兜底弹窗选择邮箱或中断后发送，详见 [send-queue-panel.md](send-queue-panel.md)。兜底选择中断后发送时保留宿主队列，替代消息受理后再摘掉原排队条目，避免中止收口自动派发造成重复。用户点停止是唯一用户 abort 源；连接建立期停止会补停并阻止迟到发送。关闭、释放或清空会等待会话级进程回收屏障；无法确认时明确报错并阻止新的写入者。
+- **回合中续发**：Host 先按 `getChatCapabilities(runtimeId).steer` 判断当前 GUI 是否声明真实 turn-scoped steer；只有声明支持的用户「立即」才调用 driver 的 `receiveMessage`，并且必须返回 `steered` 才算成功。Harness 自己的 `queued` 不满足用户插话合同，普通后续消息统一进入工作台队列；宿主邮箱仍可按自己的 RuntimeMessage 合同使用原生队列。内置 Pi GUI 的用户插话经 Pi SDK `steer()` 进入当前回合。`workerEngine.ts` 默认把待处理插话一起交给下一次模型请求，保留消息顺序与独立转写。模式可通过 `piSettings.steeringMode` 指定逐条投递。`idleOnly` 等待空闲后重新确认。外部 Pi、其他引擎按各自能力处理。聊天输入框普通发送传 `steerOnBusy: false`，忙时一律排队；显式「立即」在确认不支持原生插话时返回 `steerUnsupported`，消息尚未入队，由 GUI 兜底弹窗选择邮箱或中断后发送，详见 [send-queue-panel.md](send-queue-panel.md)。兜底选择中断后发送时保留宿主队列，替代消息受理后再摘掉原排队条目，避免中止收口自动派发造成重复。用户点停止是唯一用户 abort 源；连接建立期停止会补停并阻止迟到发送。关闭、释放或清空会等待会话级进程回收屏障；无法确认时明确报错并阻止新的写入者。
 - **网络/传输中止自动续作（2026-09-17）**：Host 对在飞回合的 `error` / `send` reject 走 `planGuiTurnRetry`（`src/main/agent/turnRetry.ts`），按错误文案分类而不是按 runtime 特判。明确标记为投递状态未知的错误优先停止自动重发、保留排队并提示核对引擎历史；分叉上下文另有持久化状态保护。其余命中 `ECONNRESET` / `ECONNREFUSED` / `ETIMEDOUT` / `[aborted]` / `AbortError` 等网络类：符合续作条件时保持 busy、指数退避（缺省 3 次、2s 起步封顶 30s，`AppConfig.guiTurnRetry` 可配）。尚无进度时，只有适配器明确证明消息未提交才重发原文，否则暂停自动重发；已有思考/正文/工具则向引擎注入续作提示（不重放已执行工具）。用户点停止、401/额度等确定性错误不续作。续作等待期不推 `busy:false`，调度看不到假「回合结束」。用尽后 `outcome=network_error` → `onTurnFailed` → 编排事件 `turn_error`（仅 orchestrated 会话），且不 drain 排队。既有回归文件见 `test/turn-retry.mjs`、`test/gui-host-lifecycle.mjs` 和 `test/orchestrator-turn-end.mjs`；本轮未运行。
 - **队列状态一致性**（2026-08-31 返修）：派发出队时清掉原消息的 `queued` 标记并透传 `images`；`cancelQueued` 除 sync 外补推 `busy`（队列深度）；渲染层排队胶囊**从消息派生**（`messages.filter(queued)`），主进程漏推/重挂载都不会滞留。
 - **回合中拆连接兜底**：busy 中切模式/切模型会 close driver——事件源消失后 `turn-complete` 永远不来，`consumeEvents` 的 finally 对「连接已为 null 且 busy」强制收口（标错误 + finishTurn），否则 busy 永久卡死（后续消息只进队列、abort 变 no-op）。下轮 send 重连接力。
@@ -417,7 +419,7 @@ Muster Core connect 用工作台 `resolveLlmConfigWithReload` 解析服务商和
 
 调度直接或经父 Worker 派活时，调度有权调整范围、验收口径及实现细节。任务疑问通过 `host.mail.send` 发给调度或父会话。隔离树交付就绪后调用 `requestIntegrate`，由工作区调度决定是否合入。推送、发布、凭据修改、数据删除和对外发送仍需明确授权。详情见 [Worker 创建与任务投递](worker-inject.md#调度权威与不可逆动作边界)。
 
-已注册 `host.sessions.create` 时，首条宿主说明提示 Worker 可把独立子任务交给子代理，传 `asSubagent: true`、`task` 和显式 `isolation`。可用 `inherit: true` 沿用父会话启动设置，也可传 `target: {targetRef}` 选择具体 Harness 和模型。「完全访问」的 Muster Core 父会话可在当前来源使用精确引用启动跨 Harness 子代理。完整创建用法见 [Worker 创建与任务投递](worker-inject.md)。
+已注册 `host.sessions.create` 时，首条宿主说明提示 Worker 可把独立子任务交给子代理，传 `asSubagent: true`、`task` 和显式 `isolation`。可用 `inherit: true` 沿用父会话启动设置，也可传 `target: {targetRef}` 选择具体 Harness 和模型。按档位创建时传 `target: {tierId}`。默认关闭「配置权限」时，任何接入该工具的父会话均可在当前来源直接启动跨 Harness 子代理。完整创建用法见 [Worker 创建与任务投递](worker-inject.md)。
 
 宿主说明按实际注册的工具提供状态上报、邮件、隔离交付和记忆等调用提示。项目指令由各 Harness 自己加载，工具参数随注册定义提供。模式 persona 和扩展提示、记忆与模式钩子按各自入口运行。目录快照通过 `cwd` 和源根 ID 引用已列出的路径，可读写范围、额外只读范围及隔离映射各自列出。全局行为规约从设置读取并原样附加。任务气泡显示正文，省略宿主标记的派活前缀。开启 [Harness 透明](trajectory-view.md) 后，预览省略成对的 automatic 宿主块。完整文本仍由发送记录保留，图片继续使用附件视图。
 
@@ -474,7 +476,7 @@ test/integration/claude-driver-owner-live.mjs  显式真实 SDK 握手/关闭验
 | 宿主工具 | Worker 常驻清单（含 browser.run、bgtasks；R5 后无发现层）经 **SDK 官方进程内 MCP 通道**（`createSdkMcpServer`+`tool()`，server 名 `muster`，点号→下划线，引擎侧名 `mcp__muster__sessions_setStatus`）；工具 handler 内过与 Cursor customTools 同一套 `decideToolCallPermission`（default 的日常 shell 自动执行，ask/plan 探索按只读门限制，用户显式规则仍有效）；目录列引擎实际名（`hostToolNamePrefix`），与 `tools/registry.ts` 注册面同源。原生 `AskUserQuestion` 禁用（headless 下必自拒）；**`host.ask` 经同一 MCP 通道接入工作台提问交互**（与 Core/ACP 共用）。**pty CLI 入站 stdio MCP**（同一 server 名、白名单子集、写引擎配置前 TOFU）见 [inbound-mcp.md](inbound-mcp.md) |
 | 用户 MCP | B2 起不注入：`options.mcpServers` 只装宿主 `muster` server（`strictMcpConfig: true` 保留，原生 CLI 配置不加载）；第三方工具经宿主中转 `mcp.search`/`mcp.call` |
 | 模型菜单 | `supportedModels()` 无提示词读取用户 Claude 可用模型；选定模型经当下目录验证后写会话覆盖，切换按原生 resume token 重连。思考强度只展示该模型声明的 `supportedEffortLevels`，通过 `options.effort` 在重连时生效；默认模型身份未知时不猜档位。不提供 GLM/MiMo 专用服务配置 |
-| fork | Claude、GLM 和 MiMo 使用 transcript 前缀创建分支。Claude SDK 0.3.272 复制会话时会重映射消息 UUID，压缩元数据保留原消息引用，公开历史接口无法完整核查这些记录。 |
+| fork | Claude、GLM 和 MiMo 使用 transcript 前缀创建分支。此前在 Claude SDK 0.3.272 观察到消息 UUID 与压缩元数据中的引用不一致。升级到 0.3.353 后继续保留回退方案，直到能验证完整的压缩上下文。 |
 | 图片 | 支持（Anthropic image 块） |
 | 用量环 | 主代理最近一条消息的输入、缓存读写与输出用量；`result.modelUsage` 只提供匹配模型的窗口上限，累计 token 不作为当前占用 |
 | 事件面 | 工具/思考/正文同其它 driver（cursor 暂无计量 summary/插话事件——透明模式 Pi 专属） |
@@ -585,6 +587,17 @@ app-server 档暂不支持 MCP elicitation 或密文原生问卷，这类请求�
 
 容量错误 `Selected model is at capacity. Please try a different model.` 来自 Codex 引擎；原始 rollout 的 `event_msg/task_complete.error.codex_error_info=server_overloaded` 可确认模型服务过载。driver 保留原始错误，并在 exec 异常收口时追加「下一条消息会自动 resume 续聊」：这只说明下次发送恢复原线程，不自动重试、不自动换模型，也不保证服务恢复。用户可在本会话模型菜单换模型后发送继续，或稍后重试原模型。排查时对照 `userData/logs/main.log`、`sessions.json` 的 `runtimeResumeToken` 与 `~/.codex/sessions` 对应 rollout 的 `turn_context.model` / 回合错误；不要仅凭模型目录或当前 config.toml 推断失败回合的模型。参见 [官方模型过载说明](https://developers.openai.com/api/docs/guides/error-codes)。
 
+### 工具读图记录
+
+GUI Worker 共用读图判断。只有工具成功完成且具备下列证据之一，聊天才尝试显示图片。这里的「已查看」表示工具成功提供图片或报告查看完成，无法证明模型对内容的理解。
+
+- 原生查看工具（如 `read_image`、`view_image`）报告完成。Codex app-server 的 `imageView` 项由 `appServerEvents.ts` 和 `streamMap.ts` 转成 `read_image` 工具事件。
+- 文件读取工具实际返回图片内容块。`drivers/toolImages.ts` 识别协议的 read 分类、常用读文件工具名及结构化图片数据。Pi、外部 Pi、Claude、ACP 和带图片块的 Codex MCP 在结果转成文本前提取 `tool-result.readImage`，仅传布尔标记。ACP 支持先到内容、后到终态。内置 Pi 跳过模型不支持图片的情况。
+
+`host/events.ts` 在对应调用收口时使用 `host/viewedImage.ts`。从结构化路径参数取文件名，相对路径按本轮 cwd 解析，校验真实文件及 `turnWorkspaceContext.readableDirectories`（含本会话获准读取的附件目录）。通过后仅向展示记录写入规范化 `GuiToolCallView.viewedImagePath`，随原有工具片段推送和保存。渲染层 `guiToolDisplay.ts` 透传至 [聊天读图记录](chat-transcript.md)，再次检查路径后走只读媒体通道。没有新增图片副本、工具权限或模型上下文。
+
+未提交成功的工具、仅路径或文字摘要的通用读取、目录外文件、URL、无本地来源的图片块、单纯生成或保存截图均不计数。旧会话没有此字段时保持原展示。前台调度的纯正文投影和 CLI 不变。回归见 `test/viewed-images.mjs`、`test/codex-image-event-mapper.mjs`、`test/gui-tool-display.mjs` 和 `test/e2e/acp-tool-display.spec.ts`。
+
 ### 输出帧限额与图片投影
 
 worker 要求转发给工作台的原生 JSON-RPC 帧不超过 1 MiB（`MAX_APP_SERVER_FRAME_BYTES`），解析前还受原始帧上限约束（`MAX_APP_SERVER_IMAGE_FRAME_BYTES`）。超限帧无法可靠缩减时以 app-error 收口，Host 按「投递状态未知」停止自动重发。
@@ -617,7 +630,7 @@ worker 的错误分类必须分开（`native-worker.mjs`）：`JSON.parse` 失�
 - 懒加载：`loading=lazy` + `decoding=async`，图片解码不阻塞流式渲染；缩略图 `object-fit: contain` 保持宽高比。
 - 状态无 effect：失败按具体 src 记账（`failedSrc`），换路径自然复位。
 
-已知边界：根目录内指向外部文件的硬链接无法用路径判断区分；同一 `generated_images` 根下的其他会话产物会被接受（同一 Codex 账号的生成结果）。assistant 内嵌图片与其他工具结果仍只有摘要（超限帧的 `type: image` / `input_image` 会被投影成文本），没有可持久化本地路径就不伪造缩略图；`image_generation` 之外的来源想上内联图，需要引擎侧先给出受控本地路径。其他既有边界：`ImageLightbox` 的缩放工具条在约 390px 宽会横向溢出（`position: absolute; left: 50%` 加定宽内容，mermaid 大图同一套工具条同样受影响），这是查看器既有布局限制，不是本次缩略图改动引入，本次未改。
+已知边界：根目录内指向外部文件的硬链接无法用路径判断区分；同一 `generated_images` 根下的其他会话产物会被接受（同一 Codex 账号的生成结果）。读图工具的本地引用按[工具读图记录](#工具读图记录)处理。assistant 内嵌图片、仅有文本摘要的超限图片块等缺少可核验本地来源的内容仍不生成缩略图。其他既有边界：`ImageLightbox` 的缩放工具条在约 390px 宽会横向溢出（`position: absolute; left: 50%` 加定宽内容，mermaid 大图同一套工具条同样受影响），这是查看器既有布局限制，不是本次缩略图改动引入，本次未改。
 
 视觉验收（2026-11-05）：用临时 Electron harness 截真实 `ToolImagePreview`（真实 `chat.css` + `muster-ext` 协议读本地 PNG + `resolveAppearance` 注入真暗/亮主题 token），覆盖 920/390 宽 × 深/浅主题 + 点击放大态共 6 张，产物写到 Git 忽略的 `.tmp/ui-captures/` 不入库。结论：缩略图与失败占位在 390 窄栏同为 168×168 不跳动、深浅主题描边与路径文本可读。
 
@@ -701,6 +714,8 @@ GUI会话外壳 `.agent-chat-view` 顶部保留4px内边距（agent-chat.css）�
 ## 操作性 ask 与业务审批
 
 `host/approvals.ts` 将外部原生交互与发起它的连接及回合绑定。Core 审批和工作区工具规则、宿主目录校验、真实业务动作审批按各自入口执行。
+
+有明确要求版本的任务在 `host/turn.ts` 进入首次异步步骤前固定审批来源。切换候选、挂起的原生选择、工具预检与执行都复核这份来源。与该任务相关的计划卡仅额外保存宿主输入 ID，`host/settings.ts` 在恢复计划或从历史卡片执行前复核，防止旧计划借用新要求。更正后的撤销范围与边界见[会话提问与审批](human-interactions.md#worker-要求更正)。
 
 目录范围、只读权限、工作区工具规则及外部引擎的原生授权继续各自生效。第三方 CLI/SDK 和操作系统原生授权仍由原系统负责。
 

@@ -21,7 +21,7 @@
 | 部分采纳、PR 已合并待核对 | settleNotify / prMergedWatch → settle_warn | 唤醒 |
 | 工作流进展 / 待答 / 结束 | enqueueWorkflow | 进展顺带；待答、失败、中断、完成唤醒 |
 
-会话守卫只读实际生命周期、相位、最后活动和忙状态，不查共享任务。fired/lastActivity 的持久化及活动清键继续保留。工作区级的合入、并发与工作流信号不受会话编排标记过滤。
+会话守卫只读实际生命周期、相位、最后活动和忙状态，不查共享任务。活动时间保留于原 JSON，当前告警代号和 fired 以 SQLite 为准。工作区级的合入、并发与工作流信号不受会话编排标记过滤。
 
 ## 路由交付不确定（worker_route_blocked）
 
@@ -47,9 +47,15 @@ digest 的 phase pending 只保存事件 envelope 和顺序，正文继续以 `e
 
 2026-11-03 排查：evaluateOrchGuards 原已过滤 archived/hidden，heartbeat 共用资格函数也排除 done，needs_you 判定只接受该相位。setArchivedOne 设置 archived/exited、保留历史 phase 是预期存档行为。已证实缺口是 flush 未复核终态，以及 onFlip/onTurnEnd/onTurnFailed 接受终态迟到事件。test/orchestrator-terminal-state.mjs 用可控时钟复现“超时入队→调度忙 hold→归档/done→flush”，覆盖两类守卫恢复告警及 digest 清理；还原修复后断言失败。未读取历史现场私有存储，不能断言指定历史邮件必然来自这一时序。
 
-泵在 enqueue 时执行订阅策略，wake 进入归并队列，digest 进入顺带段，mute 不入队。默认合并窗口25秒、最长45秒；同 key 后到覆盖，wake 最多40条，顺带最多20条。只有 digest 不唤醒。
+## 归并与重要告警恢复
 
-flush 检查开关、是否有 wake 事件、目标调度是否忙及是否有待答提问卡。调度自身的 `needs_you` 相位允许存信和空闲唤醒。hold 保留队列并重试；可发送时把归并正文交 deliverAgentMessage 存入调度邮箱，保存失败恢复队列并报告错误。
+`enqueue` 只在首次接收时更新活动、通知工作流旁听者、判定订阅策略。内置 `POLICY_FLOOR` 和守卫实际判为 wake 的告警交给 `AlertOutbox`。其他 wake 沿用内存队列，最多 40 项。digest 在内存保留至多 20 项，仅随唤醒捎带。mute 不入队。普通事件只有随重要告警封批后才获得该批次的恢复保障。
+
+- **接收**。事件泵沿用主进程传入的 `guardStateDir`，通过独立连接写入 userData 下现有 `event-log` 的 `orch_alert_*` 私表。守卫当前代号和待发项同事务提交，成功后才写内存 fired。持续风险按工作区和语义键合并，保留首次时间并更新最近时间与详情。回合错误、相位错误和会话日志故障各自保留发生 ID。持久项不占公共游标、不受事件日志 72 小时裁剪。
+- **合并**。工作区按已存时间续算合并窗口，默认 25 秒、最长 45 秒。调度忙或有待答问题时延后，调度自身处于 `needs_you` 仍可存信。待发项超过 40 条时分批，未确认告警不会被内存上限挤掉。发送前再核对终态、活动时间、等待相位、路由的当前 attempt、实际排队和并发位。工作流问调度时按 runId 和 askId 查原运行记录，已回答的问题不重发。
+- **投递**。每个工作区串行封批，冻结正文、事件、摘要和 `event-batch` 键。收件人固定为该工作区的调度。宿主调用 `deliverAgentMessage`，即使当前在工具调用链内也以 host 身份寄出。后到事件另排。重试先按确定信 ID 核对收件人、正文和 stored 回执。已存仅补确认，确认未存时才可剔除已解除成员并原子重封，查询失败或冲突保留原批。
+- **确认与清理**。存信后立即释放批次正文。可辨认的来源保留最小回执，恢复时清理超过七天的回执。守卫代号保留至解除。仅有旧 fired 的快照无法证明存信，仍在持续的风险允许一次带 `[legacy recheck]` 标记的复核。恢复不会重跑 tap、规则命中或活动更新。关闭工作区冻结，重新打开复查，永久删除清理该区私表。
+- **故障边界**。坏记录原样隔离在 `orch_alert_quarantine`，诊断只含定位信息。库不可写时不提前置位，保留内存重试并退避。强退发生在首次成功持久化之前时，无法承诺还原没有上游记录的瞬时事件。修复存储、重建守卫和核对回执均不调用模型。
 
 邮箱统一发有界读信提醒；调度的自治回合准入继续在提醒发送处生效。收件人主动 sessions.readMessages 取正文，保存、提醒、已读和业务完成是不同状态。信件保存及已读回执不会变成新事件；防回声时间窗（原 noticeScope）已随邮箱与事件系统解耦整体废除，提醒引发的纯 lifecycle/activity 变化由 `dispatch.ts` 的事件面收敛过滤拦截（这两类事实不再向订阅方投递），避免循环唤醒；后续真实业务相位仍可发布。
 
@@ -73,24 +79,25 @@ awareness/dispatch.ts 匹配内置事实和已批准的自定义事件。默认�
 
 | 文件 | 职责 |
 |---|---|
-| src/main/orchestrator/events.ts | 编排归并、守卫、策略、存信 |
+| src/main/orchestrator/events.ts | 编排归并、守卫、策略、存信与恢复 |
+| src/main/orchestrator/alertOutbox.ts / guardStateStore.ts | 重要告警私表、守卫代号、旧快照迁移和活动时间 |
 | src/shared/notifyQueue.ts / orchestratorGuards.ts | 归并和纯判定 |
 | src/main/awareness/dispatch.ts / store.ts | 统一匹配、去重、默认订阅 |
 | src/main/messages/wake.ts | 空闲提醒、自治准入（防回声时间窗（原 noticeScope.ts）已随邮箱与事件系统解耦整体废除；回声防护单点在 `awareness/dispatch.ts` 的事件面收敛过滤） |
 | src/shared/subscriptionPolicy.ts | 用户规则、默认、底线、阈值 |
 | src/main/agent/injection-registry.ts | 邮件与读信提醒的注入登记 |
 
-验证见 subscription-policy、orchestrator-default-subscribe、orchestrator-guard-state、facts-subscribe-workspace、events-register 和 mailbox 相关测试。工作流 tap 在策略判定前取得原始事件，供图的事件触发和等待节点匹配。
+端到端存信、封批重启、故障与迁移回归见 [orchestrator-alert-recovery.mjs](../../test/orchestrator-alert-recovery.mjs)。其余验证见 subscription-policy、orchestrator-default-subscribe、orchestrator-guard-state、facts-subscribe-workspace、events-register 和 mailbox 相关测试。工作流 tap 在策略判定前取得原始事件，供图的事件触发和等待节点匹配。
 
 ## 设计初衷（2026-10-26 与用户定稿）
 
 > 依据 campaign-intent-drafts/D01.md 草案定稿（用户 2026-10-26「不抽查直接定稿」）；歧义点处置：22 项卡片决策＋长尾按草案推荐，明细见专项账本「意图定稿决策」节。
 
 - 为谁/什么场景：调度 Agent 的多 Agent 感知主通道——相位翻转、停滞守卫、并发空位、合入风险、维度门红灯、工作流进展/待答归并成通知信；wake 唤醒进回合、digest 随下次唤醒顺带、mute 不投递；Worker 订阅继续走邮箱。
-- 订阅策略单点决策，归并窗口 25s、最长 45s，同 key 后到覆盖，wake 最多 40 条、顺带最多 20 条。flush 在调度忙或有待答提问卡时保留队列重试，保存失败恢复队列并报告错误。邮箱发有界读信提醒，收件人主动 readMessages 取正文。事件面过滤纯 lifecycle/activity，防止提醒回声。守卫按实际生命周期、相位和活动判定停滞，真实活动解除持久去重。
+- 订阅策略单点决策，归并窗口 25s、最长 45s，持续风险同 key 合并，每批 wake 最多 40 条，顺带最多 20 条。flush 在调度忙或有待答提问卡时保留队列重试，保存失败恢复队列并报告错误。邮箱发有界读信提醒，收件人主动 readMessages 取正文。事件面过滤纯 lifecycle/activity，防止提醒回声。守卫按实际生命周期、相位和活动判定停滞，真实活动解除持久去重。
 - 明确不做：共享任务表、任务翻转、任务悬挂守卫、简报注入排空事件已删除；工作区文件变化不广播为全体 Worker 心跳（无法归属具体 Worker）；done 相位/回合结束默认静音；一次 turn_end 不推断任务完成；手工会话相位事实默认仍通知（与编排会话由 phase 事件覆盖不同）。
-- 歧义点：①归并队列纯内存、重启丢未 flush 事件——A=接受（相位/守卫条件持续存在会再产生事件，digest 丢失可容忍；review 不把不落盘当 finding）／B=队列落盘跨重启恢复。推荐 A。②done/回合结束默认静音是终态姿态吗（调度对「Worker 干完了」不即时感知，靠下次唤醒 digest 顺带或主动 observe）？A=终态（防唤醒风暴优先；用户可用规则把 done 设 wake，逃生门已在）／B=默认应唤醒（完成即派下一步的即时性优先）。推荐 A——改默认属产品姿态变更，应由用户明示。
+- 重要告警跨重启恢复至邮箱存信确认。普通观测继续按原策略合并，done 与回合结束可通过用户规则设为 wake。
 
 ## 退出所有权
 
-事件泵`stopAdmission()`关闭新事件、tap和调度，`shutdown()`等待已经受理的邮箱投递结束；迟到投递完成不重挂定时器或通知态势写入器。Git reflog watcher 按物理 Git 目录去重并打开原生监听。启动时尚无 `worktrees` 目录会做一次延迟复查，覆盖原生监听注册期间漏掉的建目录事件。路径解析失败时记录诊断。监听用共享`WatcherLifetime`跟踪原生close，替换或停用后的句柄继续归属owner，`GitReflogWatches.shutdown()`等待其实际关闭。原同步stop/dispose仍可请求暂停，最终应用退出必须等待异步屏障。相关回归为`runtime-observers-shutdown.spec.ts`、`orchestrator-turn-end.mjs`和`workspace-fs-watch-roots.mjs`。
+事件泵`stopAdmission()`关闭新事件、tap和调度，`shutdown()`等待已经受理的邮箱投递结束，最后尝试提交待写项并关闭私表连接。迟到投递完成不重挂定时器或通知态势写入器。Git reflog watcher 按物理 Git 目录去重并打开原生监听。启动时尚无 `worktrees` 目录会做一次延迟复查，覆盖原生监听注册期间漏掉的建目录事件。路径解析失败时记录诊断。监听用共享`WatcherLifetime`跟踪原生close，替换或停用后的句柄继续归属owner，`GitReflogWatches.shutdown()`等待其实际关闭。原同步stop/dispose仍可请求暂停，最终应用退出必须等待异步屏障。相关回归为`runtime-observers-shutdown.spec.ts`、`orchestrator-turn-end.mjs`和`workspace-fs-watch-roots.mjs`。

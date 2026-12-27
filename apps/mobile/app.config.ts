@@ -73,12 +73,19 @@ const config: ExpoConfig = {
     package: applicationId,
     versionCode,
     predictiveBackGestureEnabled: true,
+    intentFilters: ['SEND', 'SEND_MULTIPLE'].map(action => ({
+      action, category: ['DEFAULT'], data: [{ mimeType: '*/*' }]
+    })),
     blockedPermissions: ['android.permission.RECORD_AUDIO', 'android.permission.MODIFY_AUDIO_SETTINGS'],
     adaptiveIcon: { foregroundImage: './assets/android-icon-foreground.png', backgroundColor: '#101010' }
   },
   plugins: [
     '@config-plugins/react-native-webrtc',
     'expo-secure-store',
+    ['expo-sharing', { ios: { enabled: true, appGroupId: `group.${applicationId}`,
+      activationRule: { supportsText: true, supportsWebUrlWithMaxCount: 1, supportsImageWithMaxCount: 8,
+        supportsFileWithMaxCount: 8, supportsMovieWithMaxCount: 8 } } }],
+    './plugins/withMusterShare',
     ['expo-image-picker', {
       photosPermission: englishPermissions.NSPhotoLibraryUsageDescription,
       cameraPermission: englishPermissions.NSCameraUsageDescription,

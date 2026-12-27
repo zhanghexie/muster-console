@@ -37,6 +37,26 @@ const report = (bus, over = {}) =>
   bus.report({ session, workspaceId: 'ws1', prev: 'idle', next: 'waiting', source: 'model', ...over });
 
 {
+  const store = fakeStore();
+  const bus = new NotifyBus(store, () => ({}));
+  const events = [], flips = [];
+  bus.on(e => events.push(e));
+  bus.onFlip(e => flips.push(e));
+  const snapshot = () => ({ ...session, type: 'terminal', createdAt: NOW, phase: { value: 'done', source: 'model', ts: NOW },
+    lifecycle: 'idle', meta: { workerCompletionNotice: 'enabled' },
+    workerDelivery: { assignmentId: 'worker:s1', origin: { inputId: 'i', requestId: 'r' }, revision: 2, round: 1,
+      deliveryRef: 'd', review: 'pending', checks: [{ id: 'one', required: true, status: 'fail' }] } });
+  report(bus, { snapshot, next: 'done', now: NOW });
+  assert.equal(events[0].label, '检查未通过');
+  assert.equal(store.pushes[0].label, events[0].label);
+  assert.equal(flips[0].trigger, 'done');
+  assert.equal(events[0].trigger, 'done');
+  assert.equal(events[0].workerDelivery, undefined);
+  report(bus, { next: 'done', now: NOW + 1000, snapshot: () => assert.fail('deduplicated notifications need no snapshot') });
+  ok('桌面和手机推送使用看板的实际交付状态，原始自动化事件仍保持翻转语义');
+}
+
+{
   // 翻转 → 决策通过：toast push（phase:<id> 同键）+ 订阅者事件
   const store = fakeStore();
   let prefs = {};

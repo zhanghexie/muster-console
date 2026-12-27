@@ -75,3 +75,36 @@
   .workflow-graph-groups { flex-wrap: nowrap; margin-block-end: 4px; }
   .workflow-graph-groups > button { flex: none; }
 }
+
+.workflow-definition-topology { position: relative; isolation: isolate; }
+.workflow-definition-topology .workflow-graph-toolbar {
+  position: absolute;
+  z-index: 1;
+  inset: auto auto 10px 10px;
+  max-inline-size: calc(100% - 20px);
+  gap: 2px;
+  margin: 0;
+  padding: 3px;
+  border-radius: var(--radius-card);
+  background: var(--surface-raised);
+  border: 1px solid var(--border-subtle);
+}
+.workflow-definition-topology .workflow-graph-toolbar-zoom { gap: 2px; }
+.workflow-definition-topology .workflow-graph-toolbar .bg-btn { padding: 4px 7px; min-block-size: 26px; font-size: var(--font-caption); }
+.workflow-definition-topology .workflow-graph-viewport { overflow-anchor: none; scrollbar-width: none; }
+.workflow-definition-topology .workflow-graph-edges [data-edge-related] { color: var(--status-info-fg); }
+.workflow-definition-topology .workflow-graph-edges [data-edge-related] > path { stroke-width: 2; }
+.workflow-definition-topology .workflow-graph-node { align-content: center; padding: 6px 10px; gap: 4px; }
+.workflow-definition-topology .workflow-graph-node strong { text-wrap: balance; }
+.workflow-definition-topology .workflow-graph-node[aria-selected=true] { border-color: var(--status-info-fg); }
+.workflow-definition-topology [data-compact] .workflow-graph-node { grid-template-columns: auto minmax(0,1fr); align-items: center; padding: 4px 6px; }
+.workflow-definition-topology [data-compact] .workflow-graph-node-kind span { position: absolute; inline-size: 1px; block-size: 1px; clip-path: inset(50%); }
+.workflow-definition-topology .workflow-graph-overview { padding-bottom: 48px; }
+@container workflow-definition (max-width: 790px) {
+  .workflow-definition-topology[data-inspecting] .workflow-graph-toolbar { display: none; }
+}
+@container workflow-run (max-width: 540px) {
+  .workflow-graph-toolbar .workflow-run-source { display: none; }
+  .workflow-graph-run .workflow-graph-toolbar-heading { gap: 4px; }
+  .workflow-graph-run .workflow-graph-toolbar .bg-btn { padding-inline: 6px; }
+}

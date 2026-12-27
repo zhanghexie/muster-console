@@ -53,9 +53,9 @@
 
 | 分组 | 页签 id → 显示名 |
 |------|------------------|
-| 常用 | `general` 通用 · `appearance` 外观 |
+| 常用 | `general` 通用 · `appearance` 外观。已完成[首次设置](first-run.md)的桌面主窗口在「通用 → 新手引导」提供重新开始入口。保存或撤销草稿后可使用。 |
 | AI | `worker` Harness 接入 · `agent` 模型与输入 · `capabilityManagement` 能力管理 · `capabilities` 调度 Agent · `memory` 记忆 · `textTools` 文本工具 |
-| 连接 | `notify` 通知 · `channels` Channels · `remoteAccess` 远程访问 |
+| 连接 | `notify` 通知 · `channels` Channels · `accountSync` [账号与同步](account-sync.md) · `remoteAccess` 远程访问 |
 | 其他 | `keybindings` 快捷键 · `localStorage` 本机存储 · `about` 关于（含反馈令牌） |
 
 页签 id 是外部契约（focusItem、命令面板、测试）。旧 `feedback` 页签经 `normalizeSettingsTab` 映射到 `about`，`feedback-credential` 搜索或跳转定位到关于页的反馈配置；反馈区始终提供审核入口，版本信息仍在加载时反馈配置也可使用。能力管理内保留 Skills / MCP / 应用能力 / 宿主接入四个分类，CLI 使用工作台工具的基础配置状态置于独立宿主接入页，失败数在分类栏常显，启动自动配置、失败警告与重试，不设集成页或高级设置。cap-catalog / inbound-mcp 锚点保留，旧 integrations 顶层 id 仍经 normalizeSettingsTab 映射到 capabilityManagement；inbound-mcp 定位自动切到宿主接入。
@@ -189,7 +189,7 @@ Core 只显示启用、模型菜单与参数设置；不显示「关联资源」
 - 开关仍是原生 checkbox 的 CSS 皮肤，键盘/可访问名不变；主动作前景与背景成对。`Segmented` 保留内容宽按钮、原生焦点与 `aria-pressed`，用常驻且不接指针的 `.s-seg-selection` 中性底片识别选中：宽度即时校准，仅 transform 平移过渡，文字与点击区域不移动。初次布局、容器尺寸/标签/字体变化及保活页重显时校准，隐藏或零宽不覆盖有效位置；观察器和字体监听在卸载时清理，不做逐帧测量。底片接管后按钮自身的选中填充立即变透明，避免半透明背景叠色，不叠暗阴影。禁用控件用显式 `fg-disabled`，菜单和分段按钮不对禁用项施加 hover；设置搜索与能力管理搜索各只有一层输入壳。原生选择框箭头直接使用主题前景，QR 黑白属于内容。
 - 进出场：页面 `mp-scrim` + 内容页 `mp-panel`，搜索浮层与保存条 `mp-pop`，页签切换 `xfade`，免打扰时段 `acc` 手风琴。
 - 原生 Mica/Vibrancy 下，设置根 DOM 的 layout effect 给直接父 `.app-shell` 添加 `has-settings-page`，真实卸载时移除；`out` 退场期间继续保留，Suspense 尚未提交设置 DOM 时不隐藏工作台。材质 CSS 只给两个直接兄弟容器 `.chrome-bar`、`.main-view` 设置即时 `opacity:0` 与 `pointer-events:none`，后代即使显式 `visibility:visible` 也不能透出，不向大会话后代逐项写隐藏样式。相同生命周期保存这两个容器原有的 `inert` 属性并启用 inert，禁用底层键盘、焦点和辅助技术访问；真实卸载或回退实底时恢复原值。只监听根 `data-native-material` 属性以跟随晚到的原生材质确认，不观察会话子树；其他挂载容器或非目标兄弟不受影响。不再用根级 `:has()`，焦点仍由原设置页挂载流程取得。
-- 13 个轻量页壳与滚动容器常驻；页内容首次访问才挂载，之后切页保持原 DOM、草稿、选区与滚动位置。导航、搜索、初始深链及旧页签别名都经同一个 active/visited 状态更新，首次进入保留现有 `xfade`。未访问页的查询/订阅不会挤占首开；撤销仍通过 `formEpoch` 重置已访问页的本地表单。
+- 15 个轻量页壳与滚动容器常驻。普通页内容首次访问才挂载，之后切页保持原 DOM、草稿、选区与滚动位置。账号页离开时卸载，清除密码、验证码和旧版恢复码。新电脑可用邮箱和密码恢复已同步的 Key，改密和清空重置分别操作。设置打开或草稿待保存时，主进程延后后台同步。应用同步后通过 `accountSync:applied` 刷新干净表单，保留未保存的草稿。导航、搜索、初始深链及旧页签别名都经同一个 active/visited 状态更新，首次进入保留现有 `xfade`。未访问页的查询/订阅不会挤占首开；撤销仍通过 `formEpoch` 重置已访问页的本地表单。
 - 能力管理页保活，隐藏时只标记 Skills/MCP 清单失效，激活后合并读取；详情、关联草稿与列表位置不因切页重建。其 tabpane 不滚动，页内列表与详情各自滚动，窄屏详情就地覆盖列表工作区。
 - 本机存储页同样占满可用高度，统计条位于内容框外，统计和操作保留在视野中；分类和项目详情分别在内部滚动且不显示滚动条，窄内容区将分类与详情上下排列。项目支持搜索、按清理状态筛选、排序及跨分类批量选择，结果在操作栏汇总，失败原因按需展开。仅用户手动启动扫描，扫描期间显示品牌加载状态；清理后更新结果并保留未处理项目，无需立即重扫。具体清理边界见[本机存储](local-storage.md)。
 

@@ -3,13 +3,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { validateToolArguments } from '@earendil-works/pi-ai';
-import { createSharedCompiler } from './helpers/shared-compile.mjs';
+import { createEsbuildCompiler } from './helpers/fixture-compiler.mjs';
 import { createTemporaryFixture } from './helpers/temporary-fixture.mjs';
 import { ownMailboxWakes } from './helpers/mailbox-fixture.mjs';
 
 await using fixture = createTemporaryFixture('event-subscription-public-', { workspaceRoot: process.cwd() });
 const out = path.join(fixture.path, 'compiled');
-const compile = createSharedCompiler(process.cwd(), out);
+const compile = createEsbuildCompiler(process.cwd(), out);
 const load = name => import(pathToFileURL(compile(name)));
 compile('main/capabilities/executor.ts');
 const source = fs.readFileSync('src/main/capabilities/executor.ts', 'utf8');

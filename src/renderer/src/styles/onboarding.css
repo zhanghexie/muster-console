@@ -399,8 +399,6 @@
 .setup-dialog[data-mp-stage='out']::backdrop { opacity: 0; }
 .setup-dialog[data-mp-stage='out']::backdrop { transition-duration: var(--dur-exit); }
 .setup-modal-layout { position: relative; margin: 0; min-block-size: 320px; }
-.setup-close { position: absolute; inset-block-start: 12px; inset-inline-end: 12px; z-index: 1; }
-.setup-modal-layout .setup-step-header { padding-inline-end: 20px; }
 @media (max-width: 720px) {
   .setup-dialog { inline-size: calc(100vw - 24px); max-block-size: calc(100dvh - 24px); }
 }

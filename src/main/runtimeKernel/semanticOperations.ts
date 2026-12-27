@@ -7,6 +7,15 @@ import type { SessionLogFactory, SessionLogHandle } from './sessionManager';
 
 type Phase = 'dispatching' | 'committed' | 'retryable' | 'unknown';
 type Operation = { operationId: string; kind: string; phase: Phase; causes: string[]; result?: unknown; at: number };
+
+/** Use the same ordering for strict registry writes without opening a second event log. */
+export function serialOperation<T>(lanes: Map<string, Promise<unknown>>, lane: string, action: () => Promise<T>): Promise<T> {
+  const previous = lanes.get(lane) ?? Promise.resolve();
+  const next = previous.catch(() => {}).then(action);
+  lanes.set(lane, next);
+  void next.finally(() => { if (lanes.get(lane) === next) lanes.delete(lane); }).catch(() => {});
+  return next;
+}
 export class SemanticOutcomeUnknownError extends Error {
   readonly deliveryUncertain = true;
   constructor(readonly operationId: string) {
@@ -39,13 +48,17 @@ export class SemanticOperations {
   }
   private key(kind: string, id: string): string { return `${kind}\0${id}`; }
 
+  /** Look up a live or admitted batch by exact identity, without opening or scanning a log. */
+  static activeCauses(owner: object, target: string, kind: string, id: string): readonly string[] {
+    const journal = owners.get(owner)?.get(target);
+    const operation = journal?.states.get(journal.key(kind, id));
+    return operation && (operation.phase === 'dispatching' || operation.phase === 'committed')
+      ? [...operation.causes] : [];
+  }
+
   /** Serialize one recipient's batch planning as well as its actual admission. */
   serial<T>(lane: string, action: () => Promise<T>): Promise<T> {
-    const previous = this.lanes.get(lane) ?? Promise.resolve();
-    const next = previous.catch(() => {}).then(action);
-    this.lanes.set(lane, next);
-    void next.finally(() => { if (this.lanes.get(lane) === next) this.lanes.delete(lane); }).catch(() => {});
-    return next;
+    return serialOperation(this.lanes, lane, action);
   }
 
   run<T>(kind: string, operationId: string, causes: readonly string[], effect: () => Promise<T>,

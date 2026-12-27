@@ -23,7 +23,7 @@ needs_you 一键处置（T5.6，支持 GUI 用户消息与审批卡、PTY 邮箱
 | `src/renderer/src/mobile/MobilePageFrame.tsx` | 单页框架：usePresence 转场（mp-panel 骨架 + .mpage 自右滑入/滑出），非顶层禁交互 |
 | `src/renderer/src/mobile/nav.ts` | 页面栈类型（workspaces/workspace/chat + dispatch/session 目标）与 localStorage 持久化（`muster.mobile.nav.v1`） |
 | `src/renderer/src/mobile/pages/WorkspaceListPage.tsx` | L1：工作区卡（状态徽标 N 工作中 / M 需要你、最近会话预览、needs_you 置顶描边） |
-| `src/renderer/src/mobile/pages/WorkspaceDetailPage.tsx` | L2：置顶调度卡 + 会话行（needs_you 置顶、pty/GUI 均可进 L3、状态胶囊全覆盖）+ FAB 新建 GUI 会话 |
+| `src/renderer/src/mobile/pages/WorkspaceDetailPage.tsx` | L2 置顶调度卡，工作会话按等你处理、需核对、进行中、最近结果、其他会话分组。队列按工作区汇总，已归档的近期验收与合入结论只读展示。活动 PTY 和 GUI 可进入 L3，[顶栏](../../src/renderer/src/mobile/MobileTopbar.tsx)右侧「＋」可新建 GUI 会话，不遮挡列表 |
 | `src/renderer/src/mobile/pages/ChatPage.tsx` | L3 调度与 GUI 共用 ChatSurfaceView。GUI 文本和图片由共享会话适配器发送，「⋯」菜单使用 MobileSheet |
 | `src/renderer/src/mobile/MobileFiles.tsx` | 文件抽屉：右侧 90% 宽侧栏（mp-panel 自右滑入）；源文件夹选择、listDirRef 懒加载、携 FileRef 的只读详情与 Markdown 内链、禁脚本 HTML 来源预览、媒体根身份 URL、严格区外只读闸口 |
 | `src/renderer/src/mobile/MobileTurnReview.tsx` | 消费聊天文件卡的审阅请求，复用文件抽屉与生产 TurnReviewPanel，按需读取轮次 Diff、安全回退；切页面/会话/工作区关闭旧现场 |
@@ -34,8 +34,8 @@ needs_you 一键处置（T5.6，支持 GUI 用户消息与审批卡、PTY 邮箱
 | `src/renderer/src/mobile/useHashDeepLink.ts` | `#/session/<id>` 深链（飞书卡片「打开」/toast「查看」）：挂载即 apply + hashchange + 会话表到位后重试（`appliedHashRef` 去重） |
 | `src/shared/sessionDeepLink.ts` | 深链形态契约（`#/session/<id>`）与解析纯函数 |
 | `src/shared/webPush.ts` | session-status 推送帧类型与防御解析（服务端构造/shim 解析/手机端消费三方共用契约；零依赖便于离线测试） |
-| `src/renderer/src/mobile/useDispatchDigest.ts` | 调度桶摘要 1.5s 轮询（busy + 末条预览）——列表页不订流式热区 |
-| `src/renderer/src/mobile/sessionStatus.ts` | SessionMeta → 看板区/胶囊（shared/boardStatus 推导 + boardPresentation 同一套状态词）：liveStatus 优先、缺失按看板状态兜底——手机端任何会话都有胶囊（桌面左栏只在 liveStatus 在场时渲染）；L2 行/L3 顶栏共用 |
+| `src/renderer/src/mobile/useDispatchDigest.ts` | 每 1.5 秒采样调度状态和末条消息。电脑专属请求不展示正文。调度卡、工作区卡中的最近会话名和会话行标题使用 `MarkdownPreview`，排版后按单行省略，点按仍打开原目标 |
+| `src/renderer/src/mobile/sessionStatus.ts` | L1 计数、L2 会话行和 L3 顶栏共用 [下一步判定](board-status.md)。CLI 的普通 shell 条目保留运行态。调度卡每 1.5 秒读取一次活动问答、忙碌态与可见末条消息，本机专属操作提示到电脑处理 |
 | `src/renderer/src/styles/mobile.css` | 全部手机样式（token-only；页面栈/卡片/抽屉/composer 紧凑化） |
 | `src/shared/i18n/locales/fragments/mobile.ts` | 手机端词条 |
 | `test/web-mobile.mjs` | 手机仿真 e2e：Chrome headless + CDP（iPhone UA + 390x844 + touch）全链路，27 项断言（手动跑，前置 npm run build） |
@@ -50,7 +50,7 @@ needs_you 一键处置（T5.6，支持 GUI 用户消息与审批卡、PTY 邮箱
   退场再卸载（MobilePageFrame/usePresence）。
 - **进入 L3**：`switchWorkspace`（对齐桌面「会话属于它的工作区」）+ `sessions.select`
   （会话目标），页面即时入栈不等切区。
-- **新建 GUI 会话**：L2 抽屉复用 `TaskSourceField`，显示源文件夹与完整路径，默认选当前查看工作区的 defaultRootId。打开后保持选择，创建携该 workspaceId/rootId/rootsRevision；另一客户端改活动区不会改变目标。默认/名称/排序变化保留选择，根移除须手选恢复。清单未加载禁用 FAB，创建中禁止重复提交/关闭；失败提示并保留抽屉，页面切换/卸载后忽略旧回调。回归 `test/unit/mobile-session-source.spec.tsx`，真实 Web/跨客户端链路 `test/e2e/worktree-storage.spec.ts`。
+- **新建 GUI 会话**：L2 抽屉复用 `TaskSourceField`，显示源文件夹与完整路径，默认选当前查看工作区的 defaultRootId。打开后保持选择，创建携该 workspaceId/rootId/rootsRevision；另一客户端改活动区不会改变目标。默认/名称/排序变化保留选择，根移除须手选恢复。清单未加载禁用新建入口，创建中禁止重复提交/关闭；失败提示并保留抽屉，页面切换/卸载后忽略旧回调。回归 `test/unit/mobile-session-source.spec.tsx`，真实 Web/跨客户端链路 `test/e2e/worktree-storage.spec.ts`。
 - **needs_you 深链**：抽屉条目 → 旧栈整栈退场 → 直落 [L1, L2, L3]。
 - **文件抽屉**：两个入口汇到 MobileApp 同一状态——L3「⋯」菜单「文件列表」（浏览
   根目录）与会话消息里的文件链接（ChatSurfaceView → `handleChatFileLink` → UiStore
@@ -82,8 +82,8 @@ needs_you 一键处置（T5.6，支持 GUI 用户消息与审批卡、PTY 邮箱
 {t:'push', type:'session-status', sessionId, phase: 'needs_you'|'done'|'error', label}
 ```
 
-- **手机端消费**（`useSessionStatusPush`）：前台 toast（`MobileToast`，label 直用不
-  二次本地化）；phase=needs_you 时 toast 带「查看」动作，点击走既有 needs_you 深链
+- **手机端消费**（`useSessionStatusPush`）优先取当前会话投影生成提示和入口，缺少快照时回退到推送帧的 label 与触发类。
+  需用户处理时 toast 带「查看」动作，点击走既有 needs_you 深链
   （旧栈整栈退场直落 L3）；用户正停在目标会话的 L3 时静默跳过（页面即呈现）。
   另：加载时与 `hashchange` 解析 `#/session/<id>`（`resolveSessionFromHash`），接飞书卡片「打开」同一深链。
 - **看板角标不走推送帧**：phase 写入点先 broadcast（sessions:changed 全量事件，

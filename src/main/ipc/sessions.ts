@@ -3,7 +3,7 @@ import { sendSessionMail, storeSessionRecoveryBrief } from '../messages/assignme
 import { prepareComposerObjectReferences } from '../tasks/composerObjectReferences';
 import { isolationRecommendation } from '../sessions/isolationPolicy';
 import { app, ipcMain, Notification } from 'electron';
-import { handle, ipcCaller } from './handle';
+import { handle, ipcCaller, isDesktopMainFrame } from './handle';
 import type { AppContext } from '../context';
 import { t } from '../../shared/i18n';
 import { listShellProfiles } from '../shell/profiles';
@@ -13,8 +13,11 @@ import { detectGitBashPath, getManualGitBashPath } from '../shell/profiles';
 import { openExternalUrl, openSystemPath, revealPath } from '../shell/reveal';
 import { statPaths } from '../shell/pathStat';
 import { delegateTask, recommendIsolate } from '../tasks/delegate';
+import { admitDelegate, cancelDelegateRequest, listDelegationReceipts, observeQueuedDelegate } from '../tasks/delegateQueue';
 import { sessionsHost } from '../capabilities/hosts/sessions';
 import { readWorkerDeliveryReport } from '../tasks/workerDelivery';
+import { versionedDelivery } from '../../shared/workerDelivery';
+import type { DeliveryPreviewRequest, SessionReviewRequest } from '../../shared/deliveryReview';
 import { readMailBodyForDisplay } from '../messages/read';
 import type { MailBodyRef } from '../../shared/mailActivity';
 import type { SessionMessageIpcResult, TerminalRestartIntent } from '../../shared/types';
@@ -64,6 +67,7 @@ export function registerSessionIpc(ctx: AppContext): void {
   handle('sessions:list', () => ({
     sessions: ctx.sessions.list(),
     activeId: ctx.sessions.activeId,
+    boardQueues: ctx.sessions.boardQueues?.() ?? [],
     schedulerByWs: ctx.schedulerStatus.list()
   }));
   handle(
@@ -180,6 +184,7 @@ export function registerSessionIpc(ctx: AppContext): void {
         handoverSupplement?: string;
         attachments?: ChatImageAttachment[];
         submissionId?: string;
+        previousQueueId?: string;
         reportWorktreeDiskSpace?: boolean;
       }
     ) => runSessionCreation('tasks:delegate', input?.reportWorktreeDiskSpace, async () => {
@@ -189,15 +194,28 @@ export function registerSessionIpc(ctx: AppContext): void {
         ? await snapshotTaskAttachments(input.attachments, ipcCaller(_e).id.startsWith('desktop:')) : undefined;
       const creationKey = input?.submissionId && /^[a-f0-9-]{36}$/i.test(input.submissionId)
         ? 'desktop-task:' + input.submissionId : undefined;
-      const firstTurn = { ...(attachments ? { attachments } : {}), ...(creationKey ? { creationKey } : {}) };
+      if (input?.previousQueueId !== undefined && (typeof input.previousQueueId !== 'string' || !input.previousQueueId.trim() ||
+          !(task?.trim() || attachments?.length))) throw new Error('A replacement needs an exact previousQueueId and a new task.');
+      const firstTurn = { ...(attachments ? { attachments } : {}), ...(creationKey ? { creationKey } : {}),
+        ...(input?.previousQueueId ? { previousQueueId: input.previousQueueId } : {}) };
       if (input?.handoverDraftId) {
-        const draft = beginHandoverSubmission(app.getPath('userData'), input.handoverDraftId, workspaceId ?? '');
+        const id = input.handoverDraftId;
         const supplement = typeof input.handoverSupplement === 'string' ? input.handoverSupplement : '';
-        return delegateTask(ctx, { ...firstTurn, task: canvasHandoverTask(draft.lockedTask, supplement), runtime, workspaceId,
+        // A duplicate IPC can arrive after the draft was consumed. Check its original identity first.
+        return admitDelegate(ctx, { ...firstTurn, creationKey: 'canvas:' + id, task: supplement, runtime, workspaceId: workspaceId ?? '',
           rootId, rootsRevision, cwd, isolationGroups, isolate, name, select: input.select, guiMode, configurePermissions, nativeConfig, piModeId,
-          model, thinking, modelParameters, cliLaunchOptions, notifyOrchestrator: true, desktopUserInstruction: true, reservedSessionId: draft.id })
-          .then(result => { finishHandoverSubmission(draft.id, true); return result; })
-          .catch(error => { finishHandoverSubmission(draft.id, !!ctx.sessions.get(draft.id)); throw error; });
+          model, thinking, modelParameters, cliLaunchOptions, notifyOrchestrator: true, desktopUserInstruction: true, reservedSessionId: id },
+        async request => {
+          const draft = beginHandoverSubmission(app.getPath('userData'), id, workspaceId ?? '');
+          try {
+            const result = await delegateTask(ctx, { ...request, task: canvasHandoverTask(draft.lockedTask, supplement) });
+            finishHandoverSubmission(id, true);
+            return result;
+          } catch (error) {
+            finishHandoverSubmission(id, !!ctx.sessions.get(id));
+            throw error;
+          }
+        });
       }
       return delegateTask(ctx, { ...firstTurn, task, runtime, workspaceId, rootId, rootsRevision, cwd, isolationGroups, isolate, name,
         ...(input?.extensionSource ? { extensionMeta: await extensionLaunchMeta(input.extensionSource, workspaceId, rootId, runtime) } : {}),
@@ -206,6 +224,23 @@ export function registerSessionIpc(ctx: AppContext): void {
     })
   );
   // 新建任务对话框：隔离勾选框的自动推荐预填（目标仓 dirty → true）
+  // Desktop and Web use the same transport permission gate. Never accept an actor ID from the payload.
+  function requireQueueClient(event: Parameters<typeof ipcCaller>[0], workspaceId: string): void {
+    const client = ipcCaller(event);
+    if (!client.isAlive() || (client.kind !== 'desktop' && client.kind !== 'web') ||
+        !ctx.config.get().workspaces.some(w => w.id === workspaceId)) throw new Error('An authorized user and an open workspace are required.');
+  }
+  handle('tasks:observeDelegations', (event, input: { workspaceId: string; queueId?: string }) => {
+    requireQueueClient(event, input?.workspaceId);
+    if (input.queueId === undefined) return { delegations: listDelegationReceipts(ctx, input.workspaceId, true) };
+    if (typeof input.queueId !== 'string' || !input.queueId.trim()) throw new Error('An exact queueId is required.');
+    return { delegations: [observeQueuedDelegate(ctx, input.queueId, input.workspaceId, true)] };
+  });
+  handle('tasks:cancelDelegation', (event, input: { workspaceId: string; queueId: string; queueRevision: number }) => {
+    requireQueueClient(event, input?.workspaceId);
+    if (typeof input.queueId !== 'string' || !input.queueId.trim() || 'sessionId' in input) throw new Error('An exact queueId is required.');
+    return cancelDelegateRequest(ctx, input.queueId, input.queueRevision, true, input.workspaceId);
+  });
   handle('sessions:recommendIsolate', (_e, workspaceId?: string) =>
     recommendIsolate(ctx, workspaceId?.trim() || ctx.resolveBubbleWorkspaceId())
   );
@@ -252,13 +287,28 @@ export function registerSessionIpc(ctx: AppContext): void {
     }
     return ctx.sessions.setPhase(id, { value, source: 'user' });
   });
-  handle('sessions:markProcessed', (_e, id: string, confirmed?: string[]) =>
-    archiveConfirmation(id, confirmed) ?? ctx.sessions.markProcessed(id, { source: 'user' }));
+  handle('sessions:markProcessed', async (_e, id: string, confirmed?: string[], deliveryRef?: string) => {
+    const needed = archiveConfirmation(id, confirmed);
+    if (needed) return needed;
+    if (!versionedDelivery(ctx.sessions.peek(id))) {
+      if (deliveryRef !== undefined) throw new Error('stale_delivery');
+      return ctx.sessions.markProcessed(id, { source: 'user' });
+    }
+    if (!ctx.workerDelivery) throw new Error('Delivery service unavailable.');
+    await ctx.workerDelivery.decisions.review(id, { decision: 'processed', deliveryRef }, { initiatedBy: 'human', confirmed, markProcessed: true });
+    return ctx.sessions.get(id);
+  });
+  handle('sessions:deliveryPreview', async (_e, args: DeliveryPreviewRequest) => {
+    try {
+      if (!ctx.workerDelivery) throw new Error('Delivery service unavailable.');
+      return await ctx.workerDelivery.decisions.preview(args.sessionId, args.deliveryRef, 'human');
+    } catch (error) { return { ok: false as const, error: errorMessage(error) }; }
+  });
   handle(
     'sessions:review',
     async (
       _e,
-      args: { sessionId: string; decision: string; note?: string; skipDimensionGate?: boolean }
+      args: SessionReviewRequest
     ) => {
       return sessionsHost['sessions.review'](ctx, args, { initiatedBy: 'human' });
     }
@@ -267,8 +317,8 @@ export function registerSessionIpc(ctx: AppContext): void {
     'sessions:completeAndArchive',
     (
       _e,
-      args: { sessionIds: string[]; workspaceId?: string }
-    ) => sessionsHost['sessions.completeAndArchive'](ctx, args)
+      args: { sessionIds: string[]; workspaceId?: string; deliveryRefs?: Record<string, string> }
+    ) => sessionsHost['sessions.completeAndArchive'](ctx, args, { initiatedBy: 'human' })
   );
   handle('sessions:respawn', (_e, id: string, intent?: TerminalRestartIntent) => {
     if (intent !== undefined && intent !== 'resume' && intent !== 'new') throw new Error(t('无效的终端启动操作'));
@@ -411,7 +461,7 @@ export function registerSessionIpc(ctx: AppContext): void {
   handle('pty:answerHostQuestion', (_event, sessionId: string, questionId: string, action: 'answer' | 'abort',
     answers?: NonNullable<import('../../shared/types').ChatUserQuestionView['answers']>) => ({
     ok: (action === 'answer' || action === 'abort') &&
-      ctx.shellApi?.questions.respond(sessionId, questionId, action, answers) === true
+      ctx.shellApi?.questions.respond(sessionId, questionId, action, answers, isDesktopMainFrame(_event)) === true
   }));
   ipcMain.on('sessions:touch-used', (_e, sessionId: string) => {
     ctx.sessions.touchUsed(sessionId);

@@ -17,7 +17,7 @@
 
 - **布局与工作台**：[虚拟屏](features/virtual-screen.md) · [专注模式](features/focus-mode.md) · [中央区分屏](features/center-split.md)（Windows 式 Snap、最多三格、网页式整屏显示、扩展 iframe） · [会话栏折叠](features/sessions-dock.md) · [面板栈](features/panel-history.md) · [UI 状态持久化](features/ui-state-persistence.md) · [命令面板](features/command-palette.md) · [统一搜索条](features/search-bar.md) · [快捷键](features/keybindings.md) · [菜单与悬浮提示](features/menus-and-tooltips.md) · [系统托盘](features/tray.md)
 - **会话与状态**：[会话模型](features/session-model.md) · [按线索找会话](features/session-search.md) · [通知系统](features/notification-system.md) · [全局看板](features/global-board.md) · [看板自由视图](features/board-free-view.md) · [连线建会话](features/free-canvas-create.md) · [看板状态](features/board-status.md) · [调度面板条目](features/scheduler-panel-entry.md) · [台前调度](features/scheduler-stage-manager.md) · [运行时状态流](features/runtime-status.md)（含自定义事件审核）
-- **终端与 Worker**：[终端控制与条件等待](features/terminal-control.md) · [Worker 拉起与简报](features/worker-inject.md) · [隔离 worktree](features/isolate-worktree.md) · [交验前置门](features/dimension-gates.md) · [Shell 环境与 Git Bash 兑底](features/shell-env.md) · [Runtime 可用性预检](features/runtime-preflight.md) · [文本实体识别](features/text-entity-recognition.md) · [大爆炸选词](features/selection-bang.md) · [node-repl 持久代码执行](features/node-repl.md)
+- **终端与 Worker**：[终端控制与条件等待](features/terminal-control.md) · [Worker 拉起与简报](features/worker-inject.md) · [Worker 交付与核验](features/worker-delivery.md) · [隔离 worktree](features/isolate-worktree.md) · [交验前置门](features/dimension-gates.md) · [Shell 环境与 Git Bash 兑底](features/shell-env.md) · [Runtime 可用性预检](features/runtime-preflight.md) · [文本实体识别](features/text-entity-recognition.md) · [大爆炸选词](features/selection-bang.md) · [node-repl 持久代码执行](features/node-repl.md)
 - **文件与 Git**：[右侧多标签、双顶栏与分屏](features/right-workspace-tabs.md) · [文件面板](features/files-panel.md) · [全格式预览](features/file-preview.md) · [Git 仓库树](features/git-repo-tree.md) · [Git 操作与同步反馈](features/git-operations.md) · [PR 验收闭环](features/pr-loop.md)
 - **加载反馈**：[品牌加载动效](features/brand-loading.md)
 - **运行诊断**：[运行监视器](features/process-monitor.md)（Electron/受管进程树、紧凑列表、CPU 条形图与手动 CPU/堆快照）
@@ -28,7 +28,7 @@
 - **内置浏览器**：[原生 webview 与后台 DOM 工具](features/builtin-browser.md)（多 AI 分页并行、同页工具修改排队；用户直接使用原生网页）
 - **扩展与记忆**：[代码动画扩展](features/code-animation.md) · [扩展工作台](features/extensions.md) · [扩展中心与工作区激活](features/extension-center.md) · [扩展内置图标](features/extension-icons.md) · [扩展创作接口](features/extension-authoring.md) · [扩展 Agent 资源](features/extension-agent-resources.md) · [扩展模型与媒体](features/extension-model-media.md) · [媒体创作台](features/dsh-media-desk.md) · [歸藏设计](features/guizang-design.md) · [中国象棋](features/xiangqi.md) · [五子棋](features/gomoku.md) · [魔方练习室](features/rubiks-cube.md) · [书房阅读器](features/library-reader.md) · [动态工具 ext.*（已退役）](features/dynamic-tools.md) · [Skills](features/skills.md) · [记忆系统](features/memory-system.md) · [记忆中心面板](features/memory-panel.md)
 - **远程与互联**：[Muster 手机 App](features/muster-mobile-app.md) · [外部 Agent CLI](features/cli.md) · [网页访问网关](features/web-access.md) · [手机表面](features/mobile-surface.md) · [多渠道消息接入](features/multi-channel-messaging.md) · [飞书桥退役与 Channel 接入](features/feishu-remote-bridge.md) · [clientMode 契约与租约](features/client-mode-lease.md)
-- **模型与设置**：[能力管理](features/capability-management.md) · [模型服务商](features/model-providers.md) · [通用模型参数](features/model-parameters.md) · [Worker 自动派活与候选池](features/worker-routing.md) · [MCP 设置](features/mcp-settings.md) · [CLI 入站 MCP](features/inbound-mcp.md) · [文本工具](features/text-tools.md) · [使用统计](features/usage-stats.md) · [设置页](features/settings.md) · [本机存储](features/local-storage.md) · [表面悬浮层级](features/surface-elevation.md) · [主题系统](features/theme-system.md) · [窗口背景](features/frame-backdrop.md) · [多语言中/英](features/i18n.md)
+- **模型与设置**：[账号与跨设备同步](features/account-sync.md) · [能力管理](features/capability-management.md) · [模型服务商](features/model-providers.md) · [通用模型参数](features/model-parameters.md) · [Worker 自动派活与候选池](features/worker-routing.md) · [MCP 设置](features/mcp-settings.md) · [CLI 入站 MCP](features/inbound-mcp.md) · [文本工具](features/text-tools.md) · [使用统计](features/usage-stats.md) · [设置页](features/settings.md) · [本机存储](features/local-storage.md) · [表面悬浮层级](features/surface-elevation.md) · [主题系统](features/theme-system.md) · [窗口背景](features/frame-backdrop.md) · [多语言中/英](features/i18n.md)
 - **工程基建**：[动画系统](features/animation-system.md) · [产品身份与命名](features/product-identity.md)（身份名纯 ASCII、中文名只做界面展示的硬规矩） · [性能架构](features/performance.md) · [崩溃观测](features/crash-observability.md) · [测试体系](features/testing.md) · [本机产物生命周期](features/tmp-lifecycle.md) · [UI 截图采集](features/ui-capture.md) · [打包](features/packaging.md) · [发版手册](features/release-process.md) · [自动更新](features/auto-update.md) · [IPC 通道与返回值合同](features/ipc-contract.md)
 
 > 新功能落地时：写 `features/<名>.md` 并**在能力地图加一个链接**（规则见文末约定）。
@@ -42,7 +42,7 @@
 |------|------|
 | [features/gui-harness-integration.md](features/gui-harness-integration.md) | **GUI Harness 目录与接入**：内置和外部 Pi、ACP/MiMo Code/MSP/ZCode、预检、模型、工具网关、进程回收及待验收边界 |
 | [features/surface-elevation.md](features/surface-elevation.md) | 表面层级、统一轮廓与投影、裁剪边界及验证范围 |
-| [features/first-run.md](features/first-run.md) | **首次设置**：真实工作台背景、正式模型设置、实际控件导览、暂停续办、完成页与零工作区恢复 |
+| [features/first-run.md](features/first-run.md) | **首次设置**：自动检测工具、可选模型设置、建区与虚拟屏实操、重学和零工作区恢复 |
 | [features/workspaces.md](features/workspaces.md) | **工作区管理**：源根模型/迁移、默认 cwd/固定管理根、路径身份/版本、创建/编辑/激活/关闭、推荐目录与零工作区恢复 |
 | [features/demo-mode.md](features/demo-mode.md) | 本地演示场景的搭建、运行副本、序列化回放、删除和项目文件保护 |
 | [features/session-replay.md](features/session-replay.md) | 用真实 GUI 会话或本地 JSON 在聊天面板重播流式文字与工具卡，同一素材可反复拍摄 |
@@ -61,14 +61,15 @@
 | [features/session-model.md](features/session-model.md) | **会话模型**：SessionMeta 投影；hidden 临时会话（不进左栏/看板/不抢 activeId，仅内部 createTerminal） |
 | [features/session-search.md](features/session-search.md) | **按线索找会话**：`sessions.search` 按路径/提交/关键词只读 grep 落盘转写；默认当前区，`*`=本机全部区；再 `sessions.observe({sessionId,includeHistory:true})` 读上下文 |
 | [features/notification-system.md](features/notification-system.md) | **通知系统与气泡**：系统桌面 toast 是唯一通知出口（应用内通知面板已移除）、通知矩阵与 updateKey 家族、看板翻转推送决策总线（notifyDecision + NotifyBus）、通知偏好设置页、ui:bubble 辨析 |
-| [features/global-board.md](features/global-board.md) | **全局看板**：跨工作区会话看板，按工作区和面板多选筛选。筛选弹层与调度并排视图共用样式，需要你卡片区分已读和未读，自由视图见下。 |
+| [features/global-board.md](features/global-board.md) | **全局看板**按等你处理、进行中、最近结果组织跨工作区会话，可筛选范围并查看需核对、其他会话、代办和归档。自由视图见下。 |
 | [features/board-free-view.md](features/board-free-view.md) | **全局看板 · 自由视图**：会话画布——平移缩放/节点拖拽对齐吸附/四缘圆点按拖放位置连线/框选打组/卡片按内容撑高；自动布局按实测高度堆叠、间距固定；工作区凸包分区（实时、不持久）；过滤不丢节点位置；拉线空白建会话见下 |
 | [features/free-canvas-create.md](features/free-canvas-create.md) | **自由画布 · 连线建会话联动**：拉线空白菜单（fork / 交接 / 思路便签）、会话专属交接历史文档与任务确认、连线标签和新建任务 |
-| [features/board-status.md](features/board-status.md) | **看板状态**：模型主动报「需要你」或「完成」，普通对话结束由宿主判空闲；列归属、进度胶囊与终端读屏兜底 |
+| [features/board-status.md](features/board-status.md) | **看板状态**由当前真人请求、运行、交付、验收和逐仓记录共同决定，桌面、左栏、Web 和原生手机端共用。 |
 | [features/scheduler-panel-entry.md](features/scheduler-panel-entry.md) | **调度入口与并排对话**：工作区行打开单窗，栈头展开全部工作区对话，同屏居中或横向滚动；未读回复按工作区显示正文预览；单窗和展开视图共用标头、手机与记忆子系统 |
 | [features/scheduler-stage-manager.md](features/scheduler-stage-manager.md) | **台前调度**：中央焦点会话、左列实时缩略图和可打断的布局切换 |
 | [features/runtime-status.md](features/runtime-status.md) | **运行时状态流与事件订阅**：sessions.observe 查询现态，share.set 发布摘要；events 覆盖事实及注册来源，SQLite 保留 72 小时、按订阅位点重放与分页读取，支持邮箱通知和事件任务；自定义事件仍须审核 |
 | [features/worker-inject.md](features/worker-inject.md) | **Worker 拉起与简报**：首条引擎输入附加宿主说明；CLI 状态上报和工具发现；工作区旧宿主文档迁移 |
+| [features/worker-delivery.md](features/worker-delivery.md) | **Worker 交付与核验**　轮次关联、返工和要求更正、证据与人工判断、逐仓合入预览、中断恢复 |
 | [features/runtime-preflight.md](features/runtime-preflight.md) | **Runtime 可用性预检**：`sessions.create` 拉起前探测（pty=脚本+CLI 在 PATH；chat=driver 依赖 CLI/配置，不 spawn 引擎），不可用拒绝创建并附「差什么、怎么装」（`force:true` 强创逃生门）；`runtimes.preflight` 只读工具 + 设置页徽标/「检测」按钮；配套空转回合守卫（引擎无输出收口必标错误） |
 | [features/isolate-worktree.md](features/isolate-worktree.md) | **隔离 worktree（含多仓隔离组 R-18b）**：Worker 在树里干活；交付就绪后 `sessions.requestIntegrate` 通知调度，由绑定的调度核对交付证据后自主决定合入，成功通知与验收账本留痕，人工看板沿用原确认；主仓内有嵌套独立仓（UE 插件场景）时自动发现全部建「嵌套容器」（发现时校验 HEAD/对象健全性，残缺仓跳过告警、全残缺报错；`repoSet` 收窄 + 首次任务信提示），组级合入全或无预检 + 零改动仓过滤 + 逐仓对称 target |
 | [features/pr-loop.md](features/pr-loop.md) | **GitHub PR 审查**：Git 页配置和授权 GitHub App，创建 PR、查看 CI、回传 Worker、起草及确认发布。`host.github.run` 提供 Agent 入口，支持签名 Webhook 与可选 Actions 草稿。 |
@@ -159,6 +160,7 @@
 | [features/multi-channel-messaging.md](features/multi-channel-messaging.md) | **多渠道消息接入**：工作区 Channels、共享平台来源、手机收发、独立工作台远程授权及 Office 任务；真账号证据分列 |
 | [features/feishu-remote-bridge.md](features/feishu-remote-bridge.md) | **旧飞书桥退役**：已移除独立桥、IPC、绑定与推送；飞书统一走 Channel，保留旧手机来源适配及重新接入说明 |
 | [features/client-mode-lease.md](features/client-mode-lease.md) | **clientMode 契约与 task-run 租约**：hello 强校验（`desktop-continuous\|web-remote-replayable` × deliveryProfile 严格配对，六类拒绝码）；owner/lease 词表（acquire/release、stream_mirror_gap/owner_lost）与互斥纯函数（他主未过期拒绝、过期 reclaim）；先立契约不实现全链路 relay |
+| [features/account-sync.md](features/account-sync.md) | **账号与跨设备同步** · 邮箱密码登录、换机自动恢复、自定义服务商与模型名称、模型 Key 保护、改密与旧版迁移 |
 | [features/model-providers.md](features/model-providers.md) | **模型服务商配置**：多服务商、Core 官方端点思考档位自动更新、目录未覆盖时的思考映射与方言、调度 Agent `llm.*` 受控读写 |
 | [features/model-parameters.md](features/model-parameters.md) | **通用模型参数**：运行时/模型声明任意档位；显示名称、顺序、合法映射与范围默认配置；会话独立覆盖、忙时冻结、next-turn/reconnect、Pi/Cursor/Codex 与注册 worker 同合同 |
 | [features/worker-routing.md](features/worker-routing.md) | **Worker 自动派活与候选池**：全局默认与工作区覆盖、低／中／高／极高与特殊功能、候选顺序、冷却和受控交接、`@Harness` 配置胶囊 |
@@ -176,7 +178,7 @@
 | [features/animation-system.md](features/animation-system.md) | **动画系统**：motion token（唯一曲线/时长来源，MOTION 同步守卫）、usePresence/usePresenceValue 可打断进出场、mp-panel/mp-pop/xfade（先出后入）/acc 骨架、工作区切换过场状态机、接入清单与克制决策 |
 | [features/brand-loading.md](features/brand-loading.md) | 单色品牌环轨：启动占位、发送/停止与复用边界 |
 | [features/performance.md](features/performance.md) | **性能架构**：启动两段化（bootWait 骨架）、Git 点击链路（限流/缓存/乐观切换）、主进程轮询降载、渲染层 token 合批、CDP 测试方法 |
-| [features/testing.md](features/testing.md) | **测试体系**：日常一分钟目标（有界回归/冒烟）、默认并发 2 与同 checkout 互斥、显式全量一小时/专项三分钟预算、Git 测试钩子默认关闭；真实 Git / Chromium / 静态审计显式专项；三层测试、三套类型检查、覆盖率与回归约定 |
+| [features/testing.md](features/testing.md) | **测试体系**涵盖日常选测与关键回归（常见改动争取 30 秒内完成）、默认并发 2 与同 checkout 互斥、显式全量一小时和专项三分钟预算、默认关闭的 Git 测试钩子、三层测试与类型检查、覆盖率与回归约定 |
 | [features/tmp-lifecycle.md](features/tmp-lifecycle.md) | **本机产物生命周期**。E2E 通过后自动清理，可显式保留验收产物。`npm run clean:tmp` 按时间和数量筛选旧产物，默认预览，`--apply` 移到可恢复的同盘隔离区。白名单保护 `desktop-driver` 与 `ui-captures`。 |
 | [features/ui-capture.md](features/ui-capture.md) | **UI 截图采集**：非沙盒启动当前源码、遍历主要页面、生成截图索引与遗漏入口清单 |
 | [features/product-identity.md](features/product-identity.md) | **产品身份与命名**：`PRODUCT_NAME`（纯 ASCII 身份名，进 UA/安装器/日志/CLI）与 `PRODUCT_NAME_ZH`（仅界面的「集序」）的分工、禁止中英混排名、中文名进 UA 曾让四类自定义协议全挂的事故、安装器改名代价与存储身份不变的边界 |
@@ -188,17 +190,26 @@
 
 ## 方案与计划（plans/）
 
+- [可维护性改进与验收](plans/maintainability.md) · 评分依据、日常选测、跨端接口与会话服务拆分
+- [Muster 账号与跨设备设置同步](plans/account-sync.md) · 换机恢复、模型 Key 同步与阿里云试点验收
+- [全局看板按下一步分组](plans/implemented/board-status-redesign.md) · [同类产品调研](research/agent-board-status-2026-12-26.md) · [两种分组交互对照](prototypes/board-status/index.html)
+- 调度改造 · [P0 交付版本、验收与重启恢复](plans/scheduler-delivery-and-recovery.md) · [P1 用户要求、验收条件与调度差量](plans/scheduler-requirements-and-deltas.md) · [MiniMax Bunny 对照调研](research/minimax-bunny-scheduling-2026-12-26.md)
 - [官网、README 与宣传片制作计划](plans/product-launch-media.md) · [录制与双语同步技能](../.agents/skills/muster-promo/SKILL.md) · [官网本地预览](../apps/website/README.md)
 - [Composer 引用与斜杠命令优化](plans/composer-mentions-and-commands.md)
 - [会话审阅、分叉、旁问和分屏命令](plans/composer-session-slash-commands.md)
 - [Muster 安卓发布验收](plans/mobile-android-release-readiness.md)
 - [统一图运行时与运行工作台](plans/workflow-graph-runtime-and-visualization.md)
+- [工作流工作台重设计](plans/workflow-workspace-redesign.md) · [配置与画布交互原型](prototypes/workflow-workspace/index.html)
 - [渲染层 Effect 迁移](plans/implemented/renderer-effect-migration.md)
 
 计划状态和生命周期见[计划索引](plans/README.md)：活跃方案留在 `plans/` 根目录；已有实现证据的方案移入 `plans/implemented/`；待验收、部分实施与待决策方案仍留在活跃区；被取代或取消的方案进入 `plans/archive/`。
 
 ## 内部审查（audits/）
 
+- [原生手机 App 基础体验走查](audits/mobile-interaction-2026-12-26.md)（点按、滑动、键盘避让、看板定位与大字号布局）
+- [工程质量复审](audits/engineering-quality-2026-12-26.md)（Web 接口对照、交付回执、日常选测漏检实验和维护趋势）
+- [项目改进优先级与 Worker 交付可信度](audits/project-priorities-2026-12-26.md)（同轮更正回执、跨端核验状态、派发前检查与注册表成本）
+- [桌面端、手机端与信令服务依赖升级](audits/dependency-upgrades-2026-12-19.md)（版本选择、兼容性验证与剩余告警）
 - [Harness 接入与跨会话通信审查](audits/harness-communication-2026-12-12.md)（驱动能力、投递回执、故障复现与邮箱性能）
 - [工程质量与开发流程审查](audits/engineering-quality-2026-12-12.md)（跨端接口、选测、发布批次与会话模块依赖）
 - [宿主模型工具易用性反馈核对](audits/host-tool-usability-feedback-2026-12-06.md)
@@ -210,6 +221,7 @@
 
 `research/` 只保存外部项目、工具、模型或方案的调研；目录清单见[调研索引](research/README.md)。
 
+- [Pi 1.10.0 升级与插话复测（2026-12-19）](research/pi-upgrade-steering-2026-12-19.md) — 1.8.0 之后的变化、连续插话时机、调度工具注册与设置兼容性。
 - [DeepSeek Harness Computer Use 迁移可行性（2026-12-10）](research/deepseek-harness-computer-use-2026-12-10.md) — Windows 驱动真机对照、后台点击路由和跨平台适配边界。
 - [Claude Code 斜杠命令与 Muster 接入建议（2026-12-07）](research/claude-code-slash-commands-2026-12-07.md) — 首批宿主入口、临时旁问和已存在的操作边界。
 - [跨 Harness 账户额度调研（2026-12-06）](research/harness-account-quota-2026-12-06.md) — 各家套餐的真实额度来源、开源复用方案、会话计费账号匹配与验收范围。

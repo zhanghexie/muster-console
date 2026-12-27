@@ -1,0 +1,10 @@
+{
+  "platforms": ["android", "apple"],
+  "apple": {
+    "modules": ["MusterHandoffModule"],
+    "appDelegateSubscribers": ["MusterNotificationDelegate"]
+  },
+  "android": {
+    "modules": ["expo.modules.musterhandoff.MusterHandoffModule"]
+  }
+}

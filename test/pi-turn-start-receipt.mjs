@@ -1,3 +1,4 @@
+import { workerCredential } from './helpers/pi-worker-credential.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -58,7 +59,7 @@ try {
     SessionManager: { create: () => manager },
     createAgentSession: async () => ({ session })
   });
-  const engine = new PiWorkerEngine({ userDataDir: tmp, resolved: { provider: { id: 'provider' }, model: { id: 'model' } },
+  const engine = new PiWorkerEngine({ userDataDir: tmp, credential: workerCredential(path.join(tmp, 'muster-core'), 'provider'), resolved: { provider: { id: 'provider' }, model: { id: 'model' } },
     shellEnv: { bashAvailable: true, settings: {} }, memorySnapshot: () => undefined,
     refreshSkills: async () => {}, verifySkills: async () => {} });
   const conn = await engine.connect({ sessionId: 'worker', cwd: tmp, systemPromptAppend: '', firstPromptPrefix: 'Private host instructions', mode: 'default',

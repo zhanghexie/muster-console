@@ -3,6 +3,7 @@ import { assertPendingTaskReferencesSupported } from './composerObjectReferences
 import { deliverAgentMessage, INITIAL_ASSIGNMENT_KEY } from '../messages/deliver';
 import { resumeLegacyGuiAssignment, sendSessionMail } from '../messages/assignment';
 import { holdMailboxWake } from '../messages/wake';
+import { readRequirements, requirementBrief } from './deliveryRequirements';
 import { isolationRecommendation } from '../sessions/isolationPolicy';
 /**
  * 统一派活管线（P4）：UI「＋新建任务」与调度 Agent 的 sessions.create 工具走同一条路径。
@@ -15,7 +16,7 @@ import { effectiveCliLaunchOptions } from '../../shared/cliLaunchOptions';
 import { buildWorkerTaskMessage } from '../../shared/workerBrief';
 import { workerTaskMessageId } from '../../shared/workerDelivery';
 import { validateCliModelReasoning } from '../agentSession/cliModelReasoning';
-import { initialGuiWorkerMode } from '../agentSession/host/internal';
+import { hasConfiguredPermissions, initialGuiWorkerMode } from '../agentSession/host/internal';
 import type { AppContext } from '../context';
 import { currentAgentSessionId, isSchedulerInvocation } from '../agent/agentScope';
 import {
@@ -33,10 +34,11 @@ import { canSpawnChild, type ParentLookup } from '../../shared/sessionTree';
 import { buildBriefWithNamedSkills } from '../capabilities/hosts/chat';
 import {
   activeWorkerCount,
+  admitDelegate,
   bindDelegateRunner,
   enqueueDelegate,
   readMaxConcurrentWorkers,
-  shouldQueueDelegate
+  reserveDelegateSlot
 } from './delegateQueue';
 import { assertSessionTargetCurrent, legacySessionSourceRoot, resolveSessionTarget } from '../sessions/targets';
 import { resolveDefaultIsolationGroup } from '../sessions/defaultIsolation';
@@ -44,6 +46,8 @@ import { holdPendingSource } from '../workspaceRootUses';
 import { captureWorkspaceExecutionContext } from '../workspaceExecutionContext';
 import { captureWorktreeSelectionSources, assertWorktreeSelectionSources } from '../git/worktreeSelectionSources';
 import { waitForSessionLaunch } from './delegateLaunch';
+import { delegateFingerprint } from './delegateIdentity';
+import { DelegateBindingError } from './delegateProtection';
 import { noteWorkerCandidate, workerCandidateFailureCode, workerCandidateSummary } from './workerCandidateDiagnostics';
 import { app } from 'electron';
 import { prepareGuiInput } from '../attachments/guiInput';
@@ -63,6 +67,11 @@ import { workflowAssistantMessageId } from '../workflow/graphWorker';
 const recoveryEpoch = randomUUID();
 
 export interface DelegateTaskInput {
+  /** Only the owning run's trusted adapter can choose an external recovery owner. */
+  queueOwner?: 'workflow' | 'cli-run';
+  previousQueueId?: string;
+  queueControl?: import('./delegateProtection').DelegateLaunchControl;
+  queueRequest?: import('./delegateIdentity').DelegateRequest;
   extensionMeta?: Record<string, string>;
   /** Set by the desktop IPC handler for an instruction explicitly submitted by the user. */
   desktopUserInstruction?: boolean;
@@ -238,16 +247,22 @@ export async function delegateTask(
   if (parent && (!parent.workspaceId || parent.workspaceId !== workspaceId)) {
     throw new Error('子代理必须与父会话位于同一工作区');
   }
-  input = { ...input, workspaceId };
+  return admitDelegate(ctx, { ...input, workspaceId }, prepared => launchAdmittedDelegate(ctx, workspaceId, prepared));
+}
+
+async function launchAdmittedDelegate(ctx: AppContext, workspaceId: string, input: DelegateTaskInput): Promise<DelegateTaskResult> {
+  input.queueControl?.assertCurrent();
   const recovered = input.creationKey ? ctx.sessions.listByWorkspace(workspaceId).find(session => session.meta?.creationKey === input.creationKey) : undefined;
   if (recovered) {
+    if (input.queueControl && (recovered.id !== input.queueControl.sessionId ||
+        recovered.meta?.delegateRequestHash !== input.queueRequest?.fingerprint)) throw new Error('Queued Worker identity mismatch.');
     if (recovered.archived || recovered.parentSessionId !== input.parentSessionId) throw new Error('已创建会话已归档或归属不符，不能恢复派活');
     // A durable creation identity does not prove that the first task mail was saved.
     // Reuse the same source/runtime and complete the normal idempotent assignment path.
     // F-03：复用已建会话时角色以会话快照为准（缺失也不重选）——复用分支不会把新角色
     // 写回会话，重试再轮选只会推进游标后丢弃结果；skipConcurrencyQueue 恒真，不会入队。
-    input = { ...input, cwd: recovered.cwd, rootId: recovered.sourceRoot?.rootId,
-      capturedSource: recovered.sourceRoot, runtime: recovered.runtime, characterId: recovered.subagentCharacterId ?? input.characterId, skipConcurrencyQueue: true, skipCharacterSelection: true };
+    input = { ...input, ...(!input.queueControl ? { cwd: recovered.cwd, rootId: recovered.sourceRoot?.rootId,
+      capturedSource: recovered.sourceRoot } : {}), runtime: recovered.runtime, characterId: recovered.subagentCharacterId ?? input.characterId, skipConcurrencyQueue: true, skipCharacterSelection: true };
   }
   if (input.isolationGroups !== undefined) {
     if (input.isolate !== true || input.repoSet !== undefined) throw new Error('isolationGroups requires explicit isolation and cannot be combined with legacy repoSet');
@@ -281,6 +296,15 @@ async function delegateTaskWithSource(ctx: AppContext, input: DelegateTaskInput)
   }
 
   const target = await resolveSessionTarget(cfg, { ...input, workspaceId });
+  const deliveryOrigin = input.extensionMeta?.workerCompletionNotice && input.creationKey && !parent ? {
+    requestId: input.creationKey,
+    ...(input.extensionMeta.deliveryBranch ? { schedulerSessionId: input.extensionMeta.deliveryBranch } : {}),
+    ...(input.extensionMeta.deliveryRemote === '1' ? { remote: true, remoteScope: input.extensionMeta.deliveryRemoteScope } : {})
+  } : undefined;
+  const requirementsRef = input.extensionMeta?.deliveryRequirements;
+  const requirements = () => deliveryOrigin && requirementsRef
+    ? readRequirements(ctx, workspaceId, { origin: { ...deliveryOrigin, inputId: '' }, requirementsRef }) : undefined;
+  if (requirementsRef) requirements();
   if (input.inherit === true && parent?.runtime && !ctx.sessions.isChatRuntime(parent.runtime)) {
     input = { ...input, runtime: parent.runtime, cliLaunchOptions: parent.cliLaunchOptions };
   }
@@ -307,13 +331,14 @@ async function delegateTaskWithSource(ctx: AppContext, input: DelegateTaskInput)
   const taskName = input.name?.trim() || deriveDisplayName(task || input.attachments?.[0]?.name || '');
   const name = character ? subagentSessionName(character.id, taskName) : taskName;
 
-  if (!input.skipConcurrencyQueue && shouldQueueDelegate(ctx, workspaceId)) {
+  if (!input.skipConcurrencyQueue && !reserveDelegateSlot(ctx, workspaceId, input)) {
     const q = enqueueDelegate(ctx, workspaceId, { ...input, capturedRoute: plan, characterId: character?.id, name, rootId: target.sourceRoot.rootId, cwd, capturedSource: target.sourceRoot, rootsRevision: undefined, skipConcurrencyQueue: true });
     return {
       notified: false,
       queued: true,
       status: 'queued',
       queueId: q.queueId,
+      ...(q.queueRevision ? { queueRevision: q.queueRevision, requestId: q.requestId } : {}),
       queuePosition: q.position,
       maxConcurrentWorkers: q.maxConcurrentWorkers,
       activeWorkers: q.activeWorkers,
@@ -376,6 +401,7 @@ async function delegateTaskWithSource(ctx: AppContext, input: DelegateTaskInput)
   };
   const buildCliBrief = async (sessionId?: string) => {
     let text = task;
+    const brief = requirementBrief(requirements());
     if (input.attachments?.length && sessionId) {
       const prepared = await prepareAttachments({ userData: app.getPath('userData'), scope: 'cli:' + sessionId,
         text, attachments: input.attachments, supportsImages: false, tools: cfg.attachmentTools,
@@ -388,15 +414,43 @@ async function delegateTaskWithSource(ctx: AppContext, input: DelegateTaskInput)
       workspaceContext: captureWorkspaceExecutionContext(ctx.config.get(), {
         id: 'pending-brief', name, type: 'terminal', createdAt: 0, workspaceId, cwd, sourceRoot: target.sourceRoot
       }, ctx.sessions.rootDependencyRoster?.() ?? ctx.sessions.list())
-    })).brief + (nestedRepoNote ? `\n【多仓隔离组】${nestedRepoNote}` : '');
+    })).brief + (nestedRepoNote ? `\n【多仓隔离组】${nestedRepoNote}` : '') + (brief ? `\n\n${brief}` : '');
   };
   let cliBrief: string | undefined;
 
   let reusedSession = false;
   const decideIsolateAndCreate = async (): Promise<{ session: SessionMeta; isolate: boolean }> => {
+    input.queueControl?.assertCurrent();
     const existing = input.creationKey ? ctx.sessions.listByWorkspace(workspaceId).find(session => session.meta?.creationKey === input.creationKey) : undefined;
     if (existing) {
+      if (input.queueControl && (existing.id !== input.queueControl.sessionId ||
+          existing.meta?.delegateRequestHash !== input.queueRequest?.fingerprint)) throw new Error('Queued Worker identity mismatch.');
       if (existing.archived || existing.parentSessionId !== input.parentSessionId) throw new Error('已创建会话已归档或归属不符，不能恢复派活');
+      if (input.queueControl && plan) {
+        const route = existing.workerRouting;
+        const attempt = route?.attempts.at(-1);
+        if (!route || !attempt || delegateFingerprint(route.plan) !== delegateFingerprint(plan) ||
+            attempt.config.runtimeId !== existing.runtime || !plan.candidates.some(candidate =>
+              delegateFingerprint(candidate.config) === delegateFingerprint(attempt.config))) throw new DelegateBindingError();
+        if ('targetRef' in plan.requested) await validateWorkerReference(ctx, target, plan.requested.targetRef);
+        await validateWorkerConfig(ctx, target, attempt.config, true);
+        const assertCurrent = () => {
+          input.queueControl!.assertCurrent();
+          assertWorkerRouteCurrent(ctx, target, plan);
+        };
+        assertCurrent();
+        // Session restoration conservatively blocks every in-flight route. Only a proven pre-dispatch
+        // registration may reopen the same first attempt. Never rotate or retry an uncertain attempt.
+        if (route.phase === 'blocked' && route.reason === 'delivery-unknown' && attempt.state === 'blocked' &&
+            attempt.reason === 'delivery-unknown') {
+          const next = structuredClone(route);
+          next.phase = 'starting';
+          delete next.reason;
+          next.attempts.at(-1)!.state = 'starting';
+          delete next.attempts.at(-1)!.reason;
+          await ctx.sessions.commitWorkerRoute(existing.id, attempt.attempt, next, undefined, assertCurrent);
+        } else if (route.phase !== 'starting' || attempt.state !== 'starting') throw new DelegateBindingError();
+      } else if (input.queueControl && existing.workerRouting) throw new DelegateBindingError();
       reusedSession = true;
       return { session: existing, isolate: !!existing.worktreePath };
     }
@@ -409,7 +463,7 @@ async function delegateTaskWithSource(ctx: AppContext, input: DelegateTaskInput)
       if (!outputIssues.has(runtime)) outputIssues.set(runtime, workflowOutputHarnessIssue(ctx, runtime, input.extensionMeta?.workflowScheduledReuse === '1'));
       return outputIssues.get(runtime);
     };
-    const routeSessionId = input.reservedSessionId ?? (plan || input.attachments?.length ? randomUUID() : undefined);
+    const routeSessionId = input.queueControl?.sessionId ?? input.reservedSessionId ?? (plan || input.attachments?.length ? randomUUID() : undefined);
     const create = async (
       runtime: string,
       initialMeta: ReturnType<typeof resolveLaunchConfiguration>['inheritMeta'],
@@ -418,8 +472,12 @@ async function delegateTaskWithSource(ctx: AppContext, input: DelegateTaskInput)
       assertCallerPermissions?: () => void
     ): Promise<SessionMeta> => ctx.sessions.createTerminal({
       name,
+      ...(deliveryOrigin ? { deliveryOrigin, requirementsRef, validateDeliverySource: requirements } : {}),
       ...(routeSessionId ? { reservedSessionId: routeSessionId } : {}),
+      ...(input.queueControl ? { queueControl: input.queueControl } : {}),
       ...(input.extensionMeta || input.creationKey ? { meta: { ...input.extensionMeta,
+        ...(input.queueRequest ? { delegateRequestHash: input.queueRequest.fingerprint } : {}),
+        ...(input.previousQueueId ? { delegatePreviousQueueId: input.previousQueueId } : {}),
         ...(input.creationKey ? { creationKey: input.creationKey,
           ...(workflowOutputRequired && ctx.sessions.isChatRuntime(runtime) ? { workflowAssistantMessageId: workflowAssistantMessageId(input.creationKey) } : {}) } : {}) } } : {}),
       ...(input.force ? { force: true } : {}),
@@ -493,22 +551,25 @@ async function delegateTaskWithSource(ctx: AppContext, input: DelegateTaskInput)
           (config.runtimeId !== 'acp' || permissionOwner.piModeId === config.acpPresetId);
         let assertCallerPermissions: (() => void) | undefined;
         if (permissionOwner && !sameHarness) {
-          if (!parent || input.routingCallerSessionId !== parent.id || !('targetRef' in plan.requested)) {
-            throw new WorkerOptionError('Cross-Harness Worker creation requires a subagent with an exact target reference.');
+          if (!parent || input.routingCallerSessionId !== parent.id) {
+            throw new WorkerOptionError('Cross-Harness Worker creation requires asSubagent=true from the calling Worker.');
           }
           if (input.configurePermissions !== undefined || input.guiMode !== undefined || input.nativeConfig !== undefined) {
             throw new WorkerOptionError('Cross-Harness subagents use the selected Harness’s launch permissions.');
           }
-          // Only Core Full access is a verified broad host policy. Native auto-approval
-          // can still run under an engine sandbox, so it cannot authorize another Harness.
           assertCallerPermissions = () => {
             const caller = ctx.sessions.get(parent.id);
             const callerSource = caller && legacySessionSourceRoot(ctx.config.get(), caller);
+            if (!caller || caller.archived || !caller.runtime || caller.workspaceId !== workspaceId ||
+                callerSource?.rootId !== target.sourceRoot.rootId || callerSource.cwd !== target.sourceRoot.cwd) {
+              throw new WorkerOptionError('Cross-Harness subagents require an active parent in the current workspace and source folder.');
+            }
+            // Automatic permissions authorize a new child on any Harness. The target
+            // uses its own defaults, so the parent's native settings need no translation.
+            if (!hasConfiguredPermissions(caller)) return;
             const livePolicy = ctx.agentSessions?.getPolicyState(parent.id);
-            if (!caller || caller.archived || caller.runtime !== 'pi' || caller.workspaceId !== workspaceId ||
-                callerSource?.rootId !== target.sourceRoot.rootId || callerSource.cwd !== target.sourceRoot.cwd ||
-                initialGuiWorkerMode(caller) !== 'auto' || (livePolicy && (livePolicy.mode !== 'auto' || livePolicy.planExecuting))) {
-              throw new WorkerOptionError('Cross-Harness subagents require a Muster Core parent with Full access in the current source folder.');
+            if (initialGuiWorkerMode(caller) !== 'auto' || (livePolicy && (livePolicy.mode !== 'auto' || livePolicy.planExecuting))) {
+              throw new WorkerOptionError('The parent has configured permissions. Use inherit=true for the same Harness or a parent with automatic permissions or Full access.');
             }
           };
           assertCallerPermissions();
@@ -589,6 +650,7 @@ async function delegateTaskWithSource(ctx: AppContext, input: DelegateTaskInput)
           : { text: task, images: undefined };
         const message = buildWorkerTaskMessage(prepared.text);
         const workflowAssistantMessageId = session.meta?.workflowAssistantMessageId;
+        input.queueControl?.submitting('gui');
         const sent = await host.send(session.id, message, prepared.images, {
           messageId, steerOnBusy: false, workerTask: true,
           ...(workflowAssistantMessageId ? { workflowAssistantMessageId, requireIdle: true } : {}),
@@ -597,8 +659,12 @@ async function delegateTaskWithSource(ctx: AppContext, input: DelegateTaskInput)
             source: isSchedulerInvocation() ? 'scheduler' as const : 'agent' as const,
             ...(caller ? { sourceAgent: { sessionId: caller.id, name: caller.name, characterId: caller.subagentCharacterId } } : {})
           } : {})
+        }).catch(error => {
+          if (!input.queueControl) throw error;
+          throw Object.assign(error instanceof Error ? error : new Error('Worker delivery failed.'), { deliveryUncertain: true });
         });
-        if (!sent.ok) throw new Error(sent.error ?? 'Could not send the first GUI task message.');
+        if (!sent.ok) throw Object.assign(new Error(sent.error ?? 'Could not send the first GUI task message.'),
+          input.queueControl ? { deliveryUncertain: true } : {});
         return { mode: 'gui-prompt', briefChars: message.length, messageId, ...(sent.queued ? { queued: true } : {}) };
       };
       // A keyed creation can be recovered by a workflow or retried concurrently. Reuse its chat receipt.
@@ -606,8 +672,16 @@ async function delegateTaskWithSource(ctx: AppContext, input: DelegateTaskInput)
         ? await semanticOperationsFor(ctx, session.id, app.getPath('userData'), ctx.sessionLogs)
           .run('gui.task', messageId, [messageId], submit, result => result !== undefined)
         : await submit();
-    } else if (hasTask && !isGuiRuntime && !reusedSession) {
+      if (inject?.messageId === messageId) input.queueControl?.delivered();
+    } else if (hasTask && !isGuiRuntime && (!reusedSession || input.queueControl)) {
+      if (reusedSession && input.queueControl) {
+        cliBrief = await buildCliBrief(session.id);
+        await ctx.sessions.resumePendingDelegate(session.id, cliBrief, input.queueControl);
+      }
       inject = { mode: 'cli-prompt', briefChars: cliBrief!.length };
+    } else if (legacy && input.queueControl) {
+      input.queueControl.delivered();
+      inject = { mode: 'mailbox', briefChars: legacy.textChars, messageId: legacy.messageId };
     } else if (hasTask && !(input.desktopUserInstruction && !isGuiRuntime && (completed || ctx.pty.isRunning(session.id)))) {
       const mail = legacy ?? await sendSessionMail(ctx, { sessionId: session.id, text: await buildCliBrief(session.id), idempotencyKey: INITIAL_ASSIGNMENT_KEY, reuseExisting: true });
       inject = { mode: 'mailbox', briefChars: mail.textChars, messageId: mail.messageId };

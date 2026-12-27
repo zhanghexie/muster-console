@@ -55,9 +55,11 @@ Kimi 等 ACP GUI 使用 `drivers/acp/driver.ts` 的 `session/new.mcpServers` 投
 
 `test/integration/builtin-mcp-native.mjs` 用隔离 HOME/配置、真实官方 CLI、本地模型协议夹具、生产配置写入器、生产 stdioEntry/宿主 HTTP 网关执行只读 `sessions.readMessages` 夹具。通过要求：宿主处理器收到精确 nonce、生成唯一 proof、proof 出现在引擎下一次模型请求中且引擎正常退出。只有模型响应和只读数据源为夹具，MCP 客户端与传输是真实实现；不等同于真实云模型选择工具能力、真实用户账号或 Electron UI 验收。
 
+macOS 上的 Pi 1.10.0 已通过 `node test/integration/builtin-mcp-native.mjs pi pi-gui`。CLI 扩展与 GUI 桥接源各完成一次宿主工具调用，第二次本地模型请求均带回结果。测试从实际安装包读取入口和版本，未验证 Windows 或 Linux 上的 1.10.0。
+
 Windows 通过：Kimi 2.4.1、Grok 1.0.70、Command Code 1.88.2、Cline 3.0.74、Kilo 7.8.18、Copilot 1.0.105、Hermes 0.19.0、Pi 1.4.0、OMP 18.14.2、Muse 1.4.14-R7309.1、ZCode CLI 0.17.1（官方 Desktop 3.17.1 资源）、MiMo 0.1.16。Pi/OMP GUI 的原有桥接源也在真实引擎中通过同样 proof 回传验证，未启动 Electron GUI。
 
-Devin 3000.11.234 官方 Windows 二进制已通过原生 `mcp list` 识别生成的 muster 配置；隔离账号未登录，打印模式进入登录选择，`auth status` 确认 Not logged in，因此没有完成 tools/call，不能宣称真实调用通过。Windows 原生目录查询要求隔离 USERPROFILE 下存在标准 AppData 子目录，测试已补齐，并关闭其它工具配置的默认导入；旧版布局仍仅离线测试。macOS/Linux 均仅参数化路径/错误分支代码测试，未真机验证。其他既有引擎未在本次重新进行真实调用验收。
+Devin 3000.11.234 官方 Windows 二进制已通过原生 `mcp list` 识别生成的 muster 配置；隔离账号未登录，打印模式进入登录选择，`auth status` 确认 Not logged in，因此没有完成 tools/call，不能宣称真实调用通过。Windows 原生目录查询要求隔离 USERPROFILE 下存在标准 AppData 子目录，测试已补齐，并关闭其它工具配置的默认导入；旧版布局仍仅离线测试。Devin 在 macOS/Linux 仅做了路径与错误分支的参数化测试，未真机验证。其他既有引擎未在本次重新进行真实调用验收。
 
 ---
 
@@ -120,6 +122,7 @@ CLI 可能过滤 MCP 子进程的环境变量，身份解析保留 PID 树回溯
 - `tools/call` 的 host 抛错或返回无效结果时，仍按原请求 id 回传有文本的 `isError` 工具结果；HTTP 200 中的 `{ok:false}` 同样标记错误。stdio 最外层异常回传 JSON-RPC 内部错误，通知不产生响应。该兜底覆盖明确失败路径，不承诺连接中断后仍可送达结果或具备重试幂等性。
 - 普通 `notifications/cancelled` 按 requestId 取消该工具的 AbortController，再传给 HTTP fetch 和共享宿主执行信号；请求结束清除注册，stdin 关闭或进程退出中止在途请求，已取消请求不回传晚到结果。相同在途 ID 明确拒绝，不覆盖别的请求。HTTP 只将未完成响应断线视为取消，正常正文结束不取消；网关关闭也中止在途等待。这是普通 MCP 请求/响应能力，不协商或依赖 Tasks 扩展；客户端未转发取消时仍受工具的有界超时保护。
 - 无原生 MCP 的 CLI 从首条简报取得 HTTP 入口。带会话 Bearer 对 `MUSTER_TOOL_URL` 发 GET 获得当前 Worker 工具 schema，POST 仍走同一权限投影和执行通道。
+- `POST /v1/tool` 在读取请求体前按 Bearer 绑定 Worker 的要求版本，旧的请求体令牌兼容路径在解析出身份后绑定。审批类 `host.ask` 和宿主确认框收到[明确更正](human-interactions.md#worker-要求更正)时取消等待。CLI 的下一次调用独立验证，宿主不推断外部终端已经采纳新要求。
 
 ## 5. 测试
 

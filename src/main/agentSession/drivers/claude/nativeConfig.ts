@@ -1,7 +1,7 @@
 import type { PermissionMode } from '@anthropic-ai/claude-agent-sdk';
 import type { NativeConfigState } from '../../../../shared/nativeSessionConfig';
 
-// Claude Agent SDK 0.3.272, PermissionMode and Query.setPermissionMode.
+// Claude Agent SDK 0.3.353, PermissionMode and Query.setPermissionMode.
 const modes = {
   default: ['Default', 'Prompts for operations that require permission.'],
   acceptEdits: ['Accept Edits', 'Automatically accepts file edits.'],

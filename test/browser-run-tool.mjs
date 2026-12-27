@@ -16,11 +16,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { createSharedCompiler } from './helpers/shared-compile.mjs';
+import { createEsbuildCompiler } from './helpers/fixture-compiler.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'browser-run-tool-'));
-const compile = createSharedCompiler(root, tmp);
+const compile = createEsbuildCompiler(root, tmp);
 const read = rel => import(pathToFileURL(compile(rel)).href);
 
 // 替身 browser handler + 其余 host 桩空（同 test/catalog-executor.mjs 手法）：
@@ -55,9 +55,9 @@ compile('main/capabilities/executor.ts');
       `  }`).join(',\n') + '\n};\n'
   );
   fs.writeFileSync(path.join(tmp, 'main/capabilities/hosts/extensions.mjs'), `
-    import { currentAgentSessionId } from '../../agent/agentScope.mjs';
+    import { currentAgentSessionId, currentWorkerAuthority } from '../../agent/agentScope.mjs';
     export const extensionsHost = {
-      'extensions.inspect': (_ctx, args) => ({ args, caller: currentAgentSessionId() })
+      'extensions.inspect': (_ctx, args) => ({ args, caller: currentAgentSessionId(), inputId: currentWorkerAuthority()?.inputId })
     };
   `);
 }
@@ -138,6 +138,23 @@ try {
   assert.equal(inspected.ok, true);
   assert.equal(inspected.result.caller, 'se-1');
   assert.equal(inspected.result.args.__actorSessionId, 'se-1');
+  // No execution turn and no caller must not count as matching identities.
+  const { runAsGuiExecutionTurn } = await read('main/agent/agentScope.ts');
+  const inspect = async exec => JSON.parse(await extensions.execute({ action: 'inspect', params: {} }, exec));
+  const unscoped = await inspect({});
+  assert.equal(unscoped.ok, true);
+  assert.equal(unscoped.result.inputId, undefined);
+  assert.equal(unscoped.result.caller, undefined);
+  const turn = { sessionId: 'se-1', turnId: 'turn-1', isCurrent: () => true, deliveryAuthority: {
+    inputId: 'mail-1', signal: new AbortController().signal, isCurrent: () => true, assertCurrent() {}
+  } };
+  await runAsGuiExecutionTurn(turn, async () => {
+    const own = await inspect({ sessionId: 'se-1' });
+    assert.equal(own.result.inputId, 'mail-1', 'the matching Worker keeps the authority of the current turn');
+    const other = await inspect({ sessionId: 'se-acp' });
+    assert.equal(other.result.caller, 'se-acp');
+    assert.equal(other.result.inputId, undefined, 'another Worker cannot inherit the current delivery authority');
+  });
   // 批 10：内部信封字段（internalEnvelope.ts）在参数校验与执行前统一剥离，再按目标绑定
   // 重注入可信身份。所以伪造不再报 additionalProperties 参数错误——但不能直接删掉校验：
   // 必须断言伪造值被丢弃、身份仍来自可信会话，且无可信会话时伪造值也顶替不了身份。

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { createSharedCompiler } from './helpers/shared-compile.mjs';
+import { createEsbuildCompiler } from './helpers/fixture-compiler.mjs';
 import { createTemporaryFixture } from './helpers/temporary-fixture.mjs';
 import { EventEmitter } from 'node:events';
 
@@ -13,7 +13,7 @@ await using fixture = createTemporaryFixture('catalog-public-', { workspaceRoot:
 const tmp = fixture.path;
 assert.equal(path.dirname(path.resolve(tmp)), path.join(fs.realpathSync.native(root), '.tmp'));
 assert.ok(path.basename(tmp).startsWith('catalog-public-'));
-const compile = createSharedCompiler(root, tmp);
+const compile = createEsbuildCompiler(root, tmp);
 const load = (file) => import(pathToFileURL(compile(file)).href);
 {
   // sessionsHost now reaches delegate.ts, which imports Electron before the

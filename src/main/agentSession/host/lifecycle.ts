@@ -22,7 +22,7 @@ import { endWorkspaceContext } from './workspaceContext';
 import {getMemoryService,resolveMemoryWorkspaceRoot} from '../../memory/runtime';
 import { retireConnection, retirePendingConnection, retirementBarrier, drainRetirements, assertMaterializationReady, retireSessionWriter, hasMaterializationRetirement } from './retirement';
 import { GuiSessionDataCleanupError } from '../cleanupError';
-import { guiReplyLine } from '../../../shared/boardReplyPreview';
+import { guiReplyLine, settledBoardReply } from '../../../shared/boardReplyPreview';
 import { workerRecentActivity } from '../../mobileRemote/recentActivity';
 import { assertGuiSessionAvailable } from '../sessionAvailability';
 import { assertTaskWorktreeOperationIdle } from '../../git/worktreeTaskOperation';
@@ -71,7 +71,7 @@ export function materializeForExecution(host:HostCore,sessionId:string):SessionE
   const snapshot = host.store.loadSnapshot(session.id);
   if (snapshot.messages.length) {
     host.ctx.sessions.setBoardReplyPreview?.(session.id, guiReplyLine(snapshot.messages),
-      workerRecentActivity(snapshot.messages, session.runtime));
+      workerRecentActivity(snapshot.messages, session.runtime), settledBoardReply(snapshot.messages));
   }
   let pendingFork: ReturnType<typeof host.store.loadPendingFork> = null;
   let forkPendingError: string | undefined;

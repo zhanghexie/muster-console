@@ -129,6 +129,41 @@ function route(bridge, conversationId = 'private-chat', extra = {}) {
     messageId: `msg-${++sequence}`, text, conversationType: 'direct', addressed: false, senderIsBot: false, ...extra, ...override });
 }
 
+test('remote scheduling receives the pairing digest but no raw transport identity', async t => {
+  const { bridge, ctx } = fixtures();
+  t.after(() => bridge.stopAndWait());
+  const seen = [];
+  ctx.orchestrator.sendWorkbenchRemote = async (_text, _ws, _requestId, _signal, _isCurrent, scope) => {
+    seen.push(scope);
+    return { status: 'completed', message: { content: 'done' } };
+  };
+  const send = route(bridge, 'group-a', { conversationType: 'group', addressed: true, authorizationId: 'authorized' });
+  await send('first');
+  await send('second');
+  await send('thread', { threadId: 'topic' });
+  await send('another sender', { senderId: 'guest' });
+  await send('different group', { conversationId: 'group-b' });
+  await send('new pairing', { authorizationId: 'repaired' });
+  await send('legacy', { authorizationId: undefined });
+  assert.equal(seen[0], seen[1]);
+  assert.equal(new Set(seen.slice(1, 6)).size, 5);
+  for (const scope of seen.slice(0, 6)) assert.match(scope, /^[a-f0-9]{64}$/);
+  assert.equal(seen[6], undefined);
+});
+
+test('paired scheduler preserves the exact inbound text and gives a new pairing a distinct turn identity', async t => {
+  const { bridge, calls } = fixtures();
+  t.after(() => bridge.stopAndWait());
+  const send = route(bridge, 'private-room', { authorizationId: 'generation-1' });
+  const exact = '  Keep leading indentation\r\n  Never publish.  \n';
+  await send(exact, { messageId: 'same-platform-id' });
+  assert.equal(calls[0].text, exact);
+  const reopened = fixtures();
+  t.after(() => reopened.bridge.stopAndWait());
+  await route(reopened.bridge, 'private-room', { authorizationId: 'generation-2' })('another', { messageId: 'same-platform-id' });
+  assert.notEqual(calls[0].requestId, reopened.calls[0].requestId);
+});
+
 test('source pairings and compatible account routes offer all workbench destination commands', async t => {
   const { bridge } = fixtures();
   t.after(() => bridge.stopAndWait());
@@ -393,6 +428,7 @@ test('scheduler cancellation can stop only the assistant captured by this remote
       async send(_text, id, _images, options) {
         assert.equal(options.beforeStart(), true);
         assert.equal(options.requireIdle, true);
+        assert.equal(options.workbenchRemote.remoteScope, 'a'.repeat(64));
         const assistant = { role: 'assistant', id: options.workbenchRemote.assistantId, content: '' };
         bucket.streamingAssistant = assistant;
         bucket.busy = true;
@@ -403,7 +439,7 @@ test('scheduler cancellation can stop only the assistant captured by this remote
       },
       stop(id) { stops.push(id); finish(); }
     };
-    const task = sendWorkbenchRemote(scheduler, 'remote turn', 'one', 'paired-event', signal.signal, () => true);
+    const task = sendWorkbenchRemote(scheduler, 'remote turn', 'one', 'paired-event', signal.signal, () => true, 'a'.repeat(64));
     if (replaceWithDesktop) bucket.streamingAssistant = { id: 'desktop-concurrent', aborted: false };
     signal.abort();
     finish();

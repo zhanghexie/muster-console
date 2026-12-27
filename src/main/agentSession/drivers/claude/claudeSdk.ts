@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type {
   Options,
+  Query,
   SDKMessage,
   SDKPartialAssistantMessage,
   SDKResultMessage,
@@ -21,7 +22,7 @@ export type ClaudeSdkModule = typeof import('@anthropic-ai/claude-agent-sdk');
 
 /** driver 需要的 query() 句柄形状：真 Query 满足它；测试传假的 */
 export interface ClaudeQueryHandle extends AsyncIterable<SDKMessage> {
-  setPermissionMode?(mode: import('@anthropic-ai/claude-agent-sdk').PermissionMode): Promise<void>;
+  setPermissionMode?: Query['setPermissionMode'];
   /** 中止当前回合（streaming-input 模式下受支持） */
   interrupt?(): Promise<unknown>;
   /** 强杀子进程并回收资源 */

@@ -56,7 +56,11 @@ function Fixture({ send = async () => {}, setModel = async () => {}, saveAttachm
     initialDraft="" rememberDraft={() => {}} colors={colors} close={() => {}} dismissOverlay={dismissOverlay} />;
 }
 
-beforeEach(() => jest.mocked(pickAttachments).mockReset());
+beforeEach(() => {
+  jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask', 'setImmediate'] });
+  jest.mocked(pickAttachments).mockReset();
+});
+afterEach(() => { jest.useRealTimers(); });
 
 function openAttachments() {
   fireEvent.press(screen.getByLabelText('添加附件'));
@@ -128,7 +132,7 @@ test('a busy scheduler still accepts input, shows its queue receipt and clears t
   expect(screen.getByTestId('composer-input')).toHaveDisplayValue('');
 
   view.rerender(<Fixture activity={{ turnState: 'processing', delivery: 'queued' }} />);
-  expect(screen.getByText('处理中… · 已发出，排队中')).toBeOnTheScreen();
+  expect(screen.getByText('处理中… · 电脑已收到，排队中')).toBeOnTheScreen();
   view.rerender(<Fixture activity={{ turnState: 'processing', queuedCount: 1 }} />);
   expect(screen.getByText('处理中… · 1 条消息排队中')).toBeOnTheScreen();
   view.rerender(<Fixture activity={{ turnState: 'processing', queuedCount: 0 }} />);
@@ -151,7 +155,7 @@ test.each([
   await act(async () => fireEvent.press(screen.getByTestId('send-message')));
   expect(screen.getByText(reason)).toBeOnTheScreen();
   expect(screen.getByTestId('composer-input')).toHaveDisplayValue('重试时还要这段话');
-  expect(screen.queryByText(/已发出/)).toBeNull();
+  expect(screen.queryByText(/电脑已收到/)).toBeNull();
 });
 
 test('native picker results stay as drafts until a file-only send is confirmed', async () => {
