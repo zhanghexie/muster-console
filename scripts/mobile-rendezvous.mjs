@@ -70,6 +70,9 @@ function reply(res, status, body) {
 }
 
 function rejectUpgrade(socket, status) {
+  // The HTTP server has handed off this socket, and ws never takes it over.
+  // A reverse proxy may reset it while the rejection is being flushed.
+  socket.once('error', () => socket.destroy());
   socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
 }
 
