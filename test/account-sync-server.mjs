@@ -3,21 +3,23 @@ import { test } from 'node:test';
 import { once } from 'node:events';
 import { createHash, generateKeyPairSync, randomBytes } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { mkdtempSync, rmSync } from 'node:fs';
 import path from 'node:path';
-import os from 'node:os';
 import { createAccountServer } from '../apps/account-sync/server.mjs';
 import { exportAccounts } from '../apps/account-sync/backup.mjs';
+import { createTemporaryFixture } from './helpers/temporary-fixture.mjs';
 
 const token = () => randomBytes(32).toString('base64url');
 const hash = s => createHash('sha256').update(s).digest('base64url');
 const publicKey = generateKeyPairSync('rsa', { modulusLength: 3072 }).publicKey.export({ format: 'der', type: 'spki' }).toString('base64url');
 const email = 'fixture@example.test';
-async function service(t, overrides = {}) {
+async function service(t, overrides = {}, backupFrom) {
   let time = Date.now();
   const codes = new Map();
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'muster-sync-'));
-  const database = path.join(dir, 'sync.sqlite');
+  const fixture = createTemporaryFixture('muster-sync-');
+  t.after(() => fixture[Symbol.asyncDispose]());
+  const database = path.join(fixture.path, 'sync.sqlite');
+  // Each server owns its files, even when another server is restored from its live backup.
+  if (backupFrom) await exportAccounts(backupFrom, database);
   const config = { database, pepper: token(), now: () => time,
     sendCode: (address, code) => { if (address.startsWith('fail')) throw new Error(code); codes.set(address, code); } };
   let server, origin;
@@ -29,7 +31,7 @@ async function service(t, overrides = {}) {
   }
   async function stop() { await new Promise(resolve => server.close(resolve)); }
   await start();
-  t.after(async () => { await stop(); rmSync(dir, { recursive: true, force: true }); });
+  fixture.defer(stop);
   async function post(route, data, session, status = 200) {
     const res = await fetch(origin + '/v1/' + route, { method: 'POST', headers: {
       'content-type': 'application/json', ...(session ? { authorization: 'Bearer ' + session } : {})
@@ -114,9 +116,8 @@ test('the pilot lifetime limit includes failed sends and survives restarts, cloc
   await restart();
   assert.deepEqual(await post('code', { email }, null, 429), { error: 'quota' });
   assert.equal(attempts, 2);
-  const backup = path.join(path.dirname(database), 'trial-backup.sqlite');
-  await exportAccounts(database, backup);
-  const mirror = await service(t, { totalMailLimit: 2, database: backup, sendCode() { attempts++; } });
+  const mirror = await service(t, { totalMailLimit: 2, sendCode() { attempts++; } }, database);
+  assert.notEqual(path.dirname(mirror.database), path.dirname(database));
   await mirror.post('code', { email }, null, 429);
   assert.equal(attempts, 2);
 });

@@ -3,12 +3,12 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
-import os from 'node:os';
 import path from 'node:path';
 import tls from 'node:tls';
 import { fileURLToPath } from 'node:url';
+import { createTemporaryFixture } from './helpers/temporary-fixture.mjs';
 
 // A disposable loopback SMTP endpoint. No test key, certificate or SMTP password is checked in.
 function disposableCertificate(t, dir) {
@@ -27,8 +27,9 @@ function disposableCertificate(t, dir) {
 for (const flow of ['login', 'register']) test(
   'account service CLI verifies SMTP without delivery and sends one usable TLS code for ' + flow,
   { timeout: 30000 }, async t => {
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'muster-smtp-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  // Dispose the CLI and SMTP server before removing the working directory and SQLite files.
+  await using fixture = createTemporaryFixture('muster-smtp-');
+  const dir = fixture.path;
   const identity = disposableCertificate(t, dir);
   if (!identity) return;
   const password = randomBytes(24).toString('hex');
@@ -69,7 +70,10 @@ for (const flow of ['login', 'register']) test(
   });
   smtp.listen(0, '127.0.0.1');
   await once(smtp, 'listening');
-  t.after(() => { for (const socket of sockets) socket.destroy(); smtp.close(); });
+  fixture.defer(async () => {
+    for (const socket of sockets) socket.destroy();
+    await new Promise(resolve => smtp.close(resolve));
+  });
   const reserve = net.createServer();
   reserve.listen(0, '127.0.0.1');
   await once(reserve, 'listening');
@@ -105,7 +109,7 @@ for (const flow of ['login', 'register']) test(
   assert.equal(messages.length, 0);
   assert.equal(existsSync(database), false);
   const instance = run([]);
-  t.after(async () => {
+  fixture.defer(async () => {
     if (instance.exitCode === null && instance.signalCode === null) {
       const closed = once(instance, 'close');
       instance.kill('SIGTERM');
