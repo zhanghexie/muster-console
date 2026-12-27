@@ -2,6 +2,7 @@ import { AppState, type AppStateStatus } from 'react-native';
 import { getMobileNetworkRoute, subscribeMobileNetworkRoute } from './networkRoute';
 import { getAndroidRemoteConnectionStatus, stopAndroidRemoteConnection, subscribeAndroidRemoteConnection,
   type AndroidRemoteConnectionStatus } from './androidRemoteConnection';
+import { taskAlerts } from './taskAlerts';
 import { MobileController } from './controller';
 
 class MobileRuntime {
@@ -80,14 +81,19 @@ class MobileRuntime {
       if (!listening) return;
       if (state === 'active' && this.surfaceCount) this.controller.updateNetworkRoute(getMobileNetworkRoute());
       this.setForeground(state);
-      if (state === 'active' && this.surfaceCount) void this.refreshStatus();
+      if (state === 'active' && this.surfaceCount) {
+        void this.refreshStatus();
+        void taskAlerts.refresh();
+      }
     });
+    const stopAlerts = taskAlerts.watch(this.controller);
     const removeModel = this.controller.subscribe(() => this.stopWithoutGrant());
     this.releaseLifecycle = () => {
       listening = false;
       appState.remove();
       removeRemote();
       removeRoute();
+      stopAlerts();
       removeModel();
     };
     this.controller.updateNetworkRoute(getMobileNetworkRoute());

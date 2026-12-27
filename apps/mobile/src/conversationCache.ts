@@ -65,6 +65,7 @@ export interface RecentConversationState {
   entries: RecentDismissals;
   pinned?: readonly string[];
   activity?: readonly RecentActivity[];
+  unreadAfter?: readonly (readonly [string, number])[];
   emptyTargets?: readonly string[];
   observation?: number;
 }
@@ -233,6 +234,9 @@ function validRecentState(value: RecentConversationState): boolean {
     Array.isArray(entries) && entries.length <= RECENT_KEYS && new Set(entries.map(item => item?.[0])).size === entries.length &&
     entries.every(item => Array.isArray(item) && item.length === 2 && timeAndTarget(item)) &&
     targets(pinned) && targets(emptyTargets) &&
+    (value.unreadAfter === undefined || (Array.isArray(value.unreadAfter) && value.unreadAfter.length <= RECENT_KEYS &&
+      new Set(value.unreadAfter.map(row => row?.[0])).size === value.unreadAfter.length &&
+      value.unreadAfter.every(row => Array.isArray(row) && row.length === 2 && timeAndTarget(row)))) &&
     (activity === undefined || (Array.isArray(activity) && activity.length <= RECENT_KEYS &&
       new Set(activity.map(item => item?.[0])).size === activity.length &&
       activity.every(item => Array.isArray(item) &&
@@ -423,6 +427,16 @@ export class ConversationCache {
     } catch { return 'retry'; }
   }
 
+  // Use the existing in-memory file index. Scrolling must not decrypt drafts,
+  // recreate media previews or alter the cache's eviction order.
+  draftStatus(scope: MobileCacheScope, target: MobileTarget) {
+    const token = scopeId(scope);
+    const key = threadKey(target);
+    const size = (prefix: string) => token && this.scopes.has(token)
+      ? this.entries.get(idOf(token, prefix + key))?.size ?? 0 : 0;
+    return { text: size('draft-') > EMPTY_DRAFT_BYTES, attachments: size('attachments-') > EMPTY_ATTACHMENT_DRAFT_BYTES };
+  }
+
   async readDraft(scope: MobileCacheScope, target: MobileTarget): Promise<string | undefined> {
     const draft = await this.readJson(scope, draftKey(target), (data): data is DraftRecord =>
       data.type === 'draft' && typeof data.text === 'string' && data.text.length <= MOBILE_DRAFT_TEXT_LIMIT);
@@ -566,6 +580,7 @@ export class ConversationCache {
 
   writeRecentState(scope: MobileCacheScope, state: RecentConversationState): Promise<void> {
     const record: RecentRecord = { type: 'recents', entries: state.entries.slice(-RECENT_KEYS),
+      unreadAfter: state.unreadAfter?.slice(-RECENT_KEYS),
       pinned: state.pinned?.slice(-RECENT_KEYS), activity: state.activity?.slice(-RECENT_KEYS),
       emptyTargets: state.emptyTargets?.slice(-RECENT_KEYS), observation: state.observation };
     return this.write(scope, 'recents', () => {
@@ -574,6 +589,11 @@ export class ConversationCache {
       let encoded = encode(bounded);
       const empty = record.emptyTargets;
       let overflow = encoded.length - RECENTS_PER_SCOPE_BYTES;
+      if (record.unreadAfter && overflow > 0) {
+        bounded = { ...bounded, unreadAfter: undefined };
+        encoded = encode(bounded);
+        overflow = encoded.length - RECENTS_PER_SCOPE_BYTES;
+      }
       if (empty?.length && overflow > 0) {
         let dropped = 0;
         while (overflow > 0 && dropped < empty.length) {

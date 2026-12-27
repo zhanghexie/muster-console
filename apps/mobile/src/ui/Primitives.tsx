@@ -1,6 +1,6 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useState, type ComponentProps, type ReactNode } from 'react';
-import { Alert, Clipboard, Image, Pressable, StyleSheet, Text, View, type ImageSourcePropType, type StyleProp, type ViewStyle } from 'react-native';
+import { Alert, Clipboard, Image, Pressable, StyleSheet, Text, View, useWindowDimensions, type ImageSourcePropType, type StyleProp, type ViewStyle } from 'react-native';
 import type { MobilePlatform } from '@muster/mobile-protocol';
 import { t } from '../i18n';
 import type { MobileDevice } from '../model';
@@ -114,13 +114,20 @@ export function CopyButton({ value, label, colors }: { value: string; label: str
 }
 
 export function PageHeading({ title, detail, colors, action }: { title: string; detail?: string; colors: MobileColors; action?: ReactNode }) {
+  const { width, fontScale } = useWindowDimensions();
+  const stacked = width / fontScale < 305;
+  const label = <Text accessibilityRole="header" numberOfLines={1} adjustsFontSizeToFit
+    style={[styles.pageTitle, { color: colors.text }]}>{title}</Text>;
   return (
     <View style={styles.pageHeading}>
-      <View style={styles.headingText}>
-        <Text accessibilityRole="header" style={[styles.pageTitle, { color: colors.text }]}>{title}</Text>
-        {detail ? <Text style={[styles.pageDetail, { color: colors.muted }]}>{detail}</Text> : null}
+      {stacked && label}
+      <View style={styles.headingRow} testID="page-heading-controls">
+        <View style={styles.headingText}>
+          {!stacked && label}
+          {detail ? <Text style={[styles.pageDetail, { color: colors.muted }]}>{detail}</Text> : null}
+        </View>
+        {action}
       </View>
-      {action}
     </View>
   );
 }
@@ -174,7 +181,8 @@ const styles = StyleSheet.create({
   buttonText: { fontSize: 15, lineHeight: 20, fontWeight: '600', flexShrink: 1, textAlign: 'center' },
   iconButton: { width: 46, height: 46, borderRadius: 15, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
   copy: { minHeight: 44, minWidth: 44, alignItems: 'center', justifyContent: 'center', borderRadius: 10 },
-  pageHeading: { flexDirection: 'row', gap: 12, alignItems: 'flex-end', paddingTop: 10, paddingBottom: 20 },
+  pageHeading: { paddingTop: 10, paddingBottom: 20, gap: 6 },
+  headingRow: { flexDirection: 'row', gap: 12, alignItems: 'flex-end' },
   headingText: { flex: 1, minWidth: 0, gap: 6 },
   pageTitle: { fontSize: 34, lineHeight: 42, fontWeight: '800', letterSpacing: -0.6 },
   pageDetail: { fontSize: 14, lineHeight: 20, fontWeight: '500' },

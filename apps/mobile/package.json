@@ -16,6 +16,7 @@
   },
   "dependencies": {
     "@config-plugins/react-native-webrtc": "15.0.2",
+    "@expo/plist": "~0.7.0",
     "@expo/ui": "~56.0.26",
     "@expo/vector-icons": "^15.0.2",
     "@muster/mobile-protocol": "file:../../packages/mobile-protocol",
@@ -30,9 +31,11 @@
     "expo-document-picker": "~56.0.4",
     "expo-file-system": "~56.0.11",
     "expo-font": "~56.0.7",
+    "expo-haptics": "~56.0.3",
     "expo-image-picker": "~56.0.25",
     "expo-linking": "~56.0.19",
     "expo-secure-store": "~56.0.4",
+    "expo-sharing": "~56.0.27",
     "expo-splash-screen": "~56.0.16",
     "expo-status-bar": "~56.0.4",
     "expo-system-ui": "~56.0.5",
@@ -65,7 +68,10 @@
   "expo": {
     "autolinking": {
       "ios": {
-        "exclude": ["@expo/ui"]
+        "exclude": ["@expo/ui", "expo-sharing"]
+      },
+      "android": {
+        "exclude": ["expo-sharing"]
       }
     }
   },

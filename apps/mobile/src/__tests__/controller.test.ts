@@ -58,6 +58,7 @@ jest.mock('../credentials', () => ({
   markHostRevoked: (...args: unknown[]) => mockMarkRevoked(...args),
 }));
 jest.mock('../attachments', () => ({
+  attachmentIssue: jest.requireActual('../attachments').attachmentIssue,
   uploadAttachment: (...args: unknown[]) => mockUploadAttachment(...args),
   attachmentDraftPreviewsAvailable: (...args: unknown[]) => mockAttachmentDraftPreviewsAvailable(...args),
 }));
@@ -3254,4 +3255,118 @@ test('foreground reconnect starts within a second and is cancelled while the pho
   await jest.advanceTimersByTimeAsync(16_000);
   expect(mockConnect.mock.calls.length).toBe(first + 1);
   client.setForeground(false);
+});
+
+test('uses the previous activity as a durable first-unread boundary, without treating manual reminders as new bodies', async () => {
+  jest.useFakeTimers();
+  let row = active;
+  let state: RecentConversationState | undefined;
+  mockSnapshot.mockImplementation(async () => snapshot(row));
+  mockRecentState.mockImplementation(async () => state);
+  mockSaveRecentState.mockImplementation(async (_scope, next) => { state = next; });
+  mockConnect.mockResolvedValue({ connection: { online: true, close: jest.fn(), request: async (action: MobileAction) =>
+    action.type === 'thread' ? { ...thread, updatedAt: row.updatedAt, messages: [message('new', row.updatedAt)] } : snapshot(row) }, host: invite(host).host });
+  const client = new MobileController();
+  await client.start();
+  for (const updatedAt of [101, 103]) {
+    row = { ...active, updatedAt };
+    await client.getSnapshot().refresh();
+    await jest.advanceTimersByTimeAsync(0);
+  }
+  const key = JSON.stringify([ref.kind, ref.id]);
+  expect(state?.unreadAfter).toEqual([[key, 100]]);
+  const restored = new MobileController();
+  await restored.start();
+  restored.setForeground(true);
+  await restored.getSnapshot().openThread(ref);
+  await jest.advanceTimersByTimeAsync(0);
+  expect(restored.getSnapshot().thread?.unreadAfter).toBe(100);
+  expect(restored.getSnapshot().thread?.unreadThrough).toBe(103);
+  expect(restored.getSnapshot().unreadRecent).toEqual([]);
+  restored.getSnapshot().closeThread();
+  await restored.getSnapshot().setRecentUnread!(ref, true);
+  expect(restored.getSnapshot().unreadRecent).toEqual([ref]);
+  expect(state?.activity?.find(r => r[0] === key)?.[4]).toBeUndefined();
+  expect(state?.unreadAfter).toBeUndefined();
+  await restored.getSnapshot().setRecentUnread!(ref, false);
+  expect(restored.getSnapshot().unreadRecent).toEqual([]);
+  restored.setForeground(false);
+});
+
+test('incoming shares append to the restored draft and never dispatch a message', async () => {
+  mockReadDraft.mockResolvedValue('已写好的内容');
+  const { request } = fakeHistory(thread, new Map());
+  const client = new MobileController();
+  await client.start();
+  await client.getSnapshot().refresh();
+  await client.getSnapshot().acceptShare!(ref, { id: 'local', text: 'https://example.test/a', files: [] });
+  expect(client.getSnapshot().draftText(ref)).toBe('已写好的内容\n\nhttps://example.test/a');
+  expect(client.getSnapshot().draftStatus!(ref)).toEqual({ text: true, attachments: false });
+  expect(request.mock.calls.some(([action]) => action.type === 'send' || action.type === 'upload')).toBe(false);
+  await expect(client.getSnapshot().acceptShare!({ ...ref, kind: 'worker' }, { id: 'bad', text: 'x', files: [] })).rejects.toThrow();
+  expect(client.getSnapshot().draftText(ref)).toContain('已写好的内容');
+});
+
+test('a receipt check reads this transcript, never just the device list or a stale cached page', async () => {
+  let fail = false;
+  const request = jest.fn(async (action: MobileAction) => {
+    if (action.type !== 'thread') return snapshot();
+    if (fail) throw new Error('暂时无法核对');
+    return { ...thread, messages: [message('live-reply', 250)] };
+  });
+  mockConnect.mockResolvedValue({ connection: { online: true, close: jest.fn(), request }, host: invite(host).host });
+  const client = new MobileController();
+  await client.start();
+  await client.getSnapshot().openThread(ref);
+  request.mockClear();
+  fail = true;
+  await expect(client.getSnapshot().refresh(ref)).rejects.toThrow();
+  expect(request).toHaveBeenCalledWith({ type: 'thread', target: { kind: ref.kind, id: ref.id } });
+  fail = false;
+  await client.getSnapshot().refresh(ref);
+  expect(client.getSnapshot().thread?.data?.messages[0].id).toBe('live-reply');
+  expect(request.mock.calls.every(([action]) => action.type === 'thread')).toBe(true);
+  client.getSnapshot().closeThread();
+  await expect(client.getSnapshot().refresh(ref)).rejects.toThrow();
+});
+
+test('share attachment errors leave both drafts intact and retry appends each part once', async () => {
+  const incoming = { ...localAttachment, name: '新稿.png', id: '2'.repeat(32), uri: 'file:///share/image' };
+  const share = { id: 'local', text: '补充', files: [incoming] };
+  mockReadDraft.mockResolvedValue('原稿');
+  mockReadAttachmentDraft.mockResolvedValue([localAttachment]);
+  mockWriteAttachmentDraft.mockRejectedValueOnce(new Error('空间不足'));
+  const { request } = fakeHistory({ ...thread, composer: { models: [], attachments: {
+    maxFiles: 2, maxFileBytes: 1024, maxTotalBytes: 2048,
+  } } }, new Map());
+  const client = new MobileController();
+  await client.start();
+  await client.getSnapshot().refresh();
+  await expect(client.getSnapshot().acceptShare!(ref, share)).rejects.toThrow('空间不足');
+  expect(client.getSnapshot().draftText(ref)).toBe('原稿');
+  expect(client.getSnapshot().draftAttachments!(ref)).toEqual([localAttachment]);
+  await client.getSnapshot().acceptShare!(ref, share);
+  expect(client.getSnapshot().draftText(ref)).toBe('原稿\n\n补充');
+  expect(client.getSnapshot().draftAttachments!(ref)).toEqual([localAttachment, incoming]);
+  await expect(client.getSnapshot().acceptShare!(ref, share)).rejects.toThrow('最多添加');
+  expect(client.getSnapshot().draftText(ref)).toBe('原稿\n\n补充');
+  expect(mockWriteAttachmentDraft).toHaveBeenCalledTimes(2);
+  expect(request.mock.calls.some(([action]) => action.type === 'send' || action.type === 'upload')).toBe(false);
+});
+
+test('a share cannot bypass text limits or read-only composer capabilities', async () => {
+  mockReadDraft.mockResolvedValue('原稿');
+  const { setLatest } = fakeHistory(thread, new Map());
+  const client = new MobileController();
+  await client.start();
+  await client.getSnapshot().refresh();
+  const share = { id: 'local', text: '文'.repeat(12_000), files: [] };
+  await expect(client.getSnapshot().acceptShare!(ref, share)).rejects.toThrow('合并后超过');
+  setLatest({ ...thread, canSend: false });
+  await expect(client.getSnapshot().acceptShare!(ref, { ...share, text: '补充' })).rejects.toThrow('无法加入草稿');
+  setLatest({ ...thread, composer: { models: [{ id: 'default', label: '文字', acceptsImages: false }],
+    attachments: { maxFiles: 2, maxFileBytes: 1024, maxTotalBytes: 2048 } } });
+  await expect(client.getSnapshot().acceptShare!(ref, { ...share, text: '', files: [localAttachment] })).rejects.toThrow('不支持图片');
+  expect(mockWriteAttachmentDraft).not.toHaveBeenCalled();
+  expect(client.getSnapshot().draftText(ref)).toBe('原稿');
 });

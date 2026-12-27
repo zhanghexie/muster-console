@@ -6,6 +6,7 @@ import { t } from '../i18n';
 import type { MobileConnectionError } from '../connection';
 import type { MobileDevice, MobileModel } from '../model';
 import { Button, DetailHeader, Glyph, Identity, Notice, Pill, connectionPresentation, errorText, platforms } from './Primitives';
+import { feedback } from './haptics';
 import { inputColors, layout, type MobileColors } from './theme';
 
 function ConnectionDetails({ stats, colors, online = false }: {
@@ -30,11 +31,12 @@ function ConnectionDetails({ stats, colors, online = false }: {
   );
 }
 
-export function PairScreen({ colors, close, pair, initialInvite, visible = true }: {
-  colors: MobileColors; close: () => void; pair: MobileModel['pair']; initialInvite?: string; visible?: boolean;
+export function PairScreen({ colors, close, pair, onPaired, initialInvite, visible = true }: {
+  colors: MobileColors; close: () => void; pair: MobileModel['pair']; onPaired?: () => void; initialInvite?: string; visible?: boolean;
 }) {
   const { top } = useSafeAreaInsets();
   const [invite, setInvite] = useState(initialInvite ?? '');
+  const [scanned, setScanned] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [stats, setStats] = useState<MobileDevice['diagnostics']>();
@@ -55,17 +57,18 @@ export function PairScreen({ colors, close, pair, initialInvite, visible = true 
     close();
   }
 
-  async function submit(source: string) {
+  async function submit(source: string, fromCamera = false) {
     const link = source.trim();
     if (!active.current || running.current || !link) return;
     running.current = true;
+    setScanned(fromCamera);
     setBusy(true);
     setError('');
     setStats(undefined);
     Keyboard.dismiss();
     try {
       await pair(link);
-      if (active.current) dismiss();
+      if (active.current) { feedback('success'); onPaired?.(); dismiss(); }
     } catch (failure) {
       if (active.current) {
         if (failure instanceof Error && failure.name === 'MobileConnectionError') {
@@ -109,7 +112,14 @@ export function PairScreen({ colors, close, pair, initialInvite, visible = true 
         </View>
         {error ? <Notice text={error} colors={colors} error /> : null}
         {stats && <ConnectionDetails colors={colors} stats={stats} />}
-        {scanning ? (
+        {busy ? <View style={[styles.card, { backgroundColor: colors.page, borderColor: colors.line }]} testID="pair-progress">
+          <View style={layout.row}>
+            <Glyph name="checkmark-circle-outline" color={colors.accent} size={20} />
+            <Text style={[styles.label, { color: colors.text }]}>{scanned ? t('已扫描二维码') : t('已读取配对链接')}</Text>
+          </View>
+          <Text accessibilityLiveRegion="polite" style={[styles.label, { color: colors.text }]}>{t('正在等待电脑确认')}</Text>
+          <Text style={[styles.detail, { color: colors.muted }]}>{t('请在电脑上检查配对请求，并保持两端联网。')}</Text>
+        </View> : scanning ? (
           <View style={[styles.scanCard, { borderColor: colors.line, backgroundColor: colors.page }]}>
             <View style={styles.camera}>
               {visible ? <CameraView facing="back" style={StyleSheet.absoluteFill} barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
@@ -122,7 +132,7 @@ export function PairScreen({ colors, close, pair, initialInvite, visible = true 
                   if (!active.current || scanLock.current) return;
                   scanLock.current = true;
                   setScanning(false);
-                  void submit(data);
+                  void submit(data, true);
                 }} /> : null}
               <View pointerEvents="none" style={styles.cameraFrame}>
                 <View style={[styles.corner, styles.topLeft]} /><View style={[styles.corner, styles.topRight]} />
@@ -148,16 +158,16 @@ export function PairScreen({ colors, close, pair, initialInvite, visible = true 
               }} />
           </View>
         )}
-        <View style={[styles.card, { borderColor: colors.line, backgroundColor: colors.page }]}>
+        {!busy && <View style={[styles.card, { borderColor: colors.line, backgroundColor: colors.page }]}>
           <Text style={[styles.label, { color: colors.text }]}>{t('配对链接')}</Text>
           <TextInput testID="pair-paste-input" accessibilityLabel={t('配对链接')} value={invite} onChangeText={setInvite}
             {...inputColors(colors)}
             editable={!busy} multiline autoCapitalize="none" autoCorrect={false} spellCheck={false}
             textContentType="none" autoComplete="off" placeholder={t('粘贴桌面生成的链接')} placeholderTextColor={colors.muted}
             style={[styles.input, { color: colors.text, borderColor: colors.line, backgroundColor: colors.surface }]} />
-          <Button testID="pair-submit" label={busy ? t('正在配对…') : t('连接设备')} icon="link-outline" colors={colors}
-            onPress={() => { void submit(invite); }} disabled={!invite.trim()} busy={busy} />
-        </View>
+          <Button testID="pair-submit" label={t('连接设备')} icon="link-outline" colors={colors}
+            onPress={() => { void submit(invite); }} disabled={!invite.trim()} />
+        </View>}
       </ScrollView>
     </KeyboardAvoidingView>
   );

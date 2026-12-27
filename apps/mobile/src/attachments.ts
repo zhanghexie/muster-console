@@ -40,6 +40,10 @@ export async function pickAttachments(source: AttachmentSource, remaining: numbe
     if (picked.canceled) return [];
     items = picked.assets.map(item => ({ uri: item.uri, name: item.fileName, mimeType: item.mimeType }));
   }
+  return draftFiles(items, source);
+}
+
+export function draftFiles(items: readonly { uri: string; name?: string | null; mimeType?: string | null }[], source: AttachmentSource) {
   return items.map((item, index) => {
     const file = new File(item.uri);
     const fallback = source === 'files' ? t('文件-{{n}}', { n: index + 1 }) : t('图片-{{n}}.jpg', { n: index + 1 });

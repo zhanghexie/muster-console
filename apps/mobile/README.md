@@ -13,6 +13,8 @@ iOS 本地编译使用 macOS 和 Xcode。连接物理 iPhone 需要能为 Bundle
 
 本目录独立管理依赖。桌面与手机共享 packages/mobile-protocol，打包配置保留从手机目录到共享包的相对路径。修改原生依赖后重新运行 prebuild 和对应平台构建。
 
+iOS 分享扩展由 `expo-sharing` 配置插件生成目标，[项目插件](plugins/withMusterShare.js)安装独立的扩展入口。主应用和分享扩展的签名配置都需要启用同一个 App Group（默认 `group.com.muster.mobile`）。Android 分享入口在 [app.config.ts](app.config.ts) 声明。两端都使用本地 [MusterHandoff](modules/muster-handoff) 接收分享和任务提醒事件。修改扩展源码后重新执行 prebuild，单独更新 JS 无法安装原生入口。
+
 ## 本机安装包
 
 安装了 CocoaPods 的 Mac 可以构建内置 JS bundle 的 iOS 模拟器版本。先在 Xcode 中准备一个模拟器，用 `xcrun simctl list devices` 核对 UUID。以下命令在手机工程目录运行，示例中的 `SIMULATOR_UUID` 替换为该设备的 UUID。
@@ -140,6 +142,8 @@ HTTPS 端点支持完整下载 APK 和清单，响应直接提供原始字节。
 ## 使用
 
 用包含手机配对功能的桌面工作台打开「设置 → 远程访问 → Muster 手机 App」，生成配对码。手机到「工作区 → 添加设备」扫码或粘贴链接。一台手机可绑定多个独立宿主。
+
+从系统分享菜单选择 Muster 后，在手机选择工作区并检查草稿，点发送才会交给电脑。iOS 完成分享后需要打开 Muster。任务提醒可在「最近对话 → 设置」开启，只有手机同步到变更时才会提醒。[使用说明与后台限制](../../docs/features/muster-mobile-app.md#系统分享和任务提醒)
 
 ### 选择语言 / Language
 
