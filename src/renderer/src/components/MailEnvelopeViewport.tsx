@@ -1,12 +1,13 @@
-import { MarkdownBody } from './MarkdownBody';
 import React, { useCallback, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
-import { MAIL_COLLECT_MS, type MailActivity } from '../../../shared/mailActivity';
+import { MAIL_COLLECT_MS } from '../../../shared/mailActivity';
 import { MOTION, prefersReducedMotion, usePresence } from './motion';
 import { subscribeInteractionPreferences } from '../interactionPreferences';
 import { isWebGateway } from '../webGatewayEnvironment';
 import { EnvelopePaper, envelopeTimingVars } from './envelope/EnvelopePaper';
 import { emptyMailEnvelopeState, mailEnvelopeReducer, mailPreviewDeadline, type MailEnvelopeAction } from './envelope/mailEnvelopeQueue';
+import { subscribeMailExpansion } from './envelope/mailExpansion';
+import { useExternalEvent } from '../hooks/useExternalEvent';
 import { useTimeoutAt } from '../hooks/useTimeoutAfter';
 import { useEnvelopeMotion } from './envelope/useEnvelopeMotion';
 
@@ -18,7 +19,7 @@ function documentForeground(): boolean {
 export function MailEnvelopeViewport({ mailboxId, enabled = true, showIncoming = true, style }: {
   mailboxId: string; enabled?: boolean; showIncoming?: boolean; style?: React.CSSProperties;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const viewportId = useId();
   const [state, setState] = useState(emptyMailEnvelopeState);
   const latest = useRef(state);
@@ -69,6 +70,11 @@ export function MailEnvelopeViewport({ mailboxId, enabled = true, showIncoming =
       if (!visible || (motionReduced && latest.current.active?.departureIds.length)) dispatch({ type: 'reset' });
     };
     const blur = () => { register(false); dispatch({ type: 'reset' }); };
+    const pageHide = (event: PageTransitionEvent) => {
+      // Main already releases departing documents on navigation/quit. The ensuing
+      // visibilitychange must not invoke a viewport handler torn down during quit.
+      if (!event.persisted) registered = false;
+    };
     const offActivity = window.api.on('messages:activity', letter => {
       if (!documentForeground() || letter.from === letter.to) return;
       const direction = letter.to === mailboxId && showIncoming ? 'receive'
@@ -89,6 +95,7 @@ export function MailEnvelopeViewport({ mailboxId, enabled = true, showIncoming =
     const offPreferences = subscribeInteractionPreferences(syncVisibility);
     window.addEventListener('focus', syncVisibility);
     window.addEventListener('blur', blur);
+    window.addEventListener('pagehide', pageHide);
     document.addEventListener('visibilitychange', syncVisibility);
     syncVisibility();
     return () => {
@@ -97,10 +104,19 @@ export function MailEnvelopeViewport({ mailboxId, enabled = true, showIncoming =
       offPreferences();
       window.removeEventListener('focus', syncVisibility);
       window.removeEventListener('blur', blur);
+      window.removeEventListener('pagehide', pageHide);
       document.removeEventListener('visibilitychange', syncVisibility);
       register(false);
     };
   }, [enabled, showIncoming, mailboxId, viewportId, commit, dispatch]);
+
+  // A stored envelope can yield to its reader. Never interrupt a pending departure.
+  useExternalEvent(enabled && active && !active.departureIds.length ? subscribeMailExpansion : null, ({ direction, source }) => {
+    if (active?.direction !== direction || active.phase === 'exit') return;
+    if (!active.letters.some(letter => letter.id === source.messageId && letter.from === source.from
+      && letter.mailboxWorkspaceId === source.mailboxWorkspaceId)) return;
+    dispatch(active.phase === 'collect' ? { type: 'next', now: Date.now() } : { type: 'dismiss' });
+  });
 
   const deadline = enabled && active && active.phase === 'collect' ? active.firstAt + MAIL_COLLECT_MS
     : enabled && active && active.phase === 'preview' ? mailPreviewDeadline(active) : null;
@@ -112,31 +128,27 @@ export function MailEnvelopeViewport({ mailboxId, enabled = true, showIncoming =
   }, active);
 
   if (!enabled || !active || !presence.mounted) return null;
-  const first = active.letters[0]!;
-  const senderName = (letter: MailActivity): string =>
-    letter.from.startsWith('orchestrator:') && letter.fromName === '调度' ? t('调度') : letter.fromName;
-  const other = active.direction === 'send' ? first.toName : senderName(first);
-  const label = active.direction === 'send'
-    ? t('寄信给 {{name}} · {{count}} 封', { name: other, count: active.count })
-    : t('收到 {{name}} 的来信 · {{count}} 封', { name: other, count: active.count });
+  // One address on the front envelope, even when a burst contains several peers.
+  const participants = (side: 'from' | 'to') => {
+    const names = active.letters.map(letter => {
+      const id = letter[side];
+      const name = side === 'from' ? letter.fromName : letter.toName;
+      return id.startsWith('orchestrator:') && (side === 'to' || name === t('调度', { lng: 'zh-CN' })) ? t('调度') : name || id;
+    });
+    return [...new Set(names)].join(i18n.resolvedLanguage?.startsWith('en') ? ', ' : '、');
+  };
+  const from = participants('from'), to = participants('to');
+  const route = <div className="mail-letter-route" role="status" aria-label={t('{{from}} 寄给 {{to}}', { from, to })}>
+    <span dir="auto">{from}</span><span aria-hidden="true">→</span><span dir="auto">{to}</span>
+  </div>;
   return <div className="mail-envelope-viewport" style={{ ...style, zIndex: 20 }} data-mailbox-id={mailboxId}>
     <div className="mail-envelope-presence mp-panel" {...presence.spread}>
       <div ref={scene} className="mail-envelope-scene" style={envelopeTimingVars}
         data-direction={active.direction} data-phase={active.phase} data-count={active.count}
-        data-running={active.phase === 'motion'} data-playing={active.phase === 'collect' ? 'true' : active.phase === 'preview' ? 'false' : undefined}
-        data-paper-layer={active.phase === 'collect' ? 'inside' : undefined}>
-        <div className="mail-envelope-caption" role="status" aria-live="polite">{label}</div>
+        data-running={active.phase === 'motion'} data-playing={active.phase === 'collect' ? 'true' : active.phase === 'preview' ? 'false' : undefined}>
         {[...active.letters].reverse().map((letter, i) => <div className="mail-envelope-page" key={letter.id}
           style={{ '--mail-depth': active.letters.length - i - 1 } as React.CSSProperties}>
-          <EnvelopePaper>
-            <div className="mail-letter">
-              <div className="mail-letter-route"><span>{senderName(letter)}</span><span aria-hidden="true">→</span><span>{letter.toName}</span></div>
-              {letter.subject ? <div className="mail-letter-subject">{letter.subject}</div> : null}
-              <MarkdownBody className="mail-letter-body" text={letter.text} displayOnly />
-              <div className="mail-letter-footer">{letter.totalChars > letter.text.length ? t('信件节选') : t('代理间通信')}
-                {active.count > 1 ? <span>{t('共 {{count}} 封', { count: active.count })}</span> : null}</div>
-            </div>
-          </EnvelopePaper>
+          <EnvelopePaper address={i === active.letters.length - 1 ? route : undefined} />
         </div>)}
       </div>
     </div>

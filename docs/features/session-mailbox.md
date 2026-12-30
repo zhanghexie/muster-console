@@ -89,29 +89,29 @@ host.waitFor({ condition: { kind: 'mail', from: childId }, note: '收到回信�
 
 调度调用 `host.mail.read` 时，正文仅随工具结果进入调度的模型上下文，聊天区省略本次读信的来信卡片。已读回执按实际返回的正文页记账。此前已写入调度历史的来信记录随旧消息回放。
 
-收发信共用 `ReadMailCards.tsx` 的信纸卡片，左边缘和抬头对齐。来信抬头内显示寄件人头像和名称，发信抬头内同位置显示信封图标、发送状态和收件人。两者都显示主题和只读 Markdown 正文。抬头和正文用细线分隔，气泡四角使用 `--radius-chat-card`。收发标识、节选提示和调度邮箱的默认称呼随界面语言切换。来信寄件人带有角色 ID，且名称以对应的「角色名 · 」开头时，只翻译该前缀。单独的姓名、任务名、用户主题和正文保留原文。语言切换不改写身份快照。
+收发信共用 `ReadMailCards.tsx`，按原会话顺序逐封显示。来信行显示寄件人头像、名称和「来信」，发信行显示信封、「已发给」和收件人。初次显示或重载历史时只挂载抬头，隐藏主题、正文和节选。长名字单行省略，保留方向和开合箭头。身份和收发标识随界面语言切换。寄件人带有角色 ID 且名称以对应的「角色名 · 」开头时，只翻译该前缀。单独的姓名、任务名、用户主题和正文保留原文。
 
-信纸可嵌套在助手消息内。quiet 模式的正文重置样式排除 `[data-mail-letter]` 内的气泡，保留信纸背景、圆角和内边距。浏览器回归夹具 `test/fixtures/mail-read.tsx` 在生产 quiet 模式下验证收发信纸的计算样式和正文顺序。
+点击抬头或按 Enter、空格，通过 `AnimatedDetails` 原位开合当前信件。可以同时展开多封，选取正文不触发收起。焦点在信件内按 Esc 回到抬头，专家对话会先收起这封信。主题和只读 Markdown 在同一张信纸里，正文较长时信纸内部滚动，上下渐隐提示还有内容。quiet 样式排除 `[data-mail-letter]` 内的信纸，保留背景、内边距和 `--radius-chat-card` 圆角。交互对照见[逐封展开原型](../prototypes/mail-disclosure/README.md)。
 
-GUI Worker 读到正文后，聊天左侧显示来信气泡和寄件人头像，工具折叠后仍可见。宿主在可信 Worker 工具调用开始时绑定当前会话和助手消息，读取成功后将正文页作为仅展示记录写入该消息；已取消的请求不附加。摘要、失败读取和提醒不生成气泡。Agent 按页接收工具结果，人在信纸里读的是邮箱全文。同一条助手消息内，同一封信的分页结果合并为一张卡。历史回放兼容成功的 `sessions.readMessages` 工具结果，Codex 的 `mcp_tool_call` 从工具输入识别工具名，并在文本为空时保留结构化结果。发送时保存的身份快照用于来信头像与名称。入口是 `capabilities/hosts/mailbox.ts`、`mailReadPresentation.ts`、`ReadMailCards.tsx` 与 `ChatMessageView.tsx`。终端原生 TUI 暂不使用这条 GUI 展示记录。
+GUI Worker 读到正文后，聊天左侧出现来信行，工具折叠后仍可见。宿主在可信 Worker 工具调用开始时绑定当前会话和助手消息，读取成功后将正文页作为仅展示记录写入该消息；已取消的请求不附加。摘要、失败读取和提醒不生成来信行。同一条助手消息内，同一封信的分页结果合并为一行。历史回放兼容成功的 `sessions.readMessages` 工具结果，Codex 的 `mcp_tool_call` 从工具输入识别工具名，并在文本为空时保留结构化结果。发送时保存的身份快照用于来信头像与名称。入口是 `capabilities/hosts/mailbox.ts`、`mailReadPresentation.ts`、`ReadMailCards.tsx` 与 `ChatMessageView.tsx`。终端原生 TUI 暂不使用这条 GUI 展示记录。
 
 Worker 的界面用信封展示收发。调度只在前台寄信时展示信封，Worker 来信和后台寄信留在后台，原 `SchedulerAsksBanner` 与 `messages:openAsks` 查询已移除。邮件的 ask 类型不产生待答卡片、回复输入框、看板风险或验收/归档阻拦；真实的人类审批和结构化提问仍沿用各自入口。
 
-信纸保持纯白薄边，收发抬头与页脚用浅灰细线分区。信封正面的极淡折缝随袋面整体运动。聊天来信卡使用 `read-mail-letter-*`，动画信纸使用 `mail-letter-*`，避免完整样式表加载后的类名串扰。
+`MailEnvelopeViewport` 只展示信封和「发件人 → 收件人」。同批信封叠放，最上层汇总可见信封中的通信双方。封面不显示主题、正文、节选或页脚。动画不拦截输入，从聊天记录点开信件后，`envelope/mailExpansion.ts` 通知同方向、同邮箱、同信件 ID 和寄件人的视图收起已存信提示。待寄写入与另一侧分屏不受影响。
 
-- 可见且允许动效的寄件视图通过 `messages:departure` 展示待寄信纸。单封停留 1 秒，连续寄信按末封延长，最多再等 0.5 秒。最多叠四张纸，批次数量和实际邮件继续累计。折纸后到达上飞轨道起点时，`mailPresentation:depart` 释放真实存信；账本提交成功后信封继续上飞，失败时收起动画。幂等重试复用原存信操作。
-- 正文和索引提交成功的新信发布 `messages:activity`。收件侧从此事件起先合并 0.5 秒，再反向飞入、开封和展开，展信停留约 2.2 秒。收件侧只观察存信事件。反放使用统一逻辑时钟，短轨道等到共同逻辑位置再展开。折纸、入袋、飞行、封盖沿用 [原型说明](../prototypes/envelope-send/README.md) 的重叠轨道和 `.9` 速度。
-- 窗口后台、寄件视图不可见、动效已减弱为静态或视图正忙时，邮件直接存信。切会话、窗口失焦/隐藏/最小化、关闭面板和渲染进程失效会立即释放已接受的待寄信并取消展示。渲染迟迟未回应时，宿主在 2.5 秒内放行，后台动画事件不回放。待寄预览在内存中，只有落盘成功后工具才返回 `stored`。收件侧占用期间最多合并一个待播批次。
-- 动画 IPC 预览最多带 1400 个 UTF-16 代码单元，长信显示「信件节选」。动效关闭时可显示已存信件的静态信纸。动画层不拦截输入，预览不标已读。
+- 可见且允许动效的寄件视图通过 `messages:departure` 展示待寄信封。单封停留 1 秒，连续寄信按末封延长，最多再等 0.5 秒。最多叠四个信封，批次数量和实际邮件继续累计。到达上飞轨道起点时，`mailPresentation:depart` 释放真实存信。账本提交成功后信封继续上飞，失败时收起动画。幂等重试复用原存信操作。
+- 正文和索引提交成功的新信发布 `messages:activity`。收件侧从此事件起先合并 0.5 秒，再反向飞入、开盖，信封停留约 2.2 秒。飞行和封盖沿用[原型说明](../prototypes/envelope-send/README.md)的统一时钟及 `.9` 速度。减少动态效果时只展示已存信件的静态信封。
+- 窗口后台、寄件视图不可见、动效已减弱为静态或视图正忙时，邮件直接存信。切会话、窗口失焦/隐藏/最小化、关闭面板和渲染进程失效会立即释放已接受的待寄信并取消展示。渲染迟迟未回应时，宿主在 2.5 秒内放行，后台动画事件不回放。待寄预览在内存中，只有落盘成功后工具才返回 `stored`。收件侧占用期间最多合并一个待播批次。页面最终退出时，主进程在导航或关闭流程中释放视图，渲染层从非缓存 `pagehide` 开始不再重复注销。普通失焦和隐藏仍会注销。
+- 邮件活动 IPC 仍携带最多 1400 个 UTF-16 代码单元的正文快照供聊天记录使用。动画不解析 Markdown，不补取全文，不标已读。
 - 普通会话的 GUI/PTY 共用 `CenterPanel` 会话格覆盖层；调度共用 `AgentFloat` 覆盖层。分屏中各可见会话独立展示，无 harness 专用收发动画协议。
 
 ### 桌面对话中的已发送邮件
 
-GUI Worker、专家朋友和前台调度在助手消息的寄信位置显示收件方、主题和完整正文。收发信纸靠近视口时，若转写快照只带部分正文，就经 `sessions:readMailBody` 按账本位置、信件 ID 和寄件人从邮箱加载全文。该 IPC 只读，不改变 Agent 的分页、收件回执或唤醒。缺少可解析引用的旧转写或信件已失效时，保留现有正文并提示全文暂不可用。
+GUI Worker、专家朋友和前台调度在助手消息的寄信位置显示发信行。收发信都在用户展开后才渲染正文。若转写快照只含部分内容，使用 `sessions:readMailBody` 按账本工作区、信件 ID 和寄件人补取全文。并发请求合并，成功结果在该行挂载期间复用。读取失败或旧记录缺少可解析引用时，保留原有节选并提示全文暂不可用。有引用的信件下次展开会重试。该 IPC 只读，不改变 Agent 的分页、收件回执或唤醒。
 
 `sessions.message` 在可信工具调用开始时捕获原助手消息及片段锚点。邮箱首次提交后附加 `sent-mail` 展示记录，随消息转写保存，切换、重开和窗口后台寄信均可回放。发生跨区寄信时，原会话持有展示记录，收件区持有邮箱账本。等待信封放行、保存失败和同一封信的幂等重试均不生成新的展示记录。终端 TUI 与调度后台回合继续沿用各自的邮件入口。
 
-已缓存的旧寄件、没有活跃助手消息的 GUI 寄件仍使用 `StoreProvider` 接收的 `messages:activity`。桌面 `sentMailStore.ts` 按存储工作区和邮件 ID 去重，最多保留 100 条小型快照，`ChatTranscript` 按寄信时间定位卡片。卡片同样从账本加载完整正文。已经进入转写的信件跳过该缓存。缓存写入失败时本次运行仍可查看，并提示重开后可能丢失。早于已加载转写的缓存条目随历史加载定位。
+已缓存的旧寄件、没有活跃助手消息的 GUI 寄件仍使用 `StoreProvider` 接收的 `messages:activity`。桌面 `sentMailStore.ts` 按存储工作区和邮件 ID 去重，最多保留 100 条小型快照，`ChatTranscript` 按寄信时间定位发信行，展开时按需补取全文。已经进入转写的信件跳过该缓存。缓存写入失败时本次运行仍可查看，并提示重开后可能丢失。早于已加载转写的缓存条目随历史加载定位。
 
 ## SQLite v1 存储边界
 
@@ -237,17 +237,17 @@ Claude Channels 为厂商研究预览：仅在启动参数明确提供 `--danger
 - `test/mailbox-receive.mjs`：立即取信、末页与空页结束标记、断点续收、响应总预算、未返回信保留未读、长信游标还原、旧游标重放、跨区时钟倒退、旧索引序号稳定、超时/取消清理、回执写前取消、观察失败/启动/删除/调度收口和历史完成去重。
 - `test/worker-initial-assignment.mjs`：空会话无唤醒、短信无需读正文工具、有界长信偏移、并发及换调用方重试复用首信、实际投递与已读分离、未知状态重启不重放、旧首信和普通来信兼容。
 - `test/mailbox-interrupt.mjs`、`test/mailbox-interrupt-pty.mjs`：调度和父子权限、同信重试/不同信并发、先存信、GUI abort 失败；真实受控 Node PTY 的 Ctrl+C、idle/退出后读信和写入失败留信。真实外部 CLI 的状态上报差异须另验。
-- `test/host-tool-cancellation.mjs`：真实 stdio 入口 + 官方 MCP 客户端 + HTTP 网关取消；请求 ID 隔离与清理、网关关闭中止、正常请求结束不误取消。`test/e2e/subagent-role-avatar.spec.ts`：真实 Windows Electron 经工具创建、寄信、读信与父对子打断；等待/取消边界另由离线真实网关测试覆盖。
+- `test/host-tool-cancellation.mjs`：真实 stdio 入口 + 官方 MCP 客户端 + HTTP 网关取消；请求 ID 隔离与清理、网关关闭中止、正常请求结束不误取消。`test/e2e/subagent-role-avatar.spec.ts`：隔离 Electron 经工具创建、寄信、读信与父对子打断；等待/取消边界另由离线真实网关测试覆盖。
 - `test/sessions-message.mjs`：统一寄信、父子/调度问答路由、长问题、答复后待答收口、真实持久存储及旧格式迁移；`host-tools-simplification.mjs` 验证旧工具和处理器实际删除。
 - `test/gui-host-lifecycle.mjs`：忙时不排队或插话、通知 ID 重复投递和历史恢复、不把 host 提醒当用户原话。
 - `test/unit/chat-message-avatar.spec.tsx`、`chat-host-message.spec.tsx`：GUI 映射宿主方印，无用户头像或 Setext 大标题。
-- `test/e2e/subagent-role-avatar.spec.ts`：隔离 Windows Electron + 本地受控模型，经真实工具创建子代理、寄完整长报告、主动分页读信、保存读回执、去重、兼容汇报和 host 历史。受控模型证明宿主链路，不证明外部模型能正确组织复杂任务。
+- `test/e2e/subagent-role-avatar.spec.ts`：隔离 Electron + 本地受控模型，经真实工具创建子代理、寄完整长报告、主动分页读信、保存读回执、去重、兼容汇报和 host 历史。受控模型证明宿主链路，不证明外部模型能正确组织复杂任务。
 - `test/fixtures/mailbox-notice*.{tsx,mjs}`：生产组件/CSS，深浅主题与 780/390px 字号、换行、身份验收。
-- `test/mailbox-presentation.mjs`、`test/unit/mail-envelope.spec.tsx`：待寄阶段无账本条目、上飞起点提交、提交失败时取消飞行、后台绕过同一账本的待寄邮件、幂等重试、合并上限、反向时钟、减少动态效果与清理。`test/fixtures/mail-envelope*.{tsx,mjs}` 在真实浏览器校验待提交时垂直轨道停在原位、双向轨道、上下同步与 780/390px 深浅主题。`test/e2e/mail-envelope-departure.spec.ts` 覆盖实际工具在分屏的收发顺序、隐藏窗口立即存信和切回前台不重放。
+- `test/mailbox-presentation.mjs`、`test/unit/mail-envelope.spec.tsx`：待寄阶段无账本条目、上飞起点提交、提交失败时取消飞行、后台绕过同一账本的待寄邮件、幂等重试、合并上限、反向时钟、减少动态效果与清理。`test/fixtures/mail-envelope*.{tsx,mjs}` 在真实浏览器校验待提交时垂直轨道停在原位、双向飞行和收发全程只显示封面与通信双方。`test/e2e/mail-envelope-departure.spec.ts` 覆盖实际工具在分屏的收发顺序、隐藏窗口立即存信和切回前台不重放。
 
-信件在本机 userData，跨机器或多宿主共享邮箱不在本次范围。未新增平台系统 API；各平台的 Electron 验证结果按实际运行环境记录。PTY 没有原生事务性消息 ID，进程在键入提交与写提醒回执之间崩溃时无法保证严格一次；正文与读取状态仍持久保留，失败不会假报已读。完整的会话邮箱由既有宿主工具查询，桌面对话展示实际读到的来信页与收到落盘事件的寄件节选。
+信件在本机 userData，跨机器或多宿主共享邮箱不在本次范围。未新增平台系统 API；各平台的 Electron 验证结果按实际运行环境记录。PTY 没有原生事务性消息 ID，进程在键入提交与写提醒回执之间崩溃时无法保证严格一次；正文与读取状态仍持久保留，失败不会假报已读。完整的会话邮箱由既有宿主工具查询，桌面对话按实际读信与寄件落盘事件生成信件行，展开后可读全文。
 
-- `test/unit/sent-mail-history.spec.tsx` 覆盖实际 Worker 和专家入口、方向、落盘前后、重复事件、切换或重开和正文展开。 `test/mailbox-receive.mjs` 核对寄件续页、分箱游标与收件未读计数。 `test/e2e/mail-envelope-departure.spec.ts` 覆盖真实 Electron 分屏发信、落盘后展开，以及重载渲染进程后恢复寄件节选。
+- `test/unit/sent-mail-history.spec.tsx` 覆盖实际 Worker 和专家入口、方向、落盘前后、重复事件、切换或重开和正文展开。 `test/mailbox-receive.mjs` 核对寄件续页、分箱游标与收件未读计数。 `test/e2e/mail-envelope-departure.spec.ts` 覆盖真实 Electron 分屏发信、落盘后展开，首次展开补取全文，以及重载后恢复收起的寄件行。
 
 
 ## 明确的分页参数
@@ -263,12 +263,8 @@ Claude Channels 为厂商研究预览：仅在启动参数明确提供 `--danger
 
 ## 信件正文 Markdown 展示
 
-`ReadMailCards` 与 `MailEnvelopeViewport` 共用 `MarkdownBody displayOnly`，复用 GFM、数学公式和 CJK 强调修正；支持加粗、行内代码、列表、引用、表格与普通代码围栏。静态正文沿用 MarkdownBody/MarkdownContent 的 memo，动画阶段变化不重新解析不变的正文。
+`ReadMailCards.tsx` 仅在展开后挂载 `MarkdownBody displayOnly`，复用 GFM、数学公式和 CJK 强调修正。长代码在自己的 `pre` 内横向滚动。每封信独立解析，缺失全文时按现存页容错。未闭合的围栏止于当前信件，不推测页首缺失的上下文。
 
-信件仍是外部数据，不是授权。displayOnly 跳过 UI artifact 插件、链接路由、本地图片解析和 Mermaid；所有链接仅展示标签，图片仅展示 alt，原始 HTML 不渲染，Mermaid 围栏保留源码，代码块不挂复制按钮。不会执行文件 stat、加载图片或挂载 UI iframe；即使误传交互属性也保持展示模式。普通聊天和文件预览的默认行为不变。
+信件是外部数据。`displayOnly` 跳过 UI artifact 插件、链接路由、本地图片解析和 Mermaid。链接只显示标签，图片只显示 alt，原始 HTML 不渲染，Mermaid 围栏保留源码，代码块不挂复制按钮。不会执行文件 stat、加载图片或挂载 UI iframe。普通聊天和文件预览的默认行为不变。
 
-历史来信按正文页独立解析：残缺表格按 CommonMark/GFM 容错，未闭合围栏只延续到本页结尾，不影响下一页或下一封信；页首若从围栏中间开始，不推测缺失上下文。读取区间标记保留。来信气泡占满可用列宽，长代码在自身 pre 中横向滚动，不撑开会话。
-
-信封仍是不可交互的固定高度节选，正文超出时裁剪，保留页脚，不提供三份独立滚动区。三个 es-letter-slice 使用同样内容与布局，正文关闭 content-visibility 的估算高度，代码在信纸内折行；表格、引用与代码继承原白色信纸的文字色，避免深色主题文字落在白纸上不可读。不修改折叠轨道、计时、presence 或邮箱状态；完整正文仍通过读信历史查看。
-
-回归：`test/unit/mail-markdown.spec.tsx` 覆盖两入口、中文加粗、列表/表格/代码、未闭合围栏及下一封隔离、展示能力限制；撤回两个入口改动时两项用例失败。`test/fixtures/mail-markdown.tsx` 与 `mail-markdown-scenario.mjs` 使用真实生产组件/CSS、mock 邮件事件，在 Chromium 深浅主题 780/390px 检查信纸高度/页脚/切片一致、气泡边界与长代码滚动。验证仅为组件和浏览器层，不代表完整 Electron 收信链或 macOS/Linux 真机验收。
+`test/unit/mail-read-presentation.spec.tsx` 和 `mail-markdown.spec.tsx` 覆盖逐封展开、按需取信、失败重试、分页去重与只读 Markdown。浏览器夹具 `test/fixtures/mail-read.tsx`、`mail-markdown.tsx` 和 `current-turn-mail.tsx` 使用生产组件和样式，验证长信滚动、键盘、代码块、工具折叠与信件顺序。

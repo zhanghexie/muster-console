@@ -34,15 +34,14 @@ export function useEnvelopeMotion(root: RefObject<HTMLDivElement>, running: bool
     for (const track of tracks) {
       track.pause();
       track.playbackRate = reverse ? -envelopePlaybackRate : envelopePlaybackRate;
-      // Hold vertical movement before it reaches the compositor. Folding can run up to the cue.
+      // Hold vertical movement before it reaches the compositor. The lid follows the same clock.
       if (!flightTracks?.has(track)) track.play();
       // play() auto-rewinds negative-rate tracks to their own end. Seek afterwards
-      // so short folds also wait on the common clock before unfolding.
+      // so the lid waits on the common clock before opening.
       track.currentTime = time;
     }
     const draw = () => {
       scene.dataset.progress = String(time / envelopeDuration);
-      scene.dataset.paperLayer = time >= envelopeTiming.top.duration ? 'inside' : 'front';
     };
     draw();
     let awaitingDeparture = !!flightTracks;

@@ -73,10 +73,11 @@ test('分屏寄信在上飞起点写入邮箱，切到后台直接寄信', async
   const outgoing = page.locator(`[data-mailbox-id="${sender.id}"] .mail-envelope-scene`);
   const incoming = page.locator(`[data-mailbox-id="${receiver.id}"] .mail-envelope-scene`);
   const senderChat = page.locator(`.agent-chat-view[data-session-id="${sender.id}"]`);
-  const savedMail = senderChat.locator('[data-mail-sent]').filter({ hasText: /已发送.*收件代理.*分屏真实寄信/ });
+  const savedMail = senderChat.locator('[data-mail-sent]').filter({ hasText: '已发给 收件代理' });
   const pending = send('分屏真实寄信');
   void pending.catch(() => {});
   await expect(outgoing).toHaveAttribute('data-phase', 'preview');
+  await expect(outgoing).toHaveText('寄件代理→收件代理');
   expect(subjects()).not.toContain('分屏真实寄信');
   await expect(incoming).toHaveCount(0);
   await expect(savedMail).toHaveCount(0);
@@ -84,11 +85,16 @@ test('分屏寄信在上飞起点写入邮箱，切到后台直接寄信', async
   await pending;
   expect(subjects()).toContain('分屏真实寄信');
   await expect(savedMail).toBeVisible();
+  await expect(savedMail).toHaveText('已发给 收件代理');
+  await expect(savedMail.locator('.read-mail-letter')).toHaveCount(0);
+  await savedMail.locator('summary').click();
+  await expect(savedMail.getByText('分屏真实寄信', { exact: true })).toBeVisible();
   await expect(savedMail.getByText('界面核对已完成。', { exact: true })).toBeVisible();
 
   const receiverChat = page.locator(`.agent-chat-view[data-session-id="${receiver.id}"]`);
   await expect(receiverChat.locator('[data-mail-sent]')).toHaveCount(0);
   await expect(incoming).toHaveAttribute('data-phase', 'preview');
+  await expect(incoming).toHaveText('寄件代理→收件代理');
   await page.screenshot({ path: info.outputPath('split-receive-preview.png') });
   await expect(incoming).toHaveCount(0);
 
@@ -103,16 +109,20 @@ test('分屏寄信在上飞起点写入邮箱，切到后台直接寄信', async
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.show());
   await page.bringToFront();
   await expect(page.locator('.mail-envelope-scene')).toHaveCount(0);
-  await expect(senderChat.locator('[data-mail-sent]').filter({ hasText: '后台新信' })).toHaveCount(0);
+  await expect(senderChat.locator('[data-mail-sent]')).toHaveCount(1);
 
   await page.reload();
   await page.locator('.app-shell').waitFor();
   await page.evaluate(id => window.api.sessions.select(id), sender.id);
   await expect(savedMail).toBeVisible();
+  await expect(savedMail).toHaveText('已发给 收件代理');
+  await expect(savedMail.locator('.read-mail-letter')).toHaveCount(0);
+  await savedMail.locator('summary').click();
+  await expect(savedMail.getByText('分屏真实寄信', { exact: true })).toBeVisible();
   await expect(savedMail.getByText('界面核对已完成。', { exact: true })).toBeVisible();
 });
 
-test('会话收发信显示完整正文，发信随会话恢复', async ({ mailApp: { app, workspace } }) => {
+test('会话收发信按需展开完整正文，重载后回到收起状态', async ({ mailApp: { app, workspace } }, info) => {
   const page = await app.firstWindow();
   await page.locator('.app-shell').waitFor();
   await page.emulateMedia({ reducedMotion: 'reduce' });
@@ -173,12 +183,19 @@ test('会话收发信显示完整正文，发信随会话恢复', async ({ mailA
       return window.api.agentSession.send(id, marker);
     }, { id: sender.id, marker, baseUrl });
     expect(result.ok, JSON.stringify(result)).toBe(true);
-    const letter = senderChat.locator('[data-mail-sent]').filter({ hasText: '会话内发信' });
+    const letter = senderChat.locator('[data-mail-sent]');
+    await expect(letter).toHaveText('已发给 收件代理', { timeout: 20_000 });
+    await expect(senderChat.getByText(after, { exact: true })).toBeVisible();
+    await expect(letter.locator('.read-mail-letter')).toHaveCount(0);
+    await page.screenshot({ path: info.outputPath('transcript-folded.png') });
+    await letter.locator('summary').click();
     await expect(letter).toContainText(tail, { timeout: 20_000 });
     await expect(letter).not.toContainText('信件节选');
     await expect(letter).toHaveClass(/is-left-aligned/);
     await expect(letter.locator('.chat-msg-avatar')).toHaveCount(0);
-    await expect(senderChat.getByText(after, { exact: true })).toBeVisible();
+    await expect(letter.locator('.read-mail-subject')).toHaveText('会话内发信');
+    await expect(page.locator(`[data-mailbox-id="${sender.id}"]`)).toHaveCount(0);
+    await page.screenshot({ path: info.outputPath('transcript-unfolded.png') });
     expect(await letter.evaluate((card, { before, after }) => {
       const row = card.closest('[data-mid]');
       const bubbles = [...(row?.querySelectorAll('.chat-text') ?? [])];
@@ -208,9 +225,13 @@ test('会话收发信显示完整正文，发信随会话恢复', async ({ mailA
       .find(mail => mail.subject === '会话内发信');
     await expect.poll(async () => ({ nextOffset: (await getFirstPage())?.nextOffset, calls: readRequests }), { timeout: 10_000 })
       .toMatchObject({ nextOffset: expect.any(Number) });
-    const received = receiverChat.locator('[data-mail-read]').filter({ hasText: '会话内发信' });
+    const received = receiverChat.locator('[data-mail-read]');
     await expect(received).toHaveCount(1, { timeout: 20_000 });
+    await expect(received).toHaveText('寄件代理 来信');
+    await expect(received.locator('.read-mail-letter')).toHaveCount(0);
+    await received.locator('summary').press('Enter');
     await expect(received).toContainText(tail);
+    await expect(received.locator('.read-mail-subject')).toHaveText('会话内发信');
     await expect(received).not.toContainText('已读取正文片段');
     const firstPage = await getFirstPage();
     expect(firstPage?.nextOffset).toBeGreaterThan(0);
@@ -219,7 +240,12 @@ test('会话收发信显示完整正文，发信随会话恢复', async ({ mailA
     await page.locator('.app-shell').waitFor();
     await page.evaluate(id => window.api.sessions.select(id), sender.id);
     await expect(letter).toHaveCount(1);
+    await expect(letter).toHaveText('已发给 收件代理');
+    await letter.locator('summary').press('Space');
     await expect(letter).toContainText(tail);
+    await letter.locator('summary').press('Escape');
+    await expect(letter.locator('summary')).toBeFocused();
+    await expect(letter).toHaveText('已发给 收件代理');
   } finally {
     model.closeAllConnections();
     await new Promise<void>(resolve => model.close(() => resolve()));

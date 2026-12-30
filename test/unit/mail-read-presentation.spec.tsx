@@ -1,6 +1,6 @@
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { ChatMessageView } from '../../src/renderer/src/components/ChatMessageView';
 import { readMailPresentations } from '../../src/shared/mailReadPresentation';
 import { ReadMailCards } from '../../src/renderer/src/components/ReadMailCards';
@@ -20,7 +20,75 @@ const letter = { id: 'mail-one', mailboxWorkspaceId: 'ws', from: 'child', fromNa
   text: '已经核对三个文件。\n请查看第二项。', offset: 0, nextOffset: null,
   sourceAgent: { sessionId: 'child', name: '星探', characterId: 'scout' } };
 const call = (data: unknown): ToolCallRecord => ({ id: 'read', name: 'sessions.readMessages', arguments: '{}', status: 'ok', result: JSON.stringify(data) });
-describe('实际读信正文展示', () => {
+const rows = (container: HTMLElement) => [...container.querySelectorAll<HTMLElement>('[data-mail-read] summary')];
+const openFirst = (container: HTMLElement) => fireEvent.click(rows(container)[0]!);
+describe('逐封查看来信', () => {
+  it('默认只呈现发件人和方向，独立展开，点正文不关闭，Esc 只收当前信并回焦', async () => {
+    const api = currentApiMock();
+    const pages = readMailPresentations([call({ messages: [
+      { ...letter, subject: '第一封主题' },
+      { ...letter, id: 'mail-two', subject: '第二封主题', text: '第二段正文' },
+    ] })]);
+    const outerKey = vi.fn();
+    const { container, rerender } = render(<div onKeyDown={outerKey}><ReadMailCards pages={pages} /></div>);
+    const [first, second] = rows(container);
+    expect(rows(container)).toHaveLength(2);
+    expect(first!.textContent).toBe('星探 来信');
+    expect(container.textContent).not.toMatch(/主题|正文|核对三个文件/);
+    expect(container.querySelector('.read-mail-letter, .md-body, [role="status"]')).toBeNull();
+    fireEvent.click(first!);
+    expect(screen.getByText('第一封主题')).toBeTruthy();
+    expect(screen.queryByText('第二封主题')).toBeNull();
+    fireEvent.click(second!);
+    const secondText = screen.getByText('第二段正文');
+    fireEvent.click(secondText);
+    expect(container.querySelectorAll('details[open]')).toHaveLength(2);
+    const third = { ...pages[0]!, key: 'third', subject: '新信' };
+    rerender(<div onKeyDown={outerKey}><ReadMailCards pages={[...pages, third]} /></div>);
+    expect(screen.queryByText('新信')).toBeNull();
+    expect(container.querySelectorAll('details[open]')).toHaveLength(2);
+    fireEvent.keyDown(secondText, { key: 'Escape' });
+    expect(document.activeElement).toBe(second);
+    expect(outerKey).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.queryByText('第二段正文')).toBeNull());
+    expect(screen.getByText('第一封主题')).toBeTruthy();
+    fireEvent.click(first!);
+    await waitFor(() => expect(container.querySelector('.md-body')).toBeNull());
+    expect(api.mockOf('sessions.readMailBody')).not.toHaveBeenCalled();
+  });
+
+  it('翻阅历史和悬停均不补取正文，打开时合并并发请求，失败回退存档，重开可重试', async () => {
+    const api = currentApiMock();
+    let resolve!: (value: string | null) => void;
+    api.override('sessions.readMailBody', () => new Promise<string | null>(done => { resolve = done; }));
+    const pages = readMailPresentations([call({ ...letter, id: 'm-72', offset: 8, nextOffset: 15 })]);
+    const { container } = render(<ReadMailCards pages={pages} />);
+    const summary = rows(container)[0]!;
+    fireEvent.mouseEnter(summary);
+    await act(async () => {});
+    const read = api.mockOf('sessions.readMailBody');
+    expect(read).not.toHaveBeenCalled();
+    fireEvent.click(summary);
+    expect(screen.getByRole('status').textContent).toBe('正在读取信件正文…');
+    expect(container.querySelector('.md-body')).toBeNull();
+    fireEvent.click(summary);
+    fireEvent.click(summary);
+    await waitFor(() => expect(read).toHaveBeenCalledOnce());
+    await act(async () => resolve(null));
+    expect(screen.getByRole('status').textContent).toBe('完整信件正文暂不可用');
+    expect(container.querySelector('.read-mail-letter-body')?.textContent).toBe(letter.text);
+    fireEvent.click(summary);
+    read.mockResolvedValue('重试后的完整正文');
+    fireEvent.click(summary);
+    expect(await screen.findByText('重试后的完整正文')).toBeTruthy();
+    expect(screen.queryByRole('status')).toBeNull();
+    fireEvent.click(summary);
+    await waitFor(() => expect(container.querySelector('.md-body')).toBeNull());
+    fireEvent.click(summary);
+    expect(screen.getByText('重试后的完整正文')).toBeTruthy();
+    expect(api.mockOf('sessions.readMailBody')).toHaveBeenCalledTimes(2);
+  });
+
   it('切换语言时只翻译调度身份和匹配角色的任务名冠名', async () => {
     const pages = readMailPresentations([call({ messages: [
       { ...letter, id: 'dispatcher', from: 'orchestrator:ws', fromName: '调度', sourceAgent: undefined },
@@ -29,15 +97,14 @@ describe('实际读信正文展示', () => {
       { ...letter, id: 'other', sourceAgent: { sessionId: 'other', characterId: 'scout', name: '像素 · 设计' } },
     ] })]);
     const original = structuredClone(pages);
-    render(<ReadMailCards pages={pages} />);
+    const { container } = render(<ReadMailCards pages={pages} />);
     try {
       act(() => { applyLocaleSetting('en'); });
-      expect(await screen.findByText('Dispatcher · Letter')).toBeTruthy();
-      expect(screen.getByText('Pixel · 收藏验收 · Letter')).toBeTruthy();
-      expect(screen.getByText('调度 · Letter')).toBeTruthy();
-      expect(screen.getByText('像素 · 设计 · Letter')).toBeTruthy();
+      expect(rows(container).map(row => row.textContent)).toEqual([
+        'Mail from Dispatcher', 'Mail from Pixel · 收藏验收', 'Mail from 调度', 'Mail from 像素 · 设计',
+      ]);
       act(() => { applyLocaleSetting('zh-CN'); });
-      expect(await screen.findByText('像素 · 收藏验收 · 来信')).toBeTruthy();
+      expect(rows(container)[1]?.textContent).toBe('像素 · 收藏验收 来信');
       expect(pages).toEqual(original);
     } finally { act(() => { applyLocaleSetting('zh-CN'); }); }
   });
@@ -49,6 +116,9 @@ describe('实际读信正文展示', () => {
       displayItems: [{ id: 'display-1', kind: 'mail' as const, anchorPartIndex: 1, pages: page }] };
     expect(guiMessageText(gui)).toBe('收到。');
     const { container } = render(<ChatMessageView message={toDisplayMessage(gui)} collapsedTurn quiet />);
+    expect(rows(container)[0]?.textContent).toBe('星探 来信');
+    expect(container.querySelector('[data-mail-read] .md-body')).toBeNull();
+    openFirst(container);
     expect(container.querySelector('[data-mail-read]')?.textContent).toContain(letter.text);
     fireEvent.click(container.querySelector('button.turn-fold')!);
     await waitFor(() => expect(container.querySelectorAll('[data-mail-read]')).toHaveLength(1));
@@ -82,6 +152,9 @@ describe('实际读信正文展示', () => {
       status: result.ok ? 'ok' : 'error', output: result.output });
     const { container } = render(<ChatMessageView message={{ id: 'codex-reply', role: 'assistant', createdAt: Date.now(), content: '',
       parts: [{ kind: 'tool', toolCall: tool }, { kind: 'text', text: '收到。' }] }} collapsedTurn quiet />);
+    expect(rows(container)[0]?.textContent).toBe('星探 来信');
+    expect(container.querySelector('[data-mail-read] .md-body')).toBeNull();
+    openFirst(container);
     expect(container.querySelector('[data-mail-read]')?.textContent).toContain(letter.text);
     expect(container.querySelector('.tool-card')).toBeNull();
     expect(readMailPresentations([{ ...tool, input: { ...tool.input, tool: 'sessions_list' } }])).toEqual([]);
@@ -112,10 +185,12 @@ describe('实际读信正文展示', () => {
   it('旧转写缺少邮箱位置时保留已存正文并明确全文暂不可用', async () => {
     const page = readMailPresentations([call({ ...letter, offset: 40, nextOffset: 70 })]);
     const { container } = render(<ReadMailCards pages={page}/>);
-    expect(screen.getByText('星探 · 来信')).toBeTruthy();
+    expect(rows(container)[0]?.textContent).toBe('星探 来信');
+    expect(screen.queryByRole('status')).toBeNull();
+    openFirst(container);
     try {
       act(() => { applyLocaleSetting('en'); });
-      expect(await screen.findByText('星探 · Letter')).toBeTruthy();
+      expect(rows(container)[0]?.textContent).toBe('Mail from 星探');
       expect(screen.getByText('The full letter is unavailable')).toBeTruthy();
       expect(container.querySelector('.read-mail-letter-body')?.textContent).toBe(letter.text);
     } finally { act(() => { applyLocaleSetting('zh-CN'); }); }
@@ -131,6 +206,9 @@ describe('实际读信正文展示', () => {
       displayItems: readMailPresentations([first, second]).map((page, index) =>
         ({ kind: 'mail', pages: [page], id: String(index), anchorPartIndex: index ? 3 : 1 })),
     }} quiet collapsedTurn />);
+    await act(async () => {});
+    expect(api.mockOf('sessions.readMailBody')).not.toHaveBeenCalled();
+    openFirst(container);
     expect(await screen.findByText('这是 Agent 尚未读取的信件结尾。')).toBeTruthy();
     expect(container.querySelectorAll('[data-mail-read]')).toHaveLength(1);
     expect(api.mockOf('sessions.readMailBody')).toHaveBeenCalledExactlyOnceWith({
@@ -144,14 +222,16 @@ describe('实际读信正文展示', () => {
     const userLetter = { ...letter, id: 'user', subject: '事件通知：pipeline.verdict', text: '用户的正文' };
     const pages = readMailPresentations([call({ messages: [event, userLetter] })]);
     const originals = structuredClone(pages);
-    render(<ReadMailCards pages={pages}/>);
+    const { container } = render(<ReadMailCards pages={pages}/>);
+    expect(container.textContent).not.toContain('pipeline.verdict');
+    rows(container).forEach(row => fireEvent.click(row));
     try {
       act(() => { applyLocaleSetting('en'); });
-      expect(await screen.findByText('星探 · Letter · Event notification: pipeline.verdict')).toBeTruthy();
-      expect(screen.getByText('星探 · Letter · 事件通知：pipeline.verdict')).toBeTruthy();
+      expect(await screen.findByText('Event notification: pipeline.verdict')).toBeTruthy();
+      expect(screen.getByText('事件通知：pipeline.verdict')).toBeTruthy();
       expect(pages).toEqual(originals);
       act(() => { applyLocaleSetting('zh-CN'); });
-      expect(screen.getAllByText('星探 · 来信 · 事件通知：pipeline.verdict')).toHaveLength(2);
+      expect(screen.getAllByText('事件通知：pipeline.verdict')).toHaveLength(2);
     } finally { act(() => { applyLocaleSetting('zh-CN'); }); }
   });
   it('宿主应用事件与旧 JSON 通知不再恢复成正文信纸，普通代理信件保留', () => {
@@ -162,16 +242,17 @@ describe('实际读信正文展示', () => {
     expect(readMailPresentations([call({ ...letter, from: 'host', subject: '事件通知：pipeline.verdict', text: '{"type":"event-notification","sourceEventId":"raw-id"}' })])).toEqual([]);
     expect(readMailPresentations([call({ ...letter, from: 'host', text: '应用通知：阅读\nappId: rss\nrecordIds: ["id"]' })])).toEqual([]);
   });
-  it('工具折叠和快速切换后正文与发送者头像仍可见且不重复', async () => {
+  it('旧工具回放在活动开合时保留一条可展开的头像行', async () => {
     const tool = call({ messages: [letter] });
     const { container } = render(<ChatMessageView message={{ id: 'reply', role: 'assistant', createdAt: 1, content: '',
       parts: [{ kind: 'tool', toolCall: tool }, { kind: 'text', text: '收到。' }] }} collapsedTurn quiet />);
+    expect(rows(container)[0]?.textContent).toBe('星探 来信');
+    expect(container.querySelector('[data-mail-read] .md-body')).toBeNull();
+    openFirst(container);
     expect(container.querySelector('[data-mail-read]')?.textContent).toContain(letter.text);
     expect(container.querySelector('[data-mail-read]')?.classList.contains('is-left-aligned')).toBe(true);
-    expect(container.querySelector('[data-mail-read] .read-mail-letter-heading img')?.getAttribute('src')).toContain('scout.webp');
-    expect(container.querySelector('[data-mail-read] .read-mail-letter-heading .read-mail-letter-mark')).toBeNull();
-    expect(screen.getByText('星探 · 来信')).toBeTruthy();
-    expect(screen.getByText('星探 · 来信').closest('.read-mail-letter')).toBeTruthy();
+    expect(container.querySelector('[data-mail-read] summary img')?.getAttribute('src')).toContain('scout.webp');
+    expect(container.querySelector('[data-mail-read] summary .read-mail-letter-mark')).toBeNull();
     expect(container.querySelector('[data-mail-read] .mail-letter')).toBeNull();
     expect(container.querySelector('[data-mail-read] .chat-msg-col > .chat-role')).toBeNull();
     const toggle = container.querySelector('button.turn-fold')!;
@@ -180,6 +261,9 @@ describe('实际读信正文展示', () => {
     expect(container.querySelectorAll('[data-mail-read]')).toHaveLength(1);
     fireEvent.click(toggle);
     expect(container.querySelectorAll('[data-mail-read]')).toHaveLength(1);
+    expect(rows(container)[0]?.textContent).toBe('星探 来信');
+    expect(container.querySelector('[data-mail-read] .md-body')).toBeNull();
+    openFirst(container);
     expect(container.querySelector('[data-mail-read]')?.textContent).toContain(letter.text);
     fireEvent.click(toggle);
     await waitFor(() => expect(container.querySelector('.turn-fold-body [data-mail-read]')).toBeTruthy());
@@ -190,6 +274,9 @@ describe('实际读信正文展示', () => {
     const { container } = render(<ChatMessageView message={{ id: 'archived', role: 'assistant', createdAt: 1, content: '',
       parts: [{ kind: 'tool', toolCall: tool }] }} collapsedTurn staleTurn quiet />);
     expect(container.querySelectorAll('[data-mail-read]')).toHaveLength(1);
+    expect(rows(container)[0]?.textContent).toBe('星探 来信');
+    expect(container.querySelector('[data-mail-read] .md-body')).toBeNull();
+    openFirst(container);
     expect(container.querySelector('[data-mail-read]')?.textContent).toContain(letter.text);
     expect(container.querySelector('.turn-fold-body')).toBeNull();
   });

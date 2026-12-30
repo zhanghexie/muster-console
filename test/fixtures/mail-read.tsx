@@ -11,10 +11,15 @@ applyTheme(builtinTheme(theme)!);
 const sentStart = '已确认普通投递的顺序。\n\n请继续检查 **长命令中断后的状态回报**。';
 const sentBody = `${sentStart}\n\n信件结尾：验证完成后请回信。`;
 const receivedStart = '回归结果已准备。' + 'LongIdentifierWithoutSpaces'.repeat(8);
+const bodyReads: string[] = [];
+Object.assign(window, { bodyReads });
 window.api = Object.assign(Object.create(window.api), { sessions: {
-  readMailBody: async ({ messageId }: { messageId: string }) => messageId === 'm-2'
-    ? `这里是实际信件的开头。\n\n${receivedStart}\n\n收信结尾：回归检查通过。`
-    : sentBody,
+  readMailBody: async ({ messageId }: { messageId: string }) => {
+    bodyReads.push(messageId);
+    return messageId === 'm-2'
+      ? `这里是实际信件的开头。\n\n${receivedStart}\n\n${'核对通信记录的顺序和显示。\n\n'.repeat(6)}收信结尾：回归检查通过。`
+      : sentBody;
+  },
 } });
 const result = JSON.stringify({ messages: [
   { id: 'mail-one', from: 'child', read: true, sourceAgent: { sessionId: 'child', name: '星探 · 通信核查', characterId: 'scout' },

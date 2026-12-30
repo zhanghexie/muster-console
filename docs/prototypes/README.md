@@ -12,6 +12,8 @@
 
 ## 聊天与智能界面
 
+- [子代理信件交互对照](mail-disclosure/README.md)用同一段会话比较已采用的逐封展开、合并连续往来和旧信纸。可体验长信滚动、逐封翻阅和键盘收起。
+
 - [思考文字离开方式演示](thinking-sweep/index.html)：同一段思考文字三栏同时播放，对照「换行向上」（当前效果）、「向左扫出」与「左移淡出」（拟议方案）三种离开动画；可暂停、重播和调速。
 
 - 调度的随身应用 · Metro 原型包含手机式待办、外部短信的本地演示、RSS 阅读器和磁贴开始屏。离线 HTML 支持三屏与单屏、深浅主题及点击操作。[打开原型](agent-apps-metro/index.html) · [设计与验证说明](agent-apps-metro/README.md) · 应用平台草案
@@ -33,7 +35,7 @@
 
 ## Composer 与消息输入
 
-- [页面折信发送动画](envelope-send/README.md)：上下各 1/3 同步内折，自然露出固定袋体，入袋后随上飞合盖，竖直加速飞出；支持重播、慢放、暂停和逐帧拖动。仅交付动画，待另一任务接入会话间消息卡片。[直接预览](envelope-send/envelope-send.html)。
+- [页面折信发送动画](envelope-send/README.md)：上下各 1/3 同步内折，自然露出固定袋体，入袋后随上飞合盖，竖直加速飞出；支持重播、慢放、暂停和逐帧拖动。产品保留封盖与飞行，只显示信封和通信双方。[直接预览](envelope-send/envelope-send.html)。
 - [composer-queue-study.css](composer-queue-study/composer-queue-study.css)
 - [composer-queue-study.html](composer-queue-study/composer-queue-study.html)
 - [composer-queue-study.tsx](composer-queue-study/composer-queue-study.tsx)

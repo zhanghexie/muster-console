@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import type { MailActivity } from '../../src/shared/mailActivity';
 import { AgentChatView } from '../../src/renderer/src/agentChat/AgentChatView';
@@ -55,17 +55,27 @@ it('keeps the incoming card and adds only confirmed outgoing mail to its own Wor
     before: 0, total: 2, hasEarlier: false, busy: false, mode: 'standard',
   }));
   const { rerender } = render(workbench(worker(outgoing.from)));
-  expect(await screen.findByText('上游 Worker · 来信 · 审查请求')).toBeTruthy();
+  const incoming = (await screen.findByText('上游 Worker')).closest('summary')!;
+  expect(incoming.textContent).toBe('上游 Worker 来信');
+  expect(screen.queryByText(/审查请求|已经收到的正文/)).toBeNull();
   act(() => api.emit('messages:departure', { requestId: 'request', viewportId: 'viewport', letter: outgoing }));
-  expect(screen.queryByText(/已发送.*交付说明/)).toBeNull();
+  expect(document.querySelector('[data-mail-sent]')).toBeNull();
 
   act(() => {
     api.emit('messages:activity', outgoing);
     api.emit('messages:activity', outgoing);
     api.emit('messages:activity', { ...outgoing, id: 'incoming-preview', from: 'inbound-only', to: outgoing.from, subject: '实时来信' });
   });
-  const heading = await screen.findByText('已发送 · 收件人 调度 · 交付说明');
+  const heading = (await screen.findByText('已发给')).closest('summary')!;
   const sent = heading.closest('[data-mail-sent]')!;
+  expect(heading.textContent).toBe('已发给 调度');
+  expect(sent.querySelector('.read-mail-letter')).toBeNull();
+  expect(sent.textContent).not.toContain('交付说明');
+  expect(api.mockOf('sessions.readMailBody')).not.toHaveBeenCalled();
+  fireEvent.click(incoming);
+  expect(sent.querySelector('.read-mail-letter')).toBeNull();
+  fireEvent.click(heading);
+  expect(screen.getByText('交付说明')).toBeTruthy();
   expect(sent.classList.contains('is-left-aligned')).toBe(true);
   expect(sent.querySelector('.chat-msg-avatar')).toBeNull();
   const received = screen.getByText('已经收到的正文。');
@@ -82,9 +92,10 @@ it('keeps the incoming card and adds only confirmed outgoing mail to its own Wor
   expect(screen.queryByText('实时来信')).toBeNull();
 
   rerender(workbench(worker('another-worker')));
-  expect(screen.queryByText(/已发送.*交付说明/)).toBeNull();
+  expect(document.querySelector('[data-mail-sent]')).toBeNull();
   rerender(workbench(worker(outgoing.from)));
-  expect(await screen.findByText(/已发送.*交付说明/)).toBeTruthy();
+  expect(await screen.findByText('已发给')).toBeTruthy();
+  expect(screen.queryByText('交付说明')).toBeNull();
 });
 
 it('renders a committed send between the assistant parts that surround the tool call', async () => {
@@ -98,10 +109,16 @@ it('renders a committed send between the assistant parts that surround the tool 
   }));
   render(workbench(worker(outgoing.from)));
   act(() => api.emit('messages:activity', { ...outgoing, inTranscript: true }));
-  const sent = await screen.findByText('已发送 · 收件人 调度 · 交付说明');
+  // Wait for history to replace any prior timestamp-only preview with the anchored row.
+  await screen.findByText('寄信后的回复');
+  const sent = screen.getByText('已发给').closest('summary')!;
+  expect(sent.textContent).toBe('已发给 调度');
   expect(screen.getByText('寄信前的回复').compareDocumentPosition(sent) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(sent.compareDocumentPosition(screen.getByText('寄信后的回复')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  expect(screen.getAllByText(outgoing.text)).toHaveLength(1);
+  expect(screen.queryByText(outgoing.text)).toBeNull();
+  api.override('sessions.readMailBody', async () => null);
+  fireEvent.click(sent);
+  expect(await screen.findAllByText(outgoing.text)).toHaveLength(1);
 });
 
 it('identifies the scheduler by mailbox address, not the Chinese display name', async () => {
@@ -114,9 +131,11 @@ it('identifies the scheduler by mailbox address, not the Chinese display name', 
       api.emit('messages:activity', { ...outgoing, id: 'sent-to-worker', to: 'worker-recipient',
         toName: '集成 Worker', subject: 'Worker 交付' });
     });
-    const workerSummary = await screen.findByText(/Sent.*集成 Worker.*Worker 交付/);
+    const workerSummary = (await screen.findByText('集成 Worker')).closest('summary')!;
+    expect(workerSummary.textContent).toBe('Sent to 集成 Worker');
     expect(workerSummary.textContent).not.toContain('Dispatcher');
-    const schedulerSummary = await screen.findByText(/Sent.*Dispatcher.*交付说明/);
+    const schedulerSummary = (await screen.findByText('Dispatcher')).closest('summary')!;
+    expect(schedulerSummary.textContent).toBe('Sent to Dispatcher');
     expect(schedulerSummary.textContent).not.toContain('验收调度');
   } finally {
     await act(async () => { applyLocaleSetting('zh-CN'); });
@@ -140,15 +159,25 @@ it('shows confirmed sends in time order after reopening an expert transcript', a
   const expertButton = await screen.findByRole('button', { name: '集成专家' });
   fireEvent.click(expertButton);
   let sheet = within(screen.getByRole('dialog', { name: '集成专家' }));
-  const latest = await sheet.findByText(/已发送.*检查完毕/);
+  const headings = (await sheet.findAllByText('已发给')).map(node => node.closest('summary')!);
+  expect(headings).toHaveLength(2);
+  expect(sheet.queryByText(/第一封。|检查完毕/)).toBeNull();
+  headings.forEach(node => fireEvent.click(node));
+  const latest = sheet.getByText('检查完毕');
   expect(sheet.getByText('第一封。').compareDocumentPosition(latest) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(sheet.queryByText(/信件节选/)).toBeNull();
+  act(() => headings[1]!.focus());
+  fireEvent.keyDown(headings[1]!, { key: 'Escape' });
+  await waitFor(() => expect(sheet.queryByText('第二封。')).toBeNull());
+  expect(sheet.getByText('第一封。')).toBeTruthy();
+  expect(screen.getByRole('dialog', { name: '集成专家' })).toBeTruthy();
+  expect(document.activeElement).toBe(headings[1]);
 
   fireEvent.click(sheet.getByRole('button', { name: '关闭专家详情' }));
   fireEvent.pointerEnter(picker, { pointerType: 'mouse' });
   fireEvent.click(await screen.findByRole('button', { name: '集成专家' }));
   sheet = within(screen.getByRole('dialog', { name: '集成专家' }));
-  expect(await sheet.findByText(/已发送.*检查完毕/)).toBeTruthy();
+  expect(await sheet.findAllByText('已发给')).toHaveLength(2);
 });
 
 it('keeps the live preview and reports when local caching of sent mail is denied', async () => {
@@ -162,7 +191,10 @@ it('keeps the live preview and reports when local caching of sent mail is denied
   try {
     render(workbench(worker('volatile-worker')));
     act(() => api.emit('messages:activity', { ...outgoing, id: 'volatile-mail', from: 'volatile-worker', subject: '本次仍可读' }));
-    expect(await screen.findByText(/已发送.*本次仍可读/)).toBeTruthy();
+    api.override('sessions.readMailBody', async () => null);
+    fireEvent.click(await screen.findByText('已发给'));
+    expect(await screen.findByText('本次仍可读')).toBeTruthy();
+    expect(await screen.findByText(outgoing.text)).toBeTruthy();
     expect(getTipSnapshot()).toMatchObject({ tone: 'error', text: '已发送邮件的节选无法保存到本机，重开后可能丢失。' });
   } finally {
     denied.mockRestore();

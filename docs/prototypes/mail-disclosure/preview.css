@@ -1,0 +1,32 @@
+.ms-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-inline-size: 760px;
+  block-size: 100%;
+  margin-inline: auto;
+  padding: 16px;
+}
+.ms-preview nav { display: flex; flex-wrap: wrap; gap: 4px; }
+.ms-preview a {
+  padding: 6px 10px;
+  font-size: var(--font-ui);
+  text-decoration: none;
+  color: var(--frame-fg-secondary);
+  border-radius: var(--radius-control);
+}
+.ms-preview a:hover { background: var(--frame-interaction-hover); }
+.ms-preview a[aria-current] {
+  background: var(--surface-canvas);
+  color: var(--fg-primary);
+  font-weight: 500;
+}
+.ms-preview .ms-chat { flex: 1; }
+.ms-preview :is(summary, button[aria-disabled="false"]) { cursor: pointer; }
+@media (max-width: 480px) {
+  .ms-preview { padding: 8px; gap: 8px; }
+  .ms-preview .ms-chat { padding: 16px; }
+}
+@media (pointer: coarse) {
+  .ms-preview a { display: grid; align-items: center; min-block-size: 44px; }
+}

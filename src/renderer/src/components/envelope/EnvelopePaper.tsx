@@ -16,10 +16,10 @@ export const envelopeTimingVars = Object.fromEntries(Object.entries(envelopeTimi
   [`--es-${key}-delay`, `${track.delay}ms`], [`--es-${key}-duration`, `${track.duration}ms`]
 ])) as React.CSSProperties;
 
-/** Three clipped copies of one static snapshot; no form controls or duplicated IDs. */
-export function EnvelopePaper({ children }: { children: React.ReactNode }) {
+/** Only the standalone folding study supplies a sheet. Live mail prints the address once. */
+export function EnvelopePaper({ children, address }: { children?: React.ReactNode; address?: React.ReactNode }) {
   const lidClipId = `es-lid-${useId().replace(/:/g, '')}`;
-  return <div className="es-flight" aria-hidden="true"><div className="es-package" style={{'--es-lid-clip':`url("#${lidClipId}")`} as React.CSSProperties}>
+  return <div className="es-flight" aria-hidden={address ? undefined : true}><div className="es-package" style={{'--es-lid-clip':`url("#${lidClipId}")`} as React.CSSProperties}>
     <svg className="es-shape-defs" width="0" height="0"><defs><clipPath id={lidClipId} clipPathUnits="objectBoundingBox">
       <path d="M .011 0 H .989 Q .999 0 .994 .017 L .509 .985 Q .5 1.003 .491 .985 L .006 .017 Q .001 0 .011 0 Z"/>
     </clipPath></defs></svg>
@@ -27,12 +27,12 @@ export function EnvelopePaper({ children }: { children: React.ReactNode }) {
       <div className="es-envelope-body"/>
       <div className="es-lid-pivot"><div className="es-lid-inside"/></div>
     </div>
-    <div className="es-sheet-depth"><div className="es-insert"><div className="es-sheet-scale"><div className="es-paper">
+    {children != null && <div className="es-sheet-depth"><div className="es-insert"><div className="es-sheet-scale"><div className="es-paper">
       <div className="es-middle es-panel"><div className="es-face es-front"><div className="es-letter-slice" style={{top:'-100%'}}>{children}</div></div></div>
       <div className="es-top es-panel"><div className="es-face es-front"><div className="es-letter-slice">{children}</div></div><div className="es-face es-back"/></div>
       <div className="es-bottom es-panel"><div className="es-face es-front"><div className="es-letter-slice" style={{top:'-200%'}}>{children}</div></div><div className="es-face es-back"/></div>
-    </div></div></div></div>
-    <div className="es-envelope-pocket"><div className="es-pocket-surface"/></div>
+    </div></div></div></div>}
+    <div className="es-envelope-pocket"><div className="es-pocket-surface"/>{address}</div>
     <div className="es-envelope-front-lid"><div className="es-lid-pivot"><div className="es-lid-outside"/></div></div>
   </div></div>;
 }

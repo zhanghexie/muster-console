@@ -696,35 +696,87 @@
   position: relative;
 }
 
-.chat-msg[data-mail-letter] .chat-text.read-mail-letter {
-  box-sizing: border-box;
-  max-inline-size: 100%;
-  background: var(--surface-raised);
-  min-width: 0;
-  margin-inline: 0;
-  border-radius: var(--radius-chat-card);
-  padding: 12px 16px 14px;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-.read-mail-letter-heading {
+/* Keep the peer and direction in the transcript. Only opened mail owns a paper surface. */
+.read-mail-disclosure > summary {
   display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding-bottom: 9px;
-  margin-bottom: 10px;
-  border-bottom: 1px solid var(--border-subtle);
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  inline-size: fit-content;
+  max-inline-size: 100%;
+  min-block-size: 30px;
+  margin-inline-start: -8px;
+  padding: 4px 8px;
+  border-radius: var(--radius-control);
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
   color: var(--fg-secondary);
-  font-size: var(--font-caption);
-  line-height: 1.6;
+  font: 400 var(--font-ui)/1.5 var(--font-sans);
 }
-.read-mail-letter-heading > :is(.read-mail-letter-mark, .chat-msg-avatar) {
-  flex: 0 0 auto;
+.read-mail-disclosure > summary::-webkit-details-marker { display: none; }
+.read-mail-disclosure > summary:is(:hover, :focus-visible) {
+  color: var(--fg-primary);
+  background: var(--interaction-hover);
+}
+.read-mail-disclosure > summary > :not(.read-mail-peer) { flex: none; }
+.read-mail-disclosure > summary .chat-msg-avatar {
   inline-size: 16px;
   block-size: 16px;
-  margin-block-start: 2px;
+  margin: 0;
 }
-.read-mail-letter-mark { color: var(--fg-muted); }
+.read-mail-peer {
+  color: var(--fg-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.read-mail-chevron { transform: rotate(-90deg); }
+.read-mail-disclosure[open]:not(:has(> [data-mp-stage="out"])) .read-mail-chevron { transform: rotate(0deg); }
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-ui-motion="reduced"]) .read-mail-chevron {
+    transition: transform var(--dur-micro) var(--ease-standard);
+  }
+}
+@media (pointer: coarse) {
+  .read-mail-disclosure > summary { min-block-size: 44px; }
+}
+
+.chat-msg[data-mail-letter] .chat-text.read-mail-letter {
+  box-sizing: border-box;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  margin: 4px 0 0;
+  padding: 12px 16px;
+  border-radius: var(--radius-chat-card);
+  background: var(--surface-raised);
+  color: var(--raised-fg-primary);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.read-mail-scroll {
+  --fade-start: 0px;
+  --fade-end: 0px;
+  max-block-size: 168px;
+  overflow-y: auto;
+  padding-inline-end: 8px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--raised-fg-muted) transparent;
+  mask-image: linear-gradient(transparent, currentColor var(--fade-start),
+    currentColor calc(100% - var(--fade-end)), transparent);
+}
+.read-mail-scroll:has(> .read-mail-subject) { max-block-size: calc(168px + 1.5 * var(--font-control) + 8px); }
+.read-mail-scroll[data-fade-top="true"] { --fade-start: 18px; }
+.read-mail-scroll[data-fade-bottom="true"] { --fade-end: 36px; }
+/* Keep keyboard focus outside the scroll mask. */
+.chat-msg[data-mail-letter] .read-mail-letter:has(.read-mail-scroll:focus-visible) { outline-color: var(--border-focus); }
+.read-mail-scroll:focus-visible { outline: none; }
+.read-mail-subject {
+  margin: 0 0 8px;
+  font: 500 var(--font-control)/1.5 var(--font-sans);
+}
+.read-mail-status { color: var(--raised-fg-secondary); font-size: var(--font-caption); }
 .read-mail-letter-body { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 
 /* Inline letters own their bubbles even inside a quiet assistant reply. */

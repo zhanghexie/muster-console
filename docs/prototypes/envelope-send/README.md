@@ -1,6 +1,6 @@
 # 页面折纸、入封与向上寄出
 
-参考用户提供的 Smartisan 邮件发送录屏及折纸中间态截图。当前版本为**独立纸页 + 固定的开口信封**：上下各 1/3 同时向内折，纸面收起自然露出原本在后面的完整袋体；折好再入袋，上升时合盖并竖直飞出。现已接入 [会话邮箱](../../features/session-mailbox.md#前台收发信展示) 的前台通信展示，原待答卡片已移除，不要求用户回复。
+参考用户提供的 Smartisan 邮件发送录屏及折纸中间态截图。当前版本为**独立纸页 + 固定的开口信封**：上下各 1/3 同时向内折，纸面收起自然露出原本在后面的完整袋体；折好再入袋，上升时合盖并竖直飞出。[会话邮箱](../../features/session-mailbox.md#前台收发信展示) 复用信封、封盖及飞行轨道，封面仅显示通信双方。折纸仅在这个原型演示。
 
 ## 对参考视频的拆解
 
@@ -50,7 +50,7 @@
 1. 使用 `EnvelopePaper`、样式和 `envelopeTiming`；参照控制器，将同一网格宿主从 `data-playing=false` 切为 true，一次启动全部轨道。CSS `Animation.playbackRate` 和 RAF 累加时钟都乘 `envelopePlaybackRate`（慢放再除以 3）；逻辑时钟达到 `envelopeTiming.top.duration` 后将 `data-paper-layer` 从 `front` 改为 `inside`，还原或拖回折叠中时恢复 `front`。不要再恢复成串行的 top/bottom/turn/seal/fly 阶段，也不要给袋体另加揭幕或折叠。产品接入时将 `#envelope-send-study` 改为组件 class，避免多个实例重复 ID；保留网格随实例生成的封盖裁切定义。
 2. `EnvelopePaper.children` 为同一份**静态展示快照**，三份切片分别显示纸张上中下段。不要传 live 表单、交互控件或重复 ID。默认纸面为 300×390，窄屏 264×384；任意尺寸卡片要先测量并同步宽度/每段高度，当前不是任意 DOM 自动截图封装。
 3. 折叠中的纸页位于固定前袋上方，保证底部 1/3 的文字不被袋面提前截掉；折好并与袋口错开后才切到前袋后方入袋。前袋是一块静态完整矩形。内盖位于后层、外盖位于前层，两片共用同一铰链轨道。保持这一关系，否则会出现纸贴在前袋表面、提前被遮掉或盖子穿纸。
-4. 产品从可见寄件视图的待寄事件开始预览，折纸后在上飞轨道起点请求存信。垂直轨道收到成功回执后继续。收件视图只从已存信事件起合并和反放，最后留出阅读时间。接入文件为 `MailEnvelopeViewport.tsx`、`envelope/useEnvelopeMotion.ts`、`envelope/mailEnvelopeQueue.ts` 和 `styles/mail-envelope.css`。反放先设置负速率并 play，再 seek 到共同终点，短轨道随共同逻辑时钟展开。已读和业务处理各有回执。原型预览仅播放动画。
+4. 产品只传入 `EnvelopePaper.address`，不挂载纸张或正文。可见寄件视图的待寄事件启动信封展示，在上飞轨道起点请求存信。垂直轨道收到成功回执后继续。收件视图只从已存信事件起合并和反放，落下后短暂停留。接入文件为 `MailEnvelopeViewport.tsx`、`envelope/useEnvelopeMotion.ts`、`envelope/mailEnvelopeQueue.ts` 和 `styles/mail-envelope.css`。反放先设置负速率并 play，再 seek 到共同终点，封盖轨道随共同逻辑时钟打开。已读和业务处理各有回执。原型预览仅播放动画。
 5. 继续使用 `usePresence`、`MOTION` 和项目的减少动态效果偏好；中途开启 reduced motion 时立即完成并卸载。还原/卸载取消 RAF 与 CSS transition 实例。演示按钮、状态词、进度拖动和信纸文案不属于接入产品的必需 UI。
 
 ## 验证与边界
@@ -59,5 +59,5 @@
 - `node scripts/capture-envelope-send-study.mjs`：Windows Chrome 真浏览器播放与重播、原生插值暂停、前片遮挡、同时上飞/入纸/合盖、反向拖动、390px 深色无溢出、系统减少动态效果即时完成与页面异常检查。延长折纸后，对应姿势及上飞等间隔采样仍验证连续加速，后半段轨道保持原有节奏；不宣称与原作精确拟合。
 - 覆盖用户截图二对应姿势的采样：整段折纸上下折角一致、袋体位置/尺寸完全不变、袋面自身无位移；折纸后纸的下缘高于袋口，入袋后整张纸位于袋体内。旧版负对照首先在「前袋不能升起」检查失败（原袋面自身位移 171.594px），修复后通过。
 - 已实际查看浅色同步折叠、约 14% 中间态、完整袋体、入袋、封口和深色窄屏对应截图。采集输出为 `.tmp/envelope-study/revised-*`，均留本地。
-- 产品回归另见 `test/unit/mail-envelope.spec.tsx` 和 `test/fixtures/mail-envelope*.{tsx,mjs}`；后者采样正向折叠、反向飞入/展开、静态阅读与减少动态效果，校验原生矩阵、同步双折、纯纵向飞行、13px 正文以及390px无溢出。产品纸面增加中性细边以便浅色白底辨认，不改变任何动作曲线。
-- 使用共用 CSS/Chromium/React，无平台 API 分支；macOS/Linux 未真机验证。Windows Chrome 组件场景和隔离 Electron 链路可验证实现，用户真实工作布局观感仍由实际使用验收。
+- 产品回归另见 `test/unit/mail-envelope.spec.tsx` 和 `test/fixtures/mail-envelope*.{tsx,mjs}`。后者采样待寄、上飞、等待提交、飞入、开盖、停留与减少动态效果，校验封面只显示通信双方、垂直飞行和提交时机。
+- 动画使用共用 CSS、Chromium 和 React，无平台 API 分支。原型的 Windows 浏览器记录仅适用于原型。当前产品的交互验证使用 macOS 上的 Chromium 和隔离 Electron，Windows 和 Linux 真机待验。

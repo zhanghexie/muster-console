@@ -26,13 +26,13 @@ GUI Worker 的**读图记录**在对应工具组下方显示「已查看 N 张�
 
 工具卡里的**本地生成图片**（目前只有 Codex `image_generation` 的 `savedPath`）在摘要下方渲染 168×168 缩略图，点击开 `ImageLightbox`；路径不合格、文件缺失或读取失败时换同尺寸占位并显示路径，摘要与布局不变。权威闸门在主进程（`drivers/codex/generatedImageRef.ts`：只放行 `generated_images` 根内 realpath 归一的真实图片），渲染层 `chatSurface/generatedImageSource.ts` 只做词法纵深防御，渲染与回退在 `components/ToolImagePreview.tsx`（细节与回归入口见 [gui-worker-session.md](gui-worker-session.md#输出帧限额与图片投影)）。
 
-GUI Worker 主动读到的来信正文是输出内容，折叠工具活动时继续显示；展开时位于原调用附近，快速切换不会产生重复卡片。宿主发给 Worker 的事件信仅在来源、主题和事件正文均匹配时翻译主题，其他信件及原始正文保持不变。调度主动读信的正文随工具结果进入模型上下文，调度聊天省略本次读取的来信卡片。
+GUI Worker 主动读到的信件逐封显示寄件人和来信标识。折叠工具活动时仍能展开查看正文，快速切换不会产生重复信件。宿主发给 Worker 的事件信仅在来源、主题和事件正文均匹配时翻译主题，其他信件及原始正文保持不变。调度主动读信的正文随工具结果进入模型上下文，调度聊天省略本次读取的来信卡片。
 
 调度和 Worker 协作复用当前 Pi 会话。主进程按可见消息生成调度历史、搜索结果、实时事件和分页索引。宿主发起的回合保留在原始记录中。面向用户的问题与计划卡继续显示；调度通过 `scheduler_publish` 主动发布的内容成为独立的已完成回复，并按正常规则进入未读预览。宿主后台回合的可见性说明只拼在该回合的引擎前缀里，不进用户转写，也不改 system prompt（否则每开一次后台回合都会打穿 provider 前缀缓存），见 [scheduler-prompt-injection.md](scheduler-prompt-injection.md#后台回合的可见性)。
 
 工作区的 `agent:schedulerBackground` 事件和首次打开时的 `chat:state` 提供后台状态及回合身份。调度转写末尾显示当前 [后台回合](scheduler-panel-entry.md#后台回合) 的折叠入口和排队提示。展开使用普通消息和工具卡，结束后撤下整个条目。空心方块按钮用于停止后台处理。前台转写、建议和未读预览使用前台生成状态。组件回归见 `test/unit/scheduler-background.spec.tsx`、`test/unit/mail-envelope.spec.tsx`。
 
-调度与 GUI 转写消息支持 `displayItems` 宿主展示记录（`shared/displayItems.ts`）：可信宿主捕获会话、消息和片段锚点，再附加带类型的数据。GUI Worker 主动读信生成 `mail`，GUI Worker 与前台调度成功寄信生成 `sent-mail`。收发信纸在原片段位置使用同一组件渲染，靠近视口时从账本加载缺失的正文，工具折叠后保留。无片段锚点的旧桌面发信按时间插在消息之间。[会话邮箱](session-mailbox.md#桌面对话中的已发送邮件)
+调度与 GUI 转写消息支持 `displayItems` 宿主展示记录（`shared/displayItems.ts`）：可信宿主捕获会话、消息和片段锚点，再附加带类型的数据。GUI Worker 主动读信生成 `mail`，GUI Worker 与前台调度成功寄信生成 `sent-mail`。收发信共用 `ReadMailCards.tsx`，在原片段位置默认收起，工具折叠后仍保留。点击抬头或按 Enter、空格后，才展示主题与正文并从账本补取缺失内容。多封信可以同时展开。无片段锚点的旧桌面发信按时间插在消息之间。[会话邮箱](session-mailbox.md#桌面对话中的已发送邮件)
 
 记录随展示历史保存和分叉复制，过滤历史思考时同步调整锚点。来源消息被清空或会话实例被替换后拒绝迟到写入。记录只属于展示层，原有工具结果照常交给引擎。历史回放兼容既有展示记录和旧版读信工具结果。CLI/TUI 暂不通过本机制显示。
 

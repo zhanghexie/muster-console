@@ -1,5 +1,5 @@
 ﻿import React from 'react';
-import { act, render } from '@testing-library/react';
+import { act, fireEvent, render } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { ReadMailCards } from '../../src/renderer/src/components/ReadMailCards';
 import { MailEnvelopeViewport } from '../../src/renderer/src/components/MailEnvelopeViewport';
@@ -19,16 +19,18 @@ function check(body: Element) {
 describe('mail presentation-only Markdown', () => {
   it('renders each read page separately, including an unclosed fence without swallowing the following letter', () => {
     const { container } = render(<ReadMailCards pages={[page(sample), page('**后一封**', 'two')]} />);
+    expect(container.querySelector('.md-body')).toBeNull();
+    container.querySelectorAll('summary').forEach(summary => fireEvent.click(summary));
     check(container.querySelector('.read-mail-letter-body')!);
     expect(container.querySelectorAll('strong')[1]?.textContent).toBe('后一封');
   });
-  it('renders all envelope slices with the same Markdown and retains the excerpt footer', () => {
+  it('never mounts Markdown or excerpts in the envelope, even on receipt', () => {
     vi.spyOn(document, 'hasFocus').mockReturnValue(true);
     const { container, unmount } = render(<MailEnvelopeViewport mailboxId="b" />);
     act(() => currentApiMock().emit('messages:activity', { id: 'one', mailboxWorkspaceId: 'ws', from: 'a', to: 'b', fromName: 'A', toName: 'B', text: sample, totalChars: 5000, ts: Date.now() }));
-    const bodies = container.querySelectorAll('.mail-letter-body');
-    expect(bodies).toHaveLength(3); bodies.forEach(check);
-    expect(container.querySelector('.mail-letter-footer')?.textContent).toContain('信件节选');
+    expect(container.querySelector('.mail-letter-route')?.textContent).toBe('A→B');
+    expect(container.querySelector('.es-sheet-depth, .mail-letter, .md-body')).toBeNull();
+    expect(container.textContent).not.toMatch(/真实证据|信件节选/);
     unmount(); vi.restoreAllMocks();
   });
   it('does not activate local/remote links, images, raw HTML, UI artifacts or Mermaid even with interactive props', () => {
