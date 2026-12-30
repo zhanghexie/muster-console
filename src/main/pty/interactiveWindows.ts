@@ -68,6 +68,14 @@ try {
     }
     return $true
   }
+  function SetNewFileOwner($p,$user) {
+    if (!(IsRegularFile $p)) { throw 'Invalid PTY cache output' }
+    $acl=[IO.File]::GetAccessControl($p,[Security.AccessControl.AccessControlSections]::Owner)
+    if (!$user.Equals($acl.GetOwner([Security.Principal.SecurityIdentifier]))) {
+      $acl.SetOwner($user)
+      [IO.File]::SetAccessControl($p,$acl)
+    }
+  }
   function ProtectConsole {
     $src=@'
 ${WINDOWS_PTY_CONSOLE_CSHARP}
@@ -80,8 +88,15 @@ ${WINDOWS_PTY_CONSOLE_CSHARP}
     }
     try {
       if ($cacheDir) {
-        $currentUserSid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-        if (![System.IO.Directory]::Exists($cacheDir)) { [void][System.IO.Directory]::CreateDirectory($cacheDir) }
+        $user=[Security.Principal.WindowsIdentity]::GetCurrent().User
+        $currentUserSid=$user.Value
+        if (![System.IO.Directory]::Exists($cacheDir)) {
+          $security=[Security.AccessControl.DirectorySecurity]::new()
+          $security.SetOwner($user)
+          $security.SetAccessRuleProtection($true,$false)
+          $security.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($user,'FullControl','ContainerInherit, ObjectInherit','None','Allow'))
+          [void][System.IO.Directory]::CreateDirectory($cacheDir,$security)
+        }
         $dirInfo=New-Object System.IO.DirectoryInfo($cacheDir)
         if ($dirInfo.Exists -and (($dirInfo.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0) -and (IsTrustedAcl $cacheDir $currentUserSid)) {
           $dllPath=[System.IO.Path]::Combine($cacheDir,'${WINDOWS_PTY_CONSOLE_DLL_NAME}')
@@ -94,9 +109,11 @@ ${WINDOWS_PTY_CONSOLE_CSHARP}
             $movedDll=$false
             try {
               Add-Type -TypeDefinition $src -OutputAssembly $tmpDll | Out-Null
+              SetNewFileOwner $tmpDll $user
               $computed=(Get-FileHash -LiteralPath $tmpDll -Algorithm SHA256).Hash.ToLowerInvariant()
               $hashEncoding=New-Object System.Text.UTF8Encoding($false)
               [System.IO.File]::WriteAllText($tmpHash,$computed,$hashEncoding)
+              SetNewFileOwner $tmpHash $user
               try {
                 [System.IO.File]::Move($tmpDll,$dllPath)
                 $movedDll=$true

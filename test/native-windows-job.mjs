@@ -331,6 +331,14 @@ try {
     assert.match(decodedScript, /ReparsePoint/);
     assert.match(decodedScript, /Get-Acl -LiteralPath/);
     assert.match(decodedScript, /\[Security\.Principal\.WindowsIdentity\]::GetCurrent\(\)\.User/);
+    // An elevated token can default to the Administrators group as owner. Do not
+    // weaken the ownership check or change ACLs on pre-existing cache entries.
+    assert.match(decodedScript, /\$ownerSid -ne \$ownerExpected/);
+    assert.match(decodedScript, /\$security\.SetOwner\(\$user\)/);
+    assert.match(decodedScript, /\$security\.SetAccessRuleProtection\(\$true,\$false\)/);
+    assert.match(decodedScript, /::CreateDirectory\(\$cacheDir,\$security\)/);
+    assert.deepEqual([...decodedScript.matchAll(/SetNewFileOwner \$(\w+) \$user/g)].map(m => m[1]), ['tmpDll', 'tmpHash']);
+    assert.ok([launch.command, ...launch.args].join(' ').length < 32_767 - 256, 'reserve space for a longer Windows system path');
     assert.match(decodedScript, /S-1-1-0/);
     assert.match(decodedScript, /S-1-5-32-545/);
     assert.match(decodedScript, /S-1-5-11/);
@@ -483,6 +491,11 @@ while ($null -ne ($command = [Console]::In.ReadLine())) {
       assert.equal(alive(customScriptChild.pid), false);
 
       // 6f. Real Windows PTY bootstrap DLL cache: cold compile, warm hit, concurrent race, corrupt fallback.
+      const runCacheCheck = (cacheDir, script) => execFileSync(
+        path.win32.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+        ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script],
+        { env: { ...process.env, MUSTER_PTY_CACHE_DIR: cacheDir }, windowsHide: true }
+      );
       const runBootstrap = async cacheDir => {
         const endpoint = `\\\\.\\pipe\\muster-pty-cache-test-${randomBytes(8).toString('hex')}`;
         const token = randomBytes(16).toString('hex');
@@ -546,8 +559,8 @@ while ($null -ne ($command = [Console]::In.ReadLine())) {
         }
       };
 
-      // Use a private per-user test root under LOCALAPPDATA\MusterConsole so real Windows ACL checks pass,
-      // and clean it up in finally.
+      // Let the bootstrap create its own leaf with the same rights it would get
+      // in production. Exercise the real Windows token, including elevated CI.
       const privateTestRoot = path.join(
         path.dirname(defaultWindowsPtyCacheDir({ LOCALAPPDATA: process.env.LOCALAPPDATA, USERPROFILE: process.env.USERPROFILE })),
         `pty-cache-test-${process.pid}-${randomBytes(6).toString('hex')}`
@@ -565,6 +578,17 @@ while ($null -ne ($command = [Console]::In.ReadLine())) {
         assert.equal(coldB.stderr, '', 'PTY bootstrap must emit no stderr');
         assert.ok(fs.existsSync(dllFile), 'compiled console DLL must be persisted in private cache dir');
         assert.ok(fs.existsSync(hashFile), 'SHA-256 sidecar must be persisted alongside DLL');
+        const verifyOwner = [
+          "$ErrorActionPreference = 'Stop'",
+          '$user = [Security.Principal.WindowsIdentity]::GetCurrent().User',
+          '$dir = Get-Acl -LiteralPath $env:MUSTER_PTY_CACHE_DIR',
+          "if (!$dir.AreAccessRulesProtected) { throw 'cache inherited unrelated permissions' }",
+          '$entries = @($dir) + @(Get-ChildItem -LiteralPath $env:MUSTER_PTY_CACHE_DIR | Get-Acl)',
+          'foreach ($entry in $entries) {',
+          "  if (!$user.Equals($entry.GetOwner([Security.Principal.SecurityIdentifier]))) { throw 'wrong PTY cache owner' }",
+          '}'
+        ].join('\n');
+        runCacheCheck(ptyCacheDir, verifyOwner);
         assert.ok(fs.statSync(dllFile).size > 0);
         const expectedDigest = createHash('sha256').update(fs.readFileSync(dllFile)).digest('hex');
         assert.equal(fs.readFileSync(hashFile, 'utf8').trim().toLowerCase(), expectedDigest, '.sha256 sidecar must match DLL SHA-256');
@@ -617,17 +641,15 @@ while ($null -ne ($command = [Console]::In.ReadLine())) {
         const untrustedAclDir = path.join(privateTestRoot, 'untrusted-acl');
         fs.mkdirSync(untrustedAclDir, { recursive: true });
         const grantUsersModifyScript = [
-          `$acl = Get-Acl -LiteralPath ${JSON.stringify(untrustedAclDir)}`,
+          "$ErrorActionPreference = 'Stop'",
+          '$acl = Get-Acl -LiteralPath $env:MUSTER_PTY_CACHE_DIR',
+          '$acl.SetOwner([Security.Principal.WindowsIdentity]::GetCurrent().User)',
           `$sid = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-545')`,
           `$rule = New-Object System.Security.AccessControl.FileSystemAccessRule($sid, 'Modify', 'ContainerInherit,ObjectInherit', 'None', 'Allow')`,
           `$acl.AddAccessRule($rule)`,
-          `Set-Acl -LiteralPath ${JSON.stringify(untrustedAclDir)} -AclObject $acl`
+          'Set-Acl -LiteralPath $env:MUSTER_PTY_CACHE_DIR -AclObject $acl'
         ].join('; ');
-        execFileSync(
-          path.win32.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
-          ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', grantUsersModifyScript],
-          { stdio: 'ignore', windowsHide: true }
-        );
+        runCacheCheck(untrustedAclDir, grantUsersModifyScript);
         const untrustedRun = await runBootstrap(untrustedAclDir);
         assert.equal(untrustedRun.code, 0, 'untrusted ACL cache dir must safely fall back to in-memory Add-Type');
         assert.equal(untrustedRun.stderr, '');
