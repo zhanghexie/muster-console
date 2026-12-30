@@ -185,8 +185,13 @@ try {
     fs.mkdirSync(realHome, { recursive: true });
     const binName = process.platform === 'win32' ? 'codex.exe' : 'codex';
     const fakeBin = path.join(realBin, binName);
-    fs.writeFileSync(fakeBin, '#!/bin/sh\nexit 0\n', 'utf8');
-    if (process.platform !== 'win32') fs.chmodSync(fakeBin, 0o755);
+    // An installed desktop app can supply a CLI outside PATH (e.g. /Applications
+    // on macOS). Give the real resolver a deterministic second candidate first.
+    const fallback = path.join(realHome, '.local', 'bin', binName);
+    fs.mkdirSync(path.dirname(fallback), { recursive: true });
+    for (const file of [fakeBin, fallback]) {
+      fs.writeFileSync(file, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    }
 
     const env = { PATH: realBin };
     const found = await codexExe.resolveCodexExecutableAsync({ env, home: realHome, packaged: true });
@@ -196,8 +201,17 @@ try {
     fs.unlinkSync(fakeBin);
     assert.equal(codexExe.resolveUserCodexExecutable({ env, home: realHome }), fakeBin);
     codexExe.clearCodexExecutableCache();
+    assert.equal(await codexExe.resolveUserCodexExecutableAsync({ env, home: realHome }), fallback);
+    assert.equal(codexExe.resolveUserCodexExecutable({ env, home: realHome }), fallback);
+
+    // A missing CLI is meaningful only when all discovery sources are isolated.
+    fs.unlinkSync(fallback);
+    codexExe.clearCodexExecutableCache();
     assert.equal(
-      await codexExe.resolveUserCodexExecutableAsync({ env, home: realHome, lookupOnPath: () => [] }),
+      await codexExe.resolveUserCodexExecutableAsync({
+        env, home: realHome, lookupOnPath: () => [],
+        isExecutable: file => (file === fakeBin || file === fallback) && fs.existsSync(file)
+      }),
       null
     );
   }
@@ -248,28 +262,25 @@ try {
   // ── 5b. P1-15 冷缓存运行时守卫：allowSyncPathLookup:false + nativeConfigIdentityAsync + npmTools 安装后预热 ──
   codexExe.clearCodexExecutableCache();
   {
-    const coldHome = path.join(tmp, 'cold-home');
-    const emptyBin = path.join(tmp, 'empty-bin');
-    fs.mkdirSync(coldHome, { recursive: true });
-    fs.mkdirSync(emptyBin, { recursive: true });
-    const coldEnv = { PATH: emptyBin };
+    // Use the same cache key for the miss and prewarm. A real host may have a
+    // system-wide CLI even with an empty PATH and a fresh home directory.
+    const coldOptions = {
+      home: path.join(tmp, 'cold-home'),
+      env: { PATH: path.join(tmp, 'empty-bin') }, useCache: true
+    };
 
     // (1) allowSyncPathLookup: false 在冷缓存未找到时绝不调用同步 where/which，也不污染负缓存
     const coldMiss = codexExe.resolveUserCodexExecutable({
-      env: coldEnv,
-      home: coldHome,
+      ...coldOptions,
+      isExecutable: () => false,
       allowSyncPathLookup: false
     });
     assert.equal(coldMiss, null);
 
     let asyncLookupCalls = 0;
-    const discoveredViaAsyncWhere = '/opt/prewarmed/bin/codex';
+    const discoveredViaAsyncWhere = path.join(tmp, 'prewarmed', process.platform === 'win32' ? 'codex.exe' : 'codex');
     const warmed = await codexExe.resolveUserCodexExecutableAsync({
-      platform: 'linux',
-      arch: 'x64',
-      home: '/home/p1-15',
-      env: { PATH: '/empty/p1-15' },
-      useCache: true,
+      ...coldOptions,
       isExecutable: (file) => file === discoveredViaAsyncWhere,
       execLookup: async () => {
         asyncLookupCalls += 1;
@@ -282,11 +293,7 @@ try {
     // (2) 异步预热后，同步 resolveUserCodexExecutable({ allowSyncPathLookup: false }) 与普通版均直接命中热缓存
     assert.equal(
       codexExe.resolveUserCodexExecutable({
-        platform: 'linux',
-        arch: 'x64',
-        home: '/home/p1-15',
-        env: { PATH: '/empty/p1-15' },
-        useCache: true,
+        ...coldOptions,
         allowSyncPathLookup: false,
         isExecutable: () => { throw new Error('热缓存命中时不许再做同步文件扫描'); },
         lookupOnPath: () => { throw new Error('热缓存命中时不许再调同步 where/which'); }
