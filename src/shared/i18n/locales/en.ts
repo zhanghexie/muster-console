@@ -13,6 +13,7 @@
  */
 import { frag as agentchatFrag } from './fragments/agentchat';
 import { frag as accountSyncFrag } from './fragments/account-sync';
+import { frag as sshWorkspaceFrag } from './fragments/ssh-workspace';
 import { frag as workflowGraphRunFrag } from './fragments/workflow-graph-run';
 import { frag as workflowRunErrorsFrag } from './fragments/workflow-run-errors';
 import { frag as workflowPanelRedesignFrag } from './fragments/workflow-panel-redesign';
@@ -58,6 +59,7 @@ import { frag as processMonitorFrag } from './fragments/process-monitor';
 import { frag as onboardingFrag } from './fragments/onboarding';
 
 export const en: Record<string, string> = {
+  ...sshWorkspaceFrag,
   '无法读取派活配置': 'Could not read worker routing settings',
   ...onboardingFrag,
   ...workerRoutingFrag,

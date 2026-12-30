@@ -100,6 +100,7 @@ export type IpcEventMap = {
   'fs:changed': FsChangedPayload;
   'runtimes:changed': AgentRuntimeEntry[];
   'accountSync:applied': Record<string, never>;
+  'sshWorkspace:changed': Record<string, never>;
   'accountSync:attention': { reason: 'review' | 'session' | 'credentials' };
   'runtimes:availabilityChanged': Record<string, never>;
   'runtimes:npmProgress': import('./runtimeNpmTools').RuntimeNpmProgress;
@@ -233,6 +234,7 @@ export const IPC_EVENT_CHANNELS = [
   'fs:changed',
   'runtimes:changed',
   'accountSync:applied',
+  'sshWorkspace:changed',
   'accountSync:attention',
   'runtimes:availabilityChanged',
   'runtimes:npmProgress',

@@ -15,7 +15,7 @@ class TestPointerEvent extends MouseEvent {
   }
 }
 beforeEach(() => { localStorage.removeItem(WORKSPACE_ORDER_KEY); vi.stubGlobal('PointerEvent', TestPointerEvent); });
-afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 const select = vi.fn();
 function Fixture({ disabled = false, items = workspaces } = {}) {
   const sort = useWorkspaceReorder(items, disabled, () => {});
@@ -144,6 +144,9 @@ it('真实调度列表从折叠态长按展开并排序，不切工作区或打�
   });
   const root = document.querySelector<HTMLElement>('.agent-ws-stack:not(.agent-ws-stack-ghost)')!;
   expect(root.classList.contains('is-collapsed')).toBe(true);
+  const ssh = root.querySelector<HTMLButtonElement>('.agent-ws-ssh-btn')!;
+  expect(ssh.disabled).toBe(false);
+  expect(mock.mockOf('sshWorkspace.list')).not.toHaveBeenCalled();
   expect(ids(root)).toEqual(['b', 'a', 'c']);
   geometry(root);
   vi.useFakeTimers();
@@ -155,9 +158,13 @@ it('真实调度列表从折叠态长按展开并排序，不切工作区或打�
   expect(root.querySelector('.agent-ws-sort-hint')!.textContent).toBe('');
   act(() => vi.advanceTimersByTime(500));
   expect(root.querySelector('.agent-ws-sort-hint')!.textContent).toContain('Esc');
+  expect(ssh.disabled).toBe(true);
+  fireEvent.click(ssh);
+  expect(mock.mockOf('sshWorkspace.list')).not.toHaveBeenCalled();
   expect(root.classList.contains('is-collapsed')).toBe(false);
   expect(root.querySelector<HTMLElement>('[data-workspace-sort-id="b"]')!.style.transform).toBe('translateY(-40px)');
   up();
+  expect(ssh.disabled).toBe(false);
   expect(ids(root)).toEqual(['a','b','c']);
   const button = root.querySelector('[data-workspace-sort-id="a"] .agent-notify-body')!;
   down(button); fireEvent.mouseDown(button); fireEvent.focus(button);

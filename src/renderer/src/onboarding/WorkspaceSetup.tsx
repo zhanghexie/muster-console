@@ -1,6 +1,7 @@
 import React, { useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { BrandLoader } from '../components/BrandLoader';
+import { SshWorkspaceButton } from '../components/SshWorkspaceButton';
 import { IconCheck, IconFolderOpen, IconFolderPlus } from '../components/icons';
 import { useWorkspaceStore } from '../store';
 import { SetupActions, useSetupAction } from './SetupParts';
@@ -52,6 +53,7 @@ export function WorkspaceSetup(): React.JSX.Element {
     </div>
     {error && <p className="setup-error" role="alert">{error}</p>}
     <SetupActions>
+      <SshWorkspaceButton disabled={pending} />
       <button type="submit" className="btn primary" disabled={!selectedPath || pending}>
         {pending ? <BrandLoader size={16} /> : <IconFolderPlus />}{t('创建工作区')}
       </button>

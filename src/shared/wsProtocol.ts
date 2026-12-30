@@ -21,6 +21,8 @@ export const OUTBOX_MAX = 500;
 /** 可靠 send 在重连 flush 中累计失败超过此次数 → 放弃并给用户可见错误 */
 export const RELIABLE_FLUSH_ATTEMPTS_MAX = 3;
 export const TOKEN_COOKIE_NAME = 'ma_web_token';
+/** An isolated desktop window uses a local marker. A real gateway token cannot contain a dot. */
+export const SSH_BRIDGE_PREFIX = 'ssh.';
 
 /* ─────────────────────────── 控制帧 ─────────────────────────── */
 

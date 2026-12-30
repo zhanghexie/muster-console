@@ -20,6 +20,7 @@ import type { WorkspaceFileRef } from '../../shared/types';
 import {
   HEARTBEAT_INTERVAL_MS,
   INVOKE_TIMEOUT_MS,
+  SSH_BRIDGE_PREFIX,
   TOKEN_COOKIE_NAME,
   TOKEN_REJECT_COOLDOWN_MS,
   createCandidateState,
@@ -145,6 +146,7 @@ export class GatewaySocket {
   private lastRxAt = 0;
   private caps: ClientCaps;
   private token: string;
+  private readonly sshBridge: boolean;
 
   constructor(
     token: string,
@@ -153,7 +155,11 @@ export class GatewaySocket {
   ) {
     this.token = token;
     this.caps = caps;
-    this.cand = createCandidateState({ override: wsUrlOverride || null, defaults: defaultCandidates() });
+    this.sshBridge = token.startsWith(SSH_BRIDGE_PREFIX);
+    this.cand = createCandidateState({
+      override: this.sshBridge ? null : wsUrlOverride || null,
+      defaults: defaultCandidates(this.sshBridge)
+    });
     this.bindWake();
     this.connect();
   }
@@ -402,7 +408,7 @@ export class GatewaySocket {
     this.retryTimer = window.setTimeout(() => {
       this.retryTimer = null;
       // Retry the last working endpoint after a disconnect. Rotate only if its handshake fails.
-      if (handshakeFailed) this.cand = onConnectFailure(this.cand, defaultCandidates());
+      if (handshakeFailed) this.cand = onConnectFailure(this.cand, defaultCandidates(this.sshBridge));
       this.connect();
     }, delay);
   }
@@ -470,10 +476,11 @@ export class GatewaySocket {
  * 默认候选：页面由网关服务（:7950）时同源直达；否则（vite dev 5188 等）先试
  * 同源再试同主机 7950。连上的地址由 GatewaySocket 写回 localStorage。
  */
-function defaultCandidates(): string[] {
+function defaultCandidates(sshBridge: boolean): string[] {
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
   const sameOrigin = `${proto}://${location.host}/ws`;
-  if (location.port === String(GATEWAY_PORT)) return [sameOrigin];
+  // A failed SSH reauthentication must never rotate to the local developer gateway.
+  if (sshBridge || location.port === String(GATEWAY_PORT)) return [sameOrigin];
   return [sameOrigin, `${proto}://${location.hostname}:${GATEWAY_PORT}/ws`];
 }
 
@@ -525,13 +532,13 @@ function makeNamespace(name: string, sock: GatewaySocket): unknown {
 export function installWebApiShimIfBrowser(): void {
   const w = window as unknown as Record<string, unknown>;
   if (typeof window === 'undefined' || 'api' in w) return;
-  markWebGatewayActive();
   try {
     localStorage.removeItem(LEGACY_TOKEN_KEY);
   } catch {
     /* ignore */
   }
   const token = resolveWebToken(location.search, document.cookie);
+  markWebGatewayActive(token.startsWith(SSH_BRIDGE_PREFIX));
   // 手机：terminal/stream=false → 服务端丢 pty:data 与 agent:token/thinking（弱网防洪泛）
   const caps = defaultWebCaps({ mobile: mobileSurfaceLocked() });
   const sock = new GatewaySocket(token, readWsOverride(), caps);

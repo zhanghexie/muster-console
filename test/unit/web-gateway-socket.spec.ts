@@ -6,7 +6,7 @@
  * 还原即红：去掉 wake 的 CONNECTING 判断、onclose/onopen 的陈旧守卫，对应用例即挂。
  */
 import { describe, expect, it, vi } from 'vitest';
-import { defaultWebCaps } from '../../src/shared/wsProtocol';
+import { defaultWebCaps, SSH_BRIDGE_PREFIX } from '../../src/shared/wsProtocol';
 
 class FakeWebSocket {
   static CONNECTING = 0;
@@ -50,6 +50,24 @@ function lastSocket(): FakeWebSocket {
 }
 
 describe('GatewaySocket 陈旧 socket 守卫', () => {
+  it('after failed SSH authentication, only retries the window origin and ignores saved gateway overrides', () => {
+    vi.useFakeTimers();
+    try {
+      FakeWebSocket.instances = [];
+      new GatewaySocket(SSH_BRIDGE_PREFIX + 'fixture', 'ws://127.0.0.1:7950/ws', caps);
+      const first = lastSocket();
+      expect(new URL(first.url).host).toBe(location.host);
+      first.onopen?.();
+      first.onclose?.({ code: 1006 });
+      vi.advanceTimersByTime(2500);
+      const rejected = lastSocket();
+      expect(rejected).not.toBe(first);
+      rejected.onclose?.({ code: 1006 });
+      vi.advanceTimersByTime(4500);
+      expect(lastSocket()).not.toBe(rejected);
+      expect(lastSocket().url).toBe(first.url);
+    } finally { vi.useRealTimers(); }
+  });
   it('wake 在 CONNECTING 在途时不得再建连接（否则双活）', () => {
     FakeWebSocket.instances = [];
     new GatewaySocket('tok', '', caps);

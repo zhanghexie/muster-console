@@ -18,6 +18,10 @@ AppConfig.workspaces 保存逻辑分组，activeWorkspaceId 表示 UI 当前区�
 
 `ensureDefaultWorkspaceRoot()` 在启动链（`src/main/index.ts`，ConfigManager 构造后、其他工作区服务装配前）**仅当已有工作区登记确实引用该根**时补建目录：零工作区、已有 config.json 的机器（含旧版指向用户主目录的默认工作区）都不落盘、不迁移；目录被同名文件占用或无写权限时抛错，由启动链用错误对话框明确提示，不静默回退。`normalizeWorkspaces()` 不再给空列表补默认区：只有配置里根本没有 `workspaces` 数组（老单字段配置）才按 `workspace` 路径迁出一个，用户删空后重启仍保持零工作区。回归见 `test/default-workspace-root.mjs`。
 
+## 另一台电脑上的工作区
+
+桌面端的工作区标题行和新建窗口提供 [SSH 工作区](ssh-workspaces.md) 入口。自动发现只列出远端集序的已打开工作区。选择时再次校验目标，必要时调用远端 `workspaces:switch`，远端桌面和独立窗口共享同一活动区。工作区、会话、任务和文件由远端宿主维护，本机的 `AppConfig.workspaces`、活动区、排序和 16 个名额都保持不变。工作区排序期间停用 SSH 按钮。
+
 ## 零工作区的新建入口
 
 演示模式允许直接选择已有项目作为源文件夹。宿主将每个演示工作区的管理数据保存到对应场景，推荐新建项目的位置在可删除场景之外。工作区登记、相对项目绑定和真实 cwd 仍按所选源解析。[本地演示与会话回放](demo-mode.md)

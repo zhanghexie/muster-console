@@ -195,18 +195,18 @@
   overscroll-behavior: contain;
 }
 
-.expert-profile-dialog::backdrop {
+:is(.expert-profile-dialog, .ssh-ws-dialog)::backdrop {
   overflow: hidden;
   overscroll-behavior: contain;
   background: var(--scrim);
   transition: opacity var(--dur-panel) var(--ease-standard);
 }
 
-.expert-profile-dialog:is([data-mp-stage='enter'], [data-mp-stage='out'])::backdrop { opacity: 0; }
-.expert-profile-dialog[data-mp-stage='out']::backdrop { transition: opacity var(--dur-exit) var(--ease-exit); }
-:root[data-ui-motion='reduced'] .expert-profile-dialog::backdrop { transition: none; }
+:is(.expert-profile-dialog, .ssh-ws-dialog):is([data-mp-stage='enter'], [data-mp-stage='out'])::backdrop { opacity: 0; }
+:is(.expert-profile-dialog, .ssh-ws-dialog)[data-mp-stage='out']::backdrop { transition: opacity var(--dur-exit) var(--ease-exit); }
+:root[data-ui-motion='reduced'] :is(.expert-profile-dialog, .ssh-ws-dialog)::backdrop { transition: none; }
 @media (prefers-reduced-motion: reduce) {
-  .expert-profile-dialog::backdrop { transition: none; }
+  :is(.expert-profile-dialog, .ssh-ws-dialog)::backdrop { transition: none; }
 }
 .expert-profile-dialog h1 { margin-block-start: 0; }
 .expert-profile-dialog fieldset { min-inline-size: 0; margin: 0; padding: 0; border: 0; }

@@ -1,0 +1,261 @@
+import { randomUUID } from 'node:crypto';
+import path from 'node:path';
+import { t } from '../../shared/i18n';
+import type { SshConnectReply, SshDiscoverReply, SshKeyReply, SshListReply, SshReply, SshWorkspaceTarget } from '../../shared/sshWorkspace';
+import { WorkspaceBridge } from './bridge';
+import { parseDiscoverInput, parseInput, SshNotice, type PreparedLogin, type SshIdentity, type SshProfiles } from './profiles';
+import { findWorkspaces, instanceChanged, selectionExpired, type Destination } from './discovery';
+import { inspectGateway } from './gateway';
+import { connectSsh, HostCheck, type SshTransport } from './transport';
+
+export interface RemoteView {
+  load(): Promise<void>;
+  focus(): void;
+  interrupted(disconnected: boolean): void;
+  close(): void;
+}
+
+type CreateView = (bridge: WorkspaceBridge, endpoint: SshWorkspaceTarget, closed: () => void) => RemoteView;
+interface RemoteWindow { bridge: WorkspaceBridge; view: RemoteView; error?: string }
+
+interface Attempt {
+  id: string;
+  controller: AbortController;
+  transport?: SshTransport;
+  selection?: {
+    identity: SshIdentity;
+    destinations: Map<string, Destination>;
+    release(): void;
+  };
+}
+
+function failure(error: unknown): { ok: false; error: string } {
+  return { ok: false, error: error instanceof SshNotice ? error.message : t('无法连接远端集序，请检查 SSH 和网页访问设置后重试。') };
+}
+
+export class SshWorkspaces {
+  private readonly windows = new Map<string, RemoteWindow>();
+  private readonly keyPaths = new Map<string, string>();
+  private pending?: Attempt;
+  private disposed = false;
+
+  constructor(private readonly profiles: SshProfiles, private readonly createView: CreateView,
+    private readonly changed: () => void, private readonly dial = connectSsh) {}
+
+  list(): SshListReply {
+    try {
+      const profiles = this.profiles.list();
+      for (const profile of profiles) {
+        const remote = this.windows.get(profile.id);
+        if (remote) {
+          profile.state = remote.error ? 'interrupted' : 'connected';
+          profile.error = remote.error;
+        }
+      }
+      return { ok: true, profiles };
+    } catch (error) { return failure(error); }
+  }
+
+  picked(file?: string): SshKeyReply {
+    if (!file || this.disposed) return { ok: true };
+    const id = randomUUID();
+    this.keyPaths.clear();
+    this.keyPaths.set(id, file);
+    return { ok: true, key: { id, name: path.basename(file) } };
+  }
+
+  connect(raw: unknown): Promise<SshConnectReply> { return this.login(raw, false); }
+  discover(raw: unknown): Promise<SshDiscoverReply> { return this.login(raw, true); }
+
+  private login(raw: unknown, automatic: false): Promise<SshConnectReply>;
+  private login(raw: unknown, automatic: true): Promise<SshDiscoverReply>;
+  private async login(raw: unknown, automatic: boolean): Promise<SshDiscoverReply> {
+    if (this.disposed || this.pending) return { ok: false, error: t('正在建立 SSH 连接，请稍后重试。') };
+    const attempt: Attempt = { id: '', controller: new AbortController() };
+    const { signal } = attempt.controller;
+    try {
+      const manual = automatic ? undefined : parseInput(raw);
+      const input = manual ?? parseDiscoverInput(raw);
+      attempt.id = input.requestId;
+      this.pending = attempt;
+      const file = input.keyId ? this.keyPaths.get(input.keyId) : undefined;
+      if (manual) {
+        const login = this.profiles.prepare(manual, file);
+        const remote = this.windows.get(login.profile.id);
+        if (remote && !remote.error) {
+          remote.view.focus();
+          return { ok: true, id: login.profile.id };
+        }
+        const transport = attempt.transport = await this.dial(login, input, signal);
+        if (remote && remote !== this.windows.get(login.profile.id)) throw new SshNotice(t('远端窗口已关闭，请重新连接。'));
+        return await this.open(login, transport, signal, manual.rememberLink);
+      }
+
+      const identity = this.profiles.identity(input, file);
+      const prior = identity.previous;
+      const priorView = prior && this.windows.get(prior.id);
+      const transport = attempt.transport = await this.dial(identity, input, signal);
+      signal.throwIfAborted();
+      const records = await transport.registrations();
+      signal.throwIfAborted();
+      // Reconnect an interrupted window in place. Never move it to another running instance.
+      if (prior?.instance && priorView?.error) {
+        if (this.windows.get(prior.id) !== priorView) throw new SshNotice(t('远端窗口已关闭，请重新连接。'));
+        const record = records.find(item => item.instance === prior.instance && item.port === prior.webPort);
+        if (!record) throw instanceChanged();
+        return await this.open(this.profiles.discovered(identity, record), transport, signal, false);
+      }
+
+      const { choices, destinations, warning } = await findWorkspaces(transport, records, signal);
+      signal.throwIfAborted();
+      transport.closed.throwIfAborted();
+      // Keep only an authenticated transport and the non-secret login metadata between clicks.
+      const abandon = () => this.cancel(attempt.id);
+      const timer = setTimeout(abandon, 120_000);
+      timer.unref();
+      transport.closed.addEventListener('abort', abandon, { once: true });
+      attempt.selection = {
+        identity, destinations, release: () => {
+          clearTimeout(timer);
+          transport.closed.removeEventListener('abort', abandon);
+        }
+      };
+      return { ok: true, choices, warning };
+    } catch (error) {
+      attempt.transport?.close();
+      if (signal.aborted) return failure(signal.reason);
+      if (error instanceof HostCheck) {
+        return { ...failure(error), fingerprint: error.fingerprint, previous: error.previous };
+      }
+      return failure(error);
+    } finally {
+      if (this.pending === attempt && !attempt.selection) this.pending = undefined;
+    }
+  }
+
+  async select(requestId: string, choiceId: string): Promise<SshConnectReply> {
+    const attempt = this.pending;
+    const selection = attempt?.selection;
+    const destination = selection?.destinations.get(choiceId);
+    if (!attempt?.transport || !selection || !destination || attempt.id !== requestId) return failure(selectionExpired());
+    selection.release();
+    attempt.selection = undefined;
+    const { transport, controller: { signal } } = attempt;
+    try {
+      const login = this.profiles.discovered(selection.identity, destination.record);
+      const remote = this.windows.get(login.profile.id);
+      if (remote && !remote.error) {
+        if (remote.bridge.webPort !== login.profile.webPort) throw instanceChanged();
+        await inspectGateway(transport, destination.record, signal, destination.workspaceId);
+        signal.throwIfAborted();
+        transport.close();
+        if (this.windows.get(login.profile.id) !== remote || remote.error) throw selectionExpired();
+        remote.view.focus();
+        return { ok: true, id: login.profile.id };
+      }
+      return await this.open(login, transport, signal, false, destination.workspaceId);
+    } catch (error) {
+      transport.close();
+      return failure(signal.aborted ? signal.reason : error);
+    } finally {
+      if (this.pending === attempt) this.pending = undefined;
+    }
+  }
+
+  private async open(login: PreparedLogin, transport: SshTransport, signal: AbortSignal,
+    rememberLink: boolean, workspaceId?: string): Promise<{ ok: true; id: string }> {
+    signal.throwIfAborted();
+    const { id, webPort } = login.profile;
+    const existing = this.windows.get(id);
+    if (existing && existing.bridge.webPort !== webPort) throw instanceChanged();
+    const bridge = existing?.bridge ?? new WorkspaceBridge(webPort, message => {
+      const current = this.windows.get(id);
+      if (!current || current.bridge !== bridge) return;
+      current.error = message;
+      current.view.interrupted(true);
+      this.changed();
+    });
+    let remote = existing;
+    try {
+      if (!remote) {
+        await bridge.listen();
+        signal.throwIfAborted();
+        const view = this.createView(bridge, login.profile, () => {
+          bridge.close();
+          if (this.windows.get(id)?.bridge === bridge) {
+            this.windows.delete(id);
+            this.changed();
+          }
+        });
+        remote = { bridge, view };
+      }
+      const { view } = remote;
+      await bridge.attach(transport, login.token, signal, existing ? undefined : () => view.load(), workspaceId);
+      signal.throwIfAborted();
+      transport.closed.throwIfAborted();
+      this.profiles.save(login, transport.fingerprint, rememberLink);
+      this.keyPaths.clear();
+      this.windows.set(id, remote);
+      remote.error = undefined;
+      view.interrupted(false);
+      view.focus();
+      this.changed();
+      return { ok: true, id };
+    } catch (error) {
+      if (!existing) {
+        bridge.close();
+        remote?.view.close();
+      }
+      throw error;
+    }
+  }
+
+  cancel(requestId: string): SshReply {
+    const attempt = this.pending;
+    if (attempt && attempt.id === requestId) {
+      attempt.selection?.release();
+      attempt.controller.abort(new SshNotice(t('已取消 SSH 连接。')));
+      attempt.transport?.close();
+      if (attempt.selection) this.pending = undefined;
+    }
+    return { ok: true };
+  }
+
+  focus(id: string): SshReply {
+    const remote = this.windows.get(id);
+    if (!remote) return { ok: false, error: t('远端窗口已关闭，请重新连接。') };
+    remote.view.focus();
+    return { ok: true };
+  }
+
+  disconnect(id: string): SshReply {
+    const remote = this.windows.get(id);
+    if (remote) {
+      this.windows.delete(id);
+      remote.bridge.close();
+      remote.view.close();
+      this.changed();
+    }
+    return { ok: true };
+  }
+
+  forget(id: string): SshReply {
+    if (this.pending || this.windows.has(id)) return { ok: false, error: t('请先断开 SSH 连接或取消连接尝试。') };
+    try {
+      this.profiles.forget(id);
+      this.changed();
+      return { ok: true };
+    } catch (error) { return failure(error); }
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    if (this.pending) this.cancel(this.pending.id);
+    this.keyPaths.clear();
+    for (const { bridge, view } of [...this.windows.values()]) {
+      bridge.close();
+      view.close();
+    }
+    this.windows.clear();
+  }
+}

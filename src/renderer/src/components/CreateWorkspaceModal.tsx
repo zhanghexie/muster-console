@@ -13,6 +13,7 @@ import { usePresence } from './motion';
 import type { WorkspaceRoot, WorkspaceRootDependency } from '../../../shared/types';
 import { extractAvatarAccent } from '../avatarAccent';
 import { WorkspaceRootsEditor } from './WorkspaceRootsEditor';
+import { SshWorkspaceButton } from './SshWorkspaceButton';
 import { legacyWorkspaceRootId } from '../../../shared/workspaceRoots';
 import { randomUuid } from '../../../shared/randomUuid';
 import { pathKey } from '../../../shared/pathKey';
@@ -388,7 +389,7 @@ export function CreateWorkspaceModal({
         <div className="modal-actions create-ws-actions">
           {onUseCurrent && !editing && !required
             ? <button type="button" className="btn" disabled={locked} onClick={onUseCurrent}>{t('使用当前工作区')}</button>
-            : <span />}
+            : !editing ? <SshWorkspaceButton disabled={locked} onConnected={required ? undefined : onClose} /> : <span />}
           <div className="create-ws-actions-right">
             {!required ? <button
               type="button"

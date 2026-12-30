@@ -180,6 +180,11 @@ assert.equal(p.normalizeSettingsTab('channels'), 'channels');
 assert.equal(p.normalizeSettingsTab('feishu'), 'remoteAccess');
 assert.equal(p.collectSettingsHits('消息源').find(hit => hit.id === 'channels-main')?.tab, 'channels');
 assert.equal(p.collectSettingsHits('远程输入').find(hit => hit.id === 'remote-messaging')?.tab, 'remoteAccess');
+assert.equal(p.collectSettingsHits('SSH').find(hit => hit.id === 'ssh-workspace')?.tab, 'remoteAccess');
+for (const term of ['自动发现', '查找工作区', 'SFTP', 'discovery']) {
+  assert.equal(p.collectSettingsHits(term).find(hit => hit.id === 'ssh-workspace')?.tab, 'remoteAccess');
+}
+assert.ok(!p.collectSettingsHits('SSH', [], true).some(hit => hit.id === 'ssh-workspace'));
 for (const id of ['feishu-scan', 'feishu-bind', 'feishu-commands']) {
   assert.ok(!p.SETTINGS_ITEMS.some(item => item.id === id), `removed Feishu entry must not remain searchable: ${id}`);
 }

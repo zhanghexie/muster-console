@@ -4,7 +4,7 @@ import { t } from '../shared/i18n';
 import { writeTextAtomicSync } from './atomicJson';
 import { userDataStorage } from './runtimeKernel/storageRootResolver';
 
-type CredentialFeature = 'github' | 'messaging' | 'mail' | 'extension-image' | 'mobile-rendezvous' | 'account-sync';
+type CredentialFeature = 'github' | 'messaging' | 'mail' | 'extension-image' | 'mobile-rendezvous' | 'account-sync' | 'ssh-workspace';
 export type CredentialCipher = Pick<Electron.SafeStorage, 'isEncryptionAvailable' | 'encryptString' | 'decryptString' | 'getSelectedStorageBackend'>;
 
 const noticeFile = 'mac-keychain-notice-v1';
@@ -24,6 +24,7 @@ function explainKeychainAccess(feature: CredentialFeature, getWindow: () => Brow
       mail: t('Muster 正在读取或保存邮箱登录凭据。'),
       'extension-image': t('Muster 正在读取或保存扩展的图片服务密钥。'),
       'account-sync': t('Muster 正在读取或保存账号凭据和受保护的模型密钥。'),
+      'ssh-workspace': t('Muster 正在读取或保存远端工作台的网页访问凭据。'),
       'mobile-rendezvous': t('Muster 正在读取或保存手机公网信令密钥。')
     };
     const options: Electron.MessageBoxOptions = {

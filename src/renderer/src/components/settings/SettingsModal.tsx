@@ -438,7 +438,7 @@ export function SettingsModal({
 
   const themeItems = useMemo(() => themeGroupsToSettingsItems(THEME_UI_GROUPS), []);
   const hits = useMemo<SettingsHit[]>(
-    () => (query.trim() ? collectSettingsHits(query, themeItems).slice(0, MAX_HITS) : []),
+    () => (query.trim() ? collectSettingsHits(query, themeItems, isWebGateway()).slice(0, MAX_HITS) : []),
     [query, themeItems]
   );
   const searchPresence = usePresence(searchOpen && !!query.trim());

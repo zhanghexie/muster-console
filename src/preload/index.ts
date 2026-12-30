@@ -112,6 +112,7 @@ import type { TurnChangeOwner, TurnChangeTarget, TurnRevertResult, TurnReviewEnt
 import type { UpdateChannel, UpdaterStatus } from '../shared/updater';
 import type { UsageLlmCall, UsageSummary, UsageSummaryQuery } from '../shared/usageStats';
 import type { WebAccessStatusInfo } from '../shared/webAccess';
+import type { SshConnectInput, SshConnectReply, SshDiscoverInput, SshDiscoverReply, SshHostingStatus, SshKeyReply, SshListReply, SshReply } from '../shared/sshWorkspace';
 import type {
   WorkflowDefinitionDetails, WorkflowDefinitionUpdate, WorkflowNavigation, WorkflowOverview,
   WorkflowRunDetailsResult
@@ -711,6 +712,18 @@ const api = {
   inboundMcp: {
     status: noArgs<import('../shared/inboundMcp').InboundMcpSetupStatus>('inboundMcp:status'),
     install: noArgs<import('../shared/inboundMcp').InboundMcpSetupStatus>('inboundMcp:install')
+  },
+  sshWorkspace: {
+    list: noArgs<SshListReply>('sshWorkspace:list'),
+    hosting: forward<[enabled?: boolean], SshReply<{ status: SshHostingStatus }>>('sshWorkspace:hosting', 1),
+    discover: forward<[input: SshDiscoverInput], SshDiscoverReply>('sshWorkspace:discover', 1),
+    select: forward<[requestId: string, choiceId: string], SshConnectReply>('sshWorkspace:select', 2),
+    connect: forward<[input: SshConnectInput], SshConnectReply>('sshWorkspace:connect', 1),
+    cancel: forward<[requestId: string], SshReply>('sshWorkspace:cancel', 1),
+    chooseKey: noArgs<SshKeyReply>('sshWorkspace:chooseKey'),
+    focus: forward<[id: string], SshReply>('sshWorkspace:focus', 1),
+    disconnect: forward<[id: string], SshReply>('sshWorkspace:disconnect', 1),
+    forget: forward<[id: string], SshReply>('sshWorkspace:forget', 1)
   },
   accountSync: {
     run: forward<[action: import('../shared/accountSync').AccountAction], import('../shared/accountSync').AccountResult>('accountSync:run', 1),

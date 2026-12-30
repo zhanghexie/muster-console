@@ -15,6 +15,7 @@ import { registerFsIpc } from './ipc/fs';
 import { registerGitIpc } from './ipc/git';
 import { registerPrIpc } from './ipc/pr';
 import { registerWorkspaceIpc } from './ipc/workspaces';
+import { registerSshWorkspaceIpc } from './ipc/sshWorkspace';
 import { registerAccountSyncIpc } from './ipc/accountSync';
 import { registerAppIpc } from './ipc/app';
 import { registerDesktopSetupIpc } from './ipc/desktopSetup';
@@ -91,6 +92,7 @@ export function registerIpc(
     ['registerWorkflowIpc', () => registerWorkflowIpc(ctx)],
     ['registerFsIpc', () => registerFsIpc(ctx, orchestrator, fsWatcher)],
     ['registerWorkspaceIpc', () => registerWorkspaceIpc(ctx, orchestrator, syncFsWatches, stopFsWatches)],
+    ['registerSshWorkspaceIpc', () => registerSshWorkspaceIpc(ctx)],
     ['registerGitIpc', () => registerGitIpc(ctx, syncGitWatches)],
     ['registerPrIpc', () => registerPrIpc(ctx)],
     ['registerAppIpc', () => registerAppIpc(ctx)],
