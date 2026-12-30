@@ -143,13 +143,13 @@ import { matchesPanelCloseShortcut } from './panelCloseShortcut';
 import { prepareWorkbenchLoginShellPath } from './shell/loginEnv';
 import { errorMessage } from '../shared/errors';
 import { createTray } from './tray';
-import { applyLocaleSetting, t } from '../shared/i18n';
+import { applyLocaleSetting, getResolvedLocale, t } from '../shared/i18n';
 import { detectGitBashPath } from './shell/profiles';
 import type { BootResult } from '../shared/boot';
 import { CoreReasoningCatalogStore } from './agent/coreReasoningCatalog';
 import { piReasoningSources, setLivePiCatalog, setPublishedModelInputSpecifications } from './agent/piConfigSync';
 import { userDataStorage } from './runtimeKernel/storageRootResolver';
-import { installMainConsoleCapture, appendMainLog } from './logs/mainLog';
+import { installMainConsoleCapture, appendMainLog, flushMainLog, flushMainLogSync } from './logs/mainLog';
 import { CrashConsoleRing, CRASH_CONSOLE_DUMP_MAX, buildRenderGoneEntry, formatChildGoneLine } from '../shared/crashContext';
 import { notifyDesktop } from './logs/desktopNotify';
 import { decideRenderGoneReload } from '../shared/renderGonePolicy';
@@ -165,6 +165,17 @@ import { FileSessionManager } from './runtimeKernel/sessionManager';
 import { registerRuntimeDomains } from './bootstrap/registerRuntimeDomains';
 import { registerHostEntrypointDomains } from './bootstrap/registerHostEntrypointDomains';
 import { StartupStorageMaintenance, StorageMaintenanceRecoveryError } from './storage/startupMaintenance';
+import { getPressureLevel, getResourcePressure, setRendererUnresponsive } from './stability/backpressure';
+import {
+  recordHangEvent,
+  startEventLoopWatchdog,
+  type EventLoopWatchdogHandle
+} from './stability/eventLoopWatchdog';
+import {
+  startResourceGuard,
+  type ResourceGuardHandle
+} from './stability/resourceGuard';
+import { workerLaunchGate } from './stability/workerLaunchGate';
 
 // Electron Node 20 缺 markAsUncloneable；须在动态 import Pi/undici 前打补丁
 patchElectronForPi();
@@ -234,6 +245,44 @@ app.on('second-instance', (_event, commandLine, workingDirectory) => {
 });
 // 只有持锁实例才初始化沙箱文件、配置和其余启动期资源。
 setupDevSandbox();
+
+let eventLoopWatchdogRef: EventLoopWatchdogHandle | null = startEventLoopWatchdog(
+  app.getPath('userData'),
+  { describeContext: () => describeStabilityContext() }
+);
+let resourceGuardRef: ResourceGuardHandle | null = startResourceGuard({
+  readProcessMetrics: () => {
+    try {
+      return app.getAppMetrics().map(metric => ({
+        pid: metric.pid,
+        type: metric.type,
+        name: metric.name || metric.serviceName,
+        memoryMb: Math.round((metric.memory?.workingSetSize ?? 0) / 1024),
+        cpuPercent: metric.cpu?.percentCPUUsage ?? 0
+      }));
+    } catch {
+      return [];
+    }
+  },
+  onAlert: alert => {
+    recordHangEvent(app.getPath('userData'), `resource-${alert.kind}`, {
+      pid: alert.pid,
+      processType: alert.processType,
+      processName: alert.processName,
+      value: alert.value,
+      threshold: alert.threshold,
+      consecutiveSamples: alert.consecutiveSamples,
+      context: describeStabilityContext()
+    });
+  }
+});
+app.once('will-quit', () => {
+  eventLoopWatchdogRef?.stop();
+  eventLoopWatchdogRef = null;
+  resourceGuardRef?.stop();
+  resourceGuardRef = null;
+  flushMainLogSync();
+});
 
 configureModelCatalogStorage(app.getPath('userData'));
 const bootConfig = new ConfigManager();
@@ -310,6 +359,31 @@ let extensionQuitPending = false;
 let extensionRestartRequested = false;
 let runtimeKernelQuitReady = false;
 let runtimeKernelQuitPending = false;
+let lastUnresponsiveNotifyAt = 0;
+const UNRESPONSIVE_WATCH_MS = 8_000;
+const UNRESPONSIVE_NOTIFY_COOLDOWN_MS = 60_000;
+
+function describeStabilityContext(): Record<string, unknown> {
+  const activeSessions = sessionsRef ? sessionsRef.list().filter((s) => !s.archived) : [];
+  const busySessions = activeSessions
+    .filter((s) => s.lifecycle === 'working' || agentSessionsRef?.isBusy(s.id))
+    .slice(0, 20)
+    .map((s) => ({
+      id: s.id,
+      name: s.name,
+      runtime: s.runtime ?? 'unknown',
+      lifecycle: s.lifecycle
+    }));
+  return {
+    pressure: getPressureLevel(),
+    resourcePressure: getResourcePressure(),
+    activeWorkers: activeSessions.length,
+    busyCount: busySessions.length,
+    busySessions,
+    orchestratorBusy: !!orchestratorRef?.isAnyBusy(),
+    launchGate: workerLaunchGate.stats()
+  };
+}
 type SecondInstanceRequest = { commandLine: string[]; workingDirectory: string };
 const pendingSecondInstanceRequests: SecondInstanceRequest[] = [];
 
@@ -447,13 +521,82 @@ function createWindow(): BrowserWindow {
   const crashConsole = new CrashConsoleRing();
   win.webContents.on('console-message', (_e, level, message, line, sourceId) => {
     crashConsole.push(`console[${level >= 3 ? 'e' : level === 2 ? 'w' : 'i'}] ${message} (${sourceId}:${line})`);
-    if (level >= 2) console.error('[renderer console]', message, sourceId, line);
+    if (level >= 3) console.error('[renderer console]', message, sourceId, line);
+    else if (level === 2) console.warn('[renderer console]', message, sourceId, line);
   });
+  // 主窗口无响应止血自愈：立即开启 critical 反压暂停高频推送，8s 未恢复再补二次诊断与
+  // 限频系统通知（不抢焦点、不弹窗、绝不强杀或强刷运行中的 Worker）；恢复/崩溃/关闭时复位。
+  let unresponsiveSince: number | null = null;
+  let unresponsiveWatchTimer: ReturnType<typeof setTimeout> | null = null;
+  const clearUnresponsiveWatch = (): void => {
+    if (unresponsiveWatchTimer) {
+      clearTimeout(unresponsiveWatchTimer);
+      unresponsiveWatchTimer = null;
+    }
+  };
+  const resetUnresponsiveState = (reason: 'responsive' | 'closed' | 'render-process-gone'): void => {
+    clearUnresponsiveWatch();
+    const startedAt = unresponsiveSince;
+    unresponsiveSince = null;
+    setRendererUnresponsive(false);
+    if (reason === 'responsive' && startedAt !== null) {
+      void recordHangEvent(app.getPath('userData'), 'renderer-responsive', {
+        durationMs: Math.max(0, Date.now() - startedAt),
+        context: describeStabilityContext()
+      });
+    }
+  };
+  win.on('unresponsive', () => {
+    setRendererUnresponsive(true);
+    const now = Date.now();
+    if (unresponsiveSince === null) unresponsiveSince = now;
+    let url = '';
+    try {
+      url = win.isDestroyed() ? '' : win.webContents.getURL();
+    } catch {
+      url = '';
+    }
+    void recordHangEvent(app.getPath('userData'), 'renderer-unresponsive', {
+      url,
+      context: describeStabilityContext()
+    });
+    if (!unresponsiveWatchTimer) {
+      unresponsiveWatchTimer = setTimeout(() => {
+        unresponsiveWatchTimer = null;
+        if (unresponsiveSince === null || win.isDestroyed()) return;
+        const elapsedMs = Math.max(0, Date.now() - unresponsiveSince);
+        void recordHangEvent(app.getPath('userData'), 'renderer-unresponsive-stalled', {
+          elapsedMs,
+          context: describeStabilityContext()
+        });
+        const notifyAt = Date.now();
+        if (notifyAt - lastUnresponsiveNotifyAt >= UNRESPONSIVE_NOTIFY_COOLDOWN_MS) {
+          lastUnresponsiveNotifyAt = notifyAt;
+          const isEn = getResolvedLocale() === 'en';
+          notifyDesktop(
+            isEn ? 'Interface temporarily unresponsive' : '界面暂时无响应',
+            isEn
+              ? 'Background high-frequency stream updates are paused while waiting for recovery. Active workers continue running.'
+              : '系统已暂停后台高频流推送等待恢复，运行中的 Worker 未受影响。'
+          );
+        }
+      }, UNRESPONSIVE_WATCH_MS);
+      unresponsiveWatchTimer.unref?.();
+    }
+  });
+  win.on('responsive', () => {
+    resetUnresponsiveState('responsive');
+  });
+  win.on('closed', () => {
+    resetUnresponsiveState('closed');
+  });
+
   // 渲染进程死亡：死因 + 现场快照落盘（reason=oom/crashed/killed/… 是黑屏排查的
   // 第一现场），再按滑动窗口限频自动 reload 自愈；窗口内反复崩则停手改发系统通知
   // （系统通知不依赖渲染层——此刻渲染层恰恰死了，ui.notify 的 toast 弹不出来）。
   const renderGoneStamps: number[] = [];
   win.webContents.on('render-process-gone', (_e, details) => {
+    resetUnresponsiveState('render-process-gone');
     const decision = decideRenderGoneReload(renderGoneStamps, Date.now());
     renderGoneStamps.length = 0;
     renderGoneStamps.push(...decision.recent);
@@ -691,6 +834,7 @@ app.whenReady().then(async () => {
         mailboxOwnerRef?.();
         void runtimeKernelRef.dispose()
           .catch(error => console.error('[runtime-kernel] shutdown failed:', error))
+          .then(() => flushMainLog())
           .finally(() => {
             runtimeKernelQuitReady = true;
             runtimeKernelQuitPending = false;
@@ -702,10 +846,15 @@ app.whenReady().then(async () => {
     isQuitting = true;
     const updateRestart = takeMacUpdateRestart();
     if (extensionRestartRequested && !updateRestart) app.relaunch();
+    eventLoopWatchdogRef?.stop();
+    eventLoopWatchdogRef = null;
+    resourceGuardRef?.stop();
+    resourceGuardRef = null;
     // 顺序有意：先把内存态同步落盘，再停各类定时器/监听，最后杀子进程。
     sessionsRef?.flushPersist();
     agentSessionsRef?.flushPersist();
     storeRef?.flushSync();
+    flushMainLogSync();
     try { desktopScreen?.close(); desktopScreen = undefined; }
     catch (error) { console.error('[desktop] screen shutdown failed', error); }
     try { desktopMetadata?.close(); desktopMetadata = undefined; }
