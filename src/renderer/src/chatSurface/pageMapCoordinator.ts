@@ -87,6 +87,16 @@ export interface PageMapSnapshot<T = unknown> {
   loadState: PageLoadStates;
 }
 
+/** Structural page metadata independent of individual message payload mutations. */
+export interface PageStateSnapshot {
+  generation: number;
+  total: number;
+  slots: ReadonlyArray<{ index: number; messageId: string }>;
+  loadedRanges: readonly AbsoluteMessageRange[];
+  cursor: PageCursor;
+  loadState: PageLoadStates;
+}
+
 export interface PageMessageLocation<T = unknown> {
   messageId: string;
   index: number;
@@ -271,6 +281,10 @@ export class PageMapCoordinator<T = unknown> {
   private loadStates: Record<PageMapLoadDirection, PageLoadState>;
   private requestCounter = 0;
   private version = 0;
+  private payloadVersion = 0;
+  private cachedSlots: { version: number; value: Array<{ index: number; messageId: string }> } | null = null;
+  private cachedPageState: { version: number; value: PageStateSnapshot } | null = null;
+  private cachedSnapshot: { version: number; payloadVersion: number; value: PageMapSnapshot<T> } | null = null;
 
   constructor(options: PageMapCoordinatorOptions = {}) {
     this.generationValue = normalizeGeneration(options.generation, 1);
@@ -326,12 +340,25 @@ export class PageMapCoordinator<T = unknown> {
 
   /** Refresh loaded payloads without assigning unknown historical messages new positions. */
   updatePayloads(messages: readonly PageMessage<T>[]): void {
+    let changed = false;
     for (const message of messages) {
-      if (this.canonicalById.has(message.messageId)) this.canonicalById.set(message.messageId, message);
+      const existing = this.canonicalById.get(message.messageId);
+      if (existing && !Object.is(existing.payload, message.payload)) {
+        this.canonicalById.set(message.messageId, message);
+        changed = true;
+      }
     }
+    if (!changed) return;
     for (const page of this.pagesByRange.values()) {
-      page.messages = page.messages.map(message => this.canonicalById.get(message.messageId) ?? message);
+      let pageChanged = false;
+      const next = page.messages.map(message => {
+        const canonical = this.canonicalById.get(message.messageId) ?? message;
+        if (canonical !== message) pageChanged = true;
+        return canonical;
+      });
+      if (pageChanged) page.messages = next;
     }
+    this.payloadVersion++;
   }
 
   /** Keep a bounded reader window and live tail; all other payload owners are released. */
@@ -351,12 +378,43 @@ export class PageMapCoordinator<T = unknown> {
   }
 
   loadedSlots(): Array<{ index: number; messageId: string }> {
-    return [...this.pagesByRange.values()].sort(comparePages).flatMap(page =>
+    if (this.cachedSlots && this.cachedSlots.version === this.version) {
+      return this.cachedSlots.value;
+    }
+    const value = [...this.pagesByRange.values()].sort(comparePages).flatMap(page =>
       page.messages.map((message, offset) => ({ index: page.range.start + offset, messageId: message.messageId })));
+    this.cachedSlots = { version: this.version, value };
+    return value;
+  }
+
+  /**
+   * Return a version-memoized structural page summary suitable for ChatSurfaceSnapshot.page.
+   * Pure payload updates (e.g. streaming text deltas) do not invalidate this reference, so
+   * downstream row-projection and find memos stay intact across high-frequency stream ticks.
+   */
+  getPageState(): PageStateSnapshot {
+    if (this.cachedPageState && this.cachedPageState.version === this.version) {
+      return this.cachedPageState.value;
+    }
+    const pages = [...this.pagesByRange.values()].sort(comparePages);
+    const value: PageStateSnapshot = {
+      generation: this.generationValue,
+      total: this.totalValue,
+      slots: this.loadedSlots(),
+      loadedRanges: mergeRanges(pages.map(page => page.range)),
+      cursor: this.aggregateCursor(pages),
+      loadState: {
+        tail: { ...this.loadStates.tail },
+        earlier: { ...this.loadStates.earlier },
+        later: { ...this.loadStates.later }
+      }
+    };
+    this.cachedPageState = { version: this.version, value };
+    return value;
   }
 
   missingWindows(window: AbsoluteMessageRange): AbsoluteMessageRange[] {
-    const ranges = this.getSnapshot().loadedRanges;
+    const ranges = this.getPageState().loadedRanges;
     const missing: AbsoluteMessageRange[] = [];
     const start = Math.max(0, Math.floor(window.start / 120) * 120);
     const end = Math.min(this.totalValue, Math.ceil(window.end / 120) * 120);
@@ -540,6 +598,13 @@ export class PageMapCoordinator<T = unknown> {
 
   /** Return a defensive, sorted snapshot suitable for a React external store. */
   getSnapshot(): PageMapSnapshot<T> {
+    if (
+      this.cachedSnapshot &&
+      this.cachedSnapshot.version === this.version &&
+      this.cachedSnapshot.payloadVersion === this.payloadVersion
+    ) {
+      return this.cachedSnapshot.value;
+    }
     const pages = [...this.pagesByRange.values()].sort(comparePages);
     const messages: PageMessage<T>[] = [];
     const seen = new Set<string>();
@@ -550,20 +615,18 @@ export class PageMapCoordinator<T = unknown> {
         messages.push(this.canonicalById.get(message.messageId) ?? message);
       }
     }
-    const loadedRanges = mergeRanges(pages.map(page => page.range));
-    return {
+    const pageState = this.getPageState();
+    const value: PageMapSnapshot<T> = {
       generation: this.generationValue,
       total: this.totalValue,
       pages: pages.map(page => this.resolvePage(page)),
       messages: messages.map(message => ({ ...message })),
-      loadedRanges,
-      cursor: this.aggregateCursor(pages),
-      loadState: {
-        tail: { ...this.loadStates.tail },
-        earlier: { ...this.loadStates.earlier },
-        later: { ...this.loadStates.later }
-      }
+      loadedRanges: pageState.loadedRanges,
+      cursor: pageState.cursor,
+      loadState: pageState.loadState
     };
+    this.cachedSnapshot = { version: this.version, payloadVersion: this.payloadVersion, value };
+    return value;
   }
 
   private resolvePage(page: PagePayload<T>): PagePayload<T> {

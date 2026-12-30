@@ -202,16 +202,7 @@ export class OrchestratorChatStore {
 
   private pageState(wsId: WsId): ChatSurfacePageState {
     const map = this.pageMaps.get(wsId);
-    if (!map) return EMPTY_PAGE;
-    const snapshot = map.getSnapshot();
-    return {
-      generation: snapshot.generation,
-      total: snapshot.total,
-      slots: map.loadedSlots(),
-      loadedRanges: snapshot.loadedRanges,
-      cursor: snapshot.cursor,
-      loadState: snapshot.loadState
-    };
+    return map ? map.getPageState() : EMPTY_PAGE;
   }
 
   private recordPageMapPage(
