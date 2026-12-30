@@ -844,6 +844,23 @@ Android 首页底栏在拖动、回弹和静止时使用同一个轻透色层。
 
 **验证范围与边界**：定向回归测试覆盖全部模块（`scripts/gen-ui-assets.mjs --check`、`test/native-windows-job.mjs`、`test/desktop-managed-stdio-supervision.mjs`、`test/main-log.mjs`、`test/main-sync-io-guard.mjs`、`test/runtime-watchdog-and-gate.mjs`、`test/pty-backpressure-and-cap.mjs`、`test/gui-part-push.mjs`、`test/node-repl.mjs`、`test/node-repl-disposal.mjs`、`test/orchestrator-eventbus-backpressure.mjs`、`test/resource-guard.mjs`、`test/unit/ui-widget-watchdog.spec.tsx`、`test/unit/ui-widget-card.spec.tsx`、`test/unit/node-main/gui-archive-release.spec.ts`），配合 `npm run test:audit`（22/22）、`npm test` 与 `tsconfig.{web,test,test-node}.json` 在 Windows 验证通过；跨平台分支（macOS/Linux）经模拟测试覆盖、未在 macOS/Linux 真机验证，未跑整机生产 Electron 压力帧率采样。
 
+## 36. 全局看板与跨工作区跳转并行化优化（2026-12-30）
+
+保留全局看板退场动画（200ms）与工作区切换过场动画（360ms 滑到骨架 + 160ms 淡出），同时消除动画串行与多会话场景下的主进程同步卡顿：
+
+1. **双动画并行 + 布局缓存 0ms 起滑**：
+   - `BoardPanel.select` 点击会话卡片瞬间立即触发 `onClose?.()` 启动看板 200ms 平滑退场，同帧启动 `jumpToSession` / `WorkspaceTransit`；
+   - `useWorkspaceFile.ts` 新增进程内 `workspaceConfigCache` 与 `prewarmWorkspaceConfigs()`（启动空闲与打开看板时后台静默预热其余工作区 `.muster/workspace.json`）；`App.tsx` `resolveLayout` 命中缓存时同步返回（`WorkspaceTransit` 免等微任务直接同帧 `arm`），不再阻塞工作区过场启动。
+2. **滑动窗后台预热 + 原子切区激活目标会话**：
+   - `jumpToSession` 在进入 360ms 滑动过场的同时后台触发只读 `sessions:prepareJump(sessionId)`（不改当前工作区 UI/主题，提前预热冷 GUI 会话历史索引）；
+   - `workspaces:switch(id, { targetSessionId })` 经 `applyWorkspaceSwitchActivation` 原子选中并激活目标会话（不再先选中目标区上次离开的旧会话导致 `CenterPanel` 白挂载一遍错会话），单次计算 `broadcastSnapshot()` 同时广播并随回执返回 `{ sessions, boardQueues, activeId, schedulerByWs, targetSessionActivated }`；`store.tsx` 与 `jumpToSession` 直接消费回执，消除冗余 `sessions.list()` 与淡出后二次 `sessions.select()` 串行往返（旧 mock 未附带时自动回落）。
+3. **主进程切区消除 O(Workspaces × Sessions) 同步磁盘扫描**：
+   - 纯切 `activeWorkspaceId`（`workspaces:switch` 与桌面通知点击）传 `{ syncWatches: false }`，跳过无意义全仓 `fsWatcher.syncFromConfig()` + `reflogWatch.sync()`；
+   - `startGitReflogWatches().sync()` 改走无 `project()` 克隆的 `listWorktreeRepoPathsByWorkspace()` 并先按 `pathKey(path.resolve(repo))` 字符串去重再查 `readGitDirectories` / `realpathSync.native`；`sessions.listByWorkspace()` 改为先过滤后 `project()`；
+   - `ensureWorkspaceMetaAgent()` 按 `(pathKey, rootsRevision)` 在 `WeakMap<config>` 记忆已校验工作区，反复切回零同步磁盘检查。
+
+**验证范围与边界**：新增/更新回归测试 `test/workspace-switch-perf.mjs`、`test/unit/board-cross-workspace-jump.spec.tsx`、`test/unit/workspace-transit.spec.ts`、`test/unit/session-jump-needs-read.spec.tsx` 与 `test/metaagent-ensure-for-app.mjs`，配合 `npm run test:audit`（22/22）、`tsconfig.{web,test,test-node}.json` 在 Windows 验证通过；未采集生产 Electron 帧率曲线，macOS/Linux 未真机实测。
+
 ## 设计初衷（2026-10-26 与用户定稿）
 
 > 依据 campaign-intent-drafts/D10-D14.md 草案定稿（用户 2026-10-26「不抽查直接定稿」）；歧义点处置：22 项卡片决策＋长尾按草案推荐，明细见专项账本「意图定稿决策」节。

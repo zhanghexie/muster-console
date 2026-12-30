@@ -139,12 +139,14 @@ Worker 的交付、核验与返工仍使用[会话邮箱](session-mailbox.md)和
 点卡片跳转会话（`BoardPanel.select` → `jumpToSession`）：
 
 ```text
-跨工作区卡片 → switchWorkspace(s.workspaceId)（store，切活动工作区）
-            → markNeedsRead(id)（切区成功后、select 前）
-            → sessions.select(id)（IPC）
-            → main 广播 + 发 sessions:reveal
-            → StoreProvider：reveal 再标一次已读（幂等）
-            → App：收回全局看板 + showTerminal()
+跨工作区卡片 → 同帧并行启动：
+              1) onClose()（看板 200ms 平滑退场动画立即开始）
+              2) WorkspaceTransit arm → to-skel（360ms 工作区滑动过场，命中布局缓存 0ms 同步启动）
+              3) sessions.prepareJump(id)（后台只读预热冷 GUI 会话历史，不改当前可见工作区）
+            → 骨架盖满后单次 workspaces:switch(wsId, { targetSessionId: id })：
+              主进程跳过冗余全仓 watcher 同步，原子选中目标会话并附带会话快照 + 发 sessions:reveal
+            → StoreProvider 直接消费回执快照（免二次 sessions:list），骨架淡出（160ms）
+            → markNeedsRead(id)（切区成功后；若旧协议未返回 targetSessionActivated 则回落 sessions.select）
 ```
 
 同工作区卡片跳过第一步。渲染层跳转（左栏 / 看板卡片 / 命令面板 / 回放）都走 `jumpToSession`；系统通知点击走 main `sessions.select` → reveal → StoreProvider 兜底。带版本的验收先读 `sessions:deliveryPreview`。决定通过 `sessions:review` 提交，右键「标记完成并归档」走 `sessions:markProcessed`。右键菜单（标记完成〔或取消完成标记〕 / 归档 / 强制重启 / 放弃 worktree / 删除〔仅归档态〕）走 `sessions:setPhase`（source=user）/ `setArchived`（未完成的隔离会话先弹归档确认，见 isolate-worktree.md）/ `respawn` / `close` / `discardWorktree`，与左栏同一套分流逻辑（`useArchiveFlow`）；卡片与左栏共用的归档按钮通过 `archiveFromCard` 查会话后分流。
