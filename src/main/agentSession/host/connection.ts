@@ -492,6 +492,7 @@ async function prepareConnection(host: HostCore, entry: SessionEntry, requiredRe
           conn = await raceBoundedConnect(connectPromise, {
             signal: launchAbort.signal,
             timeoutMs: resolveWorkerConnectTimeoutMs(),
+            unrefTimer: true,
             onLateResolve: (lateConn) => {
               if (!lateConn) return;
               return (async () => {

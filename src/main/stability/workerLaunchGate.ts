@@ -23,6 +23,8 @@ export interface BoundedConnectOptions<T> {
   timeoutError?: (timeoutMs: number) => Error;
   /** 取消或超时后，若底层 connect 在后台迟到 resolve，立即执行资源回收（如 conn.close()） */
   onLateResolve?: (value: T) => void | Promise<unknown>;
+  /** 可选 unref 超时定时器（Electron 常驻事件循环不影响超时触发，测试结束时避免被孤立 mock 连接钉死退出）。 */
+  unrefTimer?: boolean;
 }
 
 interface QueuedWaiter {
@@ -142,6 +144,7 @@ export function raceBoundedConnect<T>(
         : new Error(`Worker connection timed out after ${timeoutMs}ms`);
       finishReject(err);
     }, timeoutMs);
+    if (options.unrefTimer) timer.unref?.();
   });
 }
 
