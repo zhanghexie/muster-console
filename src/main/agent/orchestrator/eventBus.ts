@@ -6,11 +6,125 @@ import { applySchedulerDisplayEdit, type SchedulerDisplayEdit } from '../../runt
 import type { OrchestratorHost } from './internal';
 import type { AgentHistoryEvent, ChatMessage } from '../../../shared/types';
 import { hasSchedulerForegroundMessage, isSchedulerBackgroundMessage, projectSchedulerForegroundMessage, schedulerConversationMessage, schedulerForegroundHistoryPage } from '../../../shared/schedulerForeground';
+import { getPressureLevel, subscribePressure, type PressureLevel } from '../../stability/backpressure';
 
 // Card updates may ride ordinary tool progress on their private owner. Publish a
 // card once per visible change; the bucket owns the lifetime of the original row.
 const publishedBackgroundCards = new WeakMap<ChatMessage, string>();
 const liveSequences = new WeakMap<OrchestratorHost, Map<string, number>>();
+
+const TOKEN_COALESCE_NORMAL_MS = 16;
+const TOKEN_COALESCE_ELEVATED_MS = 40;
+/** critical 暂停期间单工作区最多缓存的 token 字符数；超出即标记 overflow，恢复时以快照追平 */
+const MAX_CRITICAL_TOKEN_BUFFER_CHARS = 256 * 1024;
+
+interface PendingTokenEntry {
+  payload: Record<string, unknown> & { workspaceId: string; messageId: string; token: string; partIndex?: number };
+  timer: ReturnType<typeof setTimeout> | null;
+  overflowed?: boolean;
+}
+
+interface HostTokenCoalescer {
+  pendingByWorkspace: Map<string, PendingTokenEntry>;
+  lastSentAt: Map<string, number>;
+}
+
+const tokenCoalescers = new WeakMap<OrchestratorHost, HostTokenCoalescer>();
+const activeHosts = new Set<WeakRef<OrchestratorHost>>();
+let pressureSubscribed = false;
+
+function tokenCoalesceWindowMs(level: PressureLevel = getPressureLevel()): number {
+  if (level === 'elevated') return TOKEN_COALESCE_ELEVATED_MS;
+  return TOKEN_COALESCE_NORMAL_MS;
+}
+
+function ensurePressureHook(): void {
+  if (pressureSubscribed) return;
+  pressureSubscribed = true;
+  subscribePressure((level) => {
+    for (const ref of [...activeHosts]) {
+      const host = ref.deref();
+      if (!host) {
+        activeHosts.delete(ref);
+        continue;
+      }
+      if (level === 'critical') {
+        // 进入 critical：立刻撤掉所有待触发的 token 定时器，真正暂停流式 token 推送
+        const c = tokenCoalescers.get(host);
+        if (c) {
+          for (const entry of c.pendingByWorkspace.values()) {
+            if (entry.timer) {
+              clearTimeout(entry.timer);
+              entry.timer = null;
+            }
+          }
+        }
+        continue;
+      }
+      // 离开 critical（回到 elevated/normal）：立即排空因压力暂停的 token 缓冲或发送追平快照
+      flushPendingTokens(host);
+    }
+  });
+}
+
+function coalescerFor(o: OrchestratorHost): HostTokenCoalescer {
+  let c = tokenCoalescers.get(o);
+  if (!c) {
+    c = { pendingByWorkspace: new Map(), lastSentAt: new Map() };
+    tokenCoalescers.set(o, c);
+    ensurePressureHook();
+    activeHosts.add(new WeakRef(o));
+  }
+  return c;
+}
+
+function sendSequencedToRenderer(o: OrchestratorHost, channel: string, rendererPayload: unknown): void {
+  const sequencedChannels = channel === 'agent:message' || channel === 'agent:token' ||
+    channel === 'agent:done' ||
+    channel === 'agent:history';
+  const eventSeq = sequencedChannels ? sequenceFor(o, rendererPayload) : undefined;
+  const outgoing = eventSeq === undefined || !rendererPayload || typeof rendererPayload !== 'object'
+    ? rendererPayload
+    : { ...(rendererPayload as Record<string, unknown>), eventSeq };
+  o.ctx.getWindow()?.webContents.send(channel, outgoing);
+}
+
+/**
+ * 强制同步排空调度流式 token 缓冲（用于非 token 事件前保序、历史快照读取对齐 eventSeq、压力解除或关闭清理）。
+ * @param skipOverflowSnapshot 若调用方紧接着会发送/返回完整消息或历史快照，则无需额外再推一次追平快照。
+ */
+export function flushPendingTokens(
+  o: OrchestratorHost,
+  workspaceId?: string,
+  skipOverflowSnapshot = false
+): void {
+  const c = tokenCoalescers.get(o);
+  if (!c || c.pendingByWorkspace.size === 0) return;
+  if (workspaceId !== undefined) {
+    const entry = c.pendingByWorkspace.get(workspaceId);
+    if (!entry) return;
+    if (entry.timer) clearTimeout(entry.timer);
+    c.pendingByWorkspace.delete(workspaceId);
+    c.lastSentAt.set(workspaceId, Date.now());
+    if (entry.overflowed) {
+      if (!skipOverflowSnapshot) {
+        const bucket = o.buckets?.get(workspaceId);
+        if (bucket) {
+          sendSequencedToRenderer(o, 'agent:history', {
+            workspaceId,
+            ...schedulerForegroundHistoryPage(bucket.display)
+          });
+        }
+      }
+      return;
+    }
+    sendSequencedToRenderer(o, 'agent:token', entry.payload);
+    return;
+  }
+  for (const wsId of [...c.pendingByWorkspace.keys()]) {
+    flushPendingTokens(o, wsId, skipOverflowSnapshot);
+  }
+}
 
 function sequenceFor(o: OrchestratorHost, payload: unknown): number | undefined {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return undefined;
@@ -168,14 +282,92 @@ function publish(o: OrchestratorHost, channel: string, payload: unknown): void {
       if (owner && isSchedulerBackgroundMessage(owner)) return;
     }
   }
-  const sequencedChannels = channel === 'agent:message' || channel === 'agent:token' ||
-    channel === 'agent:done' ||
-    channel === 'agent:history';
-  const eventSeq = sequencedChannels ? sequenceFor(o, rendererPayload) : undefined;
-  const outgoing = eventSeq === undefined || !rendererPayload || typeof rendererPayload !== 'object'
-    ? rendererPayload
-    : { ...(rendererPayload as Record<string, unknown>), eventSeq };
-  o.ctx.getWindow()?.webContents.send(channel, outgoing);
+  const workspaceId =
+    rendererPayload && typeof rendererPayload === 'object' && typeof (rendererPayload as { workspaceId?: unknown }).workspaceId === 'string'
+      ? (rendererPayload as { workspaceId: string }).workspaceId
+      : undefined;
+
+  if (
+    channel === 'agent:token' &&
+    workspaceId &&
+    rendererPayload &&
+    typeof rendererPayload === 'object' &&
+    typeof (rendererPayload as { messageId?: unknown }).messageId === 'string' &&
+    typeof (rendererPayload as { token?: unknown }).token === 'string'
+  ) {
+    const tokenPayload = rendererPayload as Record<string, unknown> & {
+      workspaceId: string;
+      messageId: string;
+      token: string;
+      partIndex?: number;
+    };
+    const c = coalescerFor(o);
+    const pressure = getPressureLevel();
+    const existing = c.pendingByWorkspace.get(workspaceId);
+    if (existing) {
+      if (
+        existing.payload.messageId === tokenPayload.messageId &&
+        existing.payload.partIndex === tokenPayload.partIndex
+      ) {
+        if (!existing.overflowed) {
+          if (existing.payload.token.length + tokenPayload.token.length > MAX_CRITICAL_TOKEN_BUFFER_CHARS) {
+            existing.overflowed = true;
+            existing.payload.token = '';
+          } else {
+            existing.payload.token += tokenPayload.token;
+          }
+        }
+        return;
+      }
+      if (pressure === 'critical') {
+        // critical 暂停期间换段或换消息：标脏为 overflow，待压力恢复后以权威历史快照一次追平
+        if (existing.timer) clearTimeout(existing.timer);
+        existing.timer = null;
+        existing.overflowed = true;
+        existing.payload = { ...tokenPayload, token: '' };
+        return;
+      }
+      // 切换消息或文本段前先同步冲刷旧缓冲，严格维持时序与 eventSeq 连续
+      flushPendingTokens(o, workspaceId);
+    }
+    if (pressure === 'critical') {
+      // critical 期间真正暂停流式 token 推送（不设定时发射），保留有界缓冲待压力回落或非 token 事件保序追平
+      const overflowed = tokenPayload.token.length > MAX_CRITICAL_TOKEN_BUFFER_CHARS;
+      c.pendingByWorkspace.set(workspaceId, {
+        payload: overflowed ? { ...tokenPayload, token: '' } : { ...tokenPayload },
+        timer: null,
+        overflowed
+      });
+      return;
+    }
+    const windowMs = tokenCoalesceWindowMs(pressure);
+    const now = Date.now();
+    const last = c.lastSentAt.get(workspaceId) ?? 0;
+    // Leading-edge：首拍或距上次发送已超过窗口时立刻直发（零首字延迟）
+    if (now - last >= windowMs) {
+      c.lastSentAt.set(workspaceId, now);
+      sendSequencedToRenderer(o, channel, tokenPayload);
+      return;
+    }
+    const delay = Math.max(1, windowMs - (now - last));
+    const entry: PendingTokenEntry = {
+      payload: { ...tokenPayload },
+      timer: null
+    };
+    entry.timer = setTimeout(() => {
+      flushPendingTokens(o, workspaceId);
+    }, delay);
+    entry.timer.unref?.();
+    c.pendingByWorkspace.set(workspaceId, entry);
+    return;
+  }
+
+  // 非 token 事件下发前必须先排空该工作区待发 token，保证 agent:message / agent:done / agent:history 严格排在末尾 token 之后
+  if (workspaceId) {
+    const carriesFullState = channel === 'agent:history' || channel === 'agent:done' || channel === 'agent:message';
+    flushPendingTokens(o, workspaceId, carriesFullState);
+  }
+  sendSequencedToRenderer(o, channel, rendererPayload);
 }
 
 /**

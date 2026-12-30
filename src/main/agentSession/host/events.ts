@@ -7,12 +7,25 @@ import { desktopTurnGrants } from '../../desktop/turnGrant';
  * 每连接只挂一个泵（error 后连接可复用，重复挂泵会瓜分后续事件）。
  */
 import { randomUUID } from 'node:crypto';
-import { createGuiUserMessage, type GuiChatMessage } from '../../../shared/guiWorker';
+import { createGuiUserMessage, type GuiChatMessage, type GuiMessagePart } from '../../../shared/guiWorker';
 import { t } from '../../../shared/i18n';
 import type { GuiDriverStreamEvent, GuiRuntimeConnection } from '../types';
 import { GuiDeliveryError } from '../types';
 import { MAX_QUEUE, type HostCore, type SessionEntry } from './internal';
-import { applyInjectQueueChange, log, persistEntry, push, syncEntry, syncMessageMeta, syncPart, syncToolDelta } from './base';
+import {
+  applyInjectQueueChange,
+  log,
+  persistEntry,
+  push,
+  registerEntryToolCapHook,
+  syncEntry,
+  syncMessageMeta,
+  syncPart,
+  syncToolDelta,
+  unregisterEntryToolCapHook,
+  type EntryToolCapFlushHook
+} from './base';
+import { capToolPayloadText, composeCappedPlainText } from '../../stability/toolPayloadCap';
 import { pushContext } from './usage';
 import { acknowledgeHostIntro, handleInjectionUpdate } from './injection';
 import { capturePlanSubmission } from './plan';
@@ -138,9 +151,156 @@ export function appendDelta(host: HostCore, entry: SessionEntry, kind: 'text' | 
   });
 }
 
+/** 单个工具输出在内存/落盘/IPC 中的硬上限（256KB）：防止巨型输出或无限日志拖垮主/渲染进程 */
+export const MAX_TOOL_OUTPUT_CHARS = 256 * 1024;
+/** 超限截断保留比例：头部 64KB（25%）+ 尾部 192KB（75%） */
+export const TOOL_OUTPUT_HEAD_CHARS = 64 * 1024;
+export const TOOL_OUTPUT_TAIL_CHARS = 192 * 1024;
+/** 流式超限后预留的尾部增量缓冲：允许小块 tool-delta 平滑追加且总长恒不突破 256KB */
+const TOOL_OUTPUT_STREAM_HEADROOM = 16 * 1024;
+/** 流式持续喷涌时的全量 syncPart 重收敛节流间隔（ms） */
+const TOOL_OUTPUT_RESYNC_INTERVAL_MS = 250;
+
+interface ToolOutputCapState {
+  head: string;
+  tailChunks: string[];
+  tailChars: number;
+  totalRawChars: number;
+  lastSyncAt: number;
+  /** 节流跳过 syncPart 后标记为 true，避免对前端旧快照误追加 tool-delta */
+  needsSyncPart: boolean;
+  /** 单一尾刷定时器：250ms 节流窗内停流后保证最终尾部落盘并广播 */
+  resyncTimer: ReturnType<typeof setTimeout> | null;
+  messageId: string;
+  toolId: string;
+  partIndex: number;
+  toolRef: Extract<GuiMessagePart, { kind: 'tool' }>['tool'];
+  hook: EntryToolCapFlushHook;
+}
+
+const toolOutputCaps = new WeakMap<object, ToolOutputCapState>();
+
+function composeCappedToolOutput(
+  headSource: string,
+  tailSource: string,
+  totalChars: number,
+  maxChars = MAX_TOOL_OUTPUT_CHARS
+): string {
+  return composeCappedPlainText(
+    headSource,
+    tailSource,
+    totalChars,
+    maxChars,
+    TOOL_OUTPUT_HEAD_CHARS / MAX_TOOL_OUTPUT_CHARS
+  );
+}
+
+/**
+ * 工具输出安全截断纯函数：超过 maxChars（默认 256KiB）时，若是合法 JSON 则在结构内部收缩
+ * 并保留合法可解析 JSON 与关键字段；否则保留约 25% 头部 + 75% 尾部与截断标记，结果严格 <= maxChars。
+ */
+export function capToolOutput(text: string, maxChars = MAX_TOOL_OUTPUT_CHARS): string {
+  return capToolPayloadText(text, maxChars);
+}
+
+function clearToolCapTimer(state: ToolOutputCapState): void {
+  if (state.resyncTimer) {
+    clearTimeout(state.resyncTimer);
+    state.resyncTimer = null;
+  }
+}
+
+function disposeToolCapState(entry: SessionEntry, state: ToolOutputCapState): void {
+  clearToolCapTimer(state);
+  state.needsSyncPart = false;
+  unregisterEntryToolCapHook(entry, state.hook);
+  toolOutputCaps.delete(state.toolRef);
+}
+
+function locateCappedToolPart(
+  entry: SessionEntry,
+  state: ToolOutputCapState
+): { assistant: GuiChatMessage; hit: number; part: Extract<GuiMessagePart, { kind: 'tool' }> } | null {
+  const assistant = entry.assistant?.id === state.messageId
+    ? entry.assistant
+    : entry.messages.find((m) => m.id === state.messageId);
+  if (!assistant) return null;
+  const cached = assistant.parts[state.partIndex];
+  if (cached && cached.kind === 'tool' && cached.tool === state.toolRef && cached.tool.id === state.toolId) {
+    return { assistant, hit: state.partIndex, part: cached };
+  }
+  for (let i = assistant.parts.length - 1; i >= 0; i--) {
+    const p = assistant.parts[i];
+    if (p.kind === 'tool' && p.tool === state.toolRef && p.tool.id === state.toolId) {
+      state.partIndex = i;
+      return { assistant, hit: i, part: p };
+    }
+  }
+  return null;
+}
+
+function flushOneToolCapState(
+  host: HostCore,
+  entry: SessionEntry,
+  state: ToolOutputCapState,
+  materializeOnly: boolean
+): void {
+  clearToolCapTimer(state);
+  if (!state.needsSyncPart) return;
+  if (entry.closed || entry.clearing || host.entries.get(entry.sessionId) !== entry) {
+    disposeToolCapState(entry, state);
+    return;
+  }
+  const found = locateCappedToolPart(entry, state);
+  if (!found) {
+    disposeToolCapState(entry, state);
+    return;
+  }
+  const streamCapTarget = MAX_TOOL_OUTPUT_CHARS - TOOL_OUTPUT_STREAM_HEADROOM;
+  const tail = readRollingTail(state, TOOL_OUTPUT_TAIL_CHARS);
+  found.part.tool.output = composeCappedToolOutput(state.head, tail, state.totalRawChars, streamCapTarget);
+  state.lastSyncAt = Date.now();
+  state.needsSyncPart = false;
+  if (!materializeOnly) {
+    syncPart(host, entry, found.assistant, found.hit);
+  }
+}
+
+function appendRollingTail(state: ToolOutputCapState, delta: string, maxTailChars: number): void {
+  if (delta.length >= maxTailChars) {
+    const tail = delta.slice(delta.length - maxTailChars);
+    state.tailChunks = [tail];
+    state.tailChars = tail.length;
+    return;
+  }
+  state.tailChunks.push(delta);
+  state.tailChars += delta.length;
+  if (state.tailChars > maxTailChars + 32 * 1024) {
+    const joined = state.tailChunks.join('');
+    const trimmed = joined.slice(joined.length - maxTailChars);
+    state.tailChunks = [trimmed];
+    state.tailChars = trimmed.length;
+  }
+}
+
+function readRollingTail(state: ToolOutputCapState, maxTailChars: number): string {
+  const joined = state.tailChunks.length === 1 ? state.tailChunks[0]! : state.tailChunks.join('');
+  if (joined.length <= maxTailChars) {
+    state.tailChunks = [joined];
+    state.tailChars = joined.length;
+    return joined;
+  }
+  const trimmed = joined.slice(joined.length - maxTailChars);
+  state.tailChunks = [trimmed];
+  state.tailChars = trimmed.length;
+  return trimmed;
+}
+
 /**
  * 子代理嵌套思考/正文：追加到对应工具卡 output，不新开主对话 part。
  * callId 对不上时回落到最近一张 running 卡（SDK 偶发漏 callId）。
+ * 当累计输出超出 256KB 时收敛内存到受控首尾窗口，首次截断降级 syncPart 刷新受控结果，
+ * 后续节流追加尾部并在超窗时由单一尾刷定时器保证收敛落盘，避免主/渲染进程 OOM 与停流丢尾。
  */
 export function appendToolProgress(host: HostCore, entry: SessionEntry, toolCallId: string, delta: string): void {
   if (!delta) return;
@@ -172,8 +332,85 @@ export function appendToolProgress(host: HostCore, entry: SessionEntry, toolCall
   if (hit < 0) return;
   const part = parts[hit];
   if (part.kind !== 'tool') return;
-  part.tool.output = (part.tool.output ?? '') + delta;
-  syncToolDelta(host, entry, assistant, hit, part.tool.id, delta);
+  const current = part.tool.output ?? '';
+  let capState = toolOutputCaps.get(part.tool);
+  if (!capState && current.length + delta.length <= MAX_TOOL_OUTPUT_CHARS) {
+    part.tool.output = current + delta;
+    syncToolDelta(host, entry, assistant, hit, part.tool.id, delta);
+    return;
+  }
+  const streamCapTarget = MAX_TOOL_OUTPUT_CHARS - TOOL_OUTPUT_STREAM_HEADROOM;
+  if (!capState) {
+    // 首次超限：直接从 current 与 delta 截取头尾，避免在内存中拼出几十 MB 中间字符串
+    const totalRawChars = current.length + delta.length;
+    const head = current.length >= TOOL_OUTPUT_HEAD_CHARS
+      ? current.slice(0, TOOL_OUTPUT_HEAD_CHARS)
+      : current + delta.slice(0, TOOL_OUTPUT_HEAD_CHARS - current.length);
+    const tail = delta.length >= TOOL_OUTPUT_TAIL_CHARS
+      ? delta.slice(delta.length - TOOL_OUTPUT_TAIL_CHARS)
+      : current.slice(Math.max(0, current.length - (TOOL_OUTPUT_TAIL_CHARS - delta.length))) + delta;
+    const hook: EntryToolCapFlushHook = {
+      flush: (h, e, materializeOnly) => {
+        if (capState) flushOneToolCapState(h, e, capState, materializeOnly);
+      },
+      clear: () => {
+        if (capState) {
+          clearToolCapTimer(capState);
+          capState.needsSyncPart = false;
+          toolOutputCaps.delete(capState.toolRef);
+        }
+      }
+    };
+    capState = {
+      head,
+      tailChunks: [tail],
+      tailChars: tail.length,
+      totalRawChars,
+      lastSyncAt: Date.now(),
+      needsSyncPart: false,
+      resyncTimer: null,
+      messageId: assistant.id,
+      toolId: part.tool.id,
+      partIndex: hit,
+      toolRef: part.tool,
+      hook
+    };
+    toolOutputCaps.set(part.tool, capState);
+    registerEntryToolCapHook(entry, hook);
+    part.tool.output = composeCappedToolOutput(capState.head, tail, capState.totalRawChars, streamCapTarget);
+    syncPart(host, entry, assistant, hit);
+    return;
+  }
+  capState.partIndex = hit;
+  capState.totalRawChars += delta.length;
+  appendRollingTail(capState, delta, TOOL_OUTPUT_TAIL_CHARS);
+  if (!capState.needsSyncPart && current.length + delta.length <= MAX_TOOL_OUTPUT_CHARS) {
+    part.tool.output = current + delta;
+    syncToolDelta(host, entry, assistant, hit, part.tool.id, delta);
+    return;
+  }
+  const now = Date.now();
+  const elapsed = now - capState.lastSyncAt;
+  if (elapsed >= TOOL_OUTPUT_RESYNC_INTERVAL_MS) {
+    clearToolCapTimer(capState);
+    const tail = readRollingTail(capState, TOOL_OUTPUT_TAIL_CHARS);
+    part.tool.output = composeCappedToolOutput(capState.head, tail, capState.totalRawChars, streamCapTarget);
+    capState.lastSyncAt = now;
+    capState.needsSyncPart = false;
+    syncPart(host, entry, assistant, hit);
+  } else {
+    // 节流窗口内仅 O(1) 追加尾块并挂单一尾刷定时器，延后到触发或收口/快照时再拼接与 syncPart
+    capState.needsSyncPart = true;
+    if (!capState.resyncTimer) {
+      const waitMs = Math.max(1, TOOL_OUTPUT_RESYNC_INTERVAL_MS - elapsed);
+      const stateRef = capState;
+      capState.resyncTimer = setTimeout(() => {
+        stateRef.resyncTimer = null;
+        flushOneToolCapState(host, entry, stateRef, false);
+      }, waitMs);
+      capState.resyncTimer.unref?.();
+    }
+  }
 }
 
 const acknowledgedInputs = new WeakMap<SessionEntry, NonNullable<SessionEntry['lastTurnInput']>>();
@@ -317,7 +554,10 @@ export function handleEvent(host: HostCore, entry: SessionEntry, ev: GuiDriverSt
       if (part?.kind !== 'tool' || part.tool.status !== 'running') break;
       const input = ev.displayInput ?? ev.input;
       if (part.tool.name === ev.toolName && part.tool.input === input) break;
-      assistant.parts[hit] = { kind: 'tool', tool: { ...part.tool, name: ev.toolName, input } };
+      const prevCap = toolOutputCaps.get(part.tool);
+      const nextTool = { ...part.tool, name: ev.toolName, input };
+      if (prevCap) toolOutputCaps.set(nextTool, prevCap);
+      assistant.parts[hit] = { kind: 'tool', tool: nextTool };
       syncPart(host, entry, assistant, hit);
       break;
     }
@@ -347,8 +587,17 @@ export function handleEvent(host: HostCore, entry: SessionEntry, ev: GuiDriverSt
             p.tool.status = ev.ok ? 'ok' : 'error';
             const image = viewedImagePath(p.tool, ev, entry.turnWorkspaceContext);
             if (image) p.tool.viewedImagePath = image;
+            const capState = toolOutputCaps.get(p.tool);
+            if (capState) disposeToolCapState(entry, capState);
             // 空结果不要冲掉子代理已经流进卡里的正文
-            if (ev.output || !p.tool.output) p.tool.output = ev.output;
+            if (ev.output || !p.tool.output) {
+              p.tool.output = ev.output ? capToolOutput(ev.output) : ev.output;
+            } else if (capState) {
+              const tail = readRollingTail(capState, TOOL_OUTPUT_TAIL_CHARS);
+              p.tool.output = composeCappedToolOutput(capState.head, tail, capState.totalRawChars, MAX_TOOL_OUTPUT_CHARS);
+            } else if (p.tool.output.length > MAX_TOOL_OUTPUT_CHARS) {
+              p.tool.output = capToolOutput(p.tool.output);
+            }
             if (ev.patch) p.tool.patch = ev.patch;
             if (ev.durationMs !== undefined) p.tool.durationMs = ev.durationMs;
             hit = i;

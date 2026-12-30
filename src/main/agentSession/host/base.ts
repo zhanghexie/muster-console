@@ -12,9 +12,285 @@ import { guiReplyLine, settledBoardReply } from '../../../shared/boardReplyPrevi
 import { workerRecentActivity } from '../../mobileRemote/recentActivity';
 import { SessionEventWriteBackpressure } from '../../runtimeKernel/sessionEventWriteError';
 import { SessionEventFlushBackpressure } from '../../runtimeKernel/sessionEventLog';
+import { getPressureLevel, subscribePressure, type PressureLevel } from '../../stability/backpressure';
 
 const GUI_SYNC_TAIL_SIZE = 120;
+/** 主进程 delta / tool-delta 短窗口合批间隔（ms）：正常 / 主线程受压 / 渲染进程卡死 */
+export const GUI_DELTA_BATCH_MS = 16;
+export const GUI_DELTA_BATCH_ELEVATED_MS = 40;
+export const GUI_DELTA_BATCH_CRITICAL_MS = 120;
+/** 单次合批 delta 的最大累积字符数：极端巨流时提前冲刷，避免单帧 IPC 过大 */
+const MAX_BATCHED_DELTA_CHARS = 64 * 1024;
+
 type MessageChanges = readonly (GuiChatMessage | null | undefined)[] | 'replace';
+type BatchableDeltaPayload =
+  | Extract<GuiWorkerPush, { kind: 'delta' }>
+  | Extract<GuiWorkerPush, { kind: 'tool-delta' }>;
+
+interface DeltaBatchState {
+  host: HostCore;
+  entry: SessionEntry;
+  cooldownTimer: ReturnType<typeof setTimeout> | null;
+  pending: BatchableDeltaPayload | null;
+  pendingKey: string | null;
+}
+
+const deltaBatches = new WeakMap<SessionEntry, DeltaBatchState>();
+const activeDeltaBatches = new Set<DeltaBatchState>();
+let offDeltaPressure: (() => void) | undefined;
+
+export function guiDeltaBatchIntervalMs(level: PressureLevel = getPressureLevel()): number {
+  if (level === 'critical') return GUI_DELTA_BATCH_CRITICAL_MS;
+  if (level === 'elevated') return GUI_DELTA_BATCH_ELEVATED_MS;
+  return GUI_DELTA_BATCH_MS;
+}
+
+function deltaBatchKey(payload: BatchableDeltaPayload): string {
+  return payload.kind === 'delta'
+    ? `d:${payload.messageId}:${payload.partIndex}:${payload.deltaKind}`
+    : `t:${payload.messageId}:${payload.partIndex}:${payload.toolId}`;
+}
+
+function ensureDeltaPressureSubscription(): void {
+  if (offDeltaPressure) return;
+  offDeltaPressure = subscribePressure(level => handleDeltaPressureChange(level));
+}
+
+function unsubscribeDeltaPressureIfIdle(): void {
+  if (activeDeltaBatches.size > 0) return;
+  const off = offDeltaPressure;
+  offDeltaPressure = undefined;
+  off?.();
+}
+
+function disposeDeltaBatchState(state: DeltaBatchState): void {
+  if (state.cooldownTimer) {
+    clearTimeout(state.cooldownTimer);
+    state.cooldownTimer = null;
+  }
+  state.pending = null;
+  state.pendingKey = null;
+  activeDeltaBatches.delete(state);
+  if (deltaBatches.get(state.entry) === state) deltaBatches.delete(state.entry);
+  unsubscribeDeltaPressureIfIdle();
+}
+
+function armDeltaBatchTimer(state: DeltaBatchState, delayMs = guiDeltaBatchIntervalMs()): void {
+  if (state.cooldownTimer) clearTimeout(state.cooldownTimer);
+  activeDeltaBatches.add(state);
+  ensureDeltaPressureSubscription();
+  const timer = setTimeout(() => {
+    state.cooldownTimer = null;
+    onDeltaBatchTimer(state);
+  }, delayMs);
+  timer.unref?.();
+  state.cooldownTimer = timer;
+}
+
+function onDeltaBatchTimer(state: DeltaBatchState): void {
+  const { host, entry } = state;
+  if (entry.clearing || host.entries.get(entry.sessionId) !== entry) {
+    disposeDeltaBatchState(state);
+    return;
+  }
+  const pending = state.pending;
+  if (!pending) {
+    disposeDeltaBatchState(state);
+    return;
+  }
+  state.pending = null;
+  state.pendingKey = null;
+  emitPushNow(host, entry, pending, true);
+  if (!entry.closed && !entry.clearing && host.entries.get(entry.sessionId) === entry) {
+    armDeltaBatchTimer(state);
+  } else {
+    disposeDeltaBatchState(state);
+  }
+}
+
+function handleDeltaPressureChange(level: PressureLevel): void {
+  if (activeDeltaBatches.size === 0) {
+    unsubscribeDeltaPressureIfIdle();
+    return;
+  }
+  if (level === 'normal') {
+    for (const state of [...activeDeltaBatches]) {
+      if (state.entry.clearing || state.host.entries.get(state.entry.sessionId) !== state.entry) {
+        disposeDeltaBatchState(state);
+        continue;
+      }
+      if (state.cooldownTimer) {
+        clearTimeout(state.cooldownTimer);
+        state.cooldownTimer = null;
+      }
+      if (state.pending) {
+        const pending = state.pending;
+        state.pending = null;
+        state.pendingKey = null;
+        emitPushNow(state.host, state.entry, pending, true);
+        if (!state.entry.closed && !state.entry.clearing && state.host.entries.get(state.entry.sessionId) === state.entry) {
+          armDeltaBatchTimer(state, GUI_DELTA_BATCH_MS);
+        } else {
+          disposeDeltaBatchState(state);
+        }
+      } else {
+        disposeDeltaBatchState(state);
+      }
+    }
+    return;
+  }
+  const delayMs = guiDeltaBatchIntervalMs(level);
+  for (const state of [...activeDeltaBatches]) {
+    if (state.cooldownTimer) armDeltaBatchTimer(state, delayMs);
+  }
+}
+
+export interface EntryToolCapFlushHook {
+  flush: (host: HostCore, entry: SessionEntry, materializeOnly: boolean) => void;
+  clear: () => void;
+}
+
+const entryToolCapHooks = new WeakMap<SessionEntry, Set<EntryToolCapFlushHook>>();
+
+export function registerEntryToolCapHook(entry: SessionEntry, hook: EntryToolCapFlushHook): void {
+  let set = entryToolCapHooks.get(entry);
+  if (!set) {
+    set = new Set();
+    entryToolCapHooks.set(entry, set);
+  }
+  set.add(hook);
+}
+
+export function unregisterEntryToolCapHook(entry: SessionEntry, hook: EntryToolCapFlushHook): void {
+  const set = entryToolCapHooks.get(entry);
+  if (!set) return;
+  set.delete(hook);
+  if (set.size === 0) entryToolCapHooks.delete(entry);
+}
+
+export function flushEntryToolCaps(host: HostCore, entry: SessionEntry, materializeOnly = false): void {
+  const set = entryToolCapHooks.get(entry);
+  if (!set || set.size === 0) return;
+  for (const hook of [...set]) {
+    hook.flush(host, entry, materializeOnly);
+  }
+}
+
+export function clearEntryToolCaps(entry: SessionEntry): void {
+  const set = entryToolCapHooks.get(entry);
+  if (!set || set.size === 0) return;
+  for (const hook of [...set]) {
+    hook.clear();
+  }
+  entryToolCapHooks.delete(entry);
+}
+
+function clearPendingDeltaPush(entry: SessionEntry): void {
+  clearEntryToolCaps(entry);
+  const state = deltaBatches.get(entry);
+  if (!state) return;
+  disposeDeltaBatchState(state);
+}
+
+/**
+ * 硬保序冲刷：在任何非 delta/tool-delta 事件、历史快照读取、会话结束/关闭前同步发射缓冲中的合并增量，
+ * 保证渲染层收到的事件顺序与 liveSeq 严格单调连续且无残留定时器。
+ */
+export function flushPendingDeltaPush(host: HostCore, entry: SessionEntry): boolean {
+  const state = deltaBatches.get(entry);
+  if (!state) return false;
+  const pending = state.pending;
+  disposeDeltaBatchState(state);
+  if (!pending || entry.clearing || entry.closed) return false;
+  emitPushNow(host, entry, pending, true);
+  return true;
+}
+
+function emitPushNow(
+  host: HostCore,
+  entry: SessionEntry | undefined,
+  payload: GuiWorkerPush,
+  isMessageEvent: boolean
+): void {
+  const enriched = entry
+    ? (() => {
+        // Any push can follow a mutation to the live entry (metadata pushes are
+        // emitted alongside message edits and may be delivered with no window).
+        // Advance the validator before broadcasting so a later cold read cannot
+        // incorrectly reuse a pre-push messagesVersion.
+        advanceGuiMessagesVersion(entry);
+        if (!isMessageEvent) return payload;
+        const liveSeq = advanceGuiLiveSequence(entry);
+        return { ...payload, messagesVersion: guiMessagesVersion(entry), liveSeq };
+      })()
+    : payload;
+  try {
+    host.ctx.getWindow()?.webContents.send('agentSession:event', enriched);
+  } catch {
+    /* 窗口可能已销毁 */
+  }
+  // 辅助应用窗口（扩展独立窗口）里的 AI 侧栏共用同一会话流。
+  try {
+    host.ctx.sendToAuxiliaryRenderers('agentSession:event', enriched);
+  } catch {
+    /* 同上 */
+  }
+  for (const cb of host.pushSubs) {
+    try {
+      cb(enriched);
+    } catch (e) {
+      console.error('[agentSession] push subscriber failed', e);
+    }
+  }
+}
+
+function enqueueDeltaPush(host: HostCore, entry: SessionEntry, payload: BatchableDeltaPayload): void {
+  const key = deltaBatchKey(payload);
+  let state = deltaBatches.get(entry);
+  if (!state) {
+    // Leading edge：首条增量 0ms 延迟立即发出，同时开启短窗口合批冷却
+    state = { host, entry, cooldownTimer: null, pending: null, pendingKey: null };
+    deltaBatches.set(entry, state);
+    armDeltaBatchTimer(state);
+    emitPushNow(host, entry, payload, true);
+    if (entry.closed || entry.clearing || host.entries.get(entry.sessionId) !== entry) {
+      if (deltaBatches.get(entry) === state) disposeDeltaBatchState(state);
+    }
+    return;
+  }
+  if (state.pending && state.pendingKey !== key) {
+    // 切换 messageId / partIndex / deltaKind / toolId 前必须先同步冲刷旧增量保序
+    const prev = state.pending;
+    state.pending = null;
+    state.pendingKey = null;
+    emitPushNow(host, entry, prev, true);
+    if (deltaBatches.get(entry) !== state) {
+      if (entry.closed || entry.clearing || host.entries.get(entry.sessionId) !== entry) {
+        emitPushNow(host, entry, payload, true);
+        return;
+      }
+      state = { host, entry, cooldownTimer: null, pending: null, pendingKey: null };
+      deltaBatches.set(entry, state);
+    }
+  }
+  // 即使新增量暂缓于短合批窗口，也立即推进 messagesVersion，防止并发冷读误复用旧快照
+  advanceGuiMessagesVersion(entry);
+  if (state.pending && state.pendingKey === key) {
+    state.pending = { ...state.pending, delta: state.pending.delta + payload.delta };
+  } else {
+    state.pending = { ...payload };
+    state.pendingKey = key;
+  }
+  if (state.pending.delta.length >= MAX_BATCHED_DELTA_CHARS) {
+    const oversized = state.pending;
+    state.pending = null;
+    state.pendingKey = null;
+    emitPushNow(host, entry, oversized, true);
+    armDeltaBatchTimer(state);
+    return;
+  }
+  if (!state.cooldownTimer) armDeltaBatchTimer(state);
+}
 
 export function getDriver(host: HostCore, runtimeId: string): GuiRuntimeDriver | undefined {
   return host.drivers.get(runtimeId);
@@ -89,36 +365,19 @@ export function push(
       return;
     }
   }
-  const enriched = entry
-    ? (() => {
-        // Any push can follow a mutation to the live entry (metadata pushes are
-        // emitted alongside message edits and may be delivered with no window).
-        // Advance the validator before broadcasting so a later cold read cannot
-        // incorrectly reuse a pre-push messagesVersion.
-        advanceGuiMessagesVersion(entry);
-        if (!isMessageEvent) return payload;
-        const liveSeq = advanceGuiLiveSequence(entry);
-        return { ...payload, messagesVersion: guiMessagesVersion(entry), liveSeq };
-      })()
-    : payload;
-  try {
-    host.ctx.getWindow()?.webContents.send('agentSession:event', enriched);
-  } catch {
-    /* 窗口可能已销毁 */
-  }
-  // 辅助应用窗口（扩展独立窗口）里的 AI 侧栏共用同一会话流。
-  try {
-    host.ctx.sendToAuxiliaryRenderers('agentSession:event', enriched);
-  } catch {
-    /* 同上 */
-  }
-  for (const cb of host.pushSubs) {
-    try {
-      cb(enriched);
-    } catch (e) {
-      console.error('[agentSession] push subscriber failed', e);
+  if (entry && (payload.kind === 'delta' || payload.kind === 'tool-delta')) {
+    if (entry.closed || entry.clearing) {
+      clearPendingDeltaPush(entry);
+      emitPushNow(host, entry, payload, true);
+      return;
     }
+    enqueueDeltaPush(host, entry, payload);
+    return;
   }
+  if (entry) {
+    flushPendingDeltaPush(host, entry);
+  }
+  emitPushNow(host, entry, payload, isMessageEvent);
 }
 
 export function log(host: HostCore, entry: SessionEntry, level: 'info' | 'warn' | 'error', msg: string): void {
@@ -145,6 +404,7 @@ export function applyInjectQueueChange(
 
 export function syncEntry(host: HostCore, entry: SessionEntry): void {
   if (entry.eventWriteFlush) return;
+  flushEntryToolCaps(host, entry, true);
   const start = Math.max(0, entry.messages.length - GUI_SYNC_TAIL_SIZE);
   push(host, {
     kind: 'sync',
@@ -313,5 +573,14 @@ export function cancelStreamingPersist(host: HostCore, sessionId: string): void 
   if (timer) {
     clearTimeout(timer);
     host.streamPersistTimers.delete(sessionId);
+  }
+  const entry = host.entries.get(sessionId);
+  if (entry) {
+    if (entry.clearing || entry.closed) {
+      clearPendingDeltaPush(entry);
+    } else {
+      flushEntryToolCaps(host, entry, false);
+      flushPendingDeltaPush(host, entry);
+    }
   }
 }

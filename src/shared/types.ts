@@ -1443,6 +1443,16 @@ export interface CapabilitiesView {
 export interface PtyDataEvent {
   sessionId: string;
   data: string;
+  /** 进程代际与单调字符区间：渲染层重挂回填快照后按区间去重，避免积压帧重复写入 */
+  generation?: string;
+  startOffset?: number;
+  endOffset?: number;
+}
+
+export interface PtyBufferSnapshot {
+  data: string;
+  generation: string;
+  endOffset: number;
 }
 
 export interface PtyExitEvent {

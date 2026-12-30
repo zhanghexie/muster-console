@@ -429,6 +429,7 @@ const api = {
     resize: (sessionId: string, cols: number, rows: number) =>
       ipcRenderer.send('pty:resize', sessionId, cols, rows),
     getBuffer: forward<[sessionId: string], string>('pty:getBuffer', 1),
+    getSnapshot: forward<[sessionId: string], import('../shared/types').PtyBufferSnapshot | undefined>('pty:getSnapshot', 1),
     hostQuestions: forward<[sessionId: string], import('../shared/ipcEvents').IpcEventMap['pty:hostQuestions']['records']>('pty:hostQuestions', 1),
     answerHostQuestion: forward<[sessionId: string, questionId: string, action: 'answer' | 'abort', answers?: ChatUserQuestionView['answers']], { ok: boolean }>('pty:answerHostQuestion', 4)
   },

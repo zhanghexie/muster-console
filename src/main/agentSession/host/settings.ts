@@ -33,7 +33,7 @@ import type { GuiUsageView } from '../../../shared/guiContextUsage';
 import { t } from '../../../shared/i18n';
 import type { HostCore, SessionEntry } from './internal';
 import { resolveAutomaticApprovals } from './approvals';
-import { getDriver, log, persistEntry, push, syncEntry } from './base';
+import { flushEntryToolCaps, flushPendingDeltaPush, getDriver, log, persistEntry, push, syncEntry } from './base';
 import { historyUsage, providerThinkingConfigured, providerThinkingConfiguredFor, usageModelSelectionKey } from './usage';
 import { send } from './messaging';
 import { guiLiveSequence, guiMessagesVersion } from './messagesVersion';
@@ -469,6 +469,12 @@ export function getHistory(
 ): GuiWorkerHistoryResponse | null {
   const entry = host.entries.get(sessionId);
   if (entry) {
+    // 快照读取前同步排空待发增量与截断工具尾刷，确保返回的 messages 与 liveSeq 严格一致，
+    // 避免渲染层中途挂载拿到含待发内容的快照后又收到同一批延迟 delta 造成重复拼接。
+    if (!opts?.light && !entry.closed && !entry.clearing) {
+      flushEntryToolCaps(host, entry, false);
+      flushPendingDeltaPush(host, entry);
+    }
     const messagesVersion = guiMessagesVersion(entry);
     const metadata=entryHistoryMetadata(host,entry);
     // The file-change tracker can mutate shared summary arrays across awaits before its final push.
@@ -578,6 +584,10 @@ export function getHistoryRange(
       total: range.total,
       hasEarlier: range.hasEarlier
     };
+  }
+  if (!entry.closed && !entry.clearing) {
+    flushEntryToolCaps(host, entry, false);
+    flushPendingDeltaPush(host, entry);
   }
   const {start,end}=resolveChatHistoryWindow(entry.messages,before,limit,targetMessageId),messages=entry.messages.slice(start,end);
   const metadata=host.store.metadataForMessages(sessionId,messages);

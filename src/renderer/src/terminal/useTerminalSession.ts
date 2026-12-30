@@ -40,10 +40,13 @@ import {
   type TerminalPadTheme
 } from '../../../shared/terminalPadBg';
 import {
+  dedupPtyDataChunk,
   registerTerminalCapture,
   unregisterTerminalCapture,
   registerTerminalPaste,
-  subscribePtyData
+  subscribePtyData,
+  type PtyDataMeta,
+  type PtyReplayCursor
 } from '../terminalRegistry';
 
 export type TerminalScanPoint = { x: number; y: number };
@@ -582,15 +585,46 @@ export function useTerminalSession({
     let outputState: TerminalOutputState = 'loading';
     let replaying = false;
     let replayResize: { dispose(): void } | undefined;
+    let snapshotSettled = false;
+    const replayCursor: PtyReplayCursor = {};
+    const bufferedFrames: Array<{ data: string; meta?: PtyDataMeta }> = [];
+    const writeLiveFrame = (data: string, meta?: PtyDataMeta): void => {
+      const slice = dedupPtyDataChunk(data, meta, replayCursor);
+      if (slice) term.write(slice);
+    };
+    const drainBufferedFrames = (): void => {
+      if (snapshotSettled) return;
+      snapshotSettled = true;
+      for (const frame of bufferedFrames.splice(0)) {
+        writeLiveFrame(frame.data, frame.meta);
+      }
+    };
     const reportOutputState = (next: TerminalOutputState): void => {
       if (termRef.current !== term || next === outputState || outputState === 'ready') return;
       outputState = next;
       onOutputStateChange?.(next);
     };
-    void window.api.pty.getBuffer(sessionId).then((buf) => {
+    const snapshotPromise: Promise<{ data: string; generation?: string; endOffset?: number } | undefined> =
+      typeof window.api.pty.getSnapshot === 'function'
+        ? window.api.pty.getSnapshot(sessionId)
+        : window.api.pty.getBuffer(sessionId).then((data) => (data ? { data } : undefined));
+    void snapshotPromise.then((snap) => {
       if (termRef.current !== term) return;
-      if (!buf) { reportOutputState('empty'); return; }
-      if (!linkSessionId) { term.write(buf); return; }
+      if (snap?.generation !== undefined && typeof snap.endOffset === 'number') {
+        replayCursor.generation = snap.generation;
+        replayCursor.endOffset = snap.endOffset;
+      }
+      const buf = snap?.data;
+      if (!buf) {
+        reportOutputState('empty');
+        drainBufferedFrames();
+        return;
+      }
+      if (!linkSessionId) {
+        term.write(buf);
+        drainBufferedFrames();
+        return;
+      }
       // ConPTY reprints the whole screen after a resize. Replay those frames at
       // their recorded size before fitting the terminal to the current panel.
       replaying = true;
@@ -610,9 +644,13 @@ export function useTerminalSession({
         term.options.windowOptions = windowOptions;
         replaying = false;
         reportOutputState('empty');
+        drainBufferedFrames();
         scheduleFitRef.current?.(true);
       });
-    }).catch(() => reportOutputState('unavailable'));
+    }).catch(() => {
+      reportOutputState('unavailable');
+      drainBufferedFrames();
+    });
 
     const onDataDisp = term.onData((data) => {
       window.api.pty.input(sessionId, data);
@@ -943,9 +981,13 @@ export function useTerminalSession({
     const onTermScroll = term.onScroll(() => onScroll());
 
     // pty:data 走 terminalRegistry 单一分发器（按 sessionId 派发），
-    // 不再每个常驻 TerminalView 全量监听再自过滤
-    const offData = subscribePtyData(sessionId, (data) => {
-      term.write(data);
+    // 不再每个常驻 TerminalView 全量监听再自过滤；快照就绪前暂存并在回填后按区间去重
+    const offData = subscribePtyData(sessionId, (data, meta) => {
+      if (!snapshotSettled) {
+        if (bufferedFrames.length < 4096) bufferedFrames.push({ data, meta });
+        return;
+      }
+      writeLiveFrame(data, meta);
     });
     const offExit = window.api.on('pty:exit', (p: { sessionId: string; exitCode: number }) => {
       if (p.sessionId === sessionId && !linkSessionId) {

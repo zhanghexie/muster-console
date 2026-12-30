@@ -218,6 +218,7 @@ export class Orchestrator implements OrchestratorHost {
   }
 
   getHistory(workspaceId = this.workspaceId): ChatMessage[] {
+    eventBus.flushPendingTokens(this, workspaceId, true);
     return this.ensureBucket(workspaceId).display;
   }
 
@@ -232,6 +233,8 @@ export class Orchestrator implements OrchestratorHost {
   getHistoryRange(workspaceId = this.workspaceId, before?: number, limit = CHAT_HISTORY_PAGE_SIZE, targetMessageId?: string,
     scope: SchedulerHistoryScope = 'foreground'): import('../../shared/chatSurface').ChatHistoryPage {
     const bucket = this.buckets.get(workspaceId);
+    // 读取快照前先排空该工作区暂缓中的 token，保证返回 display 与 eventSeq 严格对齐、中途挂载不重复拼接
+    if (bucket) eventBus.flushPendingTokens(this, workspaceId, true);
     let page: import('../../shared/chatSurface').ChatHistoryPage;
     if (!bucket) page = buckets.getColdHistoryRange(this, workspaceId, before, limit, targetMessageId, scope);
     else if (scope === 'foreground') page = schedulerForegroundHistoryPage(bucket.display, before, limit, targetMessageId);
