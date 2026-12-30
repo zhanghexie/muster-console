@@ -6,7 +6,7 @@ import { app, ipcMain, Notification } from 'electron';
 import { handle, ipcCaller, isDesktopMainFrame } from './handle';
 import type { AppContext } from '../context';
 import { t } from '../../shared/i18n';
-import { listShellProfiles } from '../shell/profiles';
+import { listShellProfilesAsync } from '../shell/profiles';
 import { pickBgShellProfile } from '../shell/bgLaunch';
 import type { ShellEnvInfo } from '../../shared/types';
 import { detectGitBashPath, getManualGitBashPath } from '../shell/profiles';
@@ -347,12 +347,12 @@ export function registerSessionIpc(ctx: AppContext): void {
       return { ok: false, message: typeof message === 'string' ? localizeMailboxUserText(message) : message };
     }
   });
-  handle('shell:listProfiles', () => listShellProfiles());
+  handle('shell:listProfiles', () => listShellProfilesAsync());
   // 设置页与后台任务共用选档逻辑，Git Bash 路径仅在 Windows 上检查。
-  handle('shell:getInfo', (): ShellEnvInfo => {
+  handle('shell:getInfo', async (): Promise<ShellEnvInfo> => {
     const isWindows = process.platform === 'win32';
     const manual = isWindows ? getManualGitBashPath() ?? '' : '';
-    const profiles = listShellProfiles();
+    const profiles = await listShellProfilesAsync();
     const bgShellMode = ctx.config.get().shell?.bgShellMode ?? 'auto';
     return {
       platform: process.platform,
@@ -470,4 +470,5 @@ export function registerSessionIpc(ctx: AppContext): void {
     ctx.pty.resize(sessionId, cols, rows);
   });
   handle('pty:getBuffer', (_e, sessionId: string) => ctx.pty.getBuffer(sessionId));
+  handle('pty:getSnapshot', (_e, sessionId: string) => ctx.pty.getBufferSnapshot(sessionId));
 }

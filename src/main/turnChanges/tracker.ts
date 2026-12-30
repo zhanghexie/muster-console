@@ -38,6 +38,8 @@ export class TurnChangeTracker {
   readonly capture: PathCapture;
   readonly ready: Promise<void>;
   private readonly touched = new Map<string, { abs: string; physical: string; existed: boolean }>();
+  private readonly touchedLower = new Map<string, Array<{ abs: string; physical: string; existed: boolean }>>();
+  private readonly canonicalCache = new Map<string, { physical: string; existed: boolean }>();
   private readonly operations = new Set<Promise<unknown>>();
   private readonly toolOperations = new Map<string, Promise<void>>();
   private readonly trustedTools = new Set<string>();
@@ -59,18 +61,58 @@ export class TurnChangeTracker {
   noteRootFailure(text: string): void { this.warn(text); }
   markExecutionStarted(): void { this.executionStarted = true; }
 
+  private resolveCanonical(abs: string, intended: string): { physical: string; existed: boolean } {
+    const cacheKey = abs.replace(/\\/g, '/');
+    const captured = this.capture.files.get(abs);
+    if (captured) {
+      // PathCapture.include only records paths that already passed checkedPath + readImageAsync
+      // (which verified fs.promises.realpath(abs) === intended when the file existed).
+      const resolved = { physical: intended, existed: captured.before !== null };
+      this.canonicalCache.set(cacheKey, resolved);
+      return resolved;
+    }
+    const cached = this.canonicalCache.get(cacheKey);
+    if (cached) return cached;
+    let physical = intended;
+    let existed = false;
+    try {
+      physical = fs.realpathSync.native(abs);
+      existed = true;
+    } catch {
+      /* absent paths are matched conservatively */
+    }
+    const resolved = { physical, existed };
+    this.canonicalCache.set(cacheKey, resolved);
+    return resolved;
+  }
+
+  private recordTouch(entry: { abs: string; physical: string; existed: boolean }): void {
+    this.touched.set(entry.physical, entry);
+    const lower = entry.physical.toLowerCase();
+    const bucket = this.touchedLower.get(lower);
+    if (!bucket) {
+      this.touchedLower.set(lower, [entry]);
+      return;
+    }
+    const index = bucket.findIndex(item => item.physical === entry.physical);
+    if (index >= 0) bucket[index] = entry;
+    else bucket.push(entry);
+  }
+
   private touch(abs: string): void {
     const intended = physicalFile(this.roots, abs);
     if (!intended) return;
-    let physical = intended, existed = false;
-    try { physical = fs.realpathSync.native(abs); existed = true; } catch { /* absent paths are matched conservatively */ }
+    const { physical, existed } = this.resolveCanonical(abs, intended);
     const key = physical.replace(/\\/g, '/');
-    this.touched.set(key, { abs, physical: key, existed });
+    const lowerKey = key.toLowerCase();
+    this.recordTouch({ abs, physical: key, existed });
     for (const other of this.service.active) {
-      const otherTouch = [...other.touched.values()].find(item => item.physical === key ||
-        ((!item.existed || !existed) && item.physical.toLowerCase() === key.toLowerCase()));
+      if (other === this || other.finished) continue;
+      const otherTouch = other.touched.get(key) ?? other.touchedLower.get(lowerKey)?.find(
+        item => !item.existed || !existed
+      );
       const otherAbs = otherTouch?.abs;
-      if (other === this || !otherAbs || other.finished) continue;
+      if (!otherAbs) continue;
       for (const [tracker, target] of [[this, abs], [other, otherAbs]] as const) {
         const file = tracker.capture.files.get(target);
         if (file) { file.safe = false; file.reason = TURN_FILE_COLLISION; }

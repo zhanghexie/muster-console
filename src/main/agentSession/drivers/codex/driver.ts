@@ -15,7 +15,7 @@ import type {
 } from '../../types';
 import { GuiDeliveryError } from '../../types';
 import { AsyncEventQueue } from '../eventQueue';
-import { resolveCodexExecutable, resolveUserCodexExecutable } from './executable';
+import { resolveCodexExecutableAsync, resolveUserCodexExecutable, resolveUserCodexExecutableAsync } from './executable';
 import type { CodexClientHandle, CodexThreadEvent, CodexThreadHandle, CodexThreadOptions } from './protocol';
 import { createCodexAppServerClient, type CodexAppServerClientOptions } from './appServerTransport';
 import { codexHomeOf, sameCodexHome } from './nativeRpc';
@@ -138,7 +138,7 @@ export class CodexRuntimeDriver implements GuiRuntimeDriver {
   readonly nativeHistory: NonNullable<GuiRuntimeDriver['nativeHistory']> = {
     describe: session => describeCodexHistory(session, scrubCodexSpawnEnv(process.env)),
     update: async (session, action) => {
-      const executable = (await (this.deps.resolveExecutable ?? resolveCodexExecutable)()).executable;
+      const executable = (await (this.deps.resolveExecutable ?? resolveCodexExecutableAsync)()).executable;
       if (!executable) throw new Error(t('未找到 Codex CLI，无法同步会话历史。'));
       await updateCodexHistory(session, action, executable, scrubCodexSpawnEnv(process.env));
     }
@@ -159,8 +159,15 @@ export class CodexRuntimeDriver implements GuiRuntimeDriver {
 
   private readonly nativeCatalogs = new ModelCatalogCache<CodexConfigCatalog>('codex-native-config');
 
+  async prewarmNativeConfigVersion(): Promise<void> {
+    await resolveUserCodexExecutableAsync();
+  }
+
   nativeConfigVersion(): string {
-    return nativeExecutableVersion(resolveUserCodexExecutable(), `codex-app-server-0.167:${codexHomeOf(scrubCodexSpawnEnv(process.env))}`);
+    return nativeExecutableVersion(
+      resolveUserCodexExecutable({ allowSyncPathLookup: false }),
+      `codex-app-server-0.167:${codexHomeOf(scrubCodexSpawnEnv(process.env))}`
+    );
   }
 
   private nativeCatalogKey(cwd: string, executable: string, env: Record<string, string>): string {
@@ -170,7 +177,7 @@ export class CodexRuntimeDriver implements GuiRuntimeDriver {
 
   async describeNativeConfig({ cwd, refresh }: { cwd: string; refresh?: boolean }): Promise<NativeConfigState> {
     try {
-      const executable = this.deps.resolveExecutable ? await this.deps.resolveExecutable() : await resolveCodexExecutable();
+      const executable = this.deps.resolveExecutable ? await this.deps.resolveExecutable() : await resolveCodexExecutableAsync();
       if (!executable.ok || !executable.executable) throw new Error('Codex app-server executable unavailable.');
       const env = scrubCodexSpawnEnv(process.env);
       const key = this.nativeCatalogKey(cwd, executable.executable, env);
@@ -190,7 +197,7 @@ export class CodexRuntimeDriver implements GuiRuntimeDriver {
   }
 
   async captureWorkerPermission({ cwd, nativeConfig }: { cwd: string; nativeConfig: NonNullable<GuiDriverConnectInput['nativeConfig']> }): Promise<string> {
-    const executable = await (this.deps.resolveExecutable ?? resolveCodexExecutable)();
+    const executable = await (this.deps.resolveExecutable ?? resolveCodexExecutableAsync)();
     if (!executable.ok || !executable.executable) throw new Error('Codex app-server executable unavailable.');
     const env = scrubCodexSpawnEnv(process.env);
     return queryCodexWorkerPermission(executable.executable, cwd, env, raw => {
@@ -203,7 +210,7 @@ export class CodexRuntimeDriver implements GuiRuntimeDriver {
   async probe(): Promise<GuiRuntimeProbeResult> {
     const exeInfo = this.deps.resolveExecutable
       ? await this.deps.resolveExecutable()
-      : await resolveCodexExecutable();
+      : await resolveCodexExecutableAsync();
     if (!exeInfo.ok) {
       return {
         status: 'not_installed',
@@ -242,7 +249,7 @@ export class CodexRuntimeDriver implements GuiRuntimeDriver {
     const log = input.log;
     const exeInfo = this.deps.resolveExecutable
       ? await this.deps.resolveExecutable()
-      : await resolveCodexExecutable();
+      : await resolveCodexExecutableAsync();
     if (!exeInfo.ok) {
       throw new Error(
         '未找到本机 Codex 安装。Codex（GUI）依赖你自己的 Codex CLI（订阅/API 鉴权）：请安装 codex 后重试'

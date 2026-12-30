@@ -1,11 +1,35 @@
 import type { SessionMeta } from '../../../shared/types';
 import type { NativeConfigIdentity, NativeConfigSnapshot, NativeConfigState } from '../../../shared/nativeSessionConfig';
 import { sameNativeConfigIdentity } from '../../../shared/nativeSessionConfig';
+import { resolveUserCodexExecutableAsync } from '../drivers/codex/executable';
 import { getDriver, push } from './base';
 import type { HostCore, SessionEntry } from './internal';
 
 let revision = 0;
 export function nextNativeConfigRevision(): number { return ++revision; }
+
+export async function prewarmNativeConfigIdentity(
+  host: HostCore,
+  session: Pick<SessionMeta, 'runtime' | 'piModeId'>
+): Promise<void> {
+  const runtimeId = session.runtime ?? '';
+  const driver = getDriver(host, runtimeId) as (ReturnType<typeof getDriver> & {
+    prewarmNativeConfigVersion?: () => Promise<void>;
+  }) | undefined;
+  if (driver?.prewarmNativeConfigVersion) {
+    await driver.prewarmNativeConfigVersion();
+  } else if (runtimeId === 'codex-gui') {
+    await resolveUserCodexExecutableAsync();
+  }
+}
+
+export async function nativeConfigIdentityAsync(
+  host: HostCore,
+  session: Pick<SessionMeta, 'runtime' | 'piModeId' | 'cwd' | 'workspaceId' | 'sourceRoot'>
+): Promise<NativeConfigIdentity> {
+  await prewarmNativeConfigIdentity(host, session);
+  return nativeConfigIdentity(host, session);
+}
 
 export function nativeConfigIdentity(host: HostCore, session: Pick<SessionMeta, 'runtime' | 'piModeId' | 'cwd' | 'workspaceId' | 'sourceRoot'>): NativeConfigIdentity {
   const runtimeId = session.runtime ?? '';
