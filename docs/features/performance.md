@@ -221,7 +221,7 @@
 
 真机最大会话历史 2.93MB 是 **4 条消息 / 277 工具卡 / 工具输出 2.29MB** 撑出来的——**体量随工具输出字节增长，不是消息条数**。每次 sync 渲染层固定开销实测 3.39ms（`structuredClone` 2.94 + 全量 `guiChatMessageEqual` 0.46），主进程另有同量克隆；一个回合推 554 次（每工具 start/result 各一次）≈ 1.9s 渲染层主线程。
 
-同一回合的工具卡都挂在同一条 assistant 消息上，按 `messageId` 推送仍要克隆其中所有工具卡。因此 host 的 tool-start / tool-result 走 `syncPart`，只推送 `{messageId, partIndex, part}`。计划卡、审批、提问、排队和错误会改变消息级状态，有时还会同时更新多条消息，例如挂出计划卡时取消上一张卡的激活状态。这些变化继续走 `sync`，让渲染层一次应用一致的消息快照。当前 `syncEntry` 最多推送尾部 120 条消息，并携带总数和分页位置。
+同一回合的工具卡都挂在同一条 assistant 消息上，按 `messageId` 推送仍要克隆其中所有工具卡。因此 host 的 tool-start / tool-result 走 `syncPart`，只推送 `{messageId, partIndex, part}`；高频 `tool-progress` 走 `syncToolDelta`（`kind: 'tool-delta'`），仅发送新增字节并在渲染层 rAF 合批；单消息元数据变化（`turnChanges` 生命周期/碰撞/回退与 `engineInputRef`）走 `syncMessageMeta`（`kind: 'message-meta'`），不再触发整窗全量同步。计划卡、审批、提问、排队和错误仍走 `sync`，让渲染层一次应用一致的消息快照。当前 `syncEntry` 最多推送尾部 120 条消息，并携带总数和分页位置。
 
 渲染层用共享纯函数 `applyGuiMessagePart`（`shared/guiWorker.ts`，与 `applyGuiMessageDelta` 同族）：只换目标消息与目标 part 的引用，其余保持原引用（行级 memo 前提）；**消息不存在或 partIndex 跳号一律返回 null → surface `resync()` 回退全量拉取**，静默丢一个 part 就是工具卡永久缺块或永远停在「进行中」。回归 `test/gui-part-push.mjs`。
 
@@ -802,6 +802,22 @@ Android 首页底栏在拖动、回弹和静止时使用同一个轻透色层。
 暂停取样后，提交绘制到交换缓冲这一段的中位数从 62.85 毫秒回落至 30.61 毫秒，旧包同指标为 30.97 毫秒。按住手指抓到的画面显示页面和指示器均已移动，松手后两者一起到达目标位置。该环境的帧时数据反映模拟器渲染耗时，实体手机的呈现帧率待实测。 [Android 帧统计](https://developer.android.com/tools/dumpsys#TestUI)
 
 固定色层后，在同一模拟器的底栏空白区取样。浅色拖动中间帧的横带明暗差从 14 个灰阶降到 2 个，与拖动前后相同。深色拖动中间帧差为 1 个灰阶。两种主题均用按住手指的中间帧确认页签指示器已经移动。
+
+## 34. 长会话交互、保活隔离与主进程增量推送（2026-12-28）
+
+针对长会话滚动、回合切换、后台多 Worker 并行保活、折叠工具卡、长 Markdown 流式输出、Ctrl+F 高亮与高频工具流推送的 9 项结构性优化：
+
+1. **分页结构引用稳定**：`PageMapCoordinator` 按结构 `version` 与内容 `payloadVersion` 双版本缓存 `getSnapshot` / `loadedSlots` / `getPageState`；`updatePayloads` 仅刷新快照载荷而不使结构 `pageState` / `slots` 失效。`agentSessionSurface` 与 `orchestratorSurface` 直接复用该引用，流式增量不再击穿 `ChatTranscript` 的 `transcriptRows` 与 100ms 节流。
+2. **虚拟化滚动热路径与缓存隔离**：`measuredVirtualizer` 导出预编译前缀和 `VirtualHeightModel`（O(log N) 窗口计算）；`ChatTranscript` 虚拟化滚动增加 `VIRTUAL_SCROLL_HYSTERESIS=8` 行滞回死区，缓冲安全期内仅更新锚点、不触发 `setVirtualTick` 全窗重算；空查找态短路 `paintFindMarks` DOM 扫描；虚拟行 `ResizeObserver` 按类名缓存 margin；三份映射/行缓存剪枝仅在 `displayMessages` 引用变化时执行。
+3. **行级元素缓存解耦 `busy` 与批注**：`ChatTranscript` 将 `notes` 按 `messageId` 分组复用（无批注共享 `EMPTY_TRANSCRIPT_NOTES`），改动单条批注不再击穿其他行；`onFork` 改为跨 `busy` 稳定回调配合 `.chat-list[data-busy="1"] .chat-hoverbar-fork` CSS 隐藏，回合起止不再全窗重渲普通消息行。
+4. **保活隐藏冻结与 `SessionSlice` 广播隔离**：`store.tsx` 提供稳定 `SessionQueryContext` 与精细选择器（`useSessionSelector` / `useActiveSessionId` / `useSessionsWhen`）；`CenterPanel` 缓存分屏样式对象；`AgentChatView` 向 `ChatSurfaceView` 透传 `live={visible}`，`live=false` 退订 `surface.subscribe` 冻结后台渲染；`ChatSurfaceView` / `SessionComposer` / `AgentComposer` / `useComposerSlashMenu` / `SchedulerConversation` 摘除高频全量 `useSessionStore()` 订阅，修复 `onFileLink` 冗余 `activeId` 依赖并对外部引擎 `nativeSettings` 做 `useMemo`。
+5. **折叠工具卡与工具栈懒计算**：`ChatMessageView` 拆分 `presentToolSummary` 与 `presentToolDetails`，大 JSON 格式化、`buildReplaceDiffText` 与 `uiWidget` 移入展开后才挂载的 `ToolCallDetails`；折叠态 `ToolCallStack` 零渐进挂载 rAF、零子卡片分配。
+6. **Markdown 流式块级分片与路径链接同步快路径**：`MarkdownBody` 超过 320 字符的流式正文按顶层安全空行切分 `splitStreamingMarkdownBlocks`（遇未闭合围栏/公式/列表/引用/HTML 或引用式链接退回整段），前置已完成块经 `React.memo` 跳过重解析；`ChatMarkdownBody` 对已预热的 `existsCache` 走同步快路径，虚拟滚入或切回首帧免一次异步重渲。
+7. **查找高亮改走 CSS Custom Highlight API**：`chatFindHighlight` 在支持的 Chromium 中将非活动命中注册进 `CSS.highlights('chat-find')`（配 `::highlight(chat-find)` 样式），仅单条活动命中包 `<mark class="chat-find-hit is-active">`，多面板分 root 隔离并自动清理，无 API 时回退逐处 `<mark>`。
+8. **输入条高度变化隔离重排**：`agent-chat.css` 在 `.chat-list > *` / `.trace-scroll > *` / `.agent-chat-composer-wrap` 处重置 `--composer-overlay-h` / `--chat-sb` / `--chat-content-inset` 阻断自定义属性向消息子树继承；`ChatSurfaceView` 同宽高度变化跳过滚动条槽宽重测。
+9. **主进程 `tool-delta` 与 `message-meta` 增量通道**：`GuiWorkerPush` 新增 `tool-delta` 与 `message-meta`；`appendToolProgress` 改走增量 `syncToolDelta`（渲染层 rAF 合批）；`turnChanges` 生命周期/碰撞/回退与 `engineInputRef` 改走单消息 `syncMessageMeta`，`TurnReviewPanel` 同步响应。
+
+**验证范围与边界**：新增/更新回归测试覆盖全部 9 项（`test/unit/{page-map-coordinator,chat-transcript-perf,chat-surface-isolation,chat-tool-lazy,markdown-streaming-blocks,chat-find-highlight,agent-session-snapshot-stability,turn-review}.spec.*` 与 `test/gui-part-push.mjs`、`test/turn-changes-*.mjs`），`npm test`（日常抽样+改动闭包 39/39）、`npm run test:audit`（22/22）及 `tsconfig.{web,test,test-node}.json` 在 Windows 模拟/单测环境通过；未进行真实 Electron 生产帧率采样，macOS/Linux 真机未实测。
 
 ## 设计初衷（2026-10-26 与用户定稿）
 
