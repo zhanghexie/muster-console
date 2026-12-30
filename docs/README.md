@@ -112,7 +112,7 @@
 | [features/pi-modes.md](features/pi-modes.md) | **Pi 创造模式（自定义模式）**：pi 会话 22 个可定制维度全量开放（persona/工具面/思考档/钉模型/硬守卫/回合注入/输入变换/上下文瘦身/自定义扩展/模型循环/piSettings 透传）；内置 creator + modes.* 创作工具落盘即可选；空白期锁语义 |
 | [features/agent-apps.md](features/agent-apps.md) | **调度手机应用**：Channel 收发及旧邮箱与飞书迁移、黄色 Lumia/WP UI、工具与人工共用业务、后台通知、应用 SDK 与自制页面 |
 | [features/background-tasks.md](features/background-tasks.md) | **后台任务**：pi 派后台子代理/后台终端/定时唤醒（bgtasks.* 工具）；输入框胶囊 + 上弹面板（子代理视图与主聊天同构无输入条、终端真 xterm 可介入）；完成通知路由（唤醒/引擎前缀摘要） |
-| [features/node-repl.md](features/node-repl.md) | **node-repl 持久代码执行（S2.2/T2）**：每会话持久执行内核跑在独立 worker_threads Worker（跨调用 globalThis）；generation 单调防 ABA；超时/取消由主进程 terminate 硬杀并重建上下文（不静默，同步/异步死循环均可杀）；会话关闭/退出释放；工具面 node_repl.js（用户语言 title） |
+| [features/node-repl.md](features/node-repl.md) | **node-repl 持久代码执行（S2.2/T2）**：每会话持久执行内核运行在独立子进程中（跨调用 globalThis）；generation 单调防 ABA；超时/取消由主进程 terminate 硬杀并重建上下文（不静默，同步/异步死循环均可杀）；会话关闭/退出释放；工具面 node_repl.js（用户语言 title） |
 | [features/core-context-compression.md](features/core-context-compression.md) | **Core 上下文压缩**：已消费结果的原位摘录、跨代检查点和当前分支证据取回 |
 | [features/model-request-viewer.md](features/model-request-viewer.md) | **模型请求录制**：Core 会话、扩展 AI 侧栏与调度共用 `/record-requests` 和「录制中」入口，查看实际 HTTP 正文、对照 Core 压缩来源并导出原始请求 ZIP |
 | [features/trajectory-view.md](features/trajectory-view.md) | **Harness 透明模式**：通过 GUI 会话顶栏菜单在用户气泡中预览已发送的文本，隐藏宿主自动说明，并按引擎支持显示注入快照、插话、模型调用计量和压缩点 |

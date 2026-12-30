@@ -14,6 +14,7 @@
 - **超时/取消契约**：单次执行缺省 60s / 上限 120s（`resolveNodeReplTimeoutMs` 钳制）。
   触发即 kernel reset，结果明示「上下文已重建」（不静默重建，防模型连环 ReferenceError）；若底层进程树回收失败则显式标明 `kernelReset: false` 与失败原因。
 - **并发串行化**：同一会话的并发 run 排队执行（共享全局不互相污染）；下一次 run 先等待旧 generation 的真实 terminate 结果，避免两个内核重叠。
+- **空闲与恢复**  执行和回收时同时引用子进程及 IPC 通道。一次执行结束后，空闲内核保留连接和上下文，同时解除两处事件循环引用。宿主没有其他工作时可以自然退出，子进程收到 IPC 断开事件后退出。
 - **退出屏障**：dispose 同步停止受理、使旧 generation 失效，异步等待所有已退役子进程的真实进程树回收和已受理队列收口。排队工作在销毁后只返回取消，不重建子进程；迟到结果也不能变成新 generation 的成功。terminate 失败或超时保留进程 owner 可重试，不吞错或直接从 manager 删除。
 - **console 上限**：子进程侧行数（500）/字符（64K chars，中文按 UTF-8 实占约 128KB）双上限截断；所有终态路径（含 error）都带回并清空，失败调用的输出不串进下一次结果。
 - **工具面**：`node_repl.js`（`shared/nodeRepl.ts` 的 `NODE_REPL_TOOL_ID`，host 工具面唯一
@@ -62,13 +63,13 @@
   generation 防 ABA · 超时/取消 · 异步完成值 · 脚本错误不重建 ·
   异步微任务死循环硬杀 · process.exit 自杀 · error 路径 console 不串台 ·
   console 双上限截断 · 并发串行化 · manager dispose · 独立 OS 进程与 `--max-old-space-size` OOM 隔离 · 进程树回收孙进程。
-- `test/node-repl-disposal.mjs`：真实子进程退出前屏障不完成、dispose 后迟到调用和排队拒绝、Windows Job / taskkill / POSIX `-pid` 错误路径与有界超时、terminate 失败保留 owner（含 `kernelReset: false`）、兄弟进程仍清理、重试成功、失败退出后的迟到结果不得成功。Windows 真实子进程验证不替代 macOS/Linux 真机。
+- `test/node-repl-disposal.mjs`：独立宿主连续两次调用后自然退出、真实子进程退出前屏障不完成、dispose 后迟到调用和排队拒绝、Windows Job / taskkill / POSIX `-pid` 错误路径与有界超时、terminate 失败保留 owner（含 `kernelReset: false`）、兄弟进程仍清理、重试成功、失败退出后的迟到结果不得成功。Windows 真实子进程验证不替代 macOS/Linux 真机。
 
 ## 设计初衷（2026-10-26 与用户定稿）
 
 > 依据 campaign-intent-drafts/D04-D05.md 草案定稿（用户 2026-10-26「不抽查直接定稿」）；歧义点处置：22 项卡片决策＋长尾按草案推荐，明细见专项账本「意图定稿决策」节。
 
 - 为谁/什么场景：GUI Worker 会话内的持久 Node 代码执行（数据处理、快速验证、胶水脚本），同会话跨调用共享 globalThis；PTY/ACP/调度无此工具（GUI_ONLY preset 已核）。
-- 为什么这样设计：worker_threads 独立内核让超时/取消可 terminate 硬杀（旧 vm+宏任务轮询会被微任务死循环饿死、冻结整个 App 的实证教训）；generation 单调防 ABA 串线；重置结果明示「上下文已重建」不静默重建（防模型连环 ReferenceError 误判状态还在）；console 双上限截断、失败调用的输出不串进下一次结果；同会话并发 run 串行排队防全局互相污染。
+- 为什么这样设计：独立子进程让超时或取消时可以终止内核（旧 vm+宏任务轮询会被微任务死循环饿死、冻结整个 App 的实证教训）；generation 单调防 ABA 串线；重置结果明示「上下文已重建」不静默重建（防模型连环 ReferenceError 误判状态还在）；console 双上限截断、失败调用的输出不串进下一次结果；同会话并发 run 串行排队防全局互相污染。
 - 明确不做：不做受限沙箱内核（代码有完整 Node 权限，隔离由 permissionClass=shell 审批层承担，与 Bash 同语义）；顶层 const/let 多绑定/解构不改写、顶层 await 不支持（合同写在工具描述里）；REPL 状态进程内易失不落盘，重启即空；terminate 硬杀后异步回调现场全丢（「整体重建」语义）。
 - 歧义点：「无沙箱+shell 同档审批」是长期安全模型吗：A=长期（review 把「REPL 有完整 Node 权限」当已知边界不当 finding；审批层放行缺口才是缺陷）／B=未来做受限执行内核（无 fs/net 的轻 REPL）。推荐 A——受限内核掏空其核心价值（完整 Node 生态/文件处理），且与 Bash 同档审批已保持一致。

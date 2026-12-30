@@ -121,6 +121,7 @@ try {
 
     // 同 session 复用同一实例
     assert.equal(s.generation, g1, '无 reset 时 generation 不变');
+    await s.dispose();
     console.log('ok: 跨调用状态（globalThis/var/function/const）');
   }
 
@@ -153,6 +154,7 @@ try {
     await new Promise((r) => setTimeout(r, 80));
     const fired = await s.run('typeof fired');
     assert.match(fired.text, /undefined/, 'reset 清定时器且旧定时器不写新上下文');
+    await s.dispose();
     console.log('ok: generation 防 ABA（reset 单调 / 过期判定 / 定时器清空）');
   }
 
@@ -169,6 +171,7 @@ try {
     // 状态确实清了
     const after = await s.run('typeof x');
     assert.match(after.text, /undefined/, '超时重建后旧绑定清除');
+    await s.dispose();
     console.log('ok: 超时契约（同步死循环抢占 + kernel reset）');
   }
 
@@ -184,6 +187,7 @@ try {
     assert.equal(r.kernelReset, true);
     assert.equal(r.generation, gBefore + 1, '取消后 generation +1');
     assert.match(r.text, /重建/);
+    await s.dispose();
     console.log('ok: 取消契约（AbortSignal → kernel reset）');
   }
 
@@ -196,6 +200,7 @@ try {
     const rej = await s.run('Promise.reject(new Error("boom"))', { timeoutMs: 2_000 });
     assert.equal(rej.status, 'error');
     assert.match(rej.text, /boom/);
+    await s.dispose();
     console.log('ok: 异步完成值（resolve/reject）');
   }
 
@@ -208,6 +213,7 @@ try {
     assert.equal(err.kernelReset, false, '普通脚本错误保留上下文');
     assert.match(err.text, /oops/);
     assert.match((await s.run('z')).text, /^5/, '错误后状态仍在');
+    await s.dispose();
     console.log('ok: 脚本错误保留上下文');
   }
 
@@ -223,6 +229,7 @@ try {
     assert.ok(Date.now() - started < 5_000, '必须在超时窗口附近被硬杀，而非挂死');
     assert.equal(r.generation, s.generation, '超时路径 generation 与会话一致');
     assert.match((await s.run('1 + 1')).text, /^2/, '内核重建后可继续执行');
+    await s.dispose();
     console.log('ok: 异步微任务死循环被硬杀（不挂死主进程）');
   }
 
@@ -235,6 +242,7 @@ try {
     assert.equal(r.kernelReset, true);
     assert.match(r.text, /退出|重建/);
     assert.match((await s.run('typeof p')).text, /undefined/, '自杀后内核重建、旧绑定清除');
+    await s.dispose();
     console.log('ok: process.exit 自杀报错并重建内核');
   }
 
@@ -246,6 +254,7 @@ try {
     assert.match(e1.text, /before-fail/, '错误结果附带错误前的 console 输出');
     const ok2 = await s.run('"clean"');
     assert.ok(!/before-fail/.test(ok2.text), '失败调用的 console 输出不得串进下一次结果');
+    await s.dispose();
     console.log('ok: error 路径 console 输出不串台');
   }
 
@@ -257,6 +266,7 @@ try {
     assert.ok(r.text.length < 100 * 1024, `输出应被截断，实际 ${r.text.length}`);
     assert.match(r.text, /截断/);
     assert.ok(!/line19\d\d/.test(r.text), '截断后不含尾部行');
+    await s.dispose();
     console.log('ok: console 输出双上限截断');
   }
 
@@ -272,6 +282,7 @@ try {
     const joined = results[0].text + results[1].text;
     assert.match(joined, /A1/);
     assert.match(joined, /B2/);
+    await s.dispose();
     console.log('ok: 并发 run 串行化');
   }
 

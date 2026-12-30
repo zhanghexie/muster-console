@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -39,8 +40,23 @@ const createFakeChild = (pid, { autoReply = true, onKill } = {}) => {
 };
 try {
   const compile = createSharedCompiler(process.cwd(), fixture);
-  const { NodeReplSession, NodeReplKernelHandle } = await import(pathToFileURL(compile('main/nodeRepl/session.ts')));
+  const sessionUrl = pathToFileURL(compile('main/nodeRepl/session.ts')).href;
+  const { NodeReplSession, NodeReplKernelHandle } = await import(sessionUrl);
   const { NodeReplManager } = await import(pathToFileURL(compile('main/nodeRepl/manager.ts')));
+  // A CLI host with no remaining work must be able to exit naturally. In
+  // particular, an idle kernel's IPC channel must not keep its parent alive.
+  const host = `
+    import { NodeReplSession } from ${JSON.stringify(sessionUrl)};
+    const session = new NodeReplSession();
+    await session.run('globalThis.n = 41');
+    const result = await session.run('Promise.resolve(n + 1)');
+    if (result.status !== 'ok' || result.text.trim() !== '42') throw new Error('session did not resume');
+    console.log('idle');
+  `;
+  assert.equal(execFileSync(process.execPath, ['--input-type=module', '-e', host], {
+    encoding: 'utf8', timeout: 8000, windowsHide: true
+  }).trim(), 'idle');
+
   const idle = new NodeReplSession(); sessions.push(idle);
   await idle.run('globalThis.timer = setInterval(() => {}, 1000); 1');
   const worker = idle.worker, originalTerminate = worker.terminate.bind(worker);
@@ -423,7 +439,7 @@ try {
     assert.equal(w.isWindowsJobClosed, true);
   }
 
-  console.log('node-repl-disposal: OK (real threads, queue admission, error aggregation, bounded timeout and retry)');
+  console.log('node-repl-disposal: OK (idle host exit, real child processes, queue admission, error aggregation, bounded timeout and retry)');
 } finally {
   for (const reset of restore) reset();
   await Promise.allSettled([...sessions.map(session => session.dispose()), ...managers.map(manager => manager.disposeAll())]);

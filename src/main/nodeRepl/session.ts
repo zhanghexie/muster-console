@@ -366,9 +366,13 @@ export class NodeReplKernelHandle extends EventEmitter {
 
   ref(): void {
     this.child.ref?.();
+    this.child.channel?.ref();
   }
 
   unref(): void {
+    // The message listener keeps a separate IPC handle alive even when the
+    // child process itself is unref'ed. Keep the channel open for the next run.
+    this.child.channel?.unref();
     this.child.unref?.();
   }
 
