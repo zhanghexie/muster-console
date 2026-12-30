@@ -55,15 +55,14 @@ try {
     return (($fi.Attributes -band ([System.IO.FileAttributes]::ReparsePoint -bor [System.IO.FileAttributes]::Directory)) -eq 0) -and ($fi.Length -gt 0)
   }
   function IsTrustedAcl([string]$p,[string]$ownerExpected) {
-    $acl=Get-Acl -LiteralPath $p
+    $acl=if ([IO.Directory]::Exists($p)) { [IO.Directory]::GetAccessControl($p) } else { [IO.File]::GetAccessControl($p) }
     $ownerSid=$acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
     if ($ownerSid -ne $ownerExpected) { return $false }
     $untrustedSids=@('S-1-1-0','S-1-5-32-545','S-1-5-11')
     $writeMask=([int]([System.Security.AccessControl.FileSystemRights]::Write -bor [System.Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor [System.Security.AccessControl.FileSystemRights]::Delete -bor [System.Security.AccessControl.FileSystemRights]::ChangePermissions -bor [System.Security.AccessControl.FileSystemRights]::TakeOwnership)) -bor 0x50000000
-    foreach ($rule in $acl.Access) {
+    foreach ($rule in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])) {
       if ($rule.AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow) { continue }
-      $sid=$null
-      try { $sid=$rule.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value } catch { return $false }
+      $sid=$rule.IdentityReference.Value
       if (($untrustedSids -contains $sid) -and (([int]$rule.FileSystemRights -band $writeMask) -ne 0)) { return $false }
     }
     return $true
@@ -101,6 +100,7 @@ ${WINDOWS_PTY_CONSOLE_CSHARP}
         }
         $dirInfo=New-Object System.IO.DirectoryInfo($cacheDir)
         if ($dirInfo.Exists -and (($dirInfo.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0) -and (IsTrustedAcl $cacheDir $currentUserSid)) {
+          $stage='files'
           $dllPath=[System.IO.Path]::Combine($cacheDir,'${WINDOWS_PTY_CONSOLE_DLL_NAME}')
           $hashPath=[System.IO.Path]::Combine($cacheDir,'${WINDOWS_PTY_CONSOLE_HASH_NAME}')
           $dllExists=[System.IO.File]::Exists($dllPath) -or [System.IO.Directory]::Exists($dllPath)

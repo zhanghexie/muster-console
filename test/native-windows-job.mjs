@@ -329,7 +329,12 @@ try {
     assert.match(decodedScript, /\$env:LOCALAPPDATA/);
     assert.match(decodedScript, /\$env:USERPROFILE/);
     assert.match(decodedScript, /ReparsePoint/);
-    assert.match(decodedScript, /Get-Acl -LiteralPath/);
+    // The Windows PowerShell security cmdlet can fail during module loading
+    // even on an accessible profile. Read both explicit and inherited ACEs.
+    assert.doesNotMatch(decodedScript, /\b(?:Get|Set)-Acl\b/i);
+    assert.match(decodedScript, /\[IO\.Directory\]::GetAccessControl\(\$p\)/);
+    assert.match(decodedScript, /\[IO\.File\]::GetAccessControl\(\$p\)/);
+    assert.match(decodedScript, /GetAccessRules\(\$true,\$true,\[Security\.Principal\.SecurityIdentifier\]\)/);
     assert.match(decodedScript, /\[Security\.Principal\.WindowsIdentity\]::GetCurrent\(\)\.User/);
     // An elevated token can default to the Administrators group as owner. Do not
     // weaken the ownership check or change ACLs on pre-existing cache entries.
@@ -584,9 +589,9 @@ while ($null -ne ($command = [Console]::In.ReadLine())) {
         const verifyOwner = [
           "$ErrorActionPreference = 'Stop'",
           '$user = [Security.Principal.WindowsIdentity]::GetCurrent().User',
-          '$dir = Get-Acl -LiteralPath $env:MUSTER_PTY_CACHE_DIR',
+          '$dir = [IO.Directory]::GetAccessControl($env:MUSTER_PTY_CACHE_DIR)',
           "if (!$dir.AreAccessRulesProtected) { throw 'cache inherited unrelated permissions' }",
-          '$entries = @($dir) + @(Get-ChildItem -LiteralPath $env:MUSTER_PTY_CACHE_DIR | Get-Acl)',
+          '$entries = @($dir) + @(foreach ($file in [IO.Directory]::GetFiles($env:MUSTER_PTY_CACHE_DIR)) { [IO.File]::GetAccessControl($file) })',
           'foreach ($entry in $entries) {',
           "  if (!$user.Equals($entry.GetOwner([Security.Principal.SecurityIdentifier]))) { throw 'wrong PTY cache owner' }",
           '}'
@@ -649,12 +654,12 @@ while ($null -ne ($command = [Console]::In.ReadLine())) {
         fs.mkdirSync(untrustedAclDir, { recursive: true });
         const grantUsersModifyScript = [
           "$ErrorActionPreference = 'Stop'",
-          '$acl = Get-Acl -LiteralPath $env:MUSTER_PTY_CACHE_DIR',
+          '$acl = [IO.Directory]::GetAccessControl($env:MUSTER_PTY_CACHE_DIR)',
           '$acl.SetOwner([Security.Principal.WindowsIdentity]::GetCurrent().User)',
           `$sid = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-545')`,
           `$rule = New-Object System.Security.AccessControl.FileSystemAccessRule($sid, 'Modify', 'ContainerInherit,ObjectInherit', 'None', 'Allow')`,
           `$acl.AddAccessRule($rule)`,
-          'Set-Acl -LiteralPath $env:MUSTER_PTY_CACHE_DIR -AclObject $acl'
+          '[IO.Directory]::SetAccessControl($env:MUSTER_PTY_CACHE_DIR, $acl)'
         ].join('; ');
         runCacheCheck(untrustedAclDir, grantUsersModifyScript);
         const untrustedRun = await runBootstrap(untrustedAclDir);
