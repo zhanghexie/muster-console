@@ -819,6 +819,31 @@ Android 首页底栏在拖动、回弹和静止时使用同一个轻透色层。
 
 **验证范围与边界**：新增/更新回归测试覆盖全部 9 项（`test/unit/{page-map-coordinator,chat-transcript-perf,chat-surface-isolation,chat-tool-lazy,markdown-streaming-blocks,chat-find-highlight,agent-session-snapshot-stability,turn-review}.spec.*` 与 `test/gui-part-push.mjs`、`test/turn-changes-*.mjs`），`npm test`（日常抽样+改动闭包 39/39）、`npm run test:audit`（22/22）及 `tsconfig.{web,test,test-node}.json` 在 Windows 模拟/单测环境通过；未进行真实 Electron 生产帧率采样，macOS/Linux 真机未实测。
 
+## 35. 防无响应与防崩溃系统加固（2026-12-30）
+
+针对拉起 Worker/PTY 时的主进程阻塞、高负载 AI 操作下的事件流洪峰、以及危险执行面与主进程耦合导致的无响应/崩溃风险，落地 3 阶段系统级防线（含 Codex 只读审阅 1 P0 + 15 P1 + 3 P2 复盘加固）：
+
+1. **消除 Windows 拉起 Worker/PTY 时的 `powershell.exe` + `csc.exe` 风暴并引入 OS 级资源硬限额**：
+   - `src/main/agentSession/process/nativeWindowsJob.ts` + `windowsJob.ts`：Windows 下默认通过 `koffi` 直接调用进程内 `kernel32.dll` Win32 Job Object API（零 `powershell.exe`、零 `csc.exe`、`guardian = undefined`），非 Windows 永不加载 `kernel32.dll`；校验标准脚本 SHA-256 与 PID 存活，默认开启 `KILL_ON_JOB_CLOSE`、`BELOW_NORMAL_PRIORITY_CLASS`、`ACTIVE_PROCESS = 128` 与 `JOB_MEMORY = max(4 GiB, 50% RAM)`（支持 `MUSTER_JOB_*` 环境变量覆盖与三级降级链；自定义/测试脚本及 `MUSTER_WINDOWS_JOB_MODE=powershell` 保留 PowerShell 回退）。
+   - `src/main/pty/interactiveWindows.ts`：按 C# 源码 SHA-256 将 `MusterInteractiveConsole` 预编译缓存到用户私有目录（`%LOCALAPPDATA%\MusterConsole\pty-cache`，绝不回退共享 `TEMP`），先校验目录非 `ReparsePoint`、ACL Owner SID 为当前用户且禁止 `Everyone`/`Users`/`Authenticated Users` 写/改/夺权权限，再先原子写 `.dll` 后原子写 `.sha256` 并在加载前 `Get-FileHash -Algorithm SHA256` 严格校验，任何失败静默回退内存 `Add-Type`。
+2. **清除主进程热路径同步阻塞**：
+   - `src/main/agentSession/drivers/codex/executable.ts`、`nativeConfigState.ts`、`connection.ts` 与调用方（`nativeHarnessQuota.ts`、`runtimeNpmTools.ts`、`availability.ts`、`codex/driver.ts`）：新增 `resolveCodexExecutableAsync` / `resolveUserCodexExecutableAsync` 与分桶 TTL 缓存 + in-flight 去重；冷启动与 `npm install` 后异步预热缓存，同步路径（`nativeConfigVersion`/`definition`）传 `allowSyncPathLookup: false` 禁止触发阻塞 `execFileSync`。
+   - `src/main/ipc/sessions.ts`：`shell:listProfiles` 切换为 `listShellProfilesAsync`（不再同步调 `wsl.exe`）。
+   - `src/main/logs/mainLog.ts` + `src/main/index.ts`：100ms 滑动窗内超过 20 条日志（含普通 `console.error`；仅主进程致命标记走同步旁路，`[renderer console]` 不可绕过）自动切入单写者有界异步批写队列（2MB 上限 + 丢弃统计）；退出前 `before-quit` 等待异步屏障 `flushMainLog()` 确认在途批次提交，并由 `flushMainLogSync()` 同步排空。
+   - `src/main/turnChanges/tracker.ts`：单轮 `canonicalCache` 缓存 `realpathSync` 结果，避免高频工具事件反复同步查盘。
+3. **三源全局反压总线、看门狗与有界冷启动并发闸门**：
+   - `src/main/stability/backpressure.ts`：独立聚合事件循环延迟、资源水位与渲染进程 `unresponsive` 三个来源取最大值（`normal` / `elevated` / `critical`），三源互不覆盖清零。
+   - `src/main/stability/eventLoopWatchdog.ts` + `resourceGuard.ts` + `src/main/index.ts`：1s 采样事件循环延迟、10s 巡检主进程与子进程内存/CPU（超限 `elevated`、≥1.5× `critical`，回落 80% 滞回阈值恢复 `normal`，每轮自动修剪已退出 PID 限频键），异常写 `logs/hang.log`（1MB 轮转）；主窗口 `unresponsive` 立即切 `critical` 止血并发限频原生通知，`responsive` 自动恢复。
+   - `src/main/stability/workerLaunchGate.ts` + `src/main/agentSession/host/connection.ts`：限制冷启动并发（默认 2）并给 `driver.connect()` 加有界超时（默认 45s）与取消信号全程监听，超时/取消立即释放闸门槽位并在迟到 resolve 时后台回收连接。
+4. **数据面与执行面硬熔断隔离**：
+   - **PTY 背压、UTF-16 安全切片与快照去重**（`src/main/pty/manager.ts`、`src/renderer/src/terminal/{terminalRegistry,useTerminalSession}.ts`）：单帧推送上限 64KB 且保证不拆开 UTF-16 代理对；待推缓冲 ≥512KB 调用 `proc.pause?.()`、回落 ≤128KB 调用 `proc.resume?.()`；发送异常与退出互相隔离；联动 `backpressure` 降频（8ms → 40ms → 200ms）；推送附带累计区间 `[startOffset, endOffset]`，配合 `getBufferSnapshot()` 与渲染层 `dedupPtyDataChunk` 杜绝重连回放重叠或漏字。
+   - **GUI 工具输出结构保真封顶、合批与历史对齐**（`src/main/stability/toolPayloadCap.ts`、`src/main/agentSession/host/{base,events,settings}.ts`）：`tool.output` 硬封顶 256KB（合法 JSON 在结构内部收缩保持合法可解析 JSON，纯文本保留首尾并严格 <= 预算），节流停流由单一尾刷定时器补齐；`delta`/`tool-delta` 主进程 Leading+Trailing 合批（16/40/120ms），非 delta 及 `getHistory`/`getHistoryRange` 快照前同步排空保序，确保 `liveSeq` 连续对齐。
+   - **调度事件总线合批、真暂停与工具封顶**（`src/main/agent/orchestrator/{eventBus,orchestrator}.ts`、`src/main/agent/providers/piProvider.ts`）：`agent:token` Leading+Trailing 16ms/60ms 合批；`critical` 态真正暂停定时刷出，超 256KiB 标记 `overflow` 并在恢复后发历史快照追平；历史快照前同步排空对齐 `eventSeq`；调度工具 args（64KB）/result（128KB）走结构保真封顶。
+   - **Node REPL 独立 OS 子进程与完整进程树回收**（`src/main/nodeRepl/session.ts`）：由 `worker_threads` 迁移至独立受控子进程（`ELECTRON_RUN_AS_NODE=1` + 默认 `--max-old-space-size=512`），Windows 接入原生 `NativeWindowsJob`（降级 `taskkill /T /F` + `ESRCH` 校验）、POSIX 使用 `detached` 进程组 `-pid` 清理，根先退出仍回收全部后代；`terminate()` 受有界超时保护，失败时不误报 `kernelReset: true` 且保留 owner 可重试。
+   - **交互式部件运行期心跳看门狗**（`src/main/uiRuntime/bridge.js`、`src/main/uiAssets.ts`、`src/renderer/src/chatSurface/UiWidgetCard.tsx`）：`bridge.js` 在 `ready` 声明 `heartbeat: true` 并经 `send({ type: 'pong' })` 应答（同步重生成 `uiAssets.ts`）；渲染层按能力协商启用 6s ping / 4s 超时单卡熔断，历史旧卡不被误杀，窗口隐藏或滚出视口自动暂停复位，支持一键重试恢复。
+
+**验证范围与边界**：定向回归测试覆盖全部模块（`scripts/gen-ui-assets.mjs --check`、`test/native-windows-job.mjs`、`test/desktop-managed-stdio-supervision.mjs`、`test/main-log.mjs`、`test/main-sync-io-guard.mjs`、`test/runtime-watchdog-and-gate.mjs`、`test/pty-backpressure-and-cap.mjs`、`test/gui-part-push.mjs`、`test/node-repl.mjs`、`test/node-repl-disposal.mjs`、`test/orchestrator-eventbus-backpressure.mjs`、`test/resource-guard.mjs`、`test/unit/ui-widget-watchdog.spec.tsx`、`test/unit/ui-widget-card.spec.tsx`、`test/unit/node-main/gui-archive-release.spec.ts`），配合 `npm run test:audit`（22/22）、`npm test` 与 `tsconfig.{web,test,test-node}.json` 在 Windows 验证通过；跨平台分支（macOS/Linux）经模拟测试覆盖、未在 macOS/Linux 真机验证，未跑整机生产 Electron 压力帧率采样。
+
 ## 设计初衷（2026-10-26 与用户定稿）
 
 > 依据 campaign-intent-drafts/D10-D14.md 草案定稿（用户 2026-10-26「不抽查直接定稿」）；歧义点处置：22 项卡片决策＋长尾按草案推荐，明细见专项账本「意图定稿决策」节。
