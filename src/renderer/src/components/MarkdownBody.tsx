@@ -38,6 +38,8 @@ interface Props {
   emptyContent?: React.ReactNode;
   /** Untrusted mail: presentation only, no navigation, media, widgets or diagram execution. */
   displayOnly?: boolean;
+  /** 流式揭示中按已完成顶层块分片 memo，避免 30Hz 增长反复重解析整段长回复。 */
+  streaming?: boolean;
   className?: string;
   /** 工作区文件链接（muster-file: 协议）点击回调；不传则按外链处理 */
   onFileLink?: (href: string) => void;
@@ -327,29 +329,183 @@ function buildComponents(onFileLink?: (href: string) => void, localImages?: bool
   };
 }
 
+const STREAM_BLOCK_SPLIT_THRESHOLD = 320;
+const LINK_REF_OR_FOOTNOTE_RE = /^[ ]{0,3}\[[^\]]+\]:|\[\^[^\]]+\]/m;
+const FENCE_OPEN_RE = /^[ ]{0,3}(`{3,}|~{3,})(.*)$/;
+const LIST_ITEM_RE = /^[ ]{0,3}(?:[-+*]|\d+[.)])\s/;
+const BLOCKQUOTE_RE = /^[ ]{0,3}>/;
+const INDENTED_RE = /^(?: {2,}|\t)/;
+const SETEXT_UNDERLINE_RE = /^[ ]{0,3}(?:=+|-+)\s*$/;
+const HTML_BLOCK_OPEN_RE = /^[ ]{0,3}<(details|table|div|blockquote|section|article)(?=[\s/>]|$)/i;
+const HTML_BLOCK_CLOSE_RE = /<\/(details|table|div|blockquote|section|article)\s*>/i;
+
+/**
+ * 将流式中的长 Markdown 按安全顶层块切分，保证前置已完成块在后续 30Hz 增量帧里
+ * 字符串引用不变从而被 React.memo 跳过重解析。遇引用式链接/脚注或未闭合围栏/公式/
+ * 列表/引用/HTML 块时不强切，维持与单次解析一致的块级语义。
+ */
+export function splitStreamingMarkdownBlocks(source: string): string[] {
+  if (source.length < STREAM_BLOCK_SPLIT_THRESHOLD || LINK_REF_OR_FOOTNOTE_RE.test(source)) {
+    return [source];
+  }
+  const lines = source.split('\n');
+  const blocks: string[] = [];
+  let current: string[] = [];
+  let fenceChar = '';
+  let fenceLen = 0;
+  let inMathBlock = false;
+  let htmlDepth = 0;
+  let blockInList = false;
+  let blockInQuote = false;
+  let hasContent = false;
+
+  const findNextNonBlank = (from: number): string | null => {
+    for (let j = from; j < lines.length; j++) {
+      if (lines[j]!.trim().length > 0) return lines[j]!;
+    }
+    return null;
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    const trimmed = line.trim();
+
+    if (fenceChar) {
+      current.push(line);
+      hasContent = true;
+      const closeMatch = line.match(/^[ ]{0,3}(`{3,}|~{3,})\s*$/);
+      if (closeMatch && closeMatch[1]![0] === fenceChar && closeMatch[1]!.length >= fenceLen) {
+        fenceChar = '';
+        fenceLen = 0;
+      }
+      continue;
+    }
+
+    if (trimmed.length === 0) {
+      if (!inMathBlock && htmlDepth === 0 && hasContent) {
+        const next = findNextNonBlank(i + 1);
+        const canSplit = next !== null &&
+          !INDENTED_RE.test(next) &&
+          !SETEXT_UNDERLINE_RE.test(next) &&
+          !(blockInList && LIST_ITEM_RE.test(next)) &&
+          !(blockInQuote && BLOCKQUOTE_RE.test(next));
+        if (canSplit) {
+          blocks.push(current.join('\n'));
+          current = [];
+          hasContent = false;
+          blockInList = false;
+          blockInQuote = false;
+          continue;
+        }
+      }
+      current.push(line);
+      continue;
+    }
+
+    current.push(line);
+    hasContent = true;
+
+    const fenceMatch = line.match(FENCE_OPEN_RE);
+    if (fenceMatch) {
+      const marker = fenceMatch[1]!;
+      const info = fenceMatch[2] ?? '';
+      // Backtick fences cannot contain backticks in the info string per CommonMark
+      if (marker[0] === '~' || !info.includes('`')) {
+        fenceChar = marker[0]!;
+        fenceLen = marker.length;
+        continue;
+      }
+    }
+
+    if (trimmed === '$$') {
+      inMathBlock = !inMathBlock;
+      continue;
+    }
+    if (!inMathBlock && trimmed.startsWith('$$') && !trimmed.slice(2).includes('$$')) {
+      inMathBlock = true;
+      continue;
+    }
+    if (inMathBlock) {
+      if (trimmed.endsWith('$$')) inMathBlock = false;
+      continue;
+    }
+
+    if (HTML_BLOCK_OPEN_RE.test(line) && !HTML_BLOCK_CLOSE_RE.test(line)) htmlDepth += 1;
+    else if (htmlDepth > 0 && HTML_BLOCK_CLOSE_RE.test(line)) htmlDepth = Math.max(0, htmlDepth - 1);
+
+    if (LIST_ITEM_RE.test(line)) blockInList = true;
+    if (BLOCKQUOTE_RE.test(line)) blockInQuote = true;
+    else if (!INDENTED_RE.test(line)) blockInQuote = false;
+  }
+
+  if (current.length > 0) blocks.push(current.join('\n'));
+  return blocks.length > 0 ? blocks : [source];
+}
+
+const MarkdownBlock = memo(function MarkdownBlock({
+  text,
+  plugins,
+  components,
+  urlTransform,
+  skipHtml
+}: {
+  text: string;
+  plugins: Parameters<typeof ReactMarkdown>[0]['remarkPlugins'];
+  components: Components;
+  urlTransform: Parameters<typeof ReactMarkdown>[0]['urlTransform'];
+  skipHtml?: boolean;
+}): React.JSX.Element {
+  const display = React.useMemo(() => guardInlineMathCurrency(softenCjkMarkdownEmphasis(text)), [text]);
+  return (
+    <ReactMarkdown
+      remarkPlugins={plugins}
+      rehypePlugins={REHYPE_PLUGINS}
+      urlTransform={urlTransform}
+      skipHtml={skipHtml}
+      components={components}
+    >
+      {display}
+    </ReactMarkdown>
+  );
+});
+
 /**
  * Agent / 文件预览 Markdown 渲染（GFM：表格 / 任务列表 / 删除线；```mermaid 渲成图；
  * $…$ / $$…$$ 经 remark-math + rehype-katex 渲成公式，见 docs/features/markdown-math.md）。
  * CJK 强调兼容（** / * / ~~ 贴中文标点）在传入前 soften、解析后剥 ZWSP，见
  * docs/features/markdown-cjk-emphasis.md。
- * memo：流式时最后一条消息 text 每拍不同必然重渲，已完成消息引用稳定即可跳过。
+ * memo：流式时最后一条消息按已完成顶层块分片缓存，只重解析尾块；已完成消息整体跳过。
  */
 // Keep parser work independent of the outer message's styling/layout updates.
-const MarkdownContent = memo(function MarkdownContent({ text, onFileLink, localImages, imageCwd, displayOnly, suppressedPaths }: Omit<Props, 'className'> & { suppressedPaths: readonly string[] }): React.JSX.Element {
+const MarkdownContent = memo(function MarkdownContent({ text, streaming, onFileLink, localImages, imageCwd, displayOnly, suppressedPaths }: Omit<Props, 'className'> & { suppressedPaths: readonly string[] }): React.JSX.Element {
   const plugins = React.useMemo(() => displayOnly ? REMARK_PLUGINS : [...REMARK_PLUGINS, [remarkUiArtifacts, { suppressedPaths }]] as Parameters<typeof ReactMarkdown>[0]['remarkPlugins'], [displayOnly, suppressedPaths]);
   const components = React.useMemo(() => displayOnly ? DISPLAY_COMPONENTS : buildComponents(onFileLink, localImages, imageCwd), [displayOnly, onFileLink, localImages, imageCwd]);
-  const display = React.useMemo(() => guardInlineMathCurrency(softenCjkMarkdownEmphasis(text)), [text]);
-  const urlTransform = localImages && onFileLink ? CHAT_FILE_URL_TRANSFORM : URL_TRANSFORM;
+  const urlTransform = displayOnly ? defaultUrlTransform : (localImages && onFileLink ? CHAT_FILE_URL_TRANSFORM : URL_TRANSFORM);
+  const blocks = React.useMemo(() => streaming ? splitStreamingMarkdownBlocks(text) : [text], [text, streaming]);
+  if (blocks.length === 1) {
+    return (
+      <MarkdownBlock
+        text={blocks[0]!}
+        plugins={plugins}
+        components={components}
+        urlTransform={urlTransform}
+        skipHtml={displayOnly}
+      />
+    );
+  }
   return (
-    <ReactMarkdown
-      remarkPlugins={plugins}
-      rehypePlugins={REHYPE_PLUGINS}
-      urlTransform={displayOnly ? defaultUrlTransform : urlTransform}
-      skipHtml={displayOnly}
-      components={components}
-    >
-      {display}
-    </ReactMarkdown>
+    <>
+      {blocks.map((block, index) => (
+        <MarkdownBlock
+          key={index}
+          text={block}
+          plugins={plugins}
+          components={components}
+          urlTransform={urlTransform}
+          skipHtml={displayOnly}
+        />
+      ))}
+    </>
   );
 });
 

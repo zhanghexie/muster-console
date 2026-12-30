@@ -95,6 +95,24 @@ function statExists(abs: string, signal?: AbortSignal): Promise<boolean> {
   });
 }
 
+function readSyncExistsMap(candidateKey: string, cwd: string | undefined): Map<string, boolean> | null {
+  if (!candidateKey) return null;
+  const now = Date.now();
+  const paths = candidateKey.split('\u0000');
+  const map = new Map<string, boolean>();
+  for (const path of paths) {
+    const abs = resolvePathCandidate(path, cwd);
+    if (!abs) {
+      map.set(path, false);
+      continue;
+    }
+    const hit = existsCache.get(abs);
+    if (!hit || hit.exp <= now) return null;
+    map.set(path, hit.v);
+  }
+  return map;
+}
+
 /** 候选路径 → 存在性表（key 为 linkify 的 path 原文）；无 cwd 的相对路径解析不出，按不存在 */
 function usePathLinkifiedText(text: string, cwd: string | undefined, streaming: boolean): string {
   const candidateKey = React.useMemo(() => {
@@ -102,7 +120,13 @@ function usePathLinkifiedText(text: string, cwd: string | undefined, streaming: 
     return [...new Set(findWorkspacePathLinks(text).map((l) => l.path))].slice(0, MAX_CANDIDATES).join('\u0000');
   }, [text, streaming]);
 
-  const query = useAsyncQuery(candidateKey ? [candidateKey, cwd] : null, async signal => {
+  // 缓存已全命中时同步产出存在表：虚拟滚入/会话切回首帧即完成链接化，省掉一次异步重渲与双遍 ReactMarkdown 解析
+  const syncExistsMap = React.useMemo(
+    () => (candidateKey ? readSyncExistsMap(candidateKey, cwd) : null),
+    [candidateKey, cwd]
+  );
+
+  const query = useAsyncQuery(candidateKey && !syncExistsMap ? [candidateKey, cwd] : null, async signal => {
     const paths = candidateKey.split('\u0000');
     const results = await Promise.all(paths.map(path => {
       const abs = resolvePathCandidate(path, cwd);
@@ -110,10 +134,13 @@ function usePathLinkifiedText(text: string, cwd: string | undefined, streaming: 
     }));
     return { candidateKey, cwd, map: new Map(paths.map((path, index) => [path, results[index] ?? false])) };
   });
-  const existsMap = !query.loading && query.data?.candidateKey === candidateKey && query.data.cwd === cwd ? query.data.map : null;
+  const existsMap = syncExistsMap
+    ?? (!query.loading && query.data?.candidateKey === candidateKey && query.data.cwd === cwd ? query.data.map : null);
 
-  if (streaming || !existsMap || !text) return text;
-  return linkifyWorkspacePaths(text, { exists: (p) => existsMap.get(p) ?? false });
+  return React.useMemo(() => {
+    if (streaming || !existsMap || !text) return text;
+    return linkifyWorkspacePaths(text, { exists: (p) => existsMap.get(p) ?? false });
+  }, [text, streaming, existsMap]);
 }
 
 function ChatMarkdownBodyInner({
@@ -125,7 +152,7 @@ function ChatMarkdownBodyInner({
   onFileLink
 }: Props): React.JSX.Element {
   const display = usePathLinkifiedText(text, cwd, streaming === true);
-  return <MarkdownBody className={className} text={display} emptyContent={emptyContent} onFileLink={onFileLink} localImages imageCwd={cwd} />;
+  return <MarkdownBody className={className} text={display} emptyContent={emptyContent} streaming={streaming} onFileLink={onFileLink} localImages imageCwd={cwd} />;
 }
 
 export const ChatMarkdownBody = React.memo(ChatMarkdownBodyInner);
