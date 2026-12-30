@@ -61,6 +61,8 @@ Module._load = function (request, parent, isMain) {
   return originalLoad.apply(this, arguments);
 };
 const { WebAccessServer } = require(path.join(root, 'src/main/webAccess/server.ts'));
+const { SshRegistration } = require(path.join(root, 'src/main/sshWorkspace/registration.ts'));
+const { PRODUCT_SSH_HOME_DIR } = require(path.join(root, 'src/shared/productIdentity.ts'));
 Module._load = originalLoad;
 
 const credFile = path.join(fixture, 'web-access.json');
@@ -278,6 +280,76 @@ const connect = (srv, token) => {
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(JSON.parse(ws2.sent.at(-1)).t, 'pong', '新 token 连接正常');
   ok('成功轮换立即吊销旧连接：close(4001) + owner 释放；close 在途不能发新 invoke/send/ping');
+}
+
+// SSH discovery is a distinct, revocable credential scoped to the running gateway.
+{
+  const original = process.env.MUSTER_SSH_DISCOVERY;
+  const dir = path.join(fixture, PRODUCT_SSH_HOME_DIR);
+  const read = () => JSON.parse(fs.readFileSync(credFile, 'utf8'));
+  const current = () => JSON.parse(fs.readFileSync(path.join(dir, fs.readdirSync(dir)[0]), 'utf8')).ticket;
+  fs.writeFileSync(credFile, JSON.stringify({ token: 'T'.repeat(32), hookToken: 'H'.repeat(32), sshDiscovery: false }));
+  const srv = newServer();
+  srv.loadOrInitInfo();
+  const webToken = diskToken();
+  const connectSsh = ticket => {
+    const ws = new FakeWs();
+    srv.handleConnection(ws, { url: '/ws', headers: { authorization: 'Bearer ' + ticket },
+      socket: { remoteAddress: '127.0.0.1' } });
+    return ws;
+  };
+  try {
+    delete process.env.MUSTER_SSH_DISCOVERY;
+    assert.equal(srv.sshHosting(true).available, false);
+    srv.ssh = new SshRegistration(fixture, 'ssh-credentials-test', 7950);
+    process.env.MUSTER_SSH_DISCOVERY = '0';
+    assert.equal(srv.sshHosting(true).available, false);
+    assert.equal(fs.existsSync(dir), false);
+    delete process.env.MUSTER_SSH_DISCOVERY;
+    fs.writeFileSync(dir, 'not a directory');
+    assert.match(srv.sshHosting(true).message, /无法登记/);
+    assert.equal(read().sshDiscovery, false, 'failed registration must not opt in on restart');
+    fs.unlinkSync(dir);
+    assert.match(withRenameFailure(() => srv.sshHosting(true)).message, /无法保存/);
+    assert.deepEqual(fs.readdirSync(dir), []);
+    assert.equal(srv.ssh.active, false);
+    assert.equal(srv.sshHosting(true).enabled, true);
+    assert.equal(read().sshDiscovery, true);
+    assert.equal(diskToken(), webToken);
+    const first = current();
+    assert.equal(JSON.stringify(read()).includes(first), false);
+    assert.equal(connect(srv, first).closeCalls[0].code, 4001, 'a ticket is never accepted in the URL');
+    const browser = connect(srv, webToken);
+    const ssh = connectSsh(first);
+    assert.equal(ssh.closeCalls.length, 0);
+    await srv.handleInvoke(ssh, 12, 'webAccess:status', []);
+    assert.equal(JSON.parse(ssh.sent.at(-1)).ok, false);
+    assert.equal(withRenameFailure(() => srv.sshHosting(false)).enabled, true);
+    assert.equal(read().sshDiscovery, true);
+    assert.equal(ssh.closeCalls.length, 0);
+    assert.equal(srv.sshHosting(false).enabled, false);
+    assert.equal(ssh.closeCalls[0].code, 4001);
+    assert.equal(browser.closeCalls.length, 0, 'normal browser sessions stay open');
+    assert.deepEqual(fs.readdirSync(dir), []);
+    assert.equal(srv.sshHosting(true).enabled, true);
+    assert.equal(connectSsh(first).closeCalls[0].code, 4001);
+    const second = current();
+    const beforeRotation = connectSsh(second);
+    assert.equal(withRenameFailure(() => srv.rotateToken()).ok, false);
+    assert.equal(current() === second, true);
+    assert.equal(srv.rotateToken().ok, true);
+    assert.equal(current() === second, false);
+    assert.equal(read().sshDiscovery, true);
+    assert.equal(beforeRotation.closeCalls[0].code, 4001);
+    assert.equal(browser.closeCalls[0].code, 4001);
+    srv.stopAdmission();
+    assert.deepEqual(fs.readdirSync(dir), []);
+    assert.equal(srv.sshHosting(true).available, false);
+    ok('SSH 自动发现失败不写偏好，关闭仅吊销自动连接，Token 轮换与退出撤销临时授权');
+  } finally {
+    if (original === undefined) delete process.env.MUSTER_SSH_DISCOVERY;
+    else process.env.MUSTER_SSH_DISCOVERY = original;
+  }
 }
 
 // ── rotateHookToken / setHookSecret / pushSubscription ──

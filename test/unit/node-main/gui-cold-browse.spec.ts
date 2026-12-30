@@ -311,6 +311,7 @@ describe('GUI browsing owns no execution projection',()=>{
     try{
       const result=await host.forkSession(meta.id,'message-1500');
       expect(result.ok,result.error).toBe(true);expect(host.entries.size).toBe(0);
+      expect(child?.forkOrigin).toEqual({sessionId:meta.id,messageId:'message-1500'});
       expect(snapshot).not.toHaveBeenCalled();expect(retain).not.toHaveBeenCalled();
       expect(ranges.mock.calls.every(call=>(call[2]??120)<=120)).toBe(true);
       const prefix=host.store.loadRangeSnapshot(result.sessionId!,undefined,3);

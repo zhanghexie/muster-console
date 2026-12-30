@@ -40,6 +40,7 @@ import { joinUnderRoot } from '../../../shared/workspaceRelPath';
 import { useKeybindings, useOverlayDismiss } from '../keybindings/KeybindingHost';
 import { useSessionStore, useUiStore, useWorkspaceStore } from '../store';
 import { useWorkspaceTransitSwitch } from '../workspaceTransit';
+import { isWebGateway } from '../webGatewayEnvironment';
 import { jumpToSession } from '../sessionJump';
 import type { PresenceStage } from './motion';
 import { useQuickOpenContent, useQuickOpenFiles } from './useQuickOpenQueries';
@@ -217,7 +218,7 @@ export function QuickOpen({
 
   const themeSettingItems = useMemo(() => themeGroupsToSettingsItems(THEME_UI_GROUPS), []);
   const settingsHits = useMemo(
-    () => collectSettingsHits(search, themeSettingItems),
+    () => collectSettingsHits(search, themeSettingItems, isWebGateway()),
     [search, themeSettingItems]
   );
 

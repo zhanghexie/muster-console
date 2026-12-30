@@ -5,7 +5,7 @@ import { turnChanges } from '../../turnChanges/runtime';
 import type { TurnChangeTracker } from '../../turnChanges/service';
 import { reviewRootDirs } from '../../turnChanges/rootDirs';
 import { nativeWritePaths } from '../../turnChanges/pathCapture';
-import { persistEntry, syncEntry } from './base';
+import { persistEntry, syncMessageMeta } from './base';
 
 type TrackerState = { message: GuiChatMessage; tracker?: TurnChangeTracker; prepared?: Promise<void> };
 
@@ -28,21 +28,21 @@ export function beginFileChanges(host: HostCore, entry: SessionEntry, message: G
   } catch (error) {
     // Defensive only: begin() absorbs preparation failures itself.
     message.turnChanges = { id: '', state: 'error', files: [], warnings: [`文件审阅初始化失败：${String(error instanceof Error ? error.message : error)}`] };
-    if (!entry.closed && entry.messages.includes(message)) { persistEntry(host, entry, [message]); syncEntry(host, entry); }
+    if (!entry.closed && entry.messages.includes(message)) { persistEntry(host, entry, [message]); syncMessageMeta(host, entry, message, { turnChanges: message.turnChanges }); }
     return;
   }
   state.tracker = tracker;
   // The live summary (real snapshot ID, coverage warnings) is published
   // synchronously: collision publishing matches messages by this ID.
   message.turnChanges = { ...tracker.summary };
-  if (entry.messages.includes(message)) { persistEntry(host, entry, [message]); syncEntry(host, entry); }
+  if (entry.messages.includes(message)) { persistEntry(host, entry, [message]); syncMessageMeta(host, entry, message, { turnChanges: message.turnChanges }); }
   // Late repository identity lands on the message only
   // while this turn still owns it.
   state.prepared = tracker.ready.then(() => {
     if (trackers.get(entry) !== state || !ownsSnapshot(host, entry, message, tracker.summary.id)) return;
     message.turnChanges = { ...tracker.summary };
     persistEntry(host, entry, [message]);
-    syncEntry(host, entry);
+    syncMessageMeta(host, entry, message, { turnChanges: message.turnChanges });
   }).catch(error => console.error('[turn-changes] preparation settlement failed', error));
 }
 
@@ -83,7 +83,7 @@ export function finishFileChanges(host: HostCore, entry: SessionEntry, expectedM
   const tracker = state.tracker;
   if (tracker && ownsSnapshot(host, entry, state.message, tracker.summary.id)) {
     state.message.turnChanges = { ...(state.message.turnChanges ?? { id: '', files: [], warnings: [] }), state: 'collecting', preparing: false, finalizing: true };
-    persistEntry(host, entry, [state.message]); syncEntry(host, entry);
+    persistEntry(host, entry, [state.message]); syncMessageMeta(host, entry, state.message, { turnChanges: state.message.turnChanges });
   }
   if (!tracker) return;
   void tracker.finish().then(summary => {
@@ -91,13 +91,13 @@ export function finishFileChanges(host: HostCore, entry: SessionEntry, expectedM
     if (!ownsSnapshot(host, entry, state.message, tracker.summary.id)) return;
     state.message.turnChanges = { ...summary };
     persistEntry(host, entry, [state.message]);
-    syncEntry(host, entry);
+    syncMessageMeta(host, entry, state.message, { turnChanges: state.message.turnChanges });
     if (summary.state === 'ready' && summary.files.length) turnChanges().requestRetention?.(`gui:${entry.sessionId}`, { id: summary.id, messageId: state.message.id });
   }).catch(error => {
     console.error('[turn-changes] capture failed', error);
     if (!ownsSnapshot(host, entry, state.message, tracker.summary.id)) return;
     state.message.turnChanges = { id: tracker.summary.id, state: 'error', files: [], warnings: [`改动快照失败：${String(error)}`] };
     persistEntry(host, entry, [state.message]);
-    syncEntry(host, entry);
+    syncMessageMeta(host, entry, state.message, { turnChanges: state.message.turnChanges });
   });
 }

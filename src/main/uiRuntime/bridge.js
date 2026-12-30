@@ -353,6 +353,8 @@
       requestAnimationFrame(function () { rendered(); });
     } else if (data.type === 'probe') {
       rendered(); report();
+    } else if (data.type === 'ping') {
+      send({ type: 'pong', seq: data.seq });
     } else if (data.type === 'state-sync') {
       if (pending.size) {
         if (data.state && (!queuedState || data.state.revision >= queuedState.revision)) queuedState = data.state;
@@ -424,7 +426,7 @@
       event.preventDefault();
       send({ type: 'wheel', deltaX: event.deltaX, deltaY: event.deltaY, deltaMode: event.deltaMode });
     }, { passive: false, capture: true });
-    if (framed || nativeHost) send({ type: 'ready' });
+    if (framed || nativeHost) send({ type: 'ready', heartbeat: true });
     requestAnimationFrame(function () { rendered(); });
   }
   window.maUi = Object.assign({

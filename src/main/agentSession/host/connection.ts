@@ -4,7 +4,7 @@
  * 注入快照入信封与事件泵挂载。切模型/流死亡都经这里重建（历史经 resume token 续聊）。
  */
 import { app } from 'electron';
-import { nativeConfigIdentity, publishNativeConfig } from './nativeConfigState';
+import { nativeConfigIdentity, nativeConfigIdentityAsync, prewarmNativeConfigIdentity, publishNativeConfig } from './nativeConfigState';
 import { sameNativeConfigIdentity, type NativeConfigIntent } from '../../../shared/nativeSessionConfig';
 import type { SessionMeta } from '../../../shared/types';
 import { derivePermissionMode } from '../../../shared/guiWorkerPolicy';
@@ -36,6 +36,7 @@ import { validateWorkerConfig } from '../../tasks/workerRoutingCatalog';
 import { sessionModelSourceCwd } from '../harnessCatalogSource';
 import { hasConfiguredModelParameterDefault } from '../../../shared/modelParameters';
 import { readGuiHarnessHandoffContext } from '../../handover/documents';
+import { raceBoundedConnect, resolveWorkerConnectTimeoutMs, workerLaunchGate } from '../../stability/workerLaunchGate';
 
 /** resolveMode 的解析产物（引擎侧模式合同） */
 type ResolvedEngineMode = Exclude<ReturnType<NonNullable<GuiRuntimeDriver['resolveMode']>>, null>;
@@ -318,7 +319,7 @@ async function prepareConnection(host: HostCore, entry: SessionEntry, requiredRe
     const workerIntro = [workerPrompt?.text, handoffContext].filter(Boolean).join('\n\n');
     const systemPromptAppend = [expertPrompt, persona, extensionPrompt].filter(Boolean).join('\n\n');
     let conn: GuiRuntimeConnection;
-    const configIdentity = session && entry.runtimeId !== 'pi' ? nativeConfigIdentity(host, session) : undefined;
+    const configIdentity = session && entry.runtimeId !== 'pi' ? await nativeConfigIdentityAsync(host, session) : undefined;
     const route = session?.workerRouting;
     const attempt = route?.attempts.at(-1);
     const consent = attempt?.crossHarness;
@@ -334,6 +335,7 @@ async function prepareConnection(host: HostCore, entry: SessionEntry, requiredRe
       : isManual() && (!session?.runtimeResumeToken || consent || entry.runtimeId === 'omp') ? saved : undefined;
     const onNativePermissionRestore: GuiDriverConnectInput['onNativePermissionRestore'] = configIdentity ? async (selections) => {
       const current = host.ctx.sessions.peek(entry.sessionId);
+      if (current) await prewarmNativeConfigIdentity(host, current);
       if (!current || current !== registrySession || current.archived || entry.closed ||
           !sameNativeConfigIdentity(configIdentity, nativeConfigIdentity(host, current)) || (!!selections === isManual())) {
         throw new Error('Permission configuration changed while connecting.');
@@ -384,75 +386,147 @@ async function prepareConnection(host: HostCore, entry: SessionEntry, requiredRe
       assertCurrent(entry.activeExecutionTurnId ?? '');
       workerPermission = { snapshot, assertCurrent };
     }
+    const launchWorkerSwitch = entry.workerSwitch;
+    const launchTurnId = entry.activeExecutionTurnId;
+    const isLaunchCancelled = (): boolean =>
+      entry.closed ||
+      entry.clearing ||
+      entry.abortRequested ||
+      !!entry.eventWriteCleanup ||
+      entry.workerSwitch !== launchWorkerSwitch ||
+      (launchTurnId !== undefined && entry.activeExecutionTurnId !== launchTurnId) ||
+      entry.connectionModelKey !== modelKey ||
+      entry.connectionContextKey !== contextKey ||
+      host.entries.get(entry.sessionId) !== entry;
     try {
+      if (isLaunchCancelled()) throw new Error(t('会话已关闭或正在清空'));
       assertLlmCurrent();
       const storageFault = host.ctx.sessions.get(entry.sessionId)?.eventWriteFault;
       if (storageFault) throw new Error(t('请先处理会话的存储错误。'));
-      conn = await driver.connect({
-        nativeConfig: nativeIntent,
-        automaticPermissions: !configurePermissions,
-        onNativePermissionRestore,
-        getAutomaticPermissions: () => !isManual() && (!entry.deliveryAuthority || entry.deliveryAuthority.isCurrent()),
-        getNativePermissionRestore,
-        workerPermission,
-        nativePermissions: entry.runtimeId !== 'pi',
-        modelCatalogCwd: catalogCwd,
-        managedWorkerRouting: !!session?.workerRouting,
-        sessionId: entry.sessionId,
-        ...(session?.taskId ? { taskId: session.taskId } : {}),
-        ...(session?.name ? { sessionName: session.name } : {}),
-        cwd: executionCwd,
-        ...(entry.runtimeId === 'pi'
-          ? { memoryInject: { root: wsRoot, sessionId: entry.sessionId }, contextCompression: cfg.autoCompact }
-          : {}),
-        // 扩展 Agent 是面板内助手：技能面收窄到 manifest 声明，不继承托管技能库。
-        ...(isExtensionAgentSession ? { extensionAgentSkills: true } : {}),
-        // 引擎侧模式附加段（单源映射）；生效模型（会话覆盖 > 模式钉住 > 全局）覆盖其中的部分钉住对
-        ...resolvedMode?.connectExtras,
-        systemPromptAppend,
-        firstPromptPrefix: workerIntro,
-        // The host snapshot wins over mode extras; neither modes nor models grant directories.
-        workspaceContext,
-        modelParameters: entry.turnModelParameters?.values,
-        ...(coreReasoning !== undefined ? { coreReasoning } : {}),
-        modelOverride: {
-          providerId: effModel.providerId,
-          modelId: effModel.modelId,
-          ...('params' in effModel && effModel.params ? { params: effModel.params } : {})
-        },
-        ...(entry.runtimeId === 'pi' ? {
-          modelSelectionIntent: session?.modelOverride ??
-            (resolvedMode?.connectExtras.modelOverride as GuiDriverConnectInput['modelOverride'] | undefined) ?? admitted ?? null
-        } : {}),
-        mode: entry.mode,
-        planExecuting: entry.planExecuting,
-        permissionMode: derivePermissionMode(entry.mode, entry.planExecuting),
-        modeController: entry.modeController,
-        resumeToken: session?.runtimeResumeToken,
-        ...(handoff ? { nativeConversationId: handoff.id } : {}),
-        hasPriorConversation: !!requiredResumeToken || !entry.workerRouteHandoff && (!handoff || !includeHostIntro) && (
-          entry.messages.some((message) => message.role === 'assistant' && message.id !== entry.assistant?.id) ||
-          entry.messages.filter((message) => message.role === 'user' && !message.queued).length > 1),
-        forkTranscriptPending: !!(entry.forkTranscriptSource || entry.forkTranscript),
-        seedSource:
-          !session?.runtimeResumeToken && entry.forkSeed ? host.store.forkSeedSource(entry.sessionId,entry.forkSeed) : undefined,
-        hostTools: toolset.hostTools,
-        requestApproval,
-        requestUserQuestion,
-        getTurnId,
-        getDesktopTurnId,
-        getPolicyState,
-        ...(driver.thinkingPolicy === 'hot'
-          ? { getThinkingLevel: () => entry.thinkingLevel }
-          : {}),
-        log: (level, msg) => log(host, entry, level, msg)
-      });
+      const launchAbort = new AbortController();
+      const switchSignal = entry.workerSwitchAbort?.signal;
+      let cancelledByAbort = false;
+      const cancelLaunch = (reason?: unknown): void => {
+        if (entry.abortRequested) cancelledByAbort = true;
+        if (!launchAbort.signal.aborted) {
+          launchAbort.abort(reason instanceof Error ? reason : new Error(t('会话已关闭或正在清空')));
+        }
+      };
+      const onSwitchAbort = (): void => cancelLaunch(switchSignal?.reason);
+      if (switchSignal) {
+        if (switchSignal.aborted) onSwitchAbort();
+        else switchSignal.addEventListener('abort', onSwitchAbort, { once: true });
+      }
+      // 排队期与 driver.connect() 全程监听取消/关闭/epoch 变更，防止永不 settle 的连接长期占死并发槽位
+      const cancelPoll = setInterval(() => {
+        if (isLaunchCancelled()) cancelLaunch();
+      }, 25);
+      cancelPoll.unref?.();
+      try {
+        const releaseLaunchSlot = await workerLaunchGate.acquire(launchAbort.signal);
+        try {
+          if (isLaunchCancelled()) throw new Error(t('会话已关闭或正在清空'));
+          assertLlmCurrent();
+          const latestStorageFault = host.ctx.sessions.get(entry.sessionId)?.eventWriteFault;
+          if (latestStorageFault) throw new Error(t('请先处理会话的存储错误。'));
+          workerPermission?.assertCurrent(entry.activeExecutionTurnId ?? '');
+          const connectPromise = driver.connect({
+            nativeConfig: nativeIntent,
+            automaticPermissions: !configurePermissions,
+            onNativePermissionRestore,
+            getAutomaticPermissions: () => !isManual() && (!entry.deliveryAuthority || entry.deliveryAuthority.isCurrent()),
+            getNativePermissionRestore,
+            workerPermission,
+            nativePermissions: entry.runtimeId !== 'pi',
+            modelCatalogCwd: catalogCwd,
+            managedWorkerRouting: !!session?.workerRouting,
+            sessionId: entry.sessionId,
+            ...(session?.taskId ? { taskId: session.taskId } : {}),
+            ...(session?.name ? { sessionName: session.name } : {}),
+            cwd: executionCwd,
+            ...(entry.runtimeId === 'pi'
+              ? { memoryInject: { root: wsRoot, sessionId: entry.sessionId }, contextCompression: cfg.autoCompact }
+              : {}),
+            // 扩展 Agent 是面板内助手：技能面收窄到 manifest 声明，不继承托管技能库。
+            ...(isExtensionAgentSession ? { extensionAgentSkills: true } : {}),
+            // 引擎侧模式附加段（单源映射）；生效模型（会话覆盖 > 模式钉住 > 全局）覆盖其中的部分钉住对
+            ...resolvedMode?.connectExtras,
+            systemPromptAppend,
+            firstPromptPrefix: workerIntro,
+            // The host snapshot wins over mode extras; neither modes nor models grant directories.
+            workspaceContext,
+            modelParameters: entry.turnModelParameters?.values,
+            ...(coreReasoning !== undefined ? { coreReasoning } : {}),
+            modelOverride: {
+              providerId: effModel.providerId,
+              modelId: effModel.modelId,
+              ...('params' in effModel && effModel.params ? { params: effModel.params } : {})
+            },
+            ...(entry.runtimeId === 'pi' ? {
+              modelSelectionIntent: session?.modelOverride ??
+                (resolvedMode?.connectExtras.modelOverride as GuiDriverConnectInput['modelOverride'] | undefined) ?? admitted ?? null
+            } : {}),
+            mode: entry.mode,
+            planExecuting: entry.planExecuting,
+            permissionMode: derivePermissionMode(entry.mode, entry.planExecuting),
+            modeController: entry.modeController,
+            resumeToken: session?.runtimeResumeToken,
+            ...(handoff ? { nativeConversationId: handoff.id } : {}),
+            hasPriorConversation: !!requiredResumeToken || !entry.workerRouteHandoff && (!handoff || !includeHostIntro) && (
+              entry.messages.some((message) => message.role === 'assistant' && message.id !== entry.assistant?.id) ||
+              entry.messages.filter((message) => message.role === 'user' && !message.queued).length > 1),
+            forkTranscriptPending: !!(entry.forkTranscriptSource || entry.forkTranscript),
+            seedSource:
+              !session?.runtimeResumeToken && entry.forkSeed ? host.store.forkSeedSource(entry.sessionId,entry.forkSeed) : undefined,
+            hostTools: toolset.hostTools,
+            requestApproval,
+            requestUserQuestion,
+            getTurnId,
+            getDesktopTurnId,
+            getPolicyState,
+            ...(driver.thinkingPolicy === 'hot'
+              ? { getThinkingLevel: () => entry.thinkingLevel }
+              : {}),
+            log: (level, msg) => log(host, entry, level, msg)
+          });
+          conn = await raceBoundedConnect(connectPromise, {
+            signal: launchAbort.signal,
+            timeoutMs: resolveWorkerConnectTimeoutMs(),
+            unrefTimer: true,
+            onLateResolve: (lateConn) => {
+              if (!lateConn) return;
+              return (async () => {
+                // 若连接因用户停止/中止而被取消，先发 abort 通知引擎再回收进程，避免迟到连接漏停
+                if (cancelledByAbort || entry.abortRequested) {
+                  try {
+                    await lateConn.abort?.();
+                  } catch (abortErr) {
+                    log(host, entry, 'warn', `Late engine connection abort failed: ${String(abortErr)}`);
+                  }
+                }
+                if (lateConn.close) {
+                  try {
+                    await lateConn.close();
+                  } catch (closeErr) {
+                    log(host, entry, 'warn', `Late engine connection cleanup failed: ${String(closeErr)}`);
+                  }
+                }
+              })();
+            }
+          });
+        } finally {
+          releaseLaunchSlot();
+        }
+      } finally {
+        clearInterval(cancelPoll);
+        switchSignal?.removeEventListener('abort', onSwitchAbort);
+      }
     } catch (e) {
       // connect 失败直接上抛；Host 以连接重建路径兜底（本函数不再预建任何需回收的资源）
       if (e instanceof ConnectionCleanupError) markRetirementFailure(host, entry.sessionId, e);
       throw e;
     }
-    if (entry.closed || entry.clearing || entry.eventWriteCleanup) {
+    if (entry.closed || entry.clearing || entry.eventWriteCleanup || entry.workerSwitch !== launchWorkerSwitch || host.entries.get(entry.sessionId) !== entry) {
       // close/release 抢在 connect 落地前执行：这条迟到连接无人认领，就地回收，
       // 否则引擎子进程可能常驻泄漏
       try {

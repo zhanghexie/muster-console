@@ -177,7 +177,10 @@ interface StoreValue {
   openWorkspace: (
     arg?: string | WorkspaceOpenOptions
   ) => Promise<{ ok: boolean; message?: string; }>;
-  switchWorkspace: (id: string) => Promise<{ ok: boolean; message?: string; }>;
+  switchWorkspace: (
+    id: string,
+    opts?: import('../../shared/types').WorkspaceSwitchOptions
+  ) => Promise<{ ok: boolean; message?: string; targetSessionActivated?: boolean }>;
   updateWorkspace: (id: string, opts: WorkspaceUpdateOptions) => Promise<Pick<WorkspaceSwitchResult, 'ok' | 'message' | 'rootDependencies'>>;
   closeWorkspace: (id: string) => Promise<{ ok: boolean; message?: string; }>;
   composerInsert: {
@@ -337,6 +340,59 @@ const AgentPanelRequestsContext = createContext<((listener: AgentPanelListener) 
 
 const UiActionsStoreContext = createContext<UiActionsSlice | null>(null);
 
+export interface SessionQueryHandle {
+  getSessions: () => SessionMeta[];
+  getActiveId: () => string | null;
+  getSessionById: (id: string) => SessionMeta | undefined;
+  subscribe: (listener: () => void) => () => void;
+}
+
+const EMPTY_SESSIONS: SessionMeta[] = [];
+const NOOP_UNSUBSCRIBE = (): void => {};
+const NOOP_SUBSCRIBE = (): (() => void) => NOOP_UNSUBSCRIBE;
+
+const SessionQueryContext = createContext<SessionQueryHandle | null>(null);
+
+interface SessionQueryStore {
+  handle: SessionQueryHandle;
+  publishSessions: (next: SessionMeta[]) => void;
+  publishActiveId: (next: string | null) => void;
+}
+
+function createSessionQueryStore(): SessionQueryStore {
+  let sessions: SessionMeta[] = EMPTY_SESSIONS;
+  let byId = new Map<string, SessionMeta>();
+  let activeId: string | null = null;
+  const listeners = new Set<() => void>();
+  const emit = (): void => {
+    for (const listener of listeners) listener();
+  };
+  return {
+    handle: {
+      getSessions: () => sessions,
+      getActiveId: () => activeId,
+      getSessionById: (id: string) => byId.get(id),
+      subscribe: (listener: () => void) => {
+        listeners.add(listener);
+        return () => { listeners.delete(listener); };
+      }
+    },
+    publishSessions: (next: SessionMeta[]) => {
+      if (next === sessions) return;
+      sessions = next;
+      const nextById = new Map<string, SessionMeta>();
+      for (const s of next) nextById.set(s.id, s);
+      byId = nextById;
+      emit();
+    },
+    publishActiveId: (next: string | null) => {
+      if (next === activeId) return;
+      activeId = next;
+      emit();
+    }
+  };
+}
+
 export function StoreProvider({ children }: { children: React.ReactNode; }): React.JSX.Element {
   const { t } = useTranslation();
   const [sessions, setSessions] = useState<SessionMeta[]>([]);
@@ -347,6 +403,9 @@ export function StoreProvider({ children }: { children: React.ReactNode; }): Rea
   const prevSessionsRef = useRef<SessionMeta[]>([]);
   const [runtimes, setRuntimes] = useState<AgentRuntimeEntry[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
+  const sessionQueryRef = useRef<SessionQueryStore | null>(null);
+  if (!sessionQueryRef.current) sessionQueryRef.current = createSessionQueryStore();
+  const sessionQuery = sessionQueryRef.current;
 
   const [bubblesByWs, setBubblesByWs] = useState<Record<string, BubbleState>>({});
   const [schedulerByWs, setSchedulerByWs] = useState<Record<string, SchedulerStatus>>({});
@@ -569,8 +628,14 @@ export function StoreProvider({ children }: { children: React.ReactNode; }): Rea
     // 心跳/lifecycle 广播不再引发全量面板与转录重渲
     const merged = reconcileSessions(prevSessionsRef.current, list);
     prevSessionsRef.current = merged;
+    sessionQuery.publishSessions(merged);
     setSessions(merged);
-  }, []);
+  }, [sessionQuery]);
+
+  const applyActiveId = useCallback((next: string | null): void => {
+    sessionQuery.publishActiveId(next);
+    setActiveId(next);
+  }, [sessionQuery]);
 
   const syncAndSet = useCallback((list: AgentRuntimeEntry[]) => {
     setRuntimes(Array.isArray(list) ? list : []);
@@ -581,7 +646,7 @@ export function StoreProvider({ children }: { children: React.ReactNode; }): Rea
       case 'sessions':
         applySessions(snapshot.value.sessions);
         syncQueues(snapshot.value.boardQueues);
-        setActiveId(snapshot.value.activeId);
+        applyActiveId(snapshot.value.activeId);
         if (snapshot.value.schedulerByWs) setSchedulerByWs(snapshot.value.schedulerByWs);
         break;
       case 'workspaces': {
@@ -605,7 +670,7 @@ export function StoreProvider({ children }: { children: React.ReactNode; }): Rea
   useIpcEvent('sessions:changed', ({ sessions, activeId, boardQueues }) => {
     applySessions(sessions);
     syncQueues(boardQueues);
-    setActiveId(activeId);
+    applyActiveId(activeId);
   });
   useIpcEvent(isWebGateway() ? null : 'messages:activity', recordSentMailPreview);
   useIpcEvent('scheduler:status', payload => setSchedulerByWs(payload.byWorkspace ?? {}));
@@ -689,12 +754,7 @@ export function StoreProvider({ children }: { children: React.ReactNode; }): Rea
   );
 
   const applyWorkspaceResult = useCallback(
-    async (res: {
-      ok: boolean;
-      message?: string;
-      workspaces?: WorkspaceInfo[];
-      activeWorkspaceId?: string;
-    }) => {
+    async (res: WorkspaceSwitchResult) => {
       if (!res.ok) return res;
       if (res.workspaces) {
         setWorkspaces(res.workspaces);
@@ -711,15 +771,21 @@ export function StoreProvider({ children }: { children: React.ReactNode; }): Rea
         activeWorkspaceIdRef.current = nextActive;
         setActiveWorkspaceId(nextActive);
       }
+      // 主进程已在切区回执附带本次最新会话投影时直接消费，免发一次冗余 sessions:list 全表往返；
+      // 未附带（旧协议/单测 mock）时保留回落拉取兜底。
+      if (res.sessions) {
+        applySessions(res.sessions);
+        syncQueues(res.boardQueues);
+        if (res.activeId !== undefined) applyActiveId(res.activeId);
+        if (res.schedulerByWs) setSchedulerByWs(res.schedulerByWs);
+        return res;
+      }
       // 切区时再拉一次会话表：后台区生命周期一直在算，但偶发 IPC 丢失时避免图标停在旧态
       try {
         const sess = await window.api.sessions.list();
-        // 与 sessions:changed 同入口做差集清理（此处直连 setSessions 会绕过懒清理追踪）
-        pruneRemovedSessionLocals(prevSessionsRef.current, sess.sessions);
-        prevSessionsRef.current = sess.sessions;
-        setSessions(sess.sessions);
+        applySessions(sess.sessions);
         syncQueues(sess.boardQueues);
-        setActiveId(sess.activeId);
+        applyActiveId(sess.activeId);
         if (sess.schedulerByWs) setSchedulerByWs(sess.schedulerByWs);
       } catch (err) {
         // X7-F01：catch{} 吞掉会让降级挂载期的失败彻底不可见——至少 console 可见
@@ -727,7 +793,7 @@ export function StoreProvider({ children }: { children: React.ReactNode; }): Rea
       }
       return res;
     },
-    []
+    [applySessions, applyActiveId, syncQueues]
   );
 
   const openWorkspace = useCallback(
@@ -745,13 +811,19 @@ export function StoreProvider({ children }: { children: React.ReactNode; }): Rea
   );
 
   const switchWorkspace = useCallback(
-    async (id: string) => {
-      if (id === activeWorkspaceIdRef.current) return { ok: true };
+    async (id: string, opts?: import('../../shared/types').WorkspaceSwitchOptions) => {
+      if (id === activeWorkspaceIdRef.current && !opts?.targetSessionId) return { ok: true };
       setSwitching(true);
       try {
-        const res = await window.api.workspaces.switch(id);
+        const res = opts !== undefined
+          ? await window.api.workspaces.switch(id, opts)
+          : await window.api.workspaces.switch(id);
         await applyWorkspaceResult(res);
-        return { ok: res.ok, message: res.message };
+        return {
+          ok: res.ok,
+          message: res.message,
+          ...(res.targetSessionActivated ? { targetSessionActivated: true } : {})
+        };
       } finally {
         setSwitching(false);
       }
@@ -884,6 +956,7 @@ export function StoreProvider({ children }: { children: React.ReactNode; }): Rea
   );
 
   return (
+      <SessionQueryContext.Provider value={sessionQuery.handle}>
       <SessionStoreContext.Provider value={sessionSlice}>
         <RuntimesStoreContext.Provider value={runtimesSlice}>
           <ChatStoreContext.Provider value={chatSlice}>
@@ -913,6 +986,7 @@ export function StoreProvider({ children }: { children: React.ReactNode; }): Rea
           </ChatStoreContext.Provider>
         </RuntimesStoreContext.Provider>
       </SessionStoreContext.Provider>
+      </SessionQueryContext.Provider>
   );
 }
 
@@ -977,6 +1051,70 @@ export function useTurnReviewRequests(listener: (request: TurnReviewCommand) => 
 
 export function useSessionStore(): SessionSlice {
   return requireSlice(useContext(SessionStoreContext), 'useSessionStore');
+}
+
+/** 稳定只读句柄：永不引发订阅重渲，供事件回调与按需选择器消费。 */
+export function useSessionQuery(): SessionQueryHandle {
+  return requireSlice(useContext(SessionQueryContext), 'useSessionQuery');
+}
+
+/** 按会话 ID 精细订阅单条元数据；其他会话心跳或 activeId 切换零重渲。 */
+export function useSessionMeta(sessionId: string | undefined): SessionMeta | undefined {
+  const query = useSessionQuery();
+  const subscribe = sessionId ? query.subscribe : NOOP_SUBSCRIBE;
+  const getSnapshot = useCallback(
+    () => (sessionId ? query.getSessionById(sessionId) : undefined),
+    [query, sessionId]
+  );
+  return useSyncExternalStore(subscribe, getSnapshot);
+}
+
+/** 仅当所选切片发生实质变化时重渲；屏蔽同会话 liveStatus/lifecycle 等高频心跳字段。 */
+export function useSessionSelector<T>(
+  sessionId: string | undefined,
+  selector: (session: SessionMeta | undefined) => T,
+  equal: (a: T, b: T) => boolean = Object.is
+): T {
+  const query = useSessionQuery();
+  const selectorRef = useRef(selector);
+  selectorRef.current = selector;
+  const equalRef = useRef(equal);
+  equalRef.current = equal;
+  const cacheRef = useRef<{ has: boolean; sessionId: string | undefined; value: T }>({
+    has: false,
+    sessionId: undefined,
+    value: undefined as T
+  });
+  const subscribe = sessionId ? query.subscribe : NOOP_SUBSCRIBE;
+  const getSnapshot = useCallback(() => {
+    const next = selectorRef.current(sessionId ? query.getSessionById(sessionId) : undefined);
+    const cache = cacheRef.current;
+    if (cache.has && cache.sessionId === sessionId && equalRef.current(cache.value, next)) {
+      return cache.value;
+    }
+    cacheRef.current = { has: true, sessionId, value: next };
+    return next;
+  }, [query, sessionId]);
+  return useSyncExternalStore(subscribe, getSnapshot);
+}
+
+/** 仅在 active=true 时订阅 activeId；关闭态或非调度面零订阅零重渲，且不因会话心跳触发。 */
+export function useActiveSessionId(active = true): string | null {
+  const query = useSessionQuery();
+  const subscribe = active ? query.subscribe : NOOP_SUBSCRIBE;
+  const getSnapshot = useCallback(() => (active ? query.getActiveId() : null), [active, query]);
+  return useSyncExternalStore(subscribe, getSnapshot);
+}
+
+/** 仅在 active=true 时订阅全量 sessions（如打开 @ 对象菜单或全会话搜索）；关闭态零订阅零重渲。 */
+export function useSessionsWhen(active: boolean): SessionMeta[] {
+  const query = useSessionQuery();
+  const subscribe = active ? query.subscribe : NOOP_SUBSCRIBE;
+  const getSnapshot = useCallback(
+    () => (active ? query.getSessions() : EMPTY_SESSIONS),
+    [active, query]
+  );
+  return useSyncExternalStore(subscribe, getSnapshot);
 }
 
 export function useRuntimesStore(): RuntimesSlice {

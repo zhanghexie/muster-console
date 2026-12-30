@@ -109,7 +109,9 @@ try {
     const hostFile = path.resolve('test/fixtures/cua-supervised-host.mjs');
 
     const launch = (mode, executable = process.execPath) => {
-      const env = executable === process.execPath ? process.env : { ...process.env, ELECTRON_RUN_AS_NODE: '1' };
+      const env = executable === process.execPath ? { ...process.env } : { ...process.env, ELECTRON_RUN_AS_NODE: '1' };
+      if (mode === 'guardian-crash') env.MUSTER_WINDOWS_JOB_MODE = 'powershell';
+      else delete env.MUSTER_WINDOWS_JOB_MODE;
       const selectedJob = mode === 'assign-failure' ? failingJob : jobFile;
       const child = spawn(executable, [hostFile, moduleFile, selectedJob, driver, missing, mode],
         { stdio: ['ignore', 'ignore', 'pipe', 'ipc'], windowsHide: true, env });
@@ -195,22 +197,25 @@ try {
 
     {
       const host = await normalStartup('normal');
+      assert.equal(host.ready.guardianPid, undefined, 'native Win32 Job spawns no external guardian process');
       host.child.send('close');
       const result = await host.next('close-result');
       assert.deepEqual({ same: result.same, ok: result.ok }, { same: true, ok: true });
-      await gone(host.ready.wrapperPid, host.ready.driverPid, host.ready.childPid, host.ready.guardianPid);
+      await gone(host.ready.wrapperPid, host.ready.driverPid, host.ready.childPid);
       host.child.send('exit'); await host.exited;
     }
     {
       const host = await normalStartup('host-crash');
+      assert.equal(host.ready.guardianPid, undefined, 'native Win32 Job spawns no external guardian process');
       assert.equal(host.child.kill('SIGKILL'), true);
       await host.exited;
-      await gone(host.ready.wrapperPid, host.ready.driverPid, host.ready.childPid, host.ready.guardianPid);
+      await gone(host.ready.wrapperPid, host.ready.driverPid, host.ready.childPid);
     }
     {
       const host = await normalStartup('asset-resolve');
+      assert.equal(host.ready.guardianPid, undefined, 'native Win32 Job spawns no external guardian process');
       host.child.send('close'); assert.equal((await host.next('close-result')).ok, true);
-      await gone(host.ready.wrapperPid, host.ready.driverPid, host.ready.childPid, host.ready.guardianPid);
+      await gone(host.ready.wrapperPid, host.ready.driverPid, host.ready.childPid);
       host.child.send('exit'); await host.exited;
     }
     // Exercise the actual Electron executable in Node mode as well as system
@@ -218,12 +223,15 @@ try {
     {
       const electron = createRequire(import.meta.url)('electron');
       const host = await normalStartup('electron-host-crash', electron);
+      assert.equal(host.ready.guardianPid, undefined, 'native Win32 Job spawns no external guardian process');
       assert.equal(host.child.kill('SIGKILL'), true);
       await host.exited;
-      await gone(host.ready.wrapperPid, host.ready.driverPid, host.ready.childPid, host.ready.guardianPid);
+      await gone(host.ready.wrapperPid, host.ready.driverPid, host.ready.childPid);
     }
     {
       const host = await normalStartup('guardian-crash');
+      assert.ok(Number.isSafeInteger(host.ready.guardianPid) && host.ready.guardianPid > 0,
+        'powershell fallback spawns an external guardian process');
       host.child.send('kill-guardian');
       assert.equal((await host.next('guardian-killed')).ok, true);
       await host.next('wrapper-closed');

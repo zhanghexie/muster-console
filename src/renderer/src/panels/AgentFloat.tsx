@@ -25,6 +25,7 @@ import { AgentPhone } from '../agentApps/AgentPhone';
 import { useAgentPhone } from '../agentApps/useAgentPhone';
 import { useChordLabel, useKeybinding, useOverlayDismiss } from '../keybindings/KeybindingHost';
 import { CreateWorkspaceModal } from '../components/CreateWorkspaceModal';
+import { SshWorkspaceButton } from '../components/SshWorkspaceButton';
 import { WorkspaceSaveError } from '../components/WorkspaceRootDependencies';
 import { openWorkspaceDependency } from '../workspaceDependencyNavigation';
 import { MOTION, prefersReducedMotion, usePresence, usePresenceValue } from '../components/motion';
@@ -946,6 +947,7 @@ function AgentFloatInner({
             : ''}
         </span>
         {wsCollapseBtn}
+        <SshWorkspaceButton compact disabled={switching || !!workspaceSort.dragging} />
         {workspaces.length > 0 ? (
           <button
             ref={overviewTriggerRef}

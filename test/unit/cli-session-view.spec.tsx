@@ -21,6 +21,16 @@ vi.mock('../../src/renderer/src/store', () => ({
   useUiStore: () => store,
   useWorkspaceStore: () => ({ workspaces: [{ id: 'ws-input', name: 'Input', path: '/workspace', openedAt: 1 }] }),
   useSessionStore: () => ({ sessions }),
+  useSessionQuery: () => ({
+    getSessions: () => sessions,
+    getActiveId: () => null,
+    getSessionById: (id: string) => sessions.find(s => s.id === id),
+    subscribe: () => () => {}
+  }),
+  useSessionMeta: (id: string | undefined) => (id ? sessions.find(s => s.id === id) : undefined),
+  useSessionSelector: (id: string | undefined, selector: (s: SessionMeta | undefined) => unknown) =>
+    selector(id ? sessions.find(s => s.id === id) : undefined),
+  useSessionsWhen: (active: boolean) => (active ? sessions : []),
   useRuntimesStore: () => ({ runtimes })
 }));
 vi.mock('../../src/renderer/src/components/TerminalView', () => ({

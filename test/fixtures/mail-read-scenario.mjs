@@ -3,18 +3,60 @@ export default async function ({ page, capture, assert }) {
     const css = getComputedStyle(el);
     return { padding: parseFloat(css.paddingLeft), radius: parseFloat(css.borderTopLeftRadius), background: css.backgroundColor };
   };
-  await page.locator('[data-mail-read]').first().waitFor();
-  await page.locator('[data-mail-read]').getByText('收信结尾：回归检查通过。').waitFor();
-  await page.locator('[data-mail-sent]').getByText('信件结尾：验证完成后请回信。').waitFor();
-  assert.equal(await page.getByText(/信件节选|已读取正文片段/).count(), 0);
-  assert.equal(await page.locator('[data-mail-read]').count(), 2);
   const incoming = page.locator('[data-mail-read]');
-  assert.equal(await incoming.locator('.read-mail-letter-heading .chat-msg-avatar img').count(), 2,
-    'incoming avatars are inside the letter headings');
-  const bubble = await page.locator('[data-mail-read] .chat-text').first().evaluate(bubbleStyle);
   const outgoing = page.locator('[data-mail-sent]');
+  const rows = page.locator('[data-mail-letter] summary');
+  const first = incoming.first();
+  const second = incoming.last();
+  await rows.first().waitFor();
+  assert.equal(await rows.count(), 3);
+  assert.equal(await incoming.count(), 2);
+  assert.equal(await incoming.locator('summary .chat-msg-avatar img').count(), 2);
+  assert.equal(await outgoing.locator('summary .read-mail-letter-mark').count(), 1);
+  assert.equal(await page.locator('[data-mail-letter] .md-body, [data-mail-letter] [role="status"], .read-mail-subject').count(), 0);
+  assert.ok((await rows.evaluateAll(nodes => nodes.map(node => node.offsetHeight))).every(h => h >= 30 && h <= 44));
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+  await second.locator('summary').hover();
+  assert.deepEqual(await page.evaluate(() => window.bodyReads), []);
+  await page.mouse.move(2, 2);
+  await capture('read-mail-collapsed');
+
+  await second.locator('summary').click();
+  const scroll = second.locator('.read-mail-scroll');
+  await scroll.getByText('收信结尾：回归检查通过。').waitFor();
+  assert.deepEqual(await page.evaluate(() => window.bodyReads), ['m-2']);
+  assert.equal(await page.locator('[data-mail-letter] details[open]').count(), 1);
+  await page.waitForFunction(() => document.querySelector('.read-mail-scroll')?.dataset.fadeBottom === 'true');
+  assert.equal(await scroll.evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollHeight > el.clientHeight), true);
+  await page.mouse.move(2, 2);
+  await capture('read-mail-one-long');
+  await scroll.getByText('这里是实际信件的开头。').click();
+  assert.equal(await second.locator('details[open]').count(), 1, 'clicking text cannot collapse the letter');
+  await second.locator('summary').focus();
+  await page.keyboard.press('Tab');
+  assert.ok(await scroll.evaluate(el => document.activeElement === el), 'the overflowing letter is keyboard scrollable');
+  await page.keyboard.press('End');
+  await page.waitForFunction(() => document.querySelector('.read-mail-scroll')?.dataset.fadeBottom === 'false');
+  assert.equal(await scroll.getAttribute('data-fade-top'), 'true');
+  await capture('read-mail-end');
+  await page.keyboard.press('Escape');
+  await second.locator('.read-mail-scroll').waitFor({ state: 'detached' });
+  assert.ok(await second.locator('summary').evaluate(el => document.activeElement === el));
+
+  await first.locator('summary').press('Enter');
+  await first.locator('.read-mail-letter-body').waitFor();
+  await outgoing.locator('summary').press('Space');
+  await outgoing.getByText('信件结尾：验证完成后请回信。').waitFor();
+  assert.equal(await page.locator('[data-mail-letter] details[open]').count(), 2);
+  assert.equal(await page.getByText(/信件节选|已读取正文片段/).count(), 0);
+  assert.deepEqual(await page.evaluate(() => window.bodyReads), ['m-2', 'm-3']);
+  assert.equal(await first.locator('.read-mail-subject').innerText(), '首轮检查结果');
+  assert.equal(await outgoing.locator('.read-mail-subject').innerText(), '回信：补充验证');
+  await page.waitForFunction(() => [...document.querySelectorAll('.read-mail-disclosure .details-anim-body')].every(el =>
+    el.classList.contains('is-open') && el.getAnimations().every(animation => animation.playState === 'finished')));
+  const bubble = await first.locator('.chat-text').evaluate(bubbleStyle);
   const letterGeometry = el => {
-    const heading = el.querySelector('.read-mail-letter-heading');
+    const heading = el.querySelector('summary');
     const icon = heading.firstElementChild.getBoundingClientRect();
     return {
       left: el.querySelector('.read-mail-letter').getBoundingClientRect().left,
@@ -24,9 +66,7 @@ export default async function ({ page, capture, assert }) {
     };
   };
   const sentGeometry = await outgoing.evaluate(letterGeometry);
-  for (const letter of await incoming.all()) {
-    assert.deepEqual(await letter.evaluate(letterGeometry), sentGeometry, 'sent and received cards align at the left edge');
-  }
+  assert.deepEqual(await first.evaluate(letterGeometry), sentGeometry, 'sent and received cards align at the left edge');
   assert.deepEqual(await outgoing.locator('.chat-text').evaluate(bubbleStyle), bubble);
   assert.equal(await outgoing.locator('.chat-msg-avatar').count(), 0);
   assert.equal(await outgoing.locator('time, footer').count(), 0, 'sent letters have no timestamp or footer row');
@@ -50,10 +90,10 @@ export default async function ({ page, capture, assert }) {
     return [css.borderTopLeftRadius, css.borderTopRightRadius, css.borderBottomRightRadius, css.borderBottomLeftRadius];
   });
   assert.deepEqual(userCorners, corners, 'user and mail bubbles share all four large corners');
-  assert.equal(await page.locator('.read-mail-letter .read-mail-letter-heading').count(), 3);
+  assert.equal(await page.locator('.read-mail-letter').count(), 2);
   assert.match(await page.locator('[data-mail-read]').first().innerText(), /普通信件/);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
-  await capture('read-mail-collapsed');
+  await capture('read-mail-compare');
   const toggle = page.locator('button.turn-fold').first();
   await toggle.click();
   await page.locator('[data-mail-read]').first().waitFor();
@@ -71,12 +111,12 @@ export default async function ({ page, capture, assert }) {
     return !!before && !!after && !!(before.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) &&
       !!(el.compareDocumentPosition(after) & Node.DOCUMENT_POSITION_FOLLOWING);
   }), true, 'outgoing letter is between the replies around the send');
-  await capture('read-mail-expanded');
+  assert.equal(await page.locator('[data-mail-letter] details[open]').count(), 2, 'tool folding keeps both anchored letters open');
   await toggle.click();
   assert.equal(await page.locator('[data-mail-read]').count(), 2, 'letters remain visible while closing');
   await toggle.click();
   assert.equal(await page.locator('[data-mail-read]').count(), 2, 'reversing mid-transition must not duplicate letters');
-  await capture('read-mail-reversed', { animations: 'allow' });
+  assert.equal(await rows.count(), 3);
   await toggle.click();
   assert.equal(await page.locator('[data-mail-read]').count(), 2, 'letters remain visible after refolding');
 }

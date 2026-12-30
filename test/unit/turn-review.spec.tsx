@@ -182,3 +182,31 @@ it.each(['collecting','finalizing','error'] as const)('keeps %s snapshots out of
   expect(currentApiMock().mockOf('turnChanges.diff')).not.toHaveBeenCalled();
   expect((screen.getByRole('button',{name:'回退本轮'}) as HTMLButtonElement).disabled).toBe(true);
 });
+
+it('refreshes GUI review list on message-meta turnChanges patch and ignores non-turnChanges meta', async () => {
+  const mock = currentApiMock();
+  const listMock = mock.mockOf('turnChanges.list');
+  render(<Review />);
+  await screen.findByText('a.ts');
+  const before = listMock.mock.calls.length;
+
+  act(() => {
+    mock.emit('agentSession:event', {
+      sessionId: 's',
+      kind: 'message-meta',
+      messageId: 'm1',
+      patch: { engineInputRef: 'ref-1' }
+    });
+  });
+  expect(listMock.mock.calls.length).toBe(before);
+
+  act(() => {
+    mock.emit('agentSession:event', {
+      sessionId: 's',
+      kind: 'message-meta',
+      messageId: 'm1',
+      patch: { turnChanges: { id: 'tc1', state: 'ready', files: [], warnings: [] } }
+    });
+  });
+  await waitFor(() => expect(listMock.mock.calls.length).toBeGreaterThan(before));
+});

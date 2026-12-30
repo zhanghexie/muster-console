@@ -25,9 +25,9 @@ import type {
   ChatStatusInfo,
   SessionHarnessModelExpected
 } from '../../../shared/chatSurface';
-import type { GuiChatMessage, GuiMessagePart, GuiWorkerHistoryPage, GuiWorkerPush } from '../../../shared/guiWorker';
+import type { GuiChatMessage, GuiMessageMetaPatch, GuiMessagePart, GuiWorkerHistoryPage, GuiWorkerPush } from '../../../shared/guiWorker';
 import type { GuiInjectionView } from '../../../shared/guiHistoryMetadata';
-import { applyGuiMessageDelta, applyGuiMessagePart, GUI_HISTORY_BUSY, guiChatMessageEqual, guiMessageText, isExtensionDomainNudge } from '../../../shared/guiWorker';
+import { applyGuiMessageDelta, applyGuiMessageMeta, applyGuiMessagePart, applyGuiToolOutputDelta, GUI_HISTORY_BUSY, guiChatMessageEqual, guiMessageText, isExtensionDomainNudge } from '../../../shared/guiWorker';
 import { locateAbortedTurn } from '../../../shared/chatTurnRail';
 import type { HarnessViewState } from '../../../shared/chatSurface';
 import type { SetModelConfigurationInput, SetModelConfigurationResult } from '../../../shared/harnessPicker';
@@ -403,15 +403,7 @@ export class AgentSessionSurfaceStore {
   }
 
   private pageState(): ChatSurfacePageState {
-    const snapshot = this.pageMap.getSnapshot();
-    return {
-      generation: snapshot.generation,
-      total: snapshot.total,
-      slots: this.pageMap.loadedSlots(),
-      loadedRanges: snapshot.loadedRanges,
-      cursor: snapshot.cursor,
-      loadState: snapshot.loadState
-    };
+    return this.pageMap.getPageState();
   }
   private get harnessModelRuntime(): string | undefined {
     const id = this.runtime.id;
@@ -827,14 +819,27 @@ export class AgentSessionSurfaceStore {
       } else if (payload.kind === 'delta') {
         if (this.observeLiveMessageSeq(payload.liveSeq, false) !== 'apply') return;
         this.batcher.enqueue({
+          kind: 'text',
           messageId: payload.messageId,
           partIndex: payload.partIndex,
           deltaKind: payload.deltaKind,
           delta: payload.delta
         });
+      } else if (payload.kind === 'tool-delta') {
+        if (this.observeLiveMessageSeq(payload.liveSeq, false) !== 'apply') return;
+        this.batcher.enqueue({
+          kind: 'tool',
+          messageId: payload.messageId,
+          partIndex: payload.partIndex,
+          toolId: payload.toolId,
+          delta: payload.delta
+        });
       } else if (payload.kind === 'part') {
         if (this.observeLiveMessageSeq(payload.liveSeq, false) !== 'apply') return;
         this.applyPart(payload.messageId, payload.partIndex, payload.part);
+      } else if (payload.kind === 'message-meta') {
+        if (this.observeLiveMessageSeq(payload.liveSeq, false) !== 'apply') return;
+        this.applyMessageMeta(payload.messageId, payload.patch);
       } else if (payload.kind === 'execution') {
         if (payload.state && this.execution?.id === payload.state.id && this.execution.revision >= payload.state.revision) return;
         this.execution = payload.state;
@@ -914,6 +919,23 @@ export class AgentSessionSurfaceStore {
       this.resync();
       return;
     }
+    this.messages = next;
+    this.msgClock += 1;
+    this.touched.set(messageId, this.msgClock);
+    this.snap = null;
+    this.notify();
+  }
+
+  /** 单消息元数据局部补丁（turnChanges / engineInputRef）：只更新该条消息，其余保持原引用。 */
+  private applyMessageMeta(messageId: string, patch: GuiMessageMetaPatch): void {
+    this.batcher.flush();
+    const next = applyGuiMessageMeta(this.messages, messageId, patch);
+    if (!next) {
+      if (!this.historyPending && this.historyHasEarlier && typeof window.api.agentSession.historyRange === 'function') return;
+      this.resync();
+      return;
+    }
+    if (next === this.messages) return;
     this.messages = next;
     this.msgClock += 1;
     this.touched.set(messageId, this.msgClock);
@@ -1923,38 +1945,88 @@ export class AgentSessionSurfaceStore {
     }
   }
 
-  private batcher = createRafBatcher<{
-    messageId: string;
-    partIndex: number;
-    deltaKind: 'text' | 'thinking';
-    delta: string;
-  }>({
+  private batcher = createRafBatcher<
+    | {
+        kind: 'text';
+        messageId: string;
+        partIndex: number;
+        deltaKind: 'text' | 'thinking';
+        delta: string;
+      }
+    | {
+        kind: 'tool';
+        messageId: string;
+        partIndex: number;
+        toolId: string;
+        delta: string;
+      }
+  >({
     apply: (queue) => {
-      // 聚合：同一 (messageId, partIndex, kind) 的增量拼成一段，一次落地
-      const acc = new Map<
-        string,
-        { messageId: string; partIndex: number; deltaKind: 'text' | 'thinking'; text: string }
-      >();
+      // 聚合：同一 (messageId, partIndex, kind/toolId) 的增量拼成一段，一次落地
+      type Agg =
+        | { kind: 'text'; messageId: string; partIndex: number; deltaKind: 'text' | 'thinking'; text: string }
+        | { kind: 'tool'; messageId: string; partIndex: number; toolId: string; text: string };
+      const acc = new Map<string, Agg>();
       for (const d of queue) {
-        const key = `${d.messageId}\0${d.partIndex}\0${d.deltaKind}`;
-        const hit = acc.get(key);
-        if (hit) hit.text += d.delta;
-        else
-          acc.set(key, {
-            messageId: d.messageId,
-            partIndex: d.partIndex,
-            deltaKind: d.deltaKind,
-            text: d.delta
-          });
+        if (d.kind === 'text') {
+          const key = `t\0${d.messageId}\0${d.partIndex}\0${d.deltaKind}`;
+          const hit = acc.get(key);
+          if (hit) hit.text += d.delta;
+          else
+            acc.set(key, {
+              kind: 'text',
+              messageId: d.messageId,
+              partIndex: d.partIndex,
+              deltaKind: d.deltaKind,
+              text: d.delta
+            });
+        } else {
+          const key = `o\0${d.messageId}\0${d.partIndex}\0${d.toolId}`;
+          const hit = acc.get(key);
+          if (hit) hit.text += d.delta;
+          else
+            acc.set(key, {
+              kind: 'tool',
+              messageId: d.messageId,
+              partIndex: d.partIndex,
+              toolId: d.toolId,
+              text: d.delta
+            });
+        }
       }
       let next = this.messages;
       let changed = false;
+      let needsResync = false;
+      const touchedIds = new Set<string>();
       for (const a of acc.values()) {
-        const applied = next.map((m) =>
-          m.id !== a.messageId ? m : applyGuiMessageDelta(m, a.partIndex, a.deltaKind, a.text)
-        );
-        if (applied.some((m, i) => m !== next[i])) changed = true;
-        next = applied;
+        if (a.kind === 'text') {
+          const applied = next.map((m) =>
+            m.id !== a.messageId ? m : applyGuiMessageDelta(m, a.partIndex, a.deltaKind, a.text)
+          );
+          if (applied.some((m, i) => m !== next[i])) {
+            changed = true;
+            touchedIds.add(a.messageId);
+          }
+          next = applied;
+        } else {
+          const applied = applyGuiToolOutputDelta(next, a.messageId, a.partIndex, a.toolId, a.text);
+          if (!applied) {
+            const hasMessage = next.some((m) => m.id === a.messageId);
+            if (hasMessage || this.historyPending || !this.historyHasEarlier || typeof window.api.agentSession.historyRange !== 'function') {
+              needsResync = true;
+            }
+            continue;
+          }
+          if (applied !== next) {
+            changed = true;
+            touchedIds.add(a.messageId);
+            next = applied;
+          }
+        }
+      }
+      if (needsResync) {
+        this.resync();
+        if (!changed) return;
       }
       if (!changed) {
         // During the initial bounded range request the live tail may arrive
@@ -1966,7 +2038,7 @@ export class AgentSessionSurfaceStore {
       }
       this.messages = next;
       this.msgClock += 1;
-      for (const a of acc.values()) this.touched.set(a.messageId, this.msgClock);
+      for (const id of touchedIds) this.touched.set(id, this.msgClock);
       this.snap = null;
       this.notify();
     }

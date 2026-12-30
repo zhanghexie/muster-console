@@ -528,6 +528,72 @@ export function applyGuiMessageDelta(
   return { ...msg, parts };
 }
 
+export type GuiMessageMetaPatch = Partial<Pick<GuiChatMessage, 'turnChanges' | 'engineInputRef'>>;
+
+/**
+ * 增量追加运行中工具卡输出（tool-delta 推送）。
+ * 引用契约与 applyGuiMessagePart 一致：仅目标消息与目标工具 part 换新引用；
+ * 消息/下标/toolId 不匹配时返回 null，交由调用方回退权威快照。
+ */
+export function applyGuiToolOutputDelta(
+  messages: GuiChatMessage[],
+  messageId: string,
+  partIndex: number,
+  toolId: string,
+  delta: string
+): GuiChatMessage[] | null {
+  const idx = messages.findIndex((m) => m.id === messageId);
+  if (idx < 0) return null;
+  const msg = messages[idx]!;
+  const part = msg.parts[partIndex];
+  if (!part || part.kind !== 'tool' || part.tool.id !== toolId) return null;
+  if (!delta) return messages;
+  const parts = msg.parts.slice();
+  parts[partIndex] = {
+    ...part,
+    tool: { ...part.tool, output: (part.tool.output ?? '') + delta }
+  };
+  const next = messages.slice();
+  next[idx] = { ...msg, parts };
+  return next;
+}
+
+/**
+ * 单消息元数据局部补丁（turnChanges / engineInputRef）：只更新目标消息的对应字段，
+ * 避免每轮审阅阶段变化触发全量 120 条 sync 克隆与对账。
+ */
+export function applyGuiMessageMeta(
+  messages: GuiChatMessage[],
+  messageId: string,
+  patch: GuiMessageMetaPatch
+): GuiChatMessage[] | null {
+  const idx = messages.findIndex((m) => m.id === messageId);
+  if (idx < 0) return null;
+  const msg = messages[idx]!;
+  let changed = false;
+  const nextMsg: GuiChatMessage = { ...msg };
+  if (Object.hasOwn(patch, 'turnChanges')) {
+    if (patch.turnChanges === undefined) {
+      if (nextMsg.turnChanges !== undefined) { delete nextMsg.turnChanges; changed = true; }
+    } else if (nextMsg.turnChanges !== patch.turnChanges) {
+      nextMsg.turnChanges = patch.turnChanges;
+      changed = true;
+    }
+  }
+  if (Object.hasOwn(patch, 'engineInputRef')) {
+    if (patch.engineInputRef === undefined) {
+      if (nextMsg.engineInputRef !== undefined) { delete nextMsg.engineInputRef; changed = true; }
+    } else if (nextMsg.engineInputRef !== patch.engineInputRef) {
+      nextMsg.engineInputRef = patch.engineInputRef;
+      changed = true;
+    }
+  }
+  if (!changed) return messages;
+  const next = messages.slice();
+  next[idx] = nextMsg;
+  return next;
+}
+
 /**
  * 应用 part 级推送（工具卡新增/出结果）到消息列表，返回新列表；**不同步时返回 null**，
  * 调用方必须回退到全量拉取。
@@ -790,6 +856,22 @@ export type GuiWorkerPush = (
       messageId: string;
       partIndex: number;
       part: GuiMessagePart;
+    }
+  /** 运行中工具卡的增量输出（O(delta) 替代 O(output²) 全卡重发） */
+  | {
+      kind: 'tool-delta';
+      sessionId: string;
+      messageId: string;
+      partIndex: number;
+      toolId: string;
+      delta: string;
+    }
+  /** 单消息元数据局部补丁（turnChanges / engineInputRef），避免全量 120 条 sync */
+  | {
+      kind: 'message-meta';
+      sessionId: string;
+      messageId: string;
+      patch: GuiMessageMetaPatch;
     }
   | {
       kind: 'busy';

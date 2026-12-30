@@ -149,6 +149,33 @@ describe('workspaceTransit 过场编排', () => {
     await expect(p).resolves.toEqual({ ok: true });
   });
 
+  it('同步 resolveLayout 命中缓存时在 run() 调用同拍同步进入 arm，并透传 targetSessionId 且在滑动重入时保留最新目标', async () => {
+    const log: string[] = [];
+    const doSwitch = vi.fn(async (id: string, opts?: { targetSessionId?: string }) => {
+      log.push(`switch:${id}:${opts?.targetSessionId ?? ''}`);
+      return { ok: true, targetSessionActivated: !!opts?.targetSessionId };
+    });
+    const transit = createWorkspaceTransit({
+      setPhase: (phase, toId) => log.push(`${phase ?? 'null'}:${toId}`),
+      doSwitch,
+      sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+      nextFrame: () => Promise.resolve(),
+      reducedMotion: () => false,
+      resolveLayout: () => ({ leftW: 260, virtualScreen: false, hDock: 'terminal', termRatio: 0.6, gitRatio: 0.4 })
+    });
+
+    const p1 = transit.run('b', { targetSessionId: 's-b1' });
+    // 同步布局缓存命中：run() 尚未让出微任务前就已进入 arm，可与看板收起动画同帧并行
+    expect(log).toEqual(['arm:b']);
+
+    await vi.advanceTimersByTimeAsync(100);
+    transit.run('c', { targetSessionId: 's-c2' });
+    await vi.advanceTimersByTimeAsync(MOTION.workspaceMs + MOTION.workspacefadeMs);
+    await expect(p1).resolves.toEqual({ ok: true, targetSessionActivated: true });
+    expect(doSwitch).toHaveBeenCalledTimes(1);
+    expect(doSwitch).toHaveBeenCalledWith('c', { targetSessionId: 's-c2' });
+  });
+
 });
 
 describe('useWorkspaceTransitSwitch 与桌面入口', () => {

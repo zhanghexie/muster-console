@@ -221,7 +221,7 @@
 
 真机最大会话历史 2.93MB 是 **4 条消息 / 277 工具卡 / 工具输出 2.29MB** 撑出来的——**体量随工具输出字节增长，不是消息条数**。每次 sync 渲染层固定开销实测 3.39ms（`structuredClone` 2.94 + 全量 `guiChatMessageEqual` 0.46），主进程另有同量克隆；一个回合推 554 次（每工具 start/result 各一次）≈ 1.9s 渲染层主线程。
 
-同一回合的工具卡都挂在同一条 assistant 消息上，按 `messageId` 推送仍要克隆其中所有工具卡。因此 host 的 tool-start / tool-result 走 `syncPart`，只推送 `{messageId, partIndex, part}`。计划卡、审批、提问、排队和错误会改变消息级状态，有时还会同时更新多条消息，例如挂出计划卡时取消上一张卡的激活状态。这些变化继续走 `sync`，让渲染层一次应用一致的消息快照。当前 `syncEntry` 最多推送尾部 120 条消息，并携带总数和分页位置。
+同一回合的工具卡都挂在同一条 assistant 消息上，按 `messageId` 推送仍要克隆其中所有工具卡。因此 host 的 tool-start / tool-result 走 `syncPart`，只推送 `{messageId, partIndex, part}`；高频 `tool-progress` 走 `syncToolDelta`（`kind: 'tool-delta'`），仅发送新增字节并在渲染层 rAF 合批；单消息元数据变化（`turnChanges` 生命周期/碰撞/回退与 `engineInputRef`）走 `syncMessageMeta`（`kind: 'message-meta'`），不再触发整窗全量同步。计划卡、审批、提问、排队和错误仍走 `sync`，让渲染层一次应用一致的消息快照。当前 `syncEntry` 最多推送尾部 120 条消息，并携带总数和分页位置。
 
 渲染层用共享纯函数 `applyGuiMessagePart`（`shared/guiWorker.ts`，与 `applyGuiMessageDelta` 同族）：只换目标消息与目标 part 的引用，其余保持原引用（行级 memo 前提）；**消息不存在或 partIndex 跳号一律返回 null → surface `resync()` 回退全量拉取**，静默丢一个 part 就是工具卡永久缺块或永远停在「进行中」。回归 `test/gui-part-push.mjs`。
 
@@ -802,6 +802,64 @@ Android 首页底栏在拖动、回弹和静止时使用同一个轻透色层。
 暂停取样后，提交绘制到交换缓冲这一段的中位数从 62.85 毫秒回落至 30.61 毫秒，旧包同指标为 30.97 毫秒。按住手指抓到的画面显示页面和指示器均已移动，松手后两者一起到达目标位置。该环境的帧时数据反映模拟器渲染耗时，实体手机的呈现帧率待实测。 [Android 帧统计](https://developer.android.com/tools/dumpsys#TestUI)
 
 固定色层后，在同一模拟器的底栏空白区取样。浅色拖动中间帧的横带明暗差从 14 个灰阶降到 2 个，与拖动前后相同。深色拖动中间帧差为 1 个灰阶。两种主题均用按住手指的中间帧确认页签指示器已经移动。
+
+## 34. 长会话交互、保活隔离与主进程增量推送（2026-12-28）
+
+针对长会话滚动、回合切换、后台多 Worker 并行保活、折叠工具卡、长 Markdown 流式输出、Ctrl+F 高亮与高频工具流推送的 9 项结构性优化：
+
+1. **分页结构引用稳定**：`PageMapCoordinator` 按结构 `version` 与内容 `payloadVersion` 双版本缓存 `getSnapshot` / `loadedSlots` / `getPageState`；`updatePayloads` 仅刷新快照载荷而不使结构 `pageState` / `slots` 失效。`agentSessionSurface` 与 `orchestratorSurface` 直接复用该引用，流式增量不再击穿 `ChatTranscript` 的 `transcriptRows` 与 100ms 节流。
+2. **虚拟化滚动热路径与缓存隔离**：`measuredVirtualizer` 导出预编译前缀和 `VirtualHeightModel`（O(log N) 窗口计算）；`ChatTranscript` 虚拟化滚动增加 `VIRTUAL_SCROLL_HYSTERESIS=8` 行滞回死区，缓冲安全期内仅更新锚点、不触发 `setVirtualTick` 全窗重算；空查找态短路 `paintFindMarks` DOM 扫描；虚拟行 `ResizeObserver` 按类名缓存 margin；三份映射/行缓存剪枝仅在 `displayMessages` 引用变化时执行。
+3. **行级元素缓存解耦 `busy` 与批注**：`ChatTranscript` 将 `notes` 按 `messageId` 分组复用（无批注共享 `EMPTY_TRANSCRIPT_NOTES`），改动单条批注不再击穿其他行；`onFork` 改为跨 `busy` 稳定回调配合 `.chat-list[data-busy="1"] .chat-hoverbar-fork` CSS 隐藏，回合起止不再全窗重渲普通消息行。
+4. **保活隐藏冻结与 `SessionSlice` 广播隔离**：`store.tsx` 提供稳定 `SessionQueryContext` 与精细选择器（`useSessionSelector` / `useActiveSessionId` / `useSessionsWhen`）；`CenterPanel` 缓存分屏样式对象；`AgentChatView` 向 `ChatSurfaceView` 透传 `live={visible}`，`live=false` 退订 `surface.subscribe` 冻结后台渲染；`ChatSurfaceView` / `SessionComposer` / `AgentComposer` / `useComposerSlashMenu` / `SchedulerConversation` 摘除高频全量 `useSessionStore()` 订阅，修复 `onFileLink` 冗余 `activeId` 依赖并对外部引擎 `nativeSettings` 做 `useMemo`。
+5. **折叠工具卡与工具栈懒计算**：`ChatMessageView` 拆分 `presentToolSummary` 与 `presentToolDetails`，大 JSON 格式化、`buildReplaceDiffText` 与 `uiWidget` 移入展开后才挂载的 `ToolCallDetails`；折叠态 `ToolCallStack` 零渐进挂载 rAF、零子卡片分配。
+6. **Markdown 流式块级分片与路径链接同步快路径**：`MarkdownBody` 超过 320 字符的流式正文按顶层安全空行切分 `splitStreamingMarkdownBlocks`（遇未闭合围栏/公式/列表/引用/HTML 或引用式链接退回整段），前置已完成块经 `React.memo` 跳过重解析；`ChatMarkdownBody` 对已预热的 `existsCache` 走同步快路径，虚拟滚入或切回首帧免一次异步重渲。
+7. **查找高亮改走 CSS Custom Highlight API**：`chatFindHighlight` 在支持的 Chromium 中将非活动命中注册进 `CSS.highlights('chat-find')`（配 `::highlight(chat-find)` 样式），仅单条活动命中包 `<mark class="chat-find-hit is-active">`，多面板分 root 隔离并自动清理，无 API 时回退逐处 `<mark>`。
+8. **输入条高度变化隔离重排**：`agent-chat.css` 在 `.chat-list > *` / `.trace-scroll > *` / `.agent-chat-composer-wrap` 处重置 `--composer-overlay-h` / `--chat-sb` / `--chat-content-inset` 阻断自定义属性向消息子树继承；`ChatSurfaceView` 同宽高度变化跳过滚动条槽宽重测。
+9. **主进程 `tool-delta` 与 `message-meta` 增量通道**：`GuiWorkerPush` 新增 `tool-delta` 与 `message-meta`；`appendToolProgress` 改走增量 `syncToolDelta`（渲染层 rAF 合批）；`turnChanges` 生命周期/碰撞/回退与 `engineInputRef` 改走单消息 `syncMessageMeta`，`TurnReviewPanel` 同步响应。
+
+**验证范围与边界**：新增/更新回归测试覆盖全部 9 项（`test/unit/{page-map-coordinator,chat-transcript-perf,chat-surface-isolation,chat-tool-lazy,markdown-streaming-blocks,chat-find-highlight,agent-session-snapshot-stability,turn-review}.spec.*` 与 `test/gui-part-push.mjs`、`test/turn-changes-*.mjs`），`npm test`（日常抽样+改动闭包 39/39）、`npm run test:audit`（22/22）及 `tsconfig.{web,test,test-node}.json` 在 Windows 模拟/单测环境通过；未进行真实 Electron 生产帧率采样，macOS/Linux 真机未实测。
+
+## 35. 防无响应与防崩溃系统加固（2026-12-30）
+
+针对拉起 Worker/PTY 时的主进程阻塞、高负载 AI 操作下的事件流洪峰、以及危险执行面与主进程耦合导致的无响应/崩溃风险，落地 3 阶段系统级防线（含 Codex 只读审阅 1 P0 + 15 P1 + 3 P2 复盘加固）：
+
+1. **消除 Windows 拉起 Worker/PTY 时的 `powershell.exe` + `csc.exe` 风暴并引入 OS 级资源硬限额**：
+   - `src/main/agentSession/process/nativeWindowsJob.ts` + `windowsJob.ts`：Windows 下默认通过 `koffi` 直接调用进程内 `kernel32.dll` Win32 Job Object API（零 `powershell.exe`、零 `csc.exe`、`guardian = undefined`），非 Windows 永不加载 `kernel32.dll`；校验标准脚本 SHA-256 与 PID 存活，默认开启 `KILL_ON_JOB_CLOSE`、`BELOW_NORMAL_PRIORITY_CLASS`、`ACTIVE_PROCESS = 128` 与 `JOB_MEMORY = max(4 GiB, 50% RAM)`（支持 `MUSTER_JOB_*` 环境变量覆盖与三级降级链；自定义/测试脚本及 `MUSTER_WINDOWS_JOB_MODE=powershell` 保留 PowerShell 回退）。
+   - `src/main/pty/interactiveWindows.ts`：按 C# 源码 SHA-256 将 `MusterInteractiveConsole` 预编译缓存到用户私有目录（`%LOCALAPPDATA%\MusterConsole\pty-cache`，绝不回退共享 `TEMP`）。首次创建目录时显式设置当前用户为所有者，仅授予该用户可继承的访问权限。提权启动时，新生成的随机临时 DLL 和哈希文件也显式使用当前用户所有权，避免默认组所有权导致缓存无法复用。已有缓存目录和文件的权限保持不变。通过 .NET 的 `Directory.GetAccessControl` 和 `File.GetAccessControl` 直接读取显式和继承的 SID 规则，不依赖 PowerShell 的 `Get-Acl` 或账户名称解析。校验目录非 `ReparsePoint`、ACL Owner SID 为当前用户且禁止 `Everyone`/`Users`/`Authenticated Users` 写/改/夺权权限，再依次原子写入 `.dll` 和 `.sha256`。写入及加载时均用 .NET 的 `SHA256.ComputeHash(Stream)` 计算文件摘要，校验一致后才加载 DLL，无需 `Get-FileHash` 命令，缓存不可用时回退内存 `Add-Type`。引导进程在私有管道的 `started.consoleCache` 回执中标明是否实际加载 DLL。回退时只带阶段、脚本行号、异常类型和错误码，不输出文件路径或异常正文。
+2. **清除主进程热路径同步阻塞**：
+   - `src/main/agentSession/drivers/codex/executable.ts`、`nativeConfigState.ts`、`connection.ts` 与调用方（`nativeHarnessQuota.ts`、`runtimeNpmTools.ts`、`availability.ts`、`codex/driver.ts`）：新增 `resolveCodexExecutableAsync` / `resolveUserCodexExecutableAsync` 与分桶 TTL 缓存 + in-flight 去重；冷启动与 `npm install` 后异步预热缓存，同步路径（`nativeConfigVersion`/`definition`）传 `allowSyncPathLookup: false` 禁止触发阻塞 `execFileSync`。
+   - `src/main/ipc/sessions.ts`：`shell:listProfiles` 切换为 `listShellProfilesAsync`（不再同步调 `wsl.exe`）。
+   - `src/main/logs/mainLog.ts` + `src/main/index.ts`：100ms 滑动窗内超过 20 条日志（含普通 `console.error`；仅主进程致命标记走同步旁路，`[renderer console]` 不可绕过）自动切入单写者有界异步批写队列（2MB 上限 + 丢弃统计）；退出前 `before-quit` 等待异步屏障 `flushMainLog()` 确认在途批次提交，并由 `flushMainLogSync()` 同步排空。
+   - `src/main/turnChanges/tracker.ts`：单轮 `canonicalCache` 缓存 `realpathSync` 结果，避免高频工具事件反复同步查盘。
+3. **三源全局反压总线、看门狗与有界冷启动并发闸门**：
+   - `src/main/stability/backpressure.ts`：独立聚合事件循环延迟、资源水位与渲染进程 `unresponsive` 三个来源取最大值（`normal` / `elevated` / `critical`），三源互不覆盖清零。
+   - `src/main/stability/eventLoopWatchdog.ts` + `resourceGuard.ts` + `src/main/index.ts`：1s 采样事件循环延迟、10s 巡检主进程与子进程内存/CPU（超限 `elevated`、≥1.5× `critical`，回落 80% 滞回阈值恢复 `normal`，每轮自动修剪已退出 PID 限频键），异常写 `logs/hang.log`（1MB 轮转）；主窗口 `unresponsive` 立即切 `critical` 止血并发限频原生通知，`responsive` 自动恢复。
+   - `src/main/stability/workerLaunchGate.ts` + `src/main/agentSession/host/connection.ts`：限制冷启动并发（默认 2）并给 `driver.connect()` 加有界超时（默认 45s）与取消信号全程监听，超时/取消立即释放闸门槽位并在迟到 resolve 时后台回收连接。
+4. **数据面与执行面硬熔断隔离**：
+   - **PTY 背压、UTF-16 安全切片与快照去重**（`src/main/pty/manager.ts`、`src/renderer/src/terminal/{terminalRegistry,useTerminalSession}.ts`）：单帧推送上限 64KB 且保证不拆开 UTF-16 代理对；待推缓冲 ≥512KB 调用 `proc.pause?.()`、回落 ≤128KB 调用 `proc.resume?.()`；发送异常与退出互相隔离；联动 `backpressure` 降频（8ms → 40ms → 200ms）；推送附带累计区间 `[startOffset, endOffset]`，配合 `getBufferSnapshot()` 与渲染层 `dedupPtyDataChunk` 杜绝重连回放重叠或漏字。
+   - **GUI 工具输出结构保真封顶、合批与历史对齐**（`src/main/stability/toolPayloadCap.ts`、`src/main/agentSession/host/{base,events,settings}.ts`）：`tool.output` 硬封顶 256KB（合法 JSON 在结构内部收缩保持合法可解析 JSON，纯文本保留首尾并严格 <= 预算），节流停流由单一尾刷定时器补齐；`delta`/`tool-delta` 主进程 Leading+Trailing 合批（16/40/120ms），非 delta 及 `getHistory`/`getHistoryRange` 快照前同步排空保序，确保 `liveSeq` 连续对齐。
+   - **调度事件总线合批、真暂停与工具封顶**（`src/main/agent/orchestrator/{eventBus,orchestrator}.ts`、`src/main/agent/providers/piProvider.ts`）：`agent:token` Leading+Trailing 16ms/60ms 合批；`critical` 态真正暂停定时刷出，超 256KiB 标记 `overflow` 并在恢复后发历史快照追平；历史快照前同步排空对齐 `eventSeq`；调度工具 args（64KB）/result（128KB）走结构保真封顶。
+   - **Node REPL 独立 OS 子进程与完整进程树回收**（`src/main/nodeRepl/session.ts`）：由 `worker_threads` 迁移至独立受控子进程（`ELECTRON_RUN_AS_NODE=1` + 默认 `--max-old-space-size=512`），Windows 接入原生 `NativeWindowsJob`（降级 `taskkill /T /F` + `ESRCH` 校验）、POSIX 使用 `detached` 进程组 `-pid` 清理，根先退出仍回收全部后代；`terminate()` 受有界超时保护，失败时不误报 `kernelReset: true` 且保留 owner 可重试。
+   - **交互式部件运行期心跳看门狗**（`src/main/uiRuntime/bridge.js`、`src/main/uiAssets.ts`、`src/renderer/src/chatSurface/UiWidgetCard.tsx`）：`bridge.js` 在 `ready` 声明 `heartbeat: true` 并经 `send({ type: 'pong' })` 应答（同步重生成 `uiAssets.ts`）；渲染层按能力协商启用 6s ping / 4s 超时单卡熔断，历史旧卡不被误杀，窗口隐藏或滚出视口自动暂停复位，支持一键重试恢复。
+
+**验证范围与边界**：定向回归测试覆盖全部模块（`scripts/gen-ui-assets.mjs --check`、`test/native-windows-job.mjs`、`test/desktop-managed-stdio-supervision.mjs`、`test/main-log.mjs`、`test/main-sync-io-guard.mjs`、`test/runtime-watchdog-and-gate.mjs`、`test/pty-backpressure-and-cap.mjs`、`test/gui-part-push.mjs`、`test/node-repl.mjs`、`test/node-repl-disposal.mjs`、`test/orchestrator-eventbus-backpressure.mjs`、`test/resource-guard.mjs`、`test/unit/ui-widget-watchdog.spec.tsx`、`test/unit/ui-widget-card.spec.tsx`、`test/unit/node-main/gui-archive-release.spec.ts`），配合 `npm run test:audit`（22/22）、`npm test` 与 `tsconfig.{web,test,test-node}.json` 在 Windows 验证通过；跨平台分支（macOS/Linux）经模拟测试覆盖、未在 macOS/Linux 真机验证，未跑整机生产 Electron 压力帧率采样。
+
+## 36. 全局看板与跨工作区跳转并行化优化（2026-12-30）
+
+保留全局看板退场动画（200ms）与工作区切换过场动画（360ms 滑到骨架 + 160ms 淡出），同时消除动画串行与多会话场景下的主进程同步卡顿：
+
+1. **双动画并行 + 布局缓存 0ms 起滑**：
+   - `BoardPanel.select` 点击会话卡片瞬间立即触发 `onClose?.()` 启动看板 200ms 平滑退场，同帧启动 `jumpToSession` / `WorkspaceTransit`；
+   - `useWorkspaceFile.ts` 新增进程内 `workspaceConfigCache` 与 `prewarmWorkspaceConfigs()`（启动空闲与打开看板时后台静默预热其余工作区 `.muster/workspace.json`）；`App.tsx` `resolveLayout` 命中缓存时同步返回（`WorkspaceTransit` 免等微任务直接同帧 `arm`），不再阻塞工作区过场启动。
+2. **滑动窗后台预热 + 原子切区激活目标会话**：
+   - `jumpToSession` 在进入 360ms 滑动过场的同时后台触发只读 `sessions:prepareJump(sessionId)`（不改当前工作区 UI/主题，提前预热冷 GUI 会话历史索引）；
+   - `workspaces:switch(id, { targetSessionId })` 经 `applyWorkspaceSwitchActivation` 原子选中并激活目标会话（不再先选中目标区上次离开的旧会话导致 `CenterPanel` 白挂载一遍错会话），单次计算 `broadcastSnapshot()` 同时广播并随回执返回 `{ sessions, boardQueues, activeId, schedulerByWs, targetSessionActivated }`；`store.tsx` 与 `jumpToSession` 直接消费回执，消除冗余 `sessions.list()` 与淡出后二次 `sessions.select()` 串行往返（旧 mock 未附带时自动回落）。
+3. **主进程切区消除 O(Workspaces × Sessions) 同步磁盘扫描**：
+   - 纯切 `activeWorkspaceId`（`workspaces:switch` 与桌面通知点击）传 `{ syncWatches: false }`，跳过无意义全仓 `fsWatcher.syncFromConfig()` + `reflogWatch.sync()`；
+   - `startGitReflogWatches().sync()` 改走无 `project()` 克隆的 `listWorktreeRepoPathsByWorkspace()` 并先按 `pathKey(path.resolve(repo))` 字符串去重再查 `readGitDirectories` / `realpathSync.native`；`sessions.listByWorkspace()` 改为先过滤后 `project()`；
+   - `ensureWorkspaceMetaAgent()` 按 `(pathKey, rootsRevision)` 在 `WeakMap<config>` 记忆已校验工作区，反复切回零同步磁盘检查。
+
+**验证范围与边界**：新增/更新回归测试 `test/workspace-switch-perf.mjs`、`test/unit/board-cross-workspace-jump.spec.tsx`、`test/unit/workspace-transit.spec.ts`、`test/unit/session-jump-needs-read.spec.tsx` 与 `test/metaagent-ensure-for-app.mjs`，配合 `npm run test:audit`（22/22）、`tsconfig.{web,test,test-node}.json` 在 Windows 验证通过；未采集生产 Electron 帧率曲线，macOS/Linux 未真机实测。
 
 ## 设计初衷（2026-10-26 与用户定稿）
 

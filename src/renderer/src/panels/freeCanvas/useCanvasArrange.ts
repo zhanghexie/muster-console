@@ -30,6 +30,7 @@ export interface CanvasArrangeOptions {
   aliveIds: string[];
   /** 全量会话分区归属（聚簇用，含过滤隐藏的） */
   zones: Record<string, string>;
+  createdAtById?: Readonly<Record<string, number>>;
   /** 侧栏工作区顺序（簇排布顺序） */
   workspaceOrder: string[];
   items: FreeCanvasItem[];
@@ -47,7 +48,7 @@ export function useCanvasArrange(options: CanvasArrangeOptions): {
   undoArrange: () => void;
   runAutoArrange: () => void;
 } {
-  const { aliveIds, zones, workspaceOrder, items, measuredH, hOf, vpRef, worldRef } = options;
+  const { aliveIds, zones, createdAtById, workspaceOrder, items, measuredH, hOf, vpRef, worldRef } = options;
 
   // ---------- 一键自动布局（作用范围=全部节点；一次性撤销 + transform 过渡 + fit） ----------
 
@@ -117,6 +118,7 @@ export function useCanvasArrange(options: CanvasArrangeOptions): {
       sessions: aliveIds.map((id) => ({ id, zoneId: zones[id] ?? '' })),
       stickies,
       edges: l.edges,
+      createdAtById,
       workspaceOrder,
       heights: heightMap
     });
@@ -146,8 +148,10 @@ export function useCanvasArrange(options: CanvasArrangeOptions): {
         const ra = rectById.get(e.from);
         const rb = rectById.get(e.to);
         if (!ra || !rb) return e;
-        const fromPort = nearestPort(ra, { x: rb.x + rb.w / 2, y: rb.y + rb.h / 2 });
-        const toPort = nearestPort(rb, { x: ra.x + ra.w / 2, y: ra.y + ra.h / 2 });
+        // 同区分叉共用出端，避免长列上下两端的分支被最近端口拆成多条时间线。
+        const horizontal = e.kind === 'fork' && zones[e.from] === zones[e.to] && rb.x > ra.x + ra.w;
+        const fromPort: FreePort = horizontal ? 'e' : nearestPort(ra, { x: rb.x + rb.w / 2, y: rb.y + rb.h / 2 });
+        const toPort: FreePort = horizontal ? 'w' : nearestPort(rb, { x: ra.x + ra.w / 2, y: ra.y + ra.h / 2 });
         if (e.fromPort === fromPort && e.toPort === toPort) return e;
         return { ...e, fromPort, toPort };
       })
@@ -182,7 +186,7 @@ export function useCanvasArrange(options: CanvasArrangeOptions): {
       view: { pan: { ...l.pan }, zoom: l.zoom }
     });
     toastTimer.schedule(() => setArrangeToast(null), 6000);
-  }, [aliveIds, zones, workspaceOrder, clearArrangeTimer, clearToastTimer, arrangeTimer, toastTimer, items, hOf, measuredH, vpRef, worldRef]);
+  }, [aliveIds, zones, createdAtById, workspaceOrder, clearArrangeTimer, clearToastTimer, arrangeTimer, toastTimer, items, hOf, measuredH, vpRef, worldRef]);
 
   return { arranging, interruptArrange, toastPresence, undoArrange, runAutoArrange };
 }

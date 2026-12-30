@@ -4,7 +4,7 @@ import type { AppContext } from './context';
 import type { Orchestrator } from './agent/orchestrator';
 import type { WorkspaceFsWatcher } from './workspaceFsWatcher';
 import { shouldSelectNotifySession } from '../shared/notifySession';
-import { applyWorkspaceActivation } from './ipc/helpers';
+import { applyWorkspaceSwitchActivation } from './ipc/helpers';
 import { registerSessionIpc } from './ipc/sessions';
 import { registerCanvasLinkIpc } from './canvasLink';
 import { registerAgentSessionIpc } from './ipc/agentSession';
@@ -15,6 +15,7 @@ import { registerFsIpc } from './ipc/fs';
 import { registerGitIpc } from './ipc/git';
 import { registerPrIpc } from './ipc/pr';
 import { registerWorkspaceIpc } from './ipc/workspaces';
+import { registerSshWorkspaceIpc } from './ipc/sshWorkspace';
 import { registerAccountSyncIpc } from './ipc/accountSync';
 import { registerAppIpc } from './ipc/app';
 import { registerDesktopSetupIpc } from './ipc/desktopSetup';
@@ -65,13 +66,19 @@ export function registerIpc(
     // 渲染层 StoreProvider 的 subscribeRevealNeedsRead 标已读（与 jumpToSession 同语义）。
     ctx.ui.setNotifyClickHandler((workspaceId, sessionId) => {
       const res = ctx.workspaces.switchTo(workspaceId);
-      applyWorkspaceActivation(ctx, orchestrator, syncFsWatches, res);
       const sid = sessionId?.trim();
-      if (shouldSelectNotifySession(sid) && ctx.sessions.get(sid)) {
-        void ctx.sessions.select(sid).catch((err) => {
-          console.warn('[notify:click] select session failed', err);
-        });
-      }
+      const targetSessionId = sid && shouldSelectNotifySession(sid) && ctx.sessions.get(sid) ? sid : undefined;
+      void applyWorkspaceSwitchActivation(ctx, orchestrator, syncFsWatches, res, {
+        syncWatches: false,
+        targetSessionId
+      }).then((activated) => {
+        if (targetSessionId && !activated.targetSessionActivated) {
+          return ctx.sessions.select(targetSessionId);
+        }
+        return undefined;
+      }).catch((err) => {
+        console.warn('[notify:click] select session failed', err);
+      });
     });
 
   } });
@@ -85,6 +92,7 @@ export function registerIpc(
     ['registerWorkflowIpc', () => registerWorkflowIpc(ctx)],
     ['registerFsIpc', () => registerFsIpc(ctx, orchestrator, fsWatcher)],
     ['registerWorkspaceIpc', () => registerWorkspaceIpc(ctx, orchestrator, syncFsWatches, stopFsWatches)],
+    ['registerSshWorkspaceIpc', () => registerSshWorkspaceIpc(ctx)],
     ['registerGitIpc', () => registerGitIpc(ctx, syncGitWatches)],
     ['registerPrIpc', () => registerPrIpc(ctx)],
     ['registerAppIpc', () => registerAppIpc(ctx)],

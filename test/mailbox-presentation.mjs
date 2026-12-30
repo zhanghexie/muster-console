@@ -8,11 +8,12 @@ import { createSharedCompiler } from './helpers/shared-compile.mjs';
 import { createTemporaryFixture } from './helpers/temporary-fixture.mjs';
 import { ownMailboxWakes } from './helpers/mailbox-fixture.mjs';
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
-// Production must retain the approved prototype curves and overlapping CSS tracks.
+// Keep the original lid and flight tracks, with no folding sheet in the live viewport.
 const studyCss=fs.readFileSync(path.join(root,'docs/prototypes/envelope-send/envelope-send.css'),'utf8');
 const productCss=fs.readFileSync(path.join(root,'src/renderer/src/styles/mail-envelope.css'),'utf8');
 const rule=(css,scope,name)=>css.split(`${scope} .${name} {`)[1]?.split('}')[0]??'';
-for(const name of ['es-flight','es-top','es-bottom','es-insert','es-sheet-scale','es-lid-pivot']){
+assert.doesNotMatch(productCss, /\.es-(?:sheet|insert|paper|letter-slice)/);
+for(const name of ['es-flight','es-lid-pivot']){
   const transition=(css,scope)=>/transition:\s*([^;]+);/.exec(rule(css,scope,name))?.[1];
   const approved=transition(studyCss,'#envelope-send-study');
   assert(approved,`missing prototype track: ${name}`);

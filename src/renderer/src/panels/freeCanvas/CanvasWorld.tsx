@@ -7,12 +7,14 @@ import { useTranslation } from 'react-i18next';
 import { getFreeViewLayout } from '../freeViewStore';
 import { edgeKindOf, FREE_NODE_H, FREE_NODE_W, FREE_STICKY_W, type FreePoint, type FreeSticky } from '../freeViewGeom';
 import { CanvasNode, StickyNode } from './nodeCards';
+import { CanvasForkTimeline } from './CanvasForkTimeline';
 import type { CanvasEditValue, EditStateSetter } from './useCanvasEdits';
 import type { EdgeView, ForkStubView, GroupView, HullView } from './useCanvasViews';
 import type { FreeCanvasItem, FreeCanvasProps } from './types';
 
 export interface CanvasWorldProps {
   onEditTodo?: (id: string) => void;
+  onLocateFork: (sourceId: string, childId: string) => void;
   items: FreeCanvasItem[];
   sessionRename?: FreeCanvasProps['sessionRename'];
   /** 布局里的会话节点位置 */
@@ -173,7 +175,8 @@ export function CanvasWorld(props: CanvasWorldProps): React.JSX.Element {
         {forkStubViews.map(({ id, path }) => (
           <path key={id} className="fc-fork-link" d={path} aria-hidden />
         ))}
-        {edgeViews.map(({ e, path, an, mid, angle, aName, bName }) => {
+        {edgeViews.map(({ e, path, an, angle, aName, bName, fork }) => {
+          if (fork) return null;
           const sel = selEdgeSet.has(e.id);
           return (
             <g key={e.id} className={sel ? 'is-selected' : undefined}>
@@ -188,9 +191,11 @@ export function CanvasWorld(props: CanvasWorldProps): React.JSX.Element {
             </g>
           );
         })}
+        <CanvasForkTimeline edges={edgeViews} selected={selEdgeSet} selectedNodes={selNodeSet}
+          zoom={zoom} onLocate={props.onLocateFork} />
       </svg>
-      {edgeViews.map(({ e, mid }) => {
-        const kind = edgeKindOf(e);
+      {edgeViews.map(({ e, mid, fork }) => {
+        const kind = fork ? undefined : edgeKindOf(e);
         const editing = edgeLabelEdit?.id === e.id;
         if (!kind && !e.label && !editing) return null;
         return (

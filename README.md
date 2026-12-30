@@ -135,6 +135,16 @@ The agent reads the schedule, selects both stars and checks the 15-minute warnin
 
 [Bookmark home screenshot](docs/media/readme/en/browser-home.png) · [Browser check screenshot](docs/media/readme/en/agent-browser.png) · [Built-in browser](docs/features/builtin-browser.md)
 
+## Continue on another computer over SSH
+
+Keep Muster running on the remote computer with web access and SSH discovery enabled. Sign in with the same operating system account that runs Muster. The SSH service needs SFTP and local port forwarding. Only the SSH port needs to be reachable from your computer.
+
+1. In the local desktop app, select **SSH** beside Workspace. Enter the SSH host, port and username. Choose a password, private key file or SSH agent.
+2. Select **Find workspaces**. On first use, verify the SSH host fingerprint through a trusted channel.
+3. Pick an open workspace by name and path. A separate window opens its existing sessions and tasks. Switching workspaces also changes the active workspace on the remote desktop.
+
+Files and commands stay on the remote computer. Disconnecting leaves its tasks running. Manage discovery in **Settings → Remote access → SSH workspaces**. Older hosts can still connect with a private web URL. [Connection management and troubleshooting](docs/features/ssh-workspaces.md)
+
 ## Muster mobile app
 
 Tasks keep running on your computers. Open **Recent chats** to catch up across devices, or filter the **Global board** by device, workspace, or status. Open a session to answer a question, review an approval request, or inspect images and diagrams. Supported chats also let you switch models and attach photos or files.

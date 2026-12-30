@@ -19,7 +19,7 @@
  * - CanvasWorld/CanvasControls  世界层与屏幕层 JSX
  * 本文件只做 hook 接线与视口骨架。
  */
-import React, { forwardRef, useImperativeHandle, useMemo, useRef, useState } from 'react';
+import React, { forwardRef, useImperativeHandle, useRef, useState } from 'react';
 import { useFreeViewLayout } from './freeViewStore';
 import { FREE_GRID_X, FREE_GRID_Y } from './freeViewGeom';
 import { useUiStore } from '../store';
@@ -54,7 +54,7 @@ export type { FreeCanvasItem, FreeCanvasHandle, FreeCanvasProps } from './freeCa
  * 画布手势由视口统一分类派发；会话集变化自动补位/修剪。
  */
 export const FreeCanvas = forwardRef<FreeCanvasHandle, FreeCanvasProps>(function FreeCanvas(
-  { items, aliveIds, zones, workspaceOrder, active, sessionRename, onSelectSession, onContextMenu, onRequestCreate },
+  { items, aliveIds, zones, createdAtById, forkParents, workspaceOrder, active, sessionRename, onSelectSession, onContextMenu, onRequestCreate },
   ref
 ): React.JSX.Element {
   const { flashTip } = useUiStore();
@@ -102,6 +102,7 @@ export const FreeCanvas = forwardRef<FreeCanvasHandle, FreeCanvasProps>(function
   });
   useCanvasSync({
     aliveIds,
+    forkParents,
     visibleKey: metrics.visibleKey,
     visibleIdSet: metrics.visibleIdSet,
     setSelNodes,
@@ -113,6 +114,7 @@ export const FreeCanvas = forwardRef<FreeCanvasHandle, FreeCanvasProps>(function
   const arrange = useCanvasArrange({
     aliveIds,
     zones,
+    createdAtById,
     workspaceOrder,
     items,
     measuredH: metrics.measuredH,
@@ -173,6 +175,8 @@ export const FreeCanvas = forwardRef<FreeCanvasHandle, FreeCanvasProps>(function
   });
   const views = useCanvasViews({
     edges,
+    createdAtById,
+    zoom,
     groups,
     items,
     nodes,
@@ -183,8 +187,6 @@ export const FreeCanvas = forwardRef<FreeCanvasHandle, FreeCanvasProps>(function
     forkStubs: create.forkStubs,
     linkDrag: pointer.linkDrag
   });
-
-  const sourceById = useMemo(() => new Map(items.map((i) => [i.id, i])), [items]);
 
   useImperativeHandle(
     ref,
@@ -220,6 +222,10 @@ export const FreeCanvas = forwardRef<FreeCanvasHandle, FreeCanvasProps>(function
       >
         <CanvasWorld
           onEditTodo={onSelectSession}
+          onLocateFork={(sourceId, childId) => {
+            if (!active || pointer.dragRef.current || create.isLinkMenuOpen()) return;
+            onSelectSession(sourceId, childId);
+          }}
           items={items}
           sessionRename={sessionRename}
           nodes={nodes}
@@ -252,7 +258,7 @@ export const FreeCanvas = forwardRef<FreeCanvasHandle, FreeCanvasProps>(function
           forkStubViews={views.forkStubViews}
           handoverStubs={create.handoverStubs}
           handoverJobs={create.handoverJobs}
-          sourceById={sourceById}
+          sourceById={views.sourceById}
           edgeViews={views.edgeViews}
           groupViews={views.groupViews}
           hullViews={views.hullViews}
@@ -274,7 +280,7 @@ export const FreeCanvas = forwardRef<FreeCanvasHandle, FreeCanvasProps>(function
         undoArrange={arrange.undoArrange}
         linkMenu={create.linkMenu}
         forkPending={create.forkPendingForMenu}
-        sourceById={sourceById}
+        sourceById={views.sourceById}
         onLinkMenu={create.onLinkMenu}
         closeLinkMenu={create.closeLinkMenu}
       />

@@ -1,0 +1,140 @@
+.ms-chat {
+  --mail-row: 30px;
+  --mail-depth: 168px;
+  box-sizing: border-box;
+  container-type: inline-size;
+  padding: 24px;
+  overflow: auto;
+  color: var(--fg-primary);
+  font: 400 var(--font-body)/1.7 var(--font-sans);
+  background: var(--surface-canvas);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-page);
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
+  scrollbar-color: var(--fg-muted) transparent;
+}
+.ms-chat :is(p, h3, ol) { margin: 0; }
+.ms-chat :is(h3, strong) { font-weight: 500; }
+.ms-chat .ms-question {
+  box-sizing: border-box;
+  margin-inline-start: auto;
+  margin-block-end: 20px;
+  inline-size: fit-content;
+  max-inline-size: 94%;
+  padding: 9px 14px;
+  border-radius: var(--radius-chat-card);
+  outline: 1px solid var(--border-subtle);
+  outline-offset: -1px;
+}
+.ms-letters {
+  display: grid;
+  gap: 4px;
+  margin-block: 12px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.ms-chat :is(summary, .ms-route) {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  color: var(--fg-secondary);
+  font: 400 var(--font-ui)/1.5 var(--font-sans);
+}
+.ms-chat :is(svg, img) { flex: none; }
+.ms-chat summary > :not(.ms-peer) { flex: none; }
+.ms-chat summary .ms-peer {
+  color: var(--fg-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ms-portraits { display: inline-flex; align-items: center; }
+.ms-chat summary {
+  box-sizing: border-box;
+  min-block-size: var(--mail-row);
+  width: fit-content;
+  max-width: 100%;
+  padding: 4px 8px;
+  margin-inline-start: -8px;
+  border-radius: var(--radius-control);
+  list-style: none;
+  user-select: none;
+}
+.ms-chat summary::-webkit-details-marker { display: none; }
+.ms-chat :is(summary:hover, summary:focus-visible, button:enabled:not([aria-disabled="true"]):hover) {
+  color: var(--fg-primary);
+  background: var(--interaction-hover);
+}
+.ms-chevron {
+  transform: rotate(-90deg);
+  transition: transform var(--dur-micro) var(--ease-standard);
+}
+.ms-disclosure[open]:not(:has([data-mp-stage="out"])) .ms-chevron { transform: rotate(0deg); }
+.ms-paper {
+  margin-block: 4px;
+  padding: 12px 16px;
+  border-radius: var(--radius-chat-card);
+  color: var(--raised-fg-primary);
+  background: var(--surface-raised);
+  outline: 1px solid var(--border-subtle);
+  outline-offset: -1px;
+}
+.ms-chat .ms-paper h3 { color: inherit; font-size: var(--font-control); line-height: 1.5; }
+.ms-paper header { margin-block-end: 8px; }
+.ms-chat .ms-route { font-size: var(--font-caption); color: var(--raised-fg-secondary); }
+.ms-paper .ms-route + h3 { margin-block-start: 6px; }
+.ms-chat .ms-body { user-select: text; }
+.ms-chat .ms-body > * + * { margin-block-start: 12px; }
+.ms-chat .ms-body ol { padding-inline-start: 1.6em; }
+.ms-disclosure .ms-body {
+  --fade-start: 0px;
+  --fade-end: 0px;
+  max-block-size: var(--mail-depth);
+  overflow-y: auto;
+  padding-inline-end: 8px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--raised-fg-muted) transparent;
+  mask-image: linear-gradient(transparent, currentColor var(--fade-start),
+    currentColor calc(100% - var(--fade-end)), transparent);
+}
+.ms-disclosure [data-fade-top="true"] { --fade-start: 18px; }
+.ms-disclosure [data-fade-bottom="true"] { --fade-end: 36px; }
+.ms-pages {
+  display: flex;
+  align-items: center;
+  float: inline-end;
+  margin-inline-start: 6px;
+  gap: 4px;
+  font-size: var(--font-caption);
+  color: var(--raised-fg-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.ms-pages button {
+  display: grid;
+  place-items: center;
+  min-inline-size: 28px;
+  min-block-size: 28px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: inherit;
+}
+.ms-pages button[aria-disabled="true"] { color: var(--fg-disabled); }
+.ms-chat[data-view="original"] .ms-paper { margin: 0 6% 0 0; }
+.ms-chat[data-view="original"] .ms-route {
+  align-items: flex-start;
+  border-bottom: 1px solid var(--border-subtle);
+  padding-block-end: 9px;
+}
+@container (max-width: 390px) {
+  .ms-chat .ms-question { max-inline-size: 100%; }
+  .ms-chat .ms-paper { padding-inline: 12px; }
+  .ms-chat .ms-pages { float: none; justify-content: flex-end; }
+}
+@media (pointer: coarse) {
+  .ms-chat :is(summary, .ms-pages button) { min-block-size: 44px; min-inline-size: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ms-chat .ms-chevron { transition: none; }
+}
+:root[data-ui-motion="reduced"] .ms-chat .ms-chevron { transition: none; }

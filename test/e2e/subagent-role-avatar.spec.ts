@@ -27,8 +27,8 @@ test('子代理共用宿主邮箱：完整报告、主动收信、宿主去重�
       const last = payload.messages?.at(-1) ?? {};
       const content = typeof last.content === 'string' ? last.content
         : (last.content ?? []).map((block: { text?: string }) => block.text ?? '').join('');
-      const directive = content.slice(content.lastIndexOf('\ntool:') + 1).trim();
-      const match = last.role === 'user' ? /^tool:(\w+)\s*(\{[\s\S]*\})$/.exec(directive) : null;
+      // The harness can append context after the user's single-line fixture command.
+      const match = last.role === 'user' ? /^tool:(\w+) (\{[^\r\n]*\})$/m.exec(content) : null;
       if (last.role === 'user' && content.includes('HOLD_NATIVE_TURN')) {
         heldResponse = res;
         res.writeHead(200, { 'content-type': 'text/event-stream' });
@@ -172,11 +172,16 @@ test('子代理共用宿主邮箱：完整报告、主动收信、宿主去重�
     const notice=win.locator('.chat-msg.is-host').filter({hasText:'宿主收信提醒'}).first();
     await expect(notice).toBeVisible();await expect(notice.locator('h1,h2,h3,h4,h5,h6')).toHaveCount(0);
     await expect(notice.locator('.chat-msg-avatar')).toHaveAttribute('data-avatar-sender','host');
-    const letter = win.locator('[data-mail-read]').filter({ hasText: 'SINGLE_RESULT_REPORT' }).first();
+    const letter = win.locator('[data-mail-read]').filter({ hasText: child.name }).first();
     await letter.scrollIntoViewIfNeeded();
     await expect(letter).toBeVisible();
     await expect(letter.locator('.chat-msg-avatar')).toHaveAttribute('data-avatar-sender', 'agent');
     await expect(letter.locator('img')).toHaveAttribute('src', new RegExp(character!.id));
+    await expect(letter).toHaveText(`${child.name} 来信`);
+    await letter.locator('summary').click();
+    await expect(letter.locator('.read-mail-subject')).toHaveText('完整交付');
+    await expect(letter).toContainText('SINGLE_RESULT_REPORT');
+    await expect(letter).toContainText('FINAL_REPORT_END');
     // Production Electron renderer, actual theme settings, plus a narrow viewport.
     for(const theme of ['dark','light'] as const){
       const switched=await win.evaluate(theme=>window.api.themes.activate(theme,{scope:'workspace'}),theme);
@@ -234,7 +239,8 @@ test('子代理共用宿主邮箱：完整报告、主动收信、宿主去重�
     await expect(envelope).toHaveAttribute('data-direction','send');await expect(envelope).toHaveAttribute('data-count','3');
     await expect(envelope).toHaveAttribute('data-phase','preview');
     await expect(envelope.locator('.es-flight')).toHaveCount(3);
-    await expect(envelope.locator('input,button')).toHaveCount(0);
+    await expect(envelope.locator('input,button,.es-sheet-depth,.md-body')).toHaveCount(0);
+    await expect(envelope).toHaveText(`${child.name}→${parent.name}`);
     await win.screenshot({path:path.join(fixture,'envelope-send-preview.png')});
     await sending;
     await expect(envelope).toHaveCount(0,{timeout:10000});
@@ -243,6 +249,7 @@ test('子代理共用宿主邮箱：完整报告、主动收信、宿主去重�
     await sendBatch('信封收信验收','ask');
     await expect(envelope).toHaveAttribute('data-direction','receive');await expect(envelope).toHaveAttribute('data-count','3');
     await expect(envelope).toHaveAttribute('data-phase','preview',{timeout:6000});
+    await expect(envelope).toHaveText(`${child.name}→${parent.name}`);
     await expect(win.locator('.scheduler-asks')).toHaveCount(0);
     await expect(win.getByPlaceholder('直接答复…')).toHaveCount(0);
     await win.screenshot({path:path.join(fixture,'envelope-receive-preview.png')});
@@ -289,6 +296,7 @@ test('子代理共用宿主邮箱：完整报告、主动收信、宿主去重�
     expect((await history(child.id))!.messages.filter(m=>m.role==='assistant'&&m.aborted)).toHaveLength(abortedBefore);
     const beforeReopen=(await history(parent.id))!.messages.filter(m=>m.host).length;
     await win.evaluate(()=>{void window.api.app.quit();}).catch(()=>{});await app.close();
+    expect(appOutput.join('')).not.toContain("No handler registered for 'mailPresentation:viewport'");
     const saved=JSON.parse(fs.readFileSync(path.join(userData,'agent-sessions',`${parent.id}.json`),'utf8'));
     expect(saved.messages.filter((m:any)=>m.host)).toHaveLength(beforeReopen);
     expect(saved.messages.some((m:any)=>m.role==='user'&&m.parts.some((p:any)=>p.kind==='text'&&p.text.includes('SINGLE_RESULT_REPORT')))).toBe(false);

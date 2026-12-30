@@ -1,6 +1,6 @@
 import type { AppContext } from '../context';
 import type { TurnChangeTracker, TurnFileCollision } from './service';
-import { persistEntry, syncEntry } from '../agentSession/host/base';
+import { persistEntry, syncMessageMeta } from '../agentSession/host/base';
 import { t } from '../../shared/i18n';
 
 function participant(ctx: AppContext, tracker: TurnChangeTracker) {
@@ -10,7 +10,7 @@ function participant(ctx: AppContext, tracker: TurnChangeTracker) {
     const message = entry?.messages.find(m => m.id === tracker.messageId && m.turnChanges?.id === tracker.summary.id);
     return { label: meta?.name || id, publish: () => {
       if (!ctx.agentSessions || !entry || entry.closed || !message) return;
-      message.turnChanges = { ...tracker.summary }; persistEntry(ctx.agentSessions, entry, [message]); syncEntry(ctx.agentSessions, entry);
+      message.turnChanges = { ...tracker.summary }; persistEntry(ctx.agentSessions, entry, [message]); syncMessageMeta(ctx.agentSessions, entry, message, { turnChanges: message.turnChanges });
     } };
   }
   const id = tracker.owner.slice('dispatch:'.length);

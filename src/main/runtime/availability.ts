@@ -9,7 +9,7 @@ import { cliInstallHint, findOnPath } from '../../shared/runtimePreflight';
 import type { RuntimeAvailabilitySnapshot } from '../../shared/runtimeAvailability';
 import type { RuntimePreflightResult } from '../../shared/runtimePreflight';
 import { getAcpPresets, resolveAcpLaunch } from '../agentSession/drivers/acp/agents';
-import { resolveUserCodexExecutable } from '../agentSession/drivers/codex/executable';
+import { clearCodexExecutableCache, resolveUserCodexExecutableAsync } from '../agentSession/drivers/codex/executable';
 import { manifestExecutable } from './manifestLaunch';
 import { preflightRuntime, type PreflightDeps } from './preflight';
 import { t } from '../../shared/i18n';
@@ -46,6 +46,7 @@ export class RuntimeAvailabilityReader {
   invalidate(): void {
     this.invalidation++;
     this.generation++;
+    clearCodexExecutableCache();
   }
 
   private state(): { entries: AgentRuntimeEntry[]; presets: Array<{ id: string; name: string }>; key: string } {
@@ -61,6 +62,7 @@ export class RuntimeAvailabilityReader {
   }
 
   async read(force = false): Promise<RuntimeAvailabilitySnapshot> {
+    if (force) clearCodexExecutableCache();
     // Events reread this snapshot without forcing discovery. Include probe inputs,
     // not cosmetic names or per-preset visibility (applied by selectableSnapshot).
     const cfg = this.deps.config.get();
@@ -171,7 +173,7 @@ export class RuntimeAvailabilityReader {
       if (!id || cliPrograms[id] || !entries.some(runtime => runtime.id === id)) continue;
       const names = cliInstallHint(id).cli;
       if (!names.length) continue;
-      if (id === 'codex' && resolveUserCodexExecutable({ lookupOnPath: () => [] })) {
+      if (id === 'codex' && await resolveUserCodexExecutableAsync({ lookupOnPath: () => [] })) {
         cliPrograms[id] = { command: names[0], status: 'found' };
         continue;
       }

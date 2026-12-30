@@ -222,6 +222,24 @@ describe('bounded transcript scroll controller', () => {
     frame(200); expect(h.element.scrollTop).toBe(2000); expect(frames.size).toBe(0);
   });
 
+  it('only hands a completed jump to its reading anchor, including immediate and reduced motion arrivals', () => {
+    const h = harness();
+    const arrived = vi.fn(() => [h.element.scrollTop, h.control.isAnimating()]);
+    h.control.jumpTo(1400, arrived);
+    frame(20);
+    h.control.jumpTo(1000, arrived);
+    frame(200);
+    expect(arrived.mock.results.map(result => result.value)).toEqual([[1000, false]]);
+    h.control.jumpTo(1000, arrived);
+    h.control.jumpTo(1500, arrived);
+    state.reduced = true;
+    h.control.preferencesChanged();
+    h.control.jumpTo(400, arrived);
+    expect(arrived.mock.results.map(result => result.value)).toEqual([
+      [1000, false], [1000, false], [1500, false], [400, false]
+    ]);
+  });
+
   it('streaming follow is a live-target spring: updates never restart it and it lands at the latest bottom', () => {
     state.prefs.scrollFeel = 'soft'; const h = harness(); h.element.scrollTop = 2000;
     h.geometry.height(2500); h.control.followBottom();
@@ -326,6 +344,22 @@ describe('transcript controller integration', () => {
     expect(queries).not.toHaveBeenCalled(); // ordinary frames reuse the connected exact hit
     frame(160); expect(list.scrollTop).toBe(1210); // exact mark centered: 600 + 800 - 190
     measure.mockRestore(); view.unmount();
+  });
+
+  it('keeps the beginning of a fork message visible when a short placeholder expands after arrival', () => {
+    const { view, list } = transcript();
+    const message = list.querySelector<HTMLElement>('[data-mid="u"]')!;
+    let height = 40;
+    Object.defineProperty(message, 'offsetHeight', { get: () => height });
+    vi.spyOn(message, 'getBoundingClientRect').mockImplementation(() => ({ top: 900 - list.scrollTop, height } as DOMRect));
+    act(() => list.dispatchEvent(new CustomEvent('chat-clip:reveal', { detail: { historyMessageId: 'u', focus: true } })));
+    frame(200);
+    expect(document.activeElement).toBe(message);
+    expect(list.scrollTop).toBe(720); // 短消息在 400px 视口中居中
+    height = 650;
+    frame();
+    expect(list.scrollTop).toBe(892); // 实际消息比视口高，从距顶部 8px 处展示
+    view.unmount();
   });
 
   it('a stable message/index hit still navigates after changing session identity', () => {

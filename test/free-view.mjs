@@ -28,6 +28,10 @@ const {
   snapDrag,
   fitToRect,
   edgeAnchors,
+  edgeCurveBoxes,
+  forkLabelCenter,
+  forkRoutes,
+  placeForkStamp,
   bezierPath,
   bezierMidpoint,
   groupBoxOf,
@@ -61,6 +65,7 @@ const {
   FREE_ZOOM_MAX,
   HULL_PADDING,
   AUTO_LAYER_GAP,
+  AUTO_FORK_GAP,
   AUTO_CLUSTER_GAP,
   AUTO_ARRANGE_ROW_W,
   AUTO_STACK_GAP,
@@ -312,6 +317,11 @@ assert.equal(clampZoom(1.234), 1.234);
   assert.ok(pointInConvex(two.vertices, { x: 0, y: 0 }));
   assert.ok(pointInConvex(two.vertices, { x: FREE_GRID_X + FREE_NODE_W, y: FREE_NODE_H }));
 
+  // 两代分支相距很远时，水平主线和转弯处也应落在工作区气泡内。
+  const corner = { x: 305, y: FREE_NODE_H / 2 };
+  const forks = workspaceHullOf([{ x: 0, y: 320 }, { x: 628, y: 0 }], undefined, [corner]);
+  assert.ok(pointInConvex(forks.vertices, corner));
+
   // 拖动后重算：顶点跟着走
   const moved = workspaceHullOf([{ x: 80, y: 40 }]);
   assert.ok(moved);
@@ -464,6 +474,123 @@ assert.equal(clampZoom(1.234), 1.234);
   assert.ok(r.w > 100);
 }
 
+/* ---------- Fork：同源共用主线，横向/纵向端口和手动逆序 ---------- */
+{
+  const source = nodeRect({ x: 0, y: 0 });
+  // 长支线应像原来的会话连线一样，从时间轴水平出发，连续弯到目标端口。
+  // 间距很小时控制点也不能越过对方，形成回钩。
+  for (const direction of [1, -1]) {
+    for (const [gap, dy] of [[380, -308], [212, 77], [32, 200]]) {
+      const an = edgeAnchors(source, nodeRect({ x: direction * (FREE_NODE_W + gap), y: dy }),
+        direction === 1 ? 'e' : 'w', direction === 1 ? 'w' : 'e');
+      const e = { id: 'branch', from: 'root', to: 'child', kind: 'fork' };
+      const { path, dot, mid } = forkRoutes([{ e, an }]).get(e.id);
+      assert.deepEqual(path.match(/[A-Z]/g), ['M', 'C'], '整段使用三次曲线，不能在半途接一截长直线');
+      const [x, y, x1, y1, x2, y2, bx, by] = path.match(/-?[\d.]+/g).map(Number);
+      assert.equal(y1, y);
+      assert.equal(y2, by);
+      assert.ok((x1 - x) * direction > 0 && (x2 - x1) * direction >= 0 && (bx - x2) * direction > 0);
+      assert.ok(Math.abs(mid.x - (x + 3 * x1 + 3 * x2 + bx) / 8) < 0.1);
+      assert.ok(Math.abs(mid.y - (y + 3 * y1 + 3 * y2 + by) / 8) < 0.1);
+      assert.ok(Math.abs(x - dot.x) < 0.1);
+    }
+  }
+  // 早期分支的目标拖过主线，分叉点不移动，跨过同一高度时弧顶应连续，且两段在中点相切。
+  const linked = (id, x, y) => ({
+    e: { id, from: 'root', to: id, kind: 'fork' },
+    an: edgeAnchors(source, nodeRect({ x, y }), 'e', 'w')
+  });
+  let previous;
+  for (let dy = -45; dy <= 45; dy++) {
+    const pair = [linked('early', 570, dy), linked('late', 570, 200)];
+    const early = forkRoutes(pair, { early: 1, late: 2 }).get('early');
+    if (previous) {
+      assert.deepEqual(early.dot, previous.dot);
+      assert.ok(Math.abs(early.mid.y - previous.mid.y) <= 1.51, '对齐附近不能突然切换弧度');
+    }
+    if (dy === 0) {
+      assert.ok(early.mid.y < early.dot.y - 12);
+      const [, , , , px, py, x, y, qx, qy] = early.path.match(/-?[\d.]+/g).map(Number);
+      assert.ok(Math.abs(x - px - (qx - x)) < 0.2 && py === y && y === qy);
+    }
+    previous = early;
+  }
+  // 旧画布的两处时刻相隔 4 秒，后一时刻的首选位置正好有一条上行弧线经过。
+  const pair = [linked('upper', 312, -76), linked('lower', 312, 76)];
+  const curves = forkRoutes(pair, { upper: 1, lower: 2 });
+  const obstacles = pair.flatMap(({ an, e }) => edgeCurveBoxes(an, curves.get(e.id), 1));
+  const { dot: lower } = curves.get('lower');
+  const blocked = { x: lower.x - 26, y: lower.y - 40, w: 52, h: 30 };
+  assert.ok(obstacles.some(rect => rectsIntersect(rect, blocked)));
+  const reserved = [...obstacles];
+  assert.ok(placeForkStamp(lower, pair[1].an, '10:42:53', '12/26', 1, reserved));
+  assert.ok(obstacles.every(rect => !rectsIntersect(rect, reserved.at(-1))));
+  const handover = edgeAnchors(source, nodeRect({ x: 312, y: 200 }), 'e', 'w');
+  const tag = { x: lower.x - 83, y: lower.y + 53, w: 73, h: 16 };
+  assert.ok(edgeCurveBoxes(handover, undefined, 1).some(rect => rectsIntersect(rect, tag)));
+  for (const [fromPort, toPort, axis] of [['e', 'w', 'y'], ['w', 'e', 'y'], ['n', 's', 'x'], ['s', 'n', 'x']]) {
+    const branches = ['new', 'old', 'unknown'].map((id, i) => ({
+      e: { id, from: 'root', to: id, kind: 'fork' },
+      an: edgeAnchors(source, nodeRect({
+        x: axis === 'x' ? i * 360 : fromPort === 'e' ? 312 : -312,
+        y: axis === 'y' ? i * 120 : fromPort === 's' ? 220 : -220
+      }), fromPort, toPort)
+    }));
+    const times = { new: 20, old: 10, unknown: NaN };
+    const routes = forkRoutes(branches, times);
+    assert.equal([...routes.values()].filter(route => route.rail).length, 1);
+    const dots = ['old', 'new', 'unknown'].map(id => routes.get(id).dot);
+    assert.ok(dots[0].x < dots[1].x && dots[1].x < dots[2].x, '任一方向的出端都应从左到右排列时间点');
+    assert.equal(new Set(dots.map(p => p.y)).size, 1);
+    const { a } = branches[0].an;
+    assert.ok([...routes.values()].some(route => route.lead.startsWith(`M ${a.x} ${a.y} L`)), '主线起点可选');
+    for (const { lead } of routes.values()) assert.ok(lead, '每个分叉点都要有可点击的主线段');
+    for (const { e, an } of branches) assert.ok(routes.get(e.id).path.endsWith(` ${an.b.x} ${an.b.y}`));
+    assert.deepEqual(forkRoutes(branches, times), routes);
+  }
+  // 即使旧画布的横向间隙只有 32px，也不能把后面的点塞进目标卡。相同时间沿用边顺序。
+  const dense = ['d', 'a', 'b', 'c', 'e', 'f'].map((id, i) => ({
+    e: { id, from: 'root', to: id, kind: 'fork' },
+    an: edgeAnchors(source, nodeRect({ x: FREE_GRID_X, y: i * FREE_GRID_Y }), 'e', 'w')
+  }));
+  const routes = forkRoutes(dense, { d: 30, a: 10, b: 10, c: 20, e: 0, f: Infinity });
+  assert.deepEqual([...routes.keys()], ['a', 'b', 'c', 'd', 'e', 'f']);
+  for (const { dot, step } of routes.values()) {
+    assert.ok(dot.x - step / 3 > FREE_NODE_W && dot.x + step / 3 < FREE_GRID_X);
+  }
+
+  // 源和目标水平相邻时，长标签不能盖住分叉点和目标卡。
+  for (const gap of [32, 128, 252]) {
+    const target = nodeRect({ x: FREE_NODE_W + gap, y: 0 });
+    const an = edgeAnchors(source, target, 'e', 'w');
+    const route = forkRoutes([{ e: dense[0].e, an }]).get('d');
+    const { x, y } = route.dot;
+    const occupied = [source, target, { x: x - 6, y: y - 6, w: 12, h: 12 }];
+    const w = gap === 128 ? 124 : 64;
+    const p = forkLabelCenter(route, an, w, 1, occupied);
+    assert.ok(!occupied.some(rect => rectsIntersect({ x: p.x - w / 2, y: p.y - 12, w, h: 24 }, rect)));
+    if (gap === 252) assert.deepEqual(p, route.mid, '空间充足时保留原标签位置');
+  }
+  // 同列连续多条带标签的水平边，第一行时刻要能放进下一行标签前面的空隙。
+  const nextLabel = { x: 250, y: 77 - 24 - 12, w: 124, h: 24 };
+  const dot = { x: 306, y: 0 };
+  const stamp = placeForkStamp(dot, { aOut: { x: 1, y: 0 }, b: { x: 376, y: 0 } }, '12:05', '12/25', 1, [nextLabel]);
+  assert.ok(stamp.center.y > 0 && stamp.center.y < 30 && stamp.center.x === dot.x);
+}
+{
+  // 390px 视口自动布局后缩到 30%。中间一列有卡片，右侧有两条相距 16px 的分支。
+  const occupied = [
+    { x: 157, y: 306, w: 75, h: 18 }, { x: 157, y: 329, w: 75, h: 18 },
+    { x: 270, y: 329, w: 75, h: 18 }, { x: 270, y: 351, w: 75, h: 18 },
+    { x: 236, y: 333, w: 10, h: 10 }, { x: 236, y: 349, w: 10, h: 10 },
+    { x: 163, y: 348, w: 72, h: 13 } // 已经落位的 10:42:53
+  ];
+  const an = { a: { x: 232, y: 338 }, aOut: { x: 1, y: 0 }, b: { x: 270, y: 338 }, bOut: { x: -1, y: 0 } };
+  const stamp = placeForkStamp({ x: 241, y: 338 }, an, '10:42:49', '12/26', 0.8, occupied);
+  assert.ok(stamp, '低倍率下也应给时刻找到空位');
+  assert.ok(!occupied.slice(0, -1).some(box => rectsIntersect(box, occupied.at(-1))), '不可压住卡片或另一分叉点');
+}
+
 /* ---------- autoArrange：分簇 / 分层 / 簇排布 / 确定性 ---------- */
 {
   // 空输入
@@ -523,6 +650,24 @@ assert.equal(clampZoom(1.234), 1.234);
         );
       }
     }
+  }
+
+  // 分叉只在出端所处的列留出额外间距，同源同层的目标从早到晚排列。
+  {
+    const input = {
+      sessions: ['root', 'z', 'a', 'm', 'child'].map(id => ({ id, zoneId: 'w' })),
+      edges: [...['a', 'z', 'm'].map(id => ({ id, from: 'root', to: id, kind: 'fork' })),
+        { id: 'plain', from: 'a', to: 'child' }],
+      stickies: [], workspaceOrder: ['w'], createdAtById: { a: 3, z: 1, m: 2 }
+    };
+    const result = autoArrange(input);
+    const { root, a, z, m, child } = result.nodes;
+    assert.ok(z.y < m.y && m.y < a.y);
+    assert.equal(root.y, a.y, '最近一次分叉承接主线');
+    assert.ok(a.x - root.x - FREE_NODE_W > AUTO_FORK_GAP, '多个同源分叉应扩展横向主线');
+    assert.equal(child.x - a.x - FREE_NODE_W, AUTO_LAYER_GAP);
+    assert.deepEqual(autoArrange(input), result);
+    assertNoNodeOverlap(result);
   }
 
   // 1) 链式分层：a→b→c 左→右，层间距 ≥ AUTO_LAYER_GAP

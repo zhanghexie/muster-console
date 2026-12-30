@@ -30,6 +30,8 @@ export const PRODUCT_CLI_NAME = 'muster';
 export const PRODUCT_CLI_EXECUTABLE = 'MusterConsole.exe';
 export const PRODUCT_CLI_HOME_ENV = 'MUSTER_CLI_HOME';
 export const PRODUCT_CLI_HOME_DIR = '.muster-console-cli';
+/** Only running gateways publish here. SFTP resolves this relative to the login home. */
+export const PRODUCT_SSH_HOME_DIR = '.muster-console-ssh';
 
 /**
  * 把 Electron 默认 UA 清洗成纯 ASCII（主进程启动期调用一次，防御性兜底）。

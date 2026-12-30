@@ -52,6 +52,8 @@ extraResources:
   # the upstream Pi notice separately alongside the managed Pi-based engine.
   - from: resources/third-party/pi-LICENSE.txt
     to: third-party/pi-LICENSE.txt
+  - from: resources/third-party/ssh2-LICENSE.txt
+    to: third-party/ssh2-LICENSE.txt
   - from: resources/third-party/harness-brands.txt
     to: third-party/harness-brands.txt
   - from: resources/third-party/lobe-icons-LICENSE.txt

@@ -1,5 +1,5 @@
 import { readClaudeWithoutPrompt } from '../agentSession/drivers/claude/models';
-import { resolveCodexExecutable } from '../agentSession/drivers/codex/executable';
+import { resolveCodexExecutableAsync } from '../agentSession/drivers/codex/executable';
 import { scrubCodexSpawnEnv } from '../agentSession/drivers/codex/env';
 import { CodexRpcError, withCodexNativeRpc } from '../agentSession/drivers/codex/nativeRpc';
 import { decodeClaudeQuota, decodeCodexQuota, record, type QuotaResult } from './quotaSources';
@@ -35,7 +35,7 @@ export async function queryCodexAccountQuota(request: CodexRequest, cwd: string,
 
 export async function readCodexAccountQuota(cwd: string): Promise<QuotaResult> {
   try {
-    const executable = await resolveCodexExecutable();
+    const executable = await resolveCodexExecutableAsync();
     if (!executable.ok || !executable.executable) return { status: 'not-installed' };
     const env = scrubCodexSpawnEnv(process.env);
     return await withCodexNativeRpc(cwd, executable.executable, env, request => queryCodexAccountQuota(request, cwd, env), { timeoutMs: 6_000 });

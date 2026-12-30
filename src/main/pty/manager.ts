@@ -14,11 +14,100 @@ import {
   joinPtyChunks,
   type PtyChunkBuf
 } from '../../shared/ptyBuffer';
+import { getPressureLevel, subscribePressure, type PressureLevel } from '../stability/backpressure';
 
 const FALLBACK_COLS = 120;
 const FALLBACK_ROWS = 30;
 /** pty:data 合流窗口：ConPTY TUI 整屏重绘每秒可产生上千 chunk，按会话拼成一条 IPC */
-const PTY_DATA_FLUSH_MS = 8;
+export const PTY_DATA_FLUSH_MS = 8;
+/** 主进程事件循环受压（elevated）时放宽合流窗口，降低 IPC/xterm 频次 */
+export const PTY_DATA_FLUSH_ELEVATED_MS = 32;
+/** 渲染进程卡死（critical/unresponsive）时大幅降频，配合高水位 proc.pause() 源头止血 */
+export const PTY_DATA_FLUSH_CRITICAL_MS = 120;
+/** 单次向渲染进程推送 pty:data 的字节/字符上限，防止单帧巨块直接打死 xterm 主线程 */
+export const MAX_PTY_PUSH_CHUNK_CHARS = 64 * 1024;
+/** 待推队列高水位：超过此值对底层 PTY 调用 pause() 实施内核级背压 */
+export const PTY_HIGH_WATER_CHARS = 512 * 1024;
+/** 待推队列低水位：排空回落到此值及以下后调用 resume() 恢复读取 */
+export const PTY_LOW_WATER_CHARS = 128 * 1024;
+
+export interface PendingPtyQueue {
+  chunks: string[];
+  /** chunks[0] 已消费的起始偏移 */
+  headOffset: number;
+  /** 队列中待推送的总字符数 */
+  totalChars: number;
+  /** 当前是否已通过 proc.pause() 暂停底层 PTY 读取 */
+  paused: boolean;
+}
+
+export function ptyFlushIntervalMs(level: PressureLevel = getPressureLevel()): number {
+  if (level === 'critical') return PTY_DATA_FLUSH_CRITICAL_MS;
+  if (level === 'elevated') return PTY_DATA_FLUSH_ELEVATED_MS;
+  return PTY_DATA_FLUSH_MS;
+}
+
+/**
+ * 从待推队列头部截取不超过 maxChars 的单个切片，避免把数百 KB/数 MB 一次性拼接推送；
+ * 若切点恰好落在 UTF-16 高代理码元，退回 1 码元保持代理对完整。
+ */
+export function takeBoundedPtyChunk(
+  queue: Pick<PendingPtyQueue, 'chunks' | 'headOffset' | 'totalChars'>,
+  maxChars = MAX_PTY_PUSH_CHUNK_CHARS
+): string {
+  if (queue.totalChars <= 0 || queue.chunks.length === 0 || maxChars <= 0) return '';
+  const parts: string[] = [];
+  let remaining = maxChars;
+  let headIdx = 0;
+  while (headIdx < queue.chunks.length && remaining > 0) {
+    const raw = queue.chunks[headIdx]!;
+    const start = headIdx === 0 ? queue.headOffset : 0;
+    const avail = raw.length - start;
+    if (avail <= 0) {
+      headIdx++;
+      queue.headOffset = 0;
+      continue;
+    }
+    if (avail <= remaining) {
+      parts.push(start === 0 ? raw : raw.slice(start));
+      remaining -= avail;
+      queue.totalChars -= avail;
+      headIdx++;
+      queue.headOffset = 0;
+    } else {
+      let take = remaining;
+      if (start + take < raw.length) {
+        const code = raw.charCodeAt(start + take - 1);
+        if (code >= 0xd800 && code <= 0xdbff) {
+          if (take > 1) {
+            take -= 1;
+          } else if (parts.length > 0) {
+            // 已有前置内容且仅剩 1 码元正好落在高代理上：整对延后到下一帧，绝不拆对
+            remaining = 0;
+            break;
+          } else {
+            // 极端调用（maxChars=1）：多取 1 码元保全代理对
+            take += 1;
+          }
+        }
+      }
+      parts.push(raw.slice(start, start + take));
+      queue.headOffset = start + take;
+      queue.totalChars -= take;
+      remaining = 0;
+    }
+  }
+  if (headIdx > 0) {
+    if (headIdx >= queue.chunks.length) {
+      queue.chunks.length = 0;
+      queue.headOffset = 0;
+    } else {
+      queue.chunks.splice(0, headIdx);
+    }
+  }
+  if (queue.totalChars < 0) queue.totalChars = 0;
+  return parts.length === 1 ? parts[0]! : parts.join('');
+}
 
 interface PtyEntry {
   proc: pty.IPty;
@@ -28,6 +117,8 @@ interface PtyEntry {
   lastOutputAt: number;
   generation: string;
   outputChars: number;
+  /** 已通过 pty:data 向下游消费/发射到的累计字符游标（用于切片区间与重挂去重） */
+  emittedChars: number;
   exitCode?: number;
   logicalExitCode?: number;
   disposed?: boolean;
@@ -82,10 +173,12 @@ export class PtyManager {
   private sizeBySession = new Map<string, TermSize>();
   /** 最近一次成功 fit，供新会话尚无记录时使用 */
   private lastSize: TermSize = { cols: FALLBACK_COLS, rows: FALLBACK_ROWS };
-  /** 待合流发送的 pty 输出（按会话）；scrollback 已在 onData 即时追加 */
-  private pendingData = new Map<string, string[]>();
+  /** 待合流发送的 pty 输出（按会话，带字符计数与 pause/resume 状态）；scrollback 已在 onData 即时追加 */
+  private pendingData = new Map<string, PendingPtyQueue>();
   /** 合流发送定时器（按会话） */
   private flushTimers = new Map<string, NodeJS.Timeout>();
+  /** 反压信号按需订阅（仅在存在待推队列时保持订阅，空时退订无泄漏） */
+  private offPressure?: () => void;
   /** getBufferTail 结果缓存（按会话） */
   private tailCache = new Map<string, BufferTailCache>();
   private outputListeners = new Map<PtyEntry, Set<(event: TerminalOutputEvent) => void>>();
@@ -157,8 +250,11 @@ export class PtyManager {
       this.retainOwner(sessionId, owner);
       this.interactiveOwners.delete(sessionId); this.backgroundOwners.delete(sessionId);
     }
-    if (!entry) return;
-    this.emitOutput(entry, { type: reason }); this.flushPtyData(sessionId);
+    if (!entry) {
+      this.clearPtyPending(sessionId);
+      return;
+    }
+    this.emitOutput(entry, { type: reason }); this.clearPtyPending(sessionId);
     this.entries.delete(sessionId); this.tailCache.delete(sessionId); this.onPtyPid?.(sessionId, null);
     if (entry.status === 'exited') disposeEntry(entry);
   }
@@ -208,7 +304,7 @@ export class PtyManager {
         return entry.generation;
       } catch (error) {
         if (this.interactiveOwners.get(sessionId) === owner) this.interactiveOwners.delete(sessionId);
-        if (this.entries.get(sessionId) === entry && entry) { this.entries.delete(sessionId); this.onPtyPid?.(sessionId, null); }
+        if (this.entries.get(sessionId) === entry && entry) { this.clearPtyPending(sessionId); this.entries.delete(sessionId); this.onPtyPid?.(sessionId, null); }
         if (error instanceof InteractivePtyStartupCleanupError) { this.retainOwner(sessionId, owner); this.reportOwner(sessionId, owner, error); }
         // ready already confirms cleanup on failure; the exited-before-commit case needs an explicit barrier.
         else { try { await owner.close(); } catch (cleanup) { this.retainOwner(sessionId, owner); this.reportOwner(sessionId, owner, cleanup); throw new AggregateError([error, cleanup], 'PTY launch and cleanup failed'); } }
@@ -243,7 +339,8 @@ export class PtyManager {
       status: 'running',
       lastOutputAt: 0,
       generation: randomUUID(),
-      outputChars: 0
+      outputChars: 0,
+      emittedChars: 0
     };
     this.entries.set(sessionId, entry);
     this.onPtyPid?.(sessionId, proc.pid);
@@ -269,12 +366,21 @@ export class PtyManager {
       entry.exitCode = exitCode;
       const cur = this.entries.get(sessionId);
       if (cur?.proc !== proc) return;
-      // 尾部数据先于 exit 送达，渲染层不能丢最后一段输出
-      this.flushPtyData(sessionId);
+      // 尾部数据按单帧上限切片后先于 exit 送达，渲染层不丢最后一段输出且清空定时器
+      try {
+        this.drainPtyData(sessionId);
+      } catch (error) {
+        console.error('[pty] drain pending output on exit failed', sessionId, error);
+      }
       this.onPtyPid?.(sessionId, null);
       disposeEntry(entry);
       this.emitOutput(entry, { type: 'exited', exitCode });
-      this.getWindow()?.webContents.send('pty:exit', { sessionId, exitCode });
+      try {
+        const win = this.getWindow();
+        if (win && !win.isDestroyed()) win.webContents.send('pty:exit', { sessionId, exitCode });
+      } catch (error) {
+        console.error('[pty] send pty:exit failed', sessionId, error);
+      }
       this.onExit?.(sessionId, exitCode);
       for (const fn of this.exitListeners) {
         try {
@@ -413,12 +519,27 @@ export class PtyManager {
     const errors = results.filter((result): result is PromiseRejectedResult => result.status === 'rejected').map(result => result.reason);
     for (const result of starts) if (result.status === 'rejected' && result.reason instanceof InteractivePtyStartupCleanupError) errors.push(result.reason);
     if ([...this.retiredOwners.values()].some(owners => owners.size > 0)) errors.push(new Error('Late PTY startup cleanup is unconfirmed; owner retained for retry'));
+    for (const sessionId of [...new Set([...this.pendingData.keys(), ...this.flushTimers.keys()])]) {
+      this.clearPtyPending(sessionId);
+    }
+    this.unsubscribePressureIfIdle();
     if (errors.length) throw new AggregateError(errors, 'Some PTY owners could not confirm closure');
   }
 
   getBuffer(sessionId: string): string | undefined {
     const entry = this.entries.get(sessionId);
     return entry ? joinPtyChunks(entry.buf) : undefined;
+  }
+
+  /** 带代际与字符游标的回填快照：渲染层重挂时结合 pty:data 区间去重，积压期间绝不重复回放 */
+  getBufferSnapshot(sessionId: string): { data: string; generation: string; endOffset: number } | undefined {
+    const entry = this.entries.get(sessionId);
+    if (!entry) return undefined;
+    return {
+      data: joinPtyChunks(entry.buf),
+      generation: entry.generation,
+      endOffset: entry.outputChars
+    };
   }
 
   /**
@@ -451,37 +572,191 @@ export class PtyManager {
     return tail;
   }
 
-  /** 输出 chunk 入合流队列；首个 chunk 起一个 8ms 定时器统一发送 */
+  /** 输出 chunk 入合流队列；超 512KB 高水位对 PTY 实施 pause() 背压，按反压节奏分帧发送 */
   private queuePtyData(sessionId: string, data: string): void {
-    let arr = this.pendingData.get(sessionId);
-    if (!arr) {
-      arr = [];
-      this.pendingData.set(sessionId, arr);
+    if (!data) return;
+    let queue = this.pendingData.get(sessionId);
+    if (!queue) {
+      queue = { chunks: [], headOffset: 0, totalChars: 0, paused: false };
+      this.pendingData.set(sessionId, queue);
     }
-    arr.push(data);
-    if (this.flushTimers.has(sessionId)) return;
+    queue.chunks.push(data);
+    queue.totalChars += data.length;
+    this.ensurePressureSubscription();
+    if (!queue.paused && queue.totalChars >= PTY_HIGH_WATER_CHARS) {
+      this.pausePty(sessionId, queue);
+    }
+    if (!this.flushTimers.has(sessionId)) {
+      this.schedulePtyFlush(sessionId);
+    }
+  }
+
+  private ensurePressureSubscription(): void {
+    if (this.offPressure) return;
+    this.offPressure = subscribePressure(level => this.handlePressureChange(level));
+  }
+
+  private unsubscribePressureIfIdle(): void {
+    if (this.pendingData.size > 0 || this.flushTimers.size > 0) return;
+    const off = this.offPressure;
+    this.offPressure = undefined;
+    off?.();
+  }
+
+  private handlePressureChange(level: PressureLevel): void {
+    if (this.pendingData.size === 0) {
+      this.unsubscribePressureIfIdle();
+      return;
+    }
+    if (level === 'normal') {
+      // 恢复 normal：立即取消长窗口并排空一帧，剩余数据按 8ms 节拍继续平滑吐出
+      for (const sessionId of [...this.pendingData.keys()]) {
+        const timer = this.flushTimers.get(sessionId);
+        if (timer) {
+          clearTimeout(timer);
+          this.flushTimers.delete(sessionId);
+        }
+        this.flushPtyDataStep(sessionId);
+      }
+      return;
+    }
+    // 升级至 elevated/critical：将尚未触发的合流定时器重排到新的降频窗口
+    const delayMs = ptyFlushIntervalMs(level);
+    for (const sessionId of [...this.flushTimers.keys()]) {
+      this.schedulePtyFlush(sessionId, delayMs);
+    }
+  }
+
+  private schedulePtyFlush(sessionId: string, delayMs = ptyFlushIntervalMs()): void {
+    const existing = this.flushTimers.get(sessionId);
+    if (existing) clearTimeout(existing);
     const timer = setTimeout(() => {
       this.flushTimers.delete(sessionId);
-      this.flushPtyData(sessionId);
-    }, PTY_DATA_FLUSH_MS);
+      this.flushPtyDataStep(sessionId);
+    }, delayMs);
     timer.unref?.();
     this.flushTimers.set(sessionId, timer);
   }
 
-  /** 立即发送该会话待发数据（幂等；退出/杀进程/换绑前调用避免丢尾部） */
-  private flushPtyData(sessionId: string): void {
+  private pausePty(sessionId: string, queue: PendingPtyQueue): void {
+    queue.paused = true;
+    const entry = this.entries.get(sessionId);
+    if (!entry || entry.status === 'exited' || entry.disposed) return;
+    try {
+      (entry.proc as { pause?: () => void }).pause?.();
+    } catch {
+      /* 进程刚好退出或平台/mock 无 pause 实现时安全降级 */
+    }
+  }
+
+  private resumePty(sessionId: string, queue: PendingPtyQueue): void {
+    queue.paused = false;
+    const entry = this.entries.get(sessionId);
+    if (!entry || entry.status === 'exited' || entry.disposed) return;
+    try {
+      (entry.proc as { resume?: () => void }).resume?.();
+    } catch {
+      /* 进程刚好退出或平台/mock 无 resume 实现时安全降级 */
+    }
+  }
+
+  private sendPtyDataChunk(
+    sessionId: string,
+    chunk: string,
+    meta?: { generation: string; startOffset: number; endOffset: number }
+  ): void {
+    if (!chunk) return;
+    try {
+      const win = this.getWindow();
+      if (win && !win.isDestroyed()) {
+        win.webContents.send('pty:data', meta ? { sessionId, data: chunk, ...meta } : { sessionId, data: chunk });
+      }
+    } catch (error) {
+      console.error('[pty] send pty:data failed', sessionId, error);
+    }
+  }
+
+  private nextChunkMeta(
+    sessionId: string,
+    chunkLength: number
+  ): { generation: string; startOffset: number; endOffset: number } | undefined {
+    const entry = this.entries.get(sessionId);
+    if (!entry) return undefined;
+    const startOffset = entry.emittedChars;
+    entry.emittedChars = startOffset + chunkLength;
+    return { generation: entry.generation, startOffset, endOffset: entry.emittedChars };
+  }
+
+  /** 单拍推送：最多发出 MAX_PTY_PUSH_CHUNK_CHARS（64KB），剩余延后下一拍并检查低水位 resume */
+  private flushPtyDataStep(sessionId: string): void {
+    const queue = this.pendingData.get(sessionId);
+    if (!queue || queue.totalChars <= 0) {
+      this.clearPtyPending(sessionId);
+      return;
+    }
+    const chunk = takeBoundedPtyChunk(queue, MAX_PTY_PUSH_CHUNK_CHARS);
+    const meta = chunk ? this.nextChunkMeta(sessionId, chunk.length) : undefined;
+    try {
+      if (chunk) {
+        this.sendPtyDataChunk(sessionId, chunk, meta);
+      }
+    } finally {
+      if (queue.paused && queue.totalChars <= PTY_LOW_WATER_CHARS) {
+        this.resumePty(sessionId, queue);
+      }
+      if (queue.totalChars > 0) {
+        this.schedulePtyFlush(sessionId);
+      } else {
+        this.clearPtyPending(sessionId);
+      }
+    }
+  }
+
+  /** 进程自然退出前：清定时器并按单帧上限循环排空剩余尾部数据（绝不超 64KB/帧） */
+  private drainPtyData(sessionId: string): void {
     const timer = this.flushTimers.get(sessionId);
     if (timer) {
       clearTimeout(timer);
       this.flushTimers.delete(sessionId);
     }
-    const arr = this.pendingData.get(sessionId);
-    if (!arr || arr.length === 0) return;
+    const queue = this.pendingData.get(sessionId);
     this.pendingData.delete(sessionId);
-    const win = this.getWindow();
-    if (win && !win.isDestroyed()) {
-      win.webContents.send('pty:data', { sessionId, data: arr.join('') });
+    try {
+      if (queue && queue.totalChars > 0) {
+        while (queue.totalChars > 0) {
+          const chunk = takeBoundedPtyChunk(queue, MAX_PTY_PUSH_CHUNK_CHARS);
+          if (!chunk) break;
+          const meta = this.nextChunkMeta(sessionId, chunk.length);
+          this.sendPtyDataChunk(sessionId, chunk, meta);
+        }
+      }
+    } finally {
+      this.unsubscribePressureIfIdle();
     }
+  }
+
+  /** 终止/关闭/替换会话：清理排队定时器与待推缓冲，无泄漏 */
+  private clearPtyPending(sessionId: string): void {
+    const timer = this.flushTimers.get(sessionId);
+    if (timer) {
+      clearTimeout(timer);
+      this.flushTimers.delete(sessionId);
+    }
+    this.pendingData.delete(sessionId);
+    this.unsubscribePressureIfIdle();
+  }
+
+  /** 观测辅助：待推字符数 / 是否存在排队定时器 / 当前是否处于 pause 背压态 */
+  getPendingDataChars(sessionId: string): number {
+    return this.pendingData.get(sessionId)?.totalChars ?? 0;
+  }
+
+  hasPendingFlushTimer(sessionId: string): boolean {
+    return this.flushTimers.has(sessionId);
+  }
+
+  isPtyPaused(sessionId: string): boolean {
+    return this.pendingData.get(sessionId)?.paused === true;
   }
 
   /** 最近输出时间；无会话或尚未有输出时返回 0 */

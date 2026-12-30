@@ -10,7 +10,7 @@ type ScrollPreferences = { scrollFeel: ScrollFeel; scrollDistance: number; motio
 type ScrollTarget = number | (() => number);
 type ScrollJob =
   // 显式导航：固定时长 + token 曲线（长距离只动画最后一屏，见 jumpTo）
-  | { kind: 'jump'; started: number; duration: number; from: number; target: ScrollTarget }
+  | { kind: 'jump'; started: number; duration: number; from: number; target: ScrollTarget; onArrive?: () => void }
   // 流式贴底跟随：二阶阻尼弹簧（k=320/c=40），目标每帧活测 scrollHeight-clientHeight，
   // 无截止时间——同一在途跟随只更新目标不重启；收敛即收工，内容再增长由 RO 补钉重挂
   | { kind: 'follow' }
@@ -122,7 +122,10 @@ export class TranscriptScrollController {
     this.frame = null;
     if (finish && job) {
       if (job.kind === 'wheel') { this.moveWheel(job, job.wheel.distance - job.wheel.applied); this.moveWheel(job, 0); }
-      else if (job.kind === 'jump') this.write(this.target(job.target));
+      else if (job.kind === 'jump') {
+        this.write(this.target(job.target));
+        job.onArrive?.();
+      }
       // follow 的终值已由 stopSpring(true) 写入
     }
   }
@@ -149,14 +152,14 @@ export class TranscriptScrollController {
     return this.options.active() && !this.options.reducedMotion() && !document.hidden;
   }
 
-  private animate(target: ScrollTarget, duration: number): void {
+  private animate(target: ScrollTarget, duration: number, onArrive?: () => void): void {
     const el = this.element();
     if (!el) return;
     this.cancel();
     const top = this.target(target);
-    if (!this.canAnimate() || Math.abs(top - el.scrollTop) < 1) { this.write(top); return; }
+    if (!this.canAnimate() || Math.abs(top - el.scrollTop) < 1) { this.write(top); onArrive?.(); return; }
     this.ease ??= motionEase(el);
-    this.job = { kind: 'jump', from: el.scrollTop, target, started: performance.now(), duration };
+    this.job = { kind: 'jump', from: el.scrollTop, target, started: performance.now(), duration, onArrive };
     this.frame = requestAnimationFrame(this.tick);
   }
 
@@ -178,8 +181,10 @@ export class TranscriptScrollController {
     }
     const target = this.target(job.target);
     this.write(progress >= 1 ? target : job.from + (target - job.from) * this.ease!(progress));
-    if (progress >= 1) this.job = null;
-    else this.frame = requestAnimationFrame(this.tick);
+    if (progress >= 1) {
+      this.job = null;
+      job.onArrive?.();
+    } else this.frame = requestAnimationFrame(this.tick);
   };
 
   private wheelBase(job: Extract<ScrollJob, { kind: 'wheel' }>): number {
@@ -205,7 +210,8 @@ export class TranscriptScrollController {
     if (wheel.anchor) wheel.anchor.offset += delta;
   }
 
-  jumpTo(target: ScrollTarget): void {
+  /** Only arrivals (including reduced motion) may hand the viewport to a reading anchor. */
+  jumpTo(target: ScrollTarget, onArrive?: () => void): void {
     const el = this.element();
     if (!el || !this.options.active()) return;
     const top = this.target(target), distance = top - el.scrollTop;
@@ -213,7 +219,7 @@ export class TranscriptScrollController {
     // multi-second flight through offscreen history or accumulated jump queue.
     const travel = Math.max(1, el.clientHeight);
     if (Math.abs(distance) > travel && this.canAnimate()) this.write(top - Math.sign(distance) * travel);
-    this.animate(target, this.options.preferences().motion === 'subtle' ? MOTION.microMs : MOTION.exitMs);
+    this.animate(target, this.options.preferences().motion === 'subtle' ? MOTION.microMs : MOTION.exitMs, onArrive);
   }
 
   /** 流式贴底跟随（2026-10-30 起弹簧化，native/crisp/soft 一致）：

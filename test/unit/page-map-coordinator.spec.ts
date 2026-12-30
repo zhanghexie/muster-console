@@ -118,4 +118,45 @@ describe('page map coordinator', () => {
     map.evict({ keep: { start: 0, end: 2 }, maxPages: 1, anchorIndex: 1 });
     expect(map.locateMessage('m5')).toBeUndefined();
   });
+
+  it('caches getSnapshot, loadedSlots and getPageState across unchanged reads and payload-only updates', () => {
+    const map = new PageMapCoordinator<Row>({ generation: 4, total: 6 });
+    const r0 = { messageId: 'm0', payload: { text: 'zero' } };
+    const r1 = { messageId: 'm1', payload: { text: 'one' } };
+    map.applyPage({ generation: 4, range: { start: 4, end: 6 }, messages: [r0, r1], cursor: { before: 4, total: 6, hasEarlier: true } });
+
+    const snap1 = map.getSnapshot();
+    const slots1 = map.loadedSlots();
+    const pageState1 = map.getPageState();
+    expect(map.getSnapshot()).toBe(snap1);
+    expect(map.loadedSlots()).toBe(slots1);
+    expect(map.getPageState()).toBe(pageState1);
+
+    // Identical payload refs keep snapshot cached too.
+    map.updatePayloads([r0, r1]);
+    expect(map.getSnapshot()).toBe(snap1);
+    expect(map.loadedSlots()).toBe(slots1);
+    expect(map.getPageState()).toBe(pageState1);
+
+    // Payload mutation refreshes snapshot payloads, while structural pageState / slots keep exact reference.
+    const r1Updated = { messageId: 'm1', payload: { text: 'one-streaming' } };
+    map.updatePayloads([r0, r1Updated]);
+    const snap2 = map.getSnapshot();
+    expect(snap2).not.toBe(snap1);
+    expect(snap2.messages[1]?.payload).toBe(r1Updated.payload);
+    expect(map.loadedSlots()).toBe(slots1);
+    expect(map.getPageState()).toBe(pageState1);
+
+    // Structural change invalidates pageState / slots.
+    map.applyPage({
+      generation: 4,
+      range: { start: 0, end: 2 },
+      messages: [
+        { messageId: 'a', payload: { text: 'a' } },
+        { messageId: 'b', payload: { text: 'b' } }
+      ]
+    });
+    expect(map.getPageState()).not.toBe(pageState1);
+    expect(map.loadedSlots()).not.toBe(slots1);
+  });
 });

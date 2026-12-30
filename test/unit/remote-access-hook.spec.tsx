@@ -14,6 +14,7 @@ import userEvent from '@testing-library/user-event';
 import { HookAccessSection, RemoteAccessSettings } from '../../src/renderer/src/components/settings/RemoteAccessSettings';
 import { currentApiMock } from './helpers/api-mock';
 import type { WebAccessStatusInfo } from '../../src/shared/webAccess';
+import * as gateway from '../../src/renderer/src/webGatewayEnvironment';
 
 function status(patch: Partial<WebAccessStatusInfo> = {}): WebAccessStatusInfo {
   return {
@@ -35,7 +36,38 @@ function status(patch: Partial<WebAccessStatusInfo> = {}): WebAccessStatusInfo {
 
 function install(initial: WebAccessStatusInfo): void {
   currentApiMock().override('webAccess.status', () => Promise.resolve(initial));
+  currentApiMock().override('sshWorkspace.hosting', async (enabled = true) => ({
+    ok: true, status: { available: true, enabled }
+  }));
 }
+
+it('only reflects a change to the SSH discovery switch once the host accepts it', async () => {
+  const mock = currentApiMock();
+  install(status());
+  render(<RemoteAccessSettings />);
+  const toggle = screen.getByRole('checkbox', { name: '允许通过 SSH 自动发现本机' }) as HTMLInputElement;
+  await waitFor(() => expect(toggle.checked).toBe(true));
+  const user = userEvent.setup();
+  await user.click(toggle);
+  await waitFor(() => expect(toggle.checked).toBe(false));
+  expect(mock.mockOf('sshWorkspace.hosting')).toHaveBeenLastCalledWith(false);
+  mock.override('sshWorkspace.hosting', async () => ({ ok: false, error: '无法创建发现文件' }));
+  await user.click(toggle);
+  await screen.findByText('无法创建发现文件');
+  expect(toggle.checked).toBe(false);
+  expect(mock.mockOf('sshWorkspace.hosting')).toHaveBeenLastCalledWith(true);
+});
+
+it('does not fetch the host browser credentials from an SSH workbench', () => {
+  const ssh = vi.spyOn(gateway, 'isSshGateway').mockReturnValue(true);
+  try {
+    install(status());
+    render(<RemoteAccessSettings />);
+    expect(screen.getByText('请在远端电脑的集序桌面端管理远程访问和连接凭据。')).toBeTruthy();
+    expect(currentApiMock().mockOf('webAccess.status')).not.toHaveBeenCalled();
+    expect(currentApiMock().mockOf('sshWorkspace.hosting')).not.toHaveBeenCalled();
+  } finally { ssh.mockRestore(); }
+});
 
 it('places the browser connection directly below the phone app and before Channel remote input', async () => {
   const mock = currentApiMock();
@@ -51,8 +83,9 @@ it('places the browser connection directly below the phone app and before Channe
   const browser = screen.getByRole('heading', { name: '用网址打开' }).closest('[data-settings-item]');
   expect(app?.nextElementSibling).toBe(browser);
   expect(screen.getAllByRole('heading', { level: 2 }).map(heading => heading.textContent)).toEqual([
-    'Muster 手机 App', '用网址打开', '远程输入', 'Webhook'
+    'Muster 手机 App', '用网址打开', 'SSH 工作区', '远程输入', 'Webhook'
   ]);
+  expect(within(screen.getByRole('region', { name: 'SSH 工作区' })).getByRole('button', { name: '通过 SSH 连接' })).toBeTruthy();
   await userEvent.setup().click(screen.getByRole('button', { name: '管理 Channels' }));
   expect(openChannels).toHaveBeenCalledOnce();
 });

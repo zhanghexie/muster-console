@@ -20,7 +20,7 @@ import {
 } from './composerHelpers';
 import { notifyComposerError } from './composerNotice';
 import type { ComposerEditableHandle, InsertTokenSpec } from '../ComposerEditable';
-import { useRuntimesStore, useWorkspaceStore, useSessionStore } from '../../store';
+import { useRuntimesStore, useWorkspaceStore, useSessionsWhen } from '../../store';
 import { HARNESS_CATALOG } from '../../../../shared/harnessCatalog';
 import { readComposerObjectCandidates } from './readComposerObjectCandidates';
 import type { ComposerObjectCandidate } from './composerObjectCandidates';
@@ -117,17 +117,22 @@ export function useComposerSlashMenu({
   const [capabilityRevision, setCapabilityRevision] = useState(0);
   const target = skillTarget ?? (surfaceKind === 'dispatch' ? 'pi-dispatcher' : 'pi-gui');
   const { workspaces } = useWorkspaceStore();
-  const { sessions } = useSessionStore();
+  const fileFilter = FILE_FILTER_PREFIX.exec(query);
+  const objectFilter = OBJECT_FILTER_PREFIX.exec(query);
+  // 仅当 @ 对象菜单实际打开时订阅 sessions，关闭态零订阅零排序。
+  const objectMenuActive = menu === 'at' && !!workspaceId && !!objectReferences && !fileFilter;
+  const sessions = useSessionsWhen(objectMenuActive);
   const { runtimes } = useRuntimesStore();
-  const recentSessions = useMemo(() => [...sessions].sort((a, b) => (b.lastUsedAt || b.createdAt) - (a.lastUsedAt || a.createdAt)), [sessions]);
+  const recentSessions = useMemo(
+    () => (objectMenuActive ? [...sessions].sort((a, b) => (b.lastUsedAt || b.createdAt) - (a.lastUsedAt || a.createdAt)) : []),
+    [objectMenuActive, sessions]
+  );
   const runtimeTerms = useMemo(() => runtimes.flatMap(runtime =>
     [runtime.id.toLowerCase(), runtime.label.toLowerCase()]), [runtimes]);
   const [archiveScope, setArchiveScope] = useState<{ workspaceId: string | null; include: boolean }>({ workspaceId, include: false });
   const includeArchived = archiveScope.workspaceId === workspaceId && archiveScope.include;
   const workspace = workspaces.find(w => w.id === workspaceId);
   const revision = workspace?.rootsRevision ?? 0;
-  const fileFilter = FILE_FILTER_PREFIX.exec(query);
-  const objectFilter = OBJECT_FILTER_PREFIX.exec(query);
   const search = query.slice((objectFilter ?? fileFilter)?.[0].length ?? 0);
   const mentionFilter: ComposerMentionFilter = objectFilter ? (/^(会话|session)/i.test(objectFilter[1]) ? 'session' : 'tab') : fileFilter ? 'file' : 'all';
   const pathQuery = objectFilter ? '' : composerPathQuery(search);

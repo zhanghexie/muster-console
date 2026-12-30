@@ -12,9 +12,9 @@
 
 六个互补的证据通道 + 一个自愈动作，全部**本地**（不上传任何服务器）：
 
-1. **主进程文件日志**：接管 `console.log/info/warn/error`，全主进程日志（含
+1. **主进程文件日志（含风暴限流与单写者退出屏障）**：接管 `console.log/info/warn/error`，全主进程日志（含
    `[fatal] uncaughtException` 兜底、`[agentSession:pi]` 调度日志、启动链）落
-   `userData/logs/main.log`。安装版没有终端，此前这些输出全部蒸发。
+   `userData/logs/main.log`。正常频率同步写盘；100ms 滑动窗口内超过 20 条日志（含普通 `console.error`；仅主进程致命标记如 `[fatal]`/`[renderer gone]`/`[child gone]`/`[hang]`/`uncaughtException`/`unhandledRejection` 走无条件同步旁路，渲染层转发的 `[renderer console]` 即使带 `[fatal]` 也不得绕过）自动切入单写者有界异步批量写盘队列（带 2MB 上限与丢弃汇总行），防高频异常风暴把事件循环拖死；应用退出前 `before-quit` 异步屏障等待 `flushMainLog()` 确认在途批次提交，最后由 `flushMainLogSync()` 同步排空残余队列。
 2. **渲染进程死因 + 现场快照落盘**：`render-process-gone` 把 `reason`（oom/crashed/killed/…）
    + `exitCode`（带语义注解：143=SIGTERM 语义外部终止、0xC0000409=fail-fast OOM/CHECK、
    0xC0000005=access-violation、未收录的 NTSTATUS 给 hex）+ 自动恢复决策 + **现场快照**
@@ -34,9 +34,12 @@
    单行落盘（type / name / reason / exitCode 注解）。GPU 崩在界面上同样表现为黑屏/花屏，
    此前一行不留。Electron 31 下渲染进程死亡不触发该事件（由各宿主 webContents 事件落盘），
    天然不重复。
-6. **主窗口自愈**：渲染进程死亡后滑动窗口限频自动 `reload()`（60s 窗口内最多 2 次）；
-   超限停手（大概率稳定复现的崩溃，反复 reload 只是空转），改发**原生系统通知**
-   （不依赖渲染层——此刻渲染层恰恰死了，`ui.notify` 的 toast 弹不出来），点击通知回应用。
+6. **主窗口自愈与无响应分级止血**：
+   - 渲染进程死亡后滑动窗口限频自动 `reload()`（60s 窗口内最多 2 次）；超限停手改发原生系统通知。
+   - 主窗口 `unresponsive` 触发时立即将 `stability/backpressure` 升至 `critical`（自动冻结/降频 PTY、GUI delta 与调度 token 推送），写 `userData/logs/hang.log` 并发送限频（8s）系统提示；`responsive` 恢复后切回 `normal` 并排空挂起批次。
+7. **主进程事件循环看门狗与进程资源看护黑匣子（`userData/logs/hang.log`）**：
+   - `eventLoopWatchdog.ts` 通过 `perf_hooks.monitorEventLoopDelay`（不支持时降级定时器漂移检测）每 1s 采样事件循环延迟，超过 250ms/1000ms 分级记录 `hang.log`（1MB 轮转）并联动反压总线（`eventLoop` 独立来源）；
+   - `resourceGuard.ts` 每 10s 巡检 `app.getAppMetrics()` 与主进程 RSS（1.5GB 告警 / 2.5GB 严重、单子进程工作集 ≥2GB、持续高 CPU），按进程限频写 `hang.log` 并驱动反压总线独立第 3 源 `resource`（超限 `elevated`、≥1.5× 阈值 `critical`，全部指标回落至 80% 滞回阈值以下后恢复 `normal`；每轮自动修剪已退出 PID 的限频表防内存增长）。
 
 ## 关键文件与入口
 
@@ -45,7 +48,10 @@
 | `src/main/index.ts` | 早期接线：`setupDevSandbox()` 之后 `crashReporter.start()` + `installMainConsoleCapture()` + `app.on('child-process-gone')`（顺序必须在其后，userData 已重定向，沙盒日志/dump 落沙盒）；`createWindow()` 里 console 环形缓冲 + `render-process-gone` handler |
 | `src/shared/crashContext.ts` | 崩溃现场纯逻辑层：`describeExitCode`（exitCode→人话注解，NTSTATUS 有符号/无符号双形态 + hex 兜底）、`CrashConsoleRing`（容量淘汰 + 单条截断 + 空白折叠）、`buildRenderGoneEntry` / `formatChildGoneLine`（条目拼装） |
 | `src/shared/mainLog.ts` | 纯格式化层：`formatMainLogLine`（ISO 时间戳 + 级别 + 文本）、`MAIN_LOG_MAX_BYTES`（1MB） |
-| `src/main/logs/mainLog.ts` | `appendMainLog`（同步追加 + 轮转 + 自身失败静默）、`formatConsoleArgs`（`util.format` 语义）、`installMainConsoleCapture`（先落盘再走原 stdout，dev 终端不受影响） |
+| `src/main/logs/mainLog.ts` | `appendMainLog`（常规同步追加 + 100ms/20 行风暴单写者异步批写队列 + 致命标记识别 + 轮转 + 失败静默）、异步退出屏障 `flushMainLog`、`flushMainLogSync`、`formatConsoleArgs`、`installMainConsoleCapture` |
+| `src/main/stability/backpressure.ts` | 全局反压信号总线（`normal`/`elevated`/`critical`），独立聚合事件循环、资源水位与渲染进程 `unresponsive` 三个来源取最大值，供 PTY/GUI/调度统一降频或止血 |
+| `src/main/stability/eventLoopWatchdog.ts` | 主进程事件循环延迟监控（`monitorEventLoopDelay` + 漂移降级）与 `hang.log` 黑匣子落盘（1MB 轮转） |
+| `src/main/stability/resourceGuard.ts` | 跨平台进程内存/CPU 资源看护器（基于 `app.getAppMetrics()` + `process.memoryUsage()`），限频告警落盘与反压联动 |
 | `src/shared/renderGonePolicy.ts` | `decideRenderGoneReload` 纯函数：滑动窗口限频决策，调用方回存 `recent` 时间戳 |
 | `src/main/logs/desktopNotify.ts` | `notifyDesktop`：Electron 原生通知（AUMID 已在 index.ts 设置），click 聚焦主窗口 |
 | `src/shared/rendererErrorLog.ts` | `rotateIfNeeded`（可选 `maxBytes` 参数）；renderer-errors.ndjson 契约；`isBenignRendererError` 良性噪音签名（ResizeObserver 自限、webview 卸载 Invalid guestInstanceId） |
@@ -59,7 +65,7 @@
 - **死因条目形态（多行）**：首行 `[renderer gone] reason=… exitCode=<注解> -> <决策>`
   （`[renderer gone] reason=` + `-> reload` 是 e2e 依赖的可 grep 契约，改格式须同步
   `test/e2e/renderer-crash-recovery.spec.ts`）；次行 `  ctx url=… mainRss=…MB`；随后最多
-  20 行 `  console[e|w|i] …`（console-message 级别 0-3 映射 i/w，≥2 同时走 console.error）。
+  20 行 `  console[e|w|i] …`（console-message 级别 0-3 映射 i/w/e，warning 走 `console.warn`、error 走 `console.error`）。
 - **console 环形缓冲**：主窗口每条 console-message 进 `CrashConsoleRing`（容量 60、单条
   截断 500 字符），只在崩溃时取最近 20 条落盘，正常运行零 I/O。
 - **轮转**：main.log ≥1MB 时滚为 `main.log.old`（同 renderer-errors.ndjson 的 256KB 策略，
@@ -91,7 +97,8 @@
 
 - `test/crash-context.mjs`：exitCode 语义翻译（双形态/未收录 hex 兜底）、环形缓冲
   （容量淘汰/截断/折叠）、死因条目拼装（首行契约/快照字段/console 截取）、子进程单行
-- `test/main-log.mjs`：格式 / 落盘 / 轮转（阈值注入）/ console 接管 / 失败静默
+- `test/main-log.mjs`：格式 / 落盘 / 轮转（阈值注入）/ console 接管 / 失败静默 / 100ms 风暴限流（含 `error` 风暴与致命标记旁路）/ 单写者保序与异步退出屏障 `flushMainLog`
+- `test/runtime-watchdog-and-gate.mjs` & `test/resource-guard.mjs`：事件循环看门狗、三源反压聚合与滞回恢复、死 PID 限频表清理、Worker 冷启动并发闸门有界超时与取消释放
 - `test/render-gone-policy.mjs`：限频决策（窗口内计数、第 3 次停手、滑出重置、边界）
 - `test/e2e/renderer-crash-recovery.spec.ts`：真 app `forcefullyCrashRenderer` → main.log
   出现死因行 + `ctx url=` 现场行 + `reload 1/` + 随后 `did-finish-load`（跑法：

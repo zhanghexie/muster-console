@@ -3,10 +3,12 @@ import { ErrorTip } from '../ErrorTip';
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { WebAccessStatusInfo } from '../../../../shared/webAccess';
-import { isWebGateway } from '../../webGatewayEnvironment';
-import { AdvancedDetails, FieldRow, SettingRow, SettingsSection } from './shared';
+import type { SshHostingStatus } from '../../../../shared/sshWorkspace';
+import { isSshGateway, isWebGateway } from '../../webGatewayEnvironment';
+import { AdvancedDetails, FieldRow, SettingRow, SettingsSection, Switch } from './shared';
 import { ChannelRemoteInput } from './ChannelRemoteInput';
 import { MobileRemoteSettings } from './MobileRemoteSettings';
+import { SshWorkspaceButton } from '../SshWorkspaceButton';
 
 /** 网址连接小节：当前网关地址 + 二维码 + 复制 / 重新生成 token（全部即时生效） */
 function UrlAccessSection(): React.JSX.Element {
@@ -242,15 +244,52 @@ export function HookAccessSection(): React.JSX.Element {
   );
 }
 
-/** 设置「远程访问」页：手机 App、网址连接、Channel 远程输入和 Webhook。 */
+function SshHosting() {
+  const { t } = useTranslation();
+  const initial = useAsyncQuery([], () => window.api.sshWorkspace.hosting());
+  const [updated, setUpdated] = useState<SshHostingStatus>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const status = updated ?? (initial.data?.ok ? initial.data.status : undefined);
+  const message = error || status?.message || (initial.data?.ok === false ? initial.data.error
+    : initial.error ? t('操作失败，请重试。') : '');
+  const title = t('允许通过 SSH 自动发现本机');
+  async function change(enabled: boolean) {
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      const reply = await window.api.sshWorkspace.hosting(enabled);
+      if (!reply.ok) setError(reply.error);
+      else setUpdated(reply.status);
+    } catch { setError(t('操作失败，请重试。')); }
+    finally { setBusy(false); }
+  }
+  return <SettingRow title={title} desc={<>
+    {t('使用本机同一系统账号登录 SSH 后，可查看和操作整个工作台。关闭会断开通过自动发现建立的连接。')}
+    <span role="status">{message && <><br />{message}</>}</span>
+  </>}>
+    <Switch label={title} checked={!!status?.enabled} disabled={!status?.available || busy} onChange={value => void change(value)} />
+  </SettingRow>;
+}
+
+/** 设置「远程访问」页：手机 App、网址连接、SSH 工作区、Channel 远程输入和 Webhook。 */
 export function RemoteAccessSettings({ active = true, onOpenChannels }: {
   active?: boolean; onOpenChannels?: () => void;
 } = {}): React.JSX.Element {
   const { t } = useTranslation();
+  if (isSshGateway()) return <div className="settings-section">
+    <p className="settings-hint">{t('请在远端电脑的集序桌面端管理远程访问和连接凭据。')}</p>
+  </div>;
   return (
     <div className="settings-section">
       {!isWebGateway() && <MobileRemoteSettings active={active} />}
       <UrlAccessSection />
+      {!isWebGateway() && <SettingsSection title={t('SSH 工作区')} item="ssh-workspace"
+        desc={t('通过 SSH 连接另一台已运行集序的电脑，继续使用那里的会话和任务。')}>
+        <SshWorkspaceButton />
+        <SshHosting />
+      </SettingsSection>}
       {!isWebGateway() && <ChannelRemoteInput active={active} onOpenChannels={onOpenChannels} />}
       <SettingsSection title={t('Webhook')} desc={t('允许 GitHub、GitLab 等服务通过 Webhook 触发任务。')}>
         <HookAccessSection />

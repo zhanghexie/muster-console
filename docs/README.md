@@ -13,7 +13,7 @@
 - **会话通信**：[邮箱与宿主唤醒](features/session-mailbox.md)（持久寄信、批量正文、游标续收、打断读信与已读回执） · [会话续接与抢占投递](features/resume-wait.md)（一次性条件、回合边界、抢占与至少一次重投）
 - **子代理**：[职业角色与头像](features/subagent-characters.md)（24 个内置头像、宿主轮选、汇报身份）
 - **专家朋友**：[专家朋友](features/expert-friends.md)（邮箱协作、派 Worker、管理定时任务、头像切换）
-- **首次使用与工作区**：[首次设置](features/first-run.md)（本机工具、模型、首个工作区和会话、工作台导览） · [工作区管理](features/workspaces.md)（推荐目录、关闭到零工作区、多文件夹） · [分类图标](features/workspace-icons.md)（36 个软件/游戏透明预设）
+- **首次使用与工作区**：[首次设置](features/first-run.md)（本机工具、模型、首个工作区和会话、工作台导览） · [工作区管理](features/workspaces.md)（推荐目录、关闭到零工作区、多文件夹） · [SSH 工作区](features/ssh-workspaces.md) · [分类图标](features/workspace-icons.md)（36 个软件/游戏透明预设）
 
 - **布局与工作台**：[虚拟屏](features/virtual-screen.md) · [专注模式](features/focus-mode.md) · [中央区分屏](features/center-split.md)（Windows 式 Snap、最多三格、网页式整屏显示、扩展 iframe） · [会话栏折叠](features/sessions-dock.md) · [面板栈](features/panel-history.md) · [UI 状态持久化](features/ui-state-persistence.md) · [命令面板](features/command-palette.md) · [统一搜索条](features/search-bar.md) · [快捷键](features/keybindings.md) · [菜单与悬浮提示](features/menus-and-tooltips.md) · [系统托盘](features/tray.md)
 - **会话与状态**：[会话模型](features/session-model.md) · [按线索找会话](features/session-search.md) · [通知系统](features/notification-system.md) · [全局看板](features/global-board.md) · [看板自由视图](features/board-free-view.md) · [连线建会话](features/free-canvas-create.md) · [看板状态](features/board-status.md) · [调度面板条目](features/scheduler-panel-entry.md) · [台前调度](features/scheduler-stage-manager.md) · [运行时状态流](features/runtime-status.md)（含自定义事件审核）
@@ -44,6 +44,7 @@
 | [features/surface-elevation.md](features/surface-elevation.md) | 表面层级、统一轮廓与投影、裁剪边界及验证范围 |
 | [features/first-run.md](features/first-run.md) | **首次设置**：自动检测工具、可选模型设置、建区与虚拟屏实操、重学和零工作区恢复 |
 | [features/workspaces.md](features/workspaces.md) | **工作区管理**：源根模型/迁移、默认 cwd/固定管理根、路径身份/版本、创建/编辑/激活/关闭、推荐目录与零工作区恢复 |
+| [features/ssh-workspaces.md](features/ssh-workspaces.md) | **SSH 工作区** 自动发现运行中的集序，选择远端工作区、继续会话和任务，管理授权与重连 |
 | [features/demo-mode.md](features/demo-mode.md) | 本地演示场景的搭建、运行副本、序列化回放、删除和项目文件保护 |
 | [features/session-replay.md](features/session-replay.md) | 用真实 GUI 会话或本地 JSON 在聊天面板重播流式文字与工具卡，同一素材可反复拍摄 |
 | [features/product-website.md](features/product-website.md) | 双语静态官网、功能场景切换、视频播放与 README 素材一致性检查 |
@@ -111,7 +112,7 @@
 | [features/pi-modes.md](features/pi-modes.md) | **Pi 创造模式（自定义模式）**：pi 会话 22 个可定制维度全量开放（persona/工具面/思考档/钉模型/硬守卫/回合注入/输入变换/上下文瘦身/自定义扩展/模型循环/piSettings 透传）；内置 creator + modes.* 创作工具落盘即可选；空白期锁语义 |
 | [features/agent-apps.md](features/agent-apps.md) | **调度手机应用**：Channel 收发及旧邮箱与飞书迁移、黄色 Lumia/WP UI、工具与人工共用业务、后台通知、应用 SDK 与自制页面 |
 | [features/background-tasks.md](features/background-tasks.md) | **后台任务**：pi 派后台子代理/后台终端/定时唤醒（bgtasks.* 工具）；输入框胶囊 + 上弹面板（子代理视图与主聊天同构无输入条、终端真 xterm 可介入）；完成通知路由（唤醒/引擎前缀摘要） |
-| [features/node-repl.md](features/node-repl.md) | **node-repl 持久代码执行（S2.2/T2）**：每会话持久执行内核跑在独立 worker_threads Worker（跨调用 globalThis）；generation 单调防 ABA；超时/取消由主进程 terminate 硬杀并重建上下文（不静默，同步/异步死循环均可杀）；会话关闭/退出释放；工具面 node_repl.js（用户语言 title） |
+| [features/node-repl.md](features/node-repl.md) | **node-repl 持久代码执行（S2.2/T2）**：每会话持久执行内核运行在独立子进程中（跨调用 globalThis）；generation 单调防 ABA；超时/取消由主进程 terminate 硬杀并重建上下文（不静默，同步/异步死循环均可杀）；会话关闭/退出释放；工具面 node_repl.js（用户语言 title） |
 | [features/core-context-compression.md](features/core-context-compression.md) | **Core 上下文压缩**：已消费结果的原位摘录、跨代检查点和当前分支证据取回 |
 | [features/model-request-viewer.md](features/model-request-viewer.md) | **模型请求录制**：Core 会话、扩展 AI 侧栏与调度共用 `/record-requests` 和「录制中」入口，查看实际 HTTP 正文、对照 Core 压缩来源并导出原始请求 ZIP |
 | [features/trajectory-view.md](features/trajectory-view.md) | **Harness 透明模式**：通过 GUI 会话顶栏菜单在用户气泡中预览已发送的文本，隐藏宿主自动说明，并按引擎支持显示注入快照、插话、模型调用计量和压缩点 |

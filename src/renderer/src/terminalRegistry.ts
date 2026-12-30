@@ -45,7 +45,52 @@ export function getTerminalPaste(sessionId: string): TerminalPasteHandle | undef
  * 按 sessionId 精确派发——N 会话高吞吐输出时不再唤醒 N 个「全量监听再自过滤」
  * 的监听器。最后一个订阅者退订时移除 window 监听。
  */
-type PtyDataListener = (data: string) => void;
+export interface PtyDataMeta {
+  generation?: string;
+  startOffset?: number;
+  endOffset?: number;
+}
+
+export interface PtyReplayCursor {
+  generation?: string;
+  endOffset?: number;
+}
+
+/**
+ * 按进程代际与字符区间对 pty:data 帧去重：
+ * - 若快照与数据帧同代际且帧已完全落在快照 endOffset 内，返回 '' 跳过重复回放；
+ * - 若部分重叠，仅保留 [endOffset - startOffset ..) 的未覆盖后缀；
+ * - 若切换新代际（重启/替换进程），重置游标并完整透传；
+ * - 缺少区间元数据的旧/测试路径原样透传。
+ */
+export function dedupPtyDataChunk(
+  data: string,
+  meta: PtyDataMeta | undefined,
+  cursor: PtyReplayCursor
+): string {
+  if (!data) return '';
+  if (!meta || meta.generation === undefined || typeof meta.startOffset !== 'number' || typeof meta.endOffset !== 'number') {
+    return data;
+  }
+  if (cursor.generation === undefined || cursor.generation !== meta.generation) {
+    cursor.generation = meta.generation;
+    cursor.endOffset = meta.endOffset;
+    return data;
+  }
+  const applied = cursor.endOffset ?? 0;
+  if (meta.endOffset <= applied) {
+    return '';
+  }
+  if (meta.startOffset < applied) {
+    const overlap = applied - meta.startOffset;
+    cursor.endOffset = meta.endOffset;
+    return overlap < data.length ? data.slice(overlap) : '';
+  }
+  cursor.endOffset = meta.endOffset;
+  return data;
+}
+
+type PtyDataListener = (data: string, meta?: PtyDataMeta) => void;
 
 const ptyDataSubs = new Map<string, Set<PtyDataListener>>();
 let ptyDataOff: (() => void) | null = null;
@@ -55,7 +100,11 @@ function ensurePtyDataListener(): void {
   ptyDataOff = window.api.on('pty:data', (p) => {
     const subs = ptyDataSubs.get(p.sessionId);
     if (!subs) return;
-    for (const cb of subs) cb(p.data);
+    const meta: PtyDataMeta | undefined =
+      p.generation !== undefined || p.startOffset !== undefined || p.endOffset !== undefined
+        ? { generation: p.generation, startOffset: p.startOffset, endOffset: p.endOffset }
+        : undefined;
+    for (const cb of subs) cb(p.data, meta);
   });
 }
 

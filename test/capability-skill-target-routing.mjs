@@ -19,6 +19,9 @@ const bundle = path.join(temporary, 'routing.mjs');
 // file-change/workspace bookkeeping); every other export throws when called.
 const boundarySources = [
   ['src/main/agentSession/host/base.ts', {
+    GUI_DELTA_BATCH_MS: '16',
+    GUI_DELTA_BATCH_ELEVATED_MS: '40',
+    GUI_DELTA_BATCH_CRITICAL_MS: '120',
     getDriver: '() => ({ supportsImages: false })',
     // 持久化/推送/注入队列：本用例只验路由，写盘与订阅信号不在范围内。
     push: '() => undefined',
@@ -32,7 +35,11 @@ const boundarySources = [
     beginWorkspaceContext: '() => undefined'
   }],
   ['src/main/agentSession/host/usage.ts', { rejectImagesForSessionModel: '() => null' }],
-  ['src/main/agentSession/host/events.ts', {}],
+  ['src/main/agentSession/host/events.ts', {
+    MAX_TOOL_OUTPUT_CHARS: '256 * 1024',
+    TOOL_OUTPUT_HEAD_CHARS: '64 * 1024',
+    TOOL_OUTPUT_TAIL_CHARS: '192 * 1024'
+  }],
   ['src/main/agentSession/host/approvals.ts', { takePlanApprovedFeedback: '() => null' }],
   ['src/main/agentSession/host/plan.ts', {}],
   ['src/main/agentSession/host/connection.ts', {

@@ -17,7 +17,7 @@ module.require = name => {
   if(name==='../../turnChanges/runtime') return {turnChanges:()=>({begin:(...args)=>beginImpl(...args)})};
   if(name==='../../turnChanges/rootDirs') return {reviewRootDirs:()=>new Map()};
   if(name==='../../turnChanges/pathCapture') return {nativeWritePaths:(_name,input)=>input.path?[{path:input.path}]:[]};
-  if(name==='./base') return {syncEntry:()=>syncs++,persistEntry:()=>persists++};
+  if(name==='./base') return {syncEntry:()=>syncs++,syncMessageMeta:()=>syncs++,persistEntry:()=>persists++};
   if(name==='../../memory/runtime') return {ingestGuiSessionOnRelease(){}};
   return require(name);
 };

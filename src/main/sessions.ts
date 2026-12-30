@@ -1355,9 +1355,43 @@ export class SessionsService {
   }
 
   listByWorkspace(workspaceId: string): SessionMeta[] {
-    return this.list().filter(
-      (s) => (s.workspaceId ?? this.resolveWorkspaceId(s.cwd)) === workspaceId
-    );
+    if (!Array.isArray(this.sessions) || typeof this.project !== 'function') {
+      return this.list().filter(
+        (s) => (s.workspaceId ?? this.resolveWorkspaceId(s.cwd)) === workspaceId
+      );
+    }
+    const closed = new Set(this.config?.get?.().closedWorkspaces?.map(workspace => workspace.id));
+    if (closed.has(workspaceId)) return [];
+    const out: SessionMeta[] = [];
+    for (const s of this.sessions) {
+      if (s.hidden || s.expertFriend || s.retainedWorktreeOnly) continue;
+      if ((s.workspaceId ?? this.resolveWorkspaceId(s.cwd)) !== workspaceId) continue;
+      out.push(this.project(s));
+    }
+    return out;
+  }
+
+  /** 仅返回某工作区下所有会话关联的 worktree 源仓库路径（不触发 project() 克隆，供 reflog 监听同步复用）。 */
+  listWorktreeRepoPathsByWorkspace(workspaceId: string): string[] {
+    const closed = new Set(this.config.get().closedWorkspaces?.map(workspace => workspace.id));
+    if (closed.has(workspaceId)) return [];
+    const out: string[] = [];
+    for (const s of this.sessions) {
+      if (s.hidden || s.expertFriend || s.retainedWorktreeOnly) continue;
+      if ((s.workspaceId ?? this.resolveWorkspaceId(s.cwd)) !== workspaceId) continue;
+      if (s.worktreeGroups) {
+        for (const group of s.worktreeGroups.groups) {
+          if (group.source) {
+            out.push(group.source.mainRepo);
+            for (const repo of group.repos) out.push(path.join(group.source.mainRepo, repo.path));
+          }
+        }
+      } else if (s.worktreeSource) {
+        out.push(s.worktreeSource.mainRepo);
+        for (const repo of s.worktreeRepoSet ?? []) out.push(path.join(s.worktreeSource.mainRepo, repo.path));
+      }
+    }
+    return out;
   }
 
   listExpertFriends(workspaceId: string): SessionMeta[] {
@@ -1408,8 +1442,26 @@ export class SessionsService {
     return { sessions, activeId };
   }
 
+  /** 离开当前工作区前记住当前激活会话（跨工作区原子切入指定目标会话时保持离开区记忆一致）。 */
+  rememberActiveBeforeWorkspaceSwitch(targetWorkspaceId: string): void {
+    const cur = this.activeId ? this.sessions.find((s) => s.id === this.activeId) : undefined;
+    if (!cur) return;
+    const curWs = cur.workspaceId ?? this.resolveWorkspaceId(cur.cwd);
+    if (curWs && curWs !== targetWorkspaceId) {
+      this.lastActiveByWs.set(curWs, cur.id);
+    }
+  }
+
+  /** 判断某会话是否归属目标工作区且可作为原子切区跳转目标。 */
+  isSelectableInWorkspace(sessionId: string, workspaceId: string): boolean {
+    const s = this.peek(sessionId);
+    if (!s || s.hidden || s.expertFriend) return false;
+    const sessionWs = s.workspaceId ?? this.resolveWorkspaceId(s.cwd);
+    return sessionWs === workspaceId;
+  }
+
   /** 切换工作区后：恢复该区上次离开时选中的会话；无记忆或已失效则回落该区第一个 terminal */
-  adoptActiveForWorkspace(workspaceId: string): void {
+  adoptActiveForWorkspace(workspaceId: string, opts?: { suppressBroadcast?: boolean }): void {
     const decision = decideAdoptActive(
       this.sessions,
       this.activeId,
@@ -1421,7 +1473,7 @@ export class SessionsService {
       this.lastActiveByWs.set(decision.remember.workspaceId, decision.remember.sessionId);
     }
     this.activeId = decision.activeId;
-    this.broadcast();
+    if (!opts?.suppressBroadcast) this.broadcast();
   }
 
   /**
@@ -1455,12 +1507,22 @@ export class SessionsService {
     return listBoardQueues(new Set(this.config.get().workspaces.map(ws => ws.id)), new Set(this.sessions.map(s => s.id)));
   }
 
-  broadcast(): void {
-    this.getWindow()?.webContents.send('sessions:changed', {
+  broadcastSnapshot(): {
+    sessions: SessionMeta[];
+    boardQueues: import('../shared/boardNext').BoardQueue[];
+    activeId: string | null;
+  } {
+    const payload = {
       sessions: this.list(),
       boardQueues: this.boardQueues(),
       activeId: this.activeId
-    });
+    };
+    this.getWindow()?.webContents.send('sessions:changed', payload);
+    return payload;
+  }
+
+  broadcast(): void {
+    this.broadcastSnapshot();
   }
 
   private persist(): void {
@@ -2181,7 +2243,37 @@ export class SessionsService {
     return true;
   }
 
-  async select(id: string): Promise<SessionMeta> {
+  /**
+   * 跨工作区过场期间的只读预热：不修改 activeId、不广播、不发 reveal（零影响当前仍可见工作区）。
+   * 仅提前对未归档的冷 GUI 会话做 worktree 核对与幂等 open，把磁盘历史索引预热到内存。
+   */
+  async prepareJump(id: string): Promise<{ ok: boolean }> {
+    const s = this.peek(id);
+    if (!s || s.hidden || s.expertFriend || s.archived) return { ok: false };
+    if (s.workspaceId && this.config.get().closedWorkspaces?.some(w => w.id === s.workspaceId)) {
+      return { ok: false };
+    }
+    try {
+      assertTaskWorktreeOperationIdle(this.config, id);
+      if (s.type === 'terminal' && this.isChatRuntime(s.runtime)) {
+        if (usesTaskWorktreeLifecycle(s)) healMissingSessionWorktree(this.worktreeCtx(), s);
+        await resolveSessionTarget(
+          this.config.get(),
+          { workspaceId: s.workspaceId, cwd: s.cwd, capturedSource: s.sourceRoot },
+          registeredWorktreeSession(this.sessions, s.cwd, s.workspaceId) ?? s
+        );
+        this.chatBridge?.open(s);
+      }
+      return { ok: true };
+    } catch {
+      return { ok: false };
+    }
+  }
+
+  async select(
+    id: string,
+    opts?: { suppressBroadcast?: boolean; suppressReveal?: boolean }
+  ): Promise<SessionMeta> {
     const s = this.peek(id);
     if (!s) throw new Error(t('会话不存在: {{id}}', { id }));
     if (s.hidden) throw new Error(t('临时会话不可选中'));
@@ -2189,8 +2281,8 @@ export class SessionsService {
     if (s.workspaceId && this.config.get().closedWorkspaces?.some(w => w.id === s.workspaceId)) throw new Error(t('工作区不存在'));
     if (s.archived) {
       if (this.applySelectDisplay(s, true) === 'show') {
-        this.broadcast();
-        this.getWindow()?.webContents.send('sessions:reveal', { sessionId: id });
+        if (!opts?.suppressBroadcast) this.broadcast();
+        if (!opts?.suppressReveal) this.getWindow()?.webContents.send('sessions:reveal', { sessionId: id });
       }
       return this.get(id)!;
     }
@@ -2202,7 +2294,7 @@ export class SessionsService {
     this.persist();
     if (s.type === 'terminal' && this.isChatRuntime(s.runtime)) {
       // GUI（chat）会话重启后没有进程可拉：选中即幂等 open（加载历史；连接懒建）
-      healMissingSessionWorktree(this.worktreeCtx(), s);
+      if (!usesTaskWorktreeLifecycle(s)) healMissingSessionWorktree(this.worktreeCtx(), s);
       await resolveSessionTarget(this.config.get(), { workspaceId: s.workspaceId, cwd: s.cwd, capturedSource: s.sourceRoot }, registeredWorktreeSession(this.sessions, s.cwd, s.workspaceId) ?? s);
       this.chatBridge?.open(s);
     } else if (
@@ -2216,9 +2308,9 @@ export class SessionsService {
     ) {
       void this.respawn(id).catch(error => console.warn('[sessions] could not resume selected terminal', id, errorMessage(error)));
     }
-    this.broadcast();
+    if (!opts?.suppressBroadcast) this.broadcast();
     // 跨区只记待显示：不发 reveal，避免当前工作区被切到终端页
-    if (display === 'show') {
+    if (display === 'show' && !opts?.suppressReveal) {
       this.getWindow()?.webContents.send('sessions:reveal', { sessionId: id });
     }
     return this.get(id)!;

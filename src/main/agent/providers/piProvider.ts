@@ -75,7 +75,16 @@ import {
   type TurnHiddenTools
 } from '../../../shared/turnVisibility';
 
+import { capToolPayloadText } from '../../stability/toolPayloadCap';
+
 type PiModule = typeof import('@earendil-works/pi-coding-agent');
+
+const SCHEDULER_TOOL_ARGS_MAX_CHARS = 128 * 1024;
+const SCHEDULER_TOOL_RESULT_MAX_CHARS = 256 * 1024;
+
+function capSchedulerToolText(text: string, maxChars: number): string {
+  return capToolPayloadText(text, maxChars);
+}
 
 function emitPiContext(
   session: unknown,
@@ -328,7 +337,7 @@ function subscribePiTurn(
       const record: ToolCallRecord = {
         id: String(ev.toolCallId ?? Date.now()),
         name: name.replace(/_/g, '.'),
-        arguments: JSON.stringify(ev.args ?? {}),
+        arguments: capSchedulerToolText(JSON.stringify(ev.args ?? {}), SCHEDULER_TOOL_ARGS_MAX_CHARS),
         status: 'running'
       };
       assistant.toolCalls = assistant.toolCalls ?? [];
@@ -343,7 +352,8 @@ function subscribePiTurn(
       const rec = assistant.toolCalls?.find((t) => t.id === id);
       if (rec) {
         rec.status = ev.isError ? 'error' : 'ok';
-        rec.result = typeof ev.result === 'string' ? ev.result : JSON.stringify(ev.result ?? {});
+        const rawResult = typeof ev.result === 'string' ? ev.result : JSON.stringify(ev.result ?? {});
+        rec.result = capSchedulerToolText(rawResult, SCHEDULER_TOOL_RESULT_MAX_CHARS);
         const preview = takeCapturePreview(id);
         if (preview) rec.previewPath = preview;
         emit('agent:tool', { messageId: assistant.id, toolCall: { ...rec } });

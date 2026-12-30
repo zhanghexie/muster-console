@@ -60,6 +60,11 @@ export function useCanvasPointer(options: CanvasPointerOptions): CanvasPointerAp
       if (noteEdit) commitNoteEdit();
       // 任何画布操作：提前摘掉自动布局的 transform 过渡（拖拽绝不能带粘滞）并收撤销 toast
       interruptArrange();
+      // 分叉点自行处理 click。视口捕获会把 click 重定向到画布，并在按下时误选连线。
+      if (el.closest('.fc-fork-jump')) {
+        lastNodeClickRef.current = null;
+        return;
+      }
       const p = localPoint(e);
       const handle = el.closest('[data-fc-handle]');
       const nodeEl = el.closest('[data-cnode]');

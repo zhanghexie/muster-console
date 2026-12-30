@@ -17,6 +17,7 @@ import {
 import { jumpToSession } from '../sessionJump';
 import type { SessionMeta } from '../../../shared/types';
 import type { AgentRuntimeEntry } from '../../../shared/types';
+import type { SessionQueryHandle } from '../store';
 import {
   dispatchFindId,
   getChatFindShared,
@@ -29,6 +30,9 @@ import {
 } from './chatFindRegistry';
 
 const EMPTY_HITS: ChatSearchHit[] = [];
+const EMPTY_SESSIONS: SessionMeta[] = [];
+const NOOP_UNSUBSCRIBE = (): void => {};
+const NOOP_SUBSCRIBE = (): (() => void) => NOOP_UNSUBSCRIBE;
 
 export function chatFindIdFor(
   surfaceKind: 'dispatch' | 'gui-session',
@@ -46,7 +50,8 @@ export function useChatFind(opts: {
   messages: readonly ChatSearchableMessage[];
   historyIncomplete?: boolean;
   messageSlots?: ReadonlyArray<{ index: number; messageId: string }>;
-  sessions: SessionMeta[];
+  sessions?: SessionMeta[];
+  sessionQuery?: SessionQueryHandle;
   runtimes: AgentRuntimeEntry[];
   surfaceEl: HTMLElement | null;
 }): {
@@ -74,9 +79,16 @@ export function useChatFind(opts: {
   // 查找保留查询词供下次打开；保活但隐藏的会话、关闭态不消费该查询，
   // 否则每批流式消息都会重扫全文，全部会话范围还会逐实例重复拉历史。
   const searching = shared.open && opts.enabled;
+  const needAllSessions = searching && shared.scope === 'all';
+  const sessionQuery = opts.sessionQuery;
+  const subscribedSessions = useSyncExternalStore(
+    needAllSessions && sessionQuery ? sessionQuery.subscribe : NOOP_SUBSCRIBE,
+    () => (needAllSessions && sessionQuery ? sessionQuery.getSessions() : EMPTY_SESSIONS)
+  );
+  const sessions = opts.sessions ?? subscribedSessions;
   const remote = useChatHistorySearch({ scope: shared.scope, query: shared.query, searching, findId,
     workspaceId: opts.workspaceId, historyIncomplete: opts.historyIncomplete, sessionId: opts.sessionId,
-    sessionName: opts.sessionName, surfaceKind: opts.surfaceKind, sessions: opts.sessions, runtimes: opts.runtimes });
+    sessionName: opts.sessionName, surfaceKind: opts.surfaceKind, sessions, runtimes: opts.runtimes });
 
   useChatFindRegistration(findId, opts.surfaceKind, opts.sessionId, opts.enabled, opts.surfaceEl);
 
@@ -114,7 +126,7 @@ export function useChatFind(opts: {
     for (const key of hitsBySession.keys()) {
       if (isDispatchFindId(key)) order.push(key);
     }
-    for (const s of opts.sessions) {
+    for (const s of sessions) {
       if (hitsBySession.has(s.id)) order.push(s.id);
     }
     const assembled = assembleChatSearchHitsWithMeta(hitsBySession, order);
@@ -122,7 +134,7 @@ export function useChatFind(opts: {
       hits: assembled.hits,
       truncated: assembled.truncated || currentResult.truncated || remote.truncated
     };
-  }, [searching, shared.scope, currentHits, currentResult, remote, findId, opts.sessions]);
+  }, [searching, shared.scope, currentHits, currentResult, remote, findId, sessions]);
 
   const groups = useMemo(() => groupChatSearchHits(hits), [hits]);
 

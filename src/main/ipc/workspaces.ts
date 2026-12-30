@@ -13,6 +13,7 @@ import type {
   UpdateRuntimeArgs,
   RegisterRuntimeManifestArgs,
   WorkspaceOpenOptions,
+  WorkspaceSwitchOptions,
   WorkspaceUpdateOptions
 } from '../../shared/types';
 import { testLlmConnection } from '../agent/openaiClient';
@@ -46,7 +47,7 @@ import { getMemoryService } from '../memory/runtime';
 import { applyLocaleSetting, t } from '../../shared/i18n';
 import { RECOMMENDED_WORKSPACE_NAME, defaultWorkspaceRoot } from '../defaultWorkspaceRoot';
 import { isConfirmed } from '../../shared/confirmDialog';
-import { applyWorkspaceActivation, resolveWorkspaceControlRoot } from './helpers';
+import { applyWorkspaceActivation, applyWorkspaceSwitchActivation, resolveWorkspaceControlRoot } from './helpers';
 import { reapplyActiveTheme } from './themes';
 import { assertConfigWorkspaceUnchanged } from '../workspaceConfigPatch';
 import { readWorktreePreparation, saveWorktreePreparation } from '../git/worktreePreparationSettings';
@@ -369,10 +370,13 @@ export function registerWorkspaceIpc(
       return applyWorkspaceActivation(ctx, orchestrator, syncFsWatches, res);
     } finally { openingWorkspace = false; }
   });
-  handle('workspaces:switch', (_e, id: string) => {
+  handle('workspaces:switch', async (_e, id: string, opts?: WorkspaceSwitchOptions) => {
     if (closingWorkspaces.size) return { ok: false, message: 'Workspace close is pending' };
     const res = ctx.workspaces.switchTo(id);
-    return applyWorkspaceActivation(ctx, orchestrator, syncFsWatches, res);
+    return applyWorkspaceSwitchActivation(ctx, orchestrator, syncFsWatches, res, {
+      syncWatches: false,
+      targetSessionId: opts?.targetSessionId
+    });
   });
   handle(
     'workspaces:update',

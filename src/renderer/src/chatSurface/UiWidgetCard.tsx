@@ -32,6 +32,9 @@ const DEFAULT_HEIGHT = 96;
 const LOAD_ACK_TIMEOUT_MS = 10000;
 /** A live bridge gets one bounded recheck before a missing render becomes a failure. */
 const LOAD_RECHECK_TIMEOUT_MS = 2000;
+/** 已渲染活跃部件的运行期心跳周期与无响应熔断阈值（仅可见且未收起时启用；后台/隐藏不误杀）。 */
+export const WIDGET_HEARTBEAT_INTERVAL_MS = 6000;
+export const WIDGET_HEARTBEAT_TIMEOUT_MS = 4000;
 /** 懒挂载预载带：滚入视口前 200px 就开始建 iframe，滚动时不易露骨架 */
 const LAZY_ROOT_MARGIN = '200px';
 
@@ -69,6 +72,10 @@ export function UiWidgetCard({
   const cardRef = React.useRef<HTMLDivElement | null>(null);
   const [loadAttempt, setLoadAttempt] = React.useState(0);
   const [ack, setAck] = React.useState<{ attempt: number; active: boolean; phase: 'initial' | 'probe' | 'done' }>({ attempt: loadAttempt, active: false, phase: 'initial' });
+  const [heartbeatCapable, setHeartbeatCapable] = React.useState(false);
+  const [heartbeat, setHeartbeat] = React.useState<{ attempt: number; seq: number; phase: 'idle' | 'awaiting' }>({ attempt: loadAttempt, seq: 0, phase: 'idle' });
+  const [viewportVisible, setViewportVisible] = React.useState(() => typeof IntersectionObserver === 'undefined');
+  const [docVisible, setDocVisible] = React.useState(() => typeof document === 'undefined' ? true : !document.hidden);
   const [loadState, setLoadState] = React.useState<LoadState>(
     match.mode === 'browser' ? 'alive' : 'loading'
   );
@@ -96,7 +103,11 @@ export function UiWidgetCard({
   useIntersectionVisibility(cardRef, match.mode === 'inline' && presentationVisible && typeof IntersectionObserver !== 'undefined', visible => {
     if (!presentationVisibleRef.current) return;
     visibleRef.current = visible;
+    setViewportVisible(visible);
     widget.receipt(statusRef.current, visible, error);
+  });
+  useDomEvent(typeof document !== 'undefined' ? document : null, 'visibilitychange', () => {
+    setDocVisible(!document.hidden);
   });
 
   useIpcEvent('uiWidget:updated', event => {
@@ -118,6 +129,22 @@ export function UiWidgetCard({
       const data = e.data as Record<string, any> | null;
       if (!data || data.__ma !== true || data.v !== 2) return;
       bridgeSeen.current = true;
+      // 收到任意合法桥回执或 pong 都证明 iframe 事件循环存活，复位运行期看门狗。
+      if (data.type === 'ready' && data.heartbeat === true) {
+        setHeartbeatCapable(true);
+      }
+      if (data.type === 'pong') {
+        setHeartbeatCapable(true);
+        setHeartbeat(cur => (cur.phase === 'awaiting' && (data.seq === undefined || data.seq === cur.seq)
+          ? { attempt: cur.attempt, seq: cur.seq, phase: 'idle' }
+          : cur));
+        return;
+      }
+      if (heartbeat.phase === 'awaiting') {
+        setHeartbeat(cur => (cur.phase === 'awaiting'
+          ? { attempt: cur.attempt, seq: cur.seq, phase: 'idle' }
+          : cur));
+      }
       if (widget.process(data)) return;
       // Invalid input is editable inside the same frame. Fatal script errors still use the failure card.
       if (data.recoverable === true && (data.type === 'diagnostic' || data.type === 'render' && data.status === 'degraded')) {
@@ -152,6 +179,11 @@ export function UiWidgetCard({
   if (ack.attempt !== loadAttempt || ack.active !== bridgeActive) {
     setAck({ attempt: loadAttempt, active: bridgeActive, phase: 'initial' });
     bridgeSeen.current = false;
+    if (heartbeatCapable) setHeartbeatCapable(false);
+  }
+  const watchdogActive = bridgeActive && loadState === 'alive' && heartbeatCapable && presentationVisible && viewportVisible && docVisible && !widget.collapsed;
+  if (heartbeat.attempt !== loadAttempt || (!watchdogActive && heartbeat.phase !== 'idle')) {
+    setHeartbeat(cur => ({ attempt: loadAttempt, seq: cur.attempt === loadAttempt ? cur.seq + 1 : 0, phase: 'idle' }));
   }
   useTimeoutAfter(bridgeActive && ack.active && ack.attempt === loadAttempt && ack.phase !== 'done' ? (ack.phase === 'initial' ? LOAD_ACK_TIMEOUT_MS : LOAD_RECHECK_TIMEOUT_MS) : null, () => {
     if (ack.phase === 'initial' && bridgeSeen.current) {
@@ -164,6 +196,32 @@ export function UiWidgetCard({
     widget.receipt('failed', visibleRef.current, errorRef.current);
     setAck(value => ({ ...value, phase: 'done' }));
   }, `${loadAttempt}:${ack.phase}`);
+
+  // 运行期心跳看门狗：防止 AI 生成的死循环脚本/超重动画把单个沙箱 iframe 长期打死。
+  // 隐藏窗口/休眠期间不误杀；超时后仅熔断本卡片并卸载 iframe，主窗口与其他会话不受影响。
+  useTimeoutAfter(
+    watchdogActive && heartbeat.attempt === loadAttempt
+      ? (heartbeat.phase === 'idle' ? WIDGET_HEARTBEAT_INTERVAL_MS : WIDGET_HEARTBEAT_TIMEOUT_MS)
+      : null,
+    () => {
+      if (typeof document !== 'undefined' && document.hidden) {
+        setHeartbeat(cur => ({ attempt: cur.attempt, seq: cur.seq + 1, phase: 'idle' }));
+        return;
+      }
+      if (heartbeat.phase === 'idle') {
+        const nextSeq = heartbeat.seq + 1;
+        iframeRef.current?.contentWindow?.postMessage({ __ma: true, type: 'ping', seq: nextSeq }, '*');
+        setHeartbeat({ attempt: loadAttempt, seq: nextSeq, phase: 'awaiting' });
+        return;
+      }
+      errorRef.current = t('交互内容无响应（已自动熔断）');
+      setError(errorRef.current);
+      setLoadState('failed');
+      statusRef.current = 'failed';
+      widget.receipt('failed', visibleRef.current, errorRef.current);
+    },
+    `hb:${loadAttempt}:${heartbeat.phase}:${heartbeat.seq}`
+  );
 
   if (match.mode === 'browser') {
     return (

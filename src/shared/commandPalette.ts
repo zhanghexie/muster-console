@@ -187,6 +187,7 @@ export type SettingsCatalogItem = {
   title: string;
   detail: string;
   keywords?: string;
+  desktopOnly?: boolean;
 };
 
 export type SettingsHit = {
@@ -240,6 +241,7 @@ const SETTINGS_FIELDS: SettingsCatalogItem[] = [
   { id: 'inbound-mcp', tab: 'capabilityManagement', title: 'CLI 使用工作台工具', detail: 'MCP · 自动配置', keywords: 'stdio MCP claude.json 自动配置 重试 警告' },
   { id: 'account-profile', tab: 'accountSync', title: '从账号恢复', detail: '账号与同步', keywords: '登录 邮箱 账户 换机 同步 恢复码 受信设备 API Key 模型 密钥 云端 account sync' },
   { id: 'webaccess-url', tab: 'remoteAccess', title: '网址连接（网页访问）', detail: '远程访问', keywords: '远程 网址 二维码 token 浏览器 局域网 手机' },
+  { id: 'ssh-workspace', tab: 'remoteAccess', title: 'SSH 工作区', detail: '远程访问', keywords: '远程工作区 自动发现 查找工作区 主机 私钥 连接 端口 ssh sftp remote workspace host discovery', desktopOnly: true },
   { id: 'channels-main', tab: 'channels', title: '管理 Channels', detail: 'Channels', keywords: '消息源 连接账号 飞书 微信 邮箱 channel IM 收件 回复' },
   { id: 'remote-messaging', tab: 'remoteAccess', title: '远程输入', detail: '远程访问', keywords: 'Channel 会话 绑定 授权操作人 远程输入 遥控' },
   { id: 'feedback', tab: 'about', title: '反馈', detail: '关于', keywords: '反馈 提交 github issue' },
@@ -286,11 +288,13 @@ export function themeGroupsToSettingsItems(
 
 export function collectSettingsHits(
   query: string,
-  extra: readonly SettingsCatalogItem[] = []
+  extra: readonly SettingsCatalogItem[] = [],
+  webGateway = false
 ): SettingsHit[] {
   const q = query.trim();
   const scored: (SettingsHit & { score: number })[] = [];
   for (const item of [...SETTINGS_ITEMS, ...extra]) {
+    if (webGateway && item.desktopOnly) continue;
     // 检索用原文（中文 + 关键词），展示用当前语言翻译；双向入 hay 让两种语言都能搜到
     const hay = `${item.title} ${item.detail} ${item.keywords ?? ''} ${t(item.title)} ${t(item.detail)}`;
     const score = q ? scoreGotoText(hay, q) : 0;

@@ -47,7 +47,7 @@ CLI 输入区使用 `usePresence` + `mp-panel`/`mp-pop` 从胶囊位置缩放进
 |---|---|
 | `src/renderer/src/styles/base.css` | `:root` 内 `--ease-*`/`--dur-*` token；文件末段 mp/xfade/acc 骨架、轻微档位移、复制反馈原语与用户/系统 reduced 全局兜底 |
 | `src/renderer/src/components/motion.tsx` | `usePresence(open)`（三态 enter/in/out + 延迟卸载 + 反向打断回弹）、`usePresenceValue(value)`（值驱动 + 退场期冻结快照）、`prefersReducedMotion()`、`MOTION` 常量（与 CSS 对齐，`test/motion-token-sync.mjs` 守） |
-| `src/renderer/src/components/AnimatedDetails.tsx` | **可动画折叠 details（2026-10-31）**：保留原生 summary 语义、接管开合；acc 0fr↔1fr + presence 延迟卸载，收起态内容零挂载。工具卡/思考卡/harness 标注共用 |
+| `src/renderer/src/components/AnimatedDetails.tsx` | **可动画折叠 details（2026-10-31）**：保留原生 summary 语义、接管开合；acc 0fr↔1fr + presence 延迟卸载，收起态内容零挂载。工具卡、思考卡、逐封信件和 harness 标注共用 |
 | `src/renderer/src/chatSurface/smoothComposerHeight.ts` | **输入条高度弹簧（2026-10-31）**：可见会话的 composer 悬浮层高度变化经弹簧逐帧写显式 height，`--composer-overlay-h` 同步跟随；隐藏时停用并清除显式高度，重新显示时在绘制前直接采用当前自然高度，避免带动消息滚动。弹簧常量在 spring.ts（非 token 时长） |
 | `src/renderer/src/interactionPreferences.ts` | `muster.interaction.v1` 本机偏好及订阅；系统 matchMedia/storage 实时同步，根 `data-ui-motion` 表达有效档位 |
 | `src/renderer/src/chatSurface/transcriptScrollController.ts` | 会话滚轮/跳转/贴底的有界动画；token 时长与曲线、用户输入取消、偏好变化结束当前动作，隐藏时停止 RAF。2026-10-30 起流式贴底改为二阶阻尼弹簧（`spring.ts` 的 k/c 是物理常量，非 token 时长），与流式揭示引擎（`useStreamReveal.ts`）共用全局单 rAF ticker（`revealTicker.ts`），详见 [chat-transcript.md](chat-transcript.md) |
@@ -57,7 +57,7 @@ CLI 输入区使用 `usePresence` + `mp-panel`/`mp-pop` 从胶囊位置缩放进
 | `src/renderer/src/components/UtilityNavigationSection.tsx` | 实用工具磁贴保持原网格，扩展树通过 presence + acc 退场并立即设为 inert |
 | `src/renderer/src/workspaceTransit.ts` | 工作区切换过场状态机（arm → to-skel → 切区 → fade）+ `useWorkspaceTransitSwitch` 统一入口 |
 | `src/renderer/src/panels/CenterPanel.tsx` | `UtilityLayer` keyed 层列表：中栏工具面板 A→B「先出后入」、旧层保留原实例 |
-| `src/renderer/src/components/envelope/*`、`styles/mail-envelope.css` | 前台代理邮箱：共用原型 `EnvelopePaper` 网格和原生 transition。寄件侧在上飞起点提交待寄邮件，垂直轨道等收到存信回执再运行；收件侧从存信事件合并展示，反放沿用同一逻辑时钟。外层 `MailEnvelopeViewport` 使用 presence、前台取消与减少动态效果下的静态展示 |
+| `src/renderer/src/components/envelope/*`、`styles/mail-envelope.css` | 前台代理邮箱只显示信封和通信双方。沿用原型 `EnvelopePaper` 的封盖、飞行轨道和原生 transition，省去信纸切片。寄件侧在上飞起点提交待寄邮件，垂直轨道等收到存信回执再运行；收件侧从存信事件合并展示，反放沿用同一逻辑时钟。外层 `MailEnvelopeViewport` 使用 presence、前台取消与减少动态效果下的静态展示。点开同方向的信件时收起对应的已存信提示 |
 
 ## Token 词典
 

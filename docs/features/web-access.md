@@ -9,8 +9,11 @@ HTTP+WebSocket 网关：浏览器打开网页后拿到与桌面壳等价的 `win
 
 渲染产物缺失时，已鉴权入口返回的开发引导页按宿主当前语言显示；其 token 仍只向已鉴权请求返回。网页端调用内置浏览器时，网关按当前语言提示到 Muster 桌面应用继续操作。其他受限或不存在的 IPC 通道在错误提示中保留通道名。
 
-设置、Git、文件面板等未做专门适配：invoke 通道全通所以大多能用，浏览器硬伤处
-（见「已知边界」）自然降级。
+设置、Git、文件面板等使用相同的业务通道，桌面专用操作由主进程权限策略限制。另一台桌面端可通过 [SSH 工作区](ssh-workspaces.md) 连接远端回环上的本网关。SSH 窗口的临时标记带 `ssh.` 前缀，只重试当前端口，忽略保存的开发网关地址和 7950 回退。网页端隐藏 SSH 管理入口，主进程拒绝来自网页的 `sshWorkspace:*` 调用，事件中继也不会转发本机连接状态。
+
+网关允许 IPv4 回环连接且启用 SSH 自动发现时，`SshRegistration` 在系统账号主目录发布独立的实例授权。只有来自回环、没有 Origin 且提供匹配 Bearer 头的 `/ws`、`/media/ws/` 和 `/media/ext/` 请求可用它认证。该授权不能加载网页入口，不能用查询参数或 Cookie 传递。自动连接沿用 Web 工作台权限，额外拒绝 `webAccess:*` 以免返回长期网址和 Hook 凭据。手动网址兼容路径仍按网页 Token 鉴权。所有 SSH 窗口都隐藏远程访问凭据设置。
+
+桌面 `sshWorkspace:hosting` 控制本机被发现，偏好 `sshDiscovery` 随 `web-access.json` 其他字段原子保存。关闭成功立即撤销登记，只断开通过发现授权建立的连接。网页 Token 成功轮换时同步替换登记并撤销所有旧连接，轮换写盘失败则维持旧状态。停止接入时撤销登记，应用异常退出后残留的旧文件无法在下一次运行时认证。
 
 ## 关键文件与入口
 
@@ -19,6 +22,7 @@ HTTP+WebSocket 网关：浏览器打开网页后拿到与桌面壳等价的 `win
 | 文件 | 职责 |
 |------|------|
 | `src/main/webAccess/server.ts` | `WebAccessServer`：HTTP 静态服务 `out/renderer`、WS `/ws`、`/media/*`、`/hook/*` 与手机直连信令 `/mobile/v1/connect`；`bindNotifyBus` 转发看板状态，`pushSubscription` 预留给离线 Web Push；网页凭证通过 `commitCredential` 原子持久化后才发布或撤销 |
+| `src/main/webAccess/static.ts` | 共用本机 `out/renderer` 静态服务与路径边界。普通 Web 由远端网关发页面，SSH 窗口从本机安装包加载页面，通过隧道与远端网关通信。 |
 | `src/main/webAccess/credentials.ts` | 凭证存储独立模块（R2）：`web-access.json` 三态读取（缺失/损坏/读取失败）+ tmp+fsync+rename 原子写并返回成功判据；保留未知字段与 pushSubscription；无 electron 依赖，可独立测试 |
 | `src/main/webAccess/hookRoute.ts` | `POST /hook/<hookToken>` 使用独立 token。GitHub PR、评审与 CI 事件要求 HMAC，GitLab 要求 Secret。鉴权后归一并把原载荷与投递 ID 交给事件日志和订阅路由。 |
 | `src/main/webAccess/hookVerify.ts` | `verifyHubSignature256(secret, rawBody, header)`：恒时比较的 GitHub 签名校验纯函数（T3.2） |

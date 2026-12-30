@@ -249,6 +249,8 @@ export interface SessionMeta {
    */
   autoNamed?: boolean;
   createdAt: number;
+  /** GUI Fork 创建时实际复制到的最后一条原消息。只记录直接来源，不建立子代理归属。 */
+  forkOrigin?: { sessionId: string; messageId: string };
   /** 最近一次真使用时间（用户键盘输入/任务运行时更新；选中查看、终端输出均不更新）；排序与「x 前」展示用此字段，缺省回落 createdAt */
   lastUsedAt?: number;
   /** 最近助手正文的有界预览；正常打开历史时可补齐或刷新。 */
@@ -769,12 +771,24 @@ export interface BubbleState {
   workspaceId?: string;
 }
 
+export interface WorkspaceSwitchOptions {
+  /** 跨工作区跳到指定会话：主进程在切区时原子激活该会话，避免先选中目标区旧会话再二次 select。 */
+  targetSessionId?: string;
+}
+
 export interface WorkspaceSwitchResult {
   ok: boolean;
   message?: string;
   rootDependencies?: WorkspaceRootDependency[];
   workspaces?: WorkspaceInfo[];
   activeWorkspaceId?: string;
+  /** 切区回执顺带附带本次最新会话投影，渲染层免发冗余 sessions:list 往返。 */
+  sessions?: SessionMeta[];
+  boardQueues?: import('./boardNext').BoardQueue[];
+  activeId?: string | null;
+  schedulerByWs?: Record<string, import('./schedulerStatus').SchedulerStatus>;
+  /** 传入 targetSessionId 且主进程已原子完成激活/打开时为 true。 */
+  targetSessionActivated?: boolean;
 }
 
 /** Main-process evidence preventing removal of a registered source folder. */
@@ -1441,6 +1455,16 @@ export interface CapabilitiesView {
 export interface PtyDataEvent {
   sessionId: string;
   data: string;
+  /** 进程代际与单调字符区间：渲染层重挂回填快照后按区间去重，避免积压帧重复写入 */
+  generation?: string;
+  startOffset?: number;
+  endOffset?: number;
+}
+
+export interface PtyBufferSnapshot {
+  data: string;
+  generation: string;
+  endOffset: number;
 }
 
 export interface PtyExitEvent {

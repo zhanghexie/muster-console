@@ -10,7 +10,12 @@ declare module 'ws' {
 
   export class WebSocket extends EventEmitter {
     /** 客户端形态：连远端地址（CDP 代理的上游隧道） */
-    constructor(address: string);
+    constructor(address: string, options?: {
+      createConnection: () => Duplex;
+      headers: Record<string, string>;
+      perMessageDeflate: boolean;
+    });
+    bufferedAmount: number;
     readyState: number;
     send(data: string | Buffer, options?: { binary?: boolean }): void;
     close(code?: number, reason?: string): void;

@@ -304,7 +304,7 @@ GUI 每次开始回合同步捕获 `WorkspaceExecutionContext`：工作区 ID/�
 ## fork（从任意消息分叉新会话）
 
 - 悬浮操作条 fork 按钮（busy 中隐藏）→ `agentSession:fork {sessionId, uptoMessageId}` → Host：
-  1. 复制 UI 历史到新会话，截止到 fork 点并剥离待决审批、排队和计划状态。同源分支保留兼容的模型及思考设置，并继承「配置权限」开关；关闭时执行自动权限策略，开启时 Core 保留 Core 档位，外部使用兼容的原生确认值。
+  1. 复制 UI 历史到新会话，截止到 fork 点并剥离待决审批、排队和计划状态。`sessionOps.forkSession` 将直接来源会话 ID 和实际截点 `selected.id` 记为子会话的 `forkOrigin`，供[画布圆点跳转](board-free-view.md#fork-时间线)使用。同源分支保留兼容的模型及思考设置，并继承「配置权限」开关；关闭时执行自动权限策略，开启时 Core 保留 Core 档位，外部使用兼容的原生确认值。
   2. 优先使用可确认的原生截点。Core 在独立内存副本分叉，Codex 记录完成回合 ID 并以 `thread/fork(lastTurnId)` 选择 assistant 回合。外部 Pi、Oh My Pi 和 OpenCode 见 [GUI Harness 目录](gui-harness-integration.md)。无法确认截点时按现有文本回放规则处理。
   3. 渲染层拿到新会话 id 后 `sessions.select` 切换过去。
 - 原生分叉不向新引擎重复注入文字，新会话保存新原生 token。会话注册和广播之前先以 `agent-fork-pending` 记录准备状态、复制附件并同步落盘历史；中断而未登记的准备数据由启动孤儿清扫处理。Pi 和 Oh My Pi 经核对保留历史消息 ID 供后续再次分叉，Codex/OpenCode 原生分支的旧消息暂不继承截点映射。回退种子连接成功即清（Pi）；回退 transcript 在首轮完成后保留恢复保护记录，后续回合先标记在途，未确认时禁止续写和二次分叉；由于压缩事件缺乏可靠的操作关联，受保护会话暂不支持压缩，详见 [gui-harness-integration.md](gui-harness-integration.md)。源会话忙碌、清空或正在分叉时拒绝并发操作。原生路径的实际引擎和安装版行为待用户验收。

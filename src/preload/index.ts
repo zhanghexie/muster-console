@@ -112,6 +112,7 @@ import type { TurnChangeOwner, TurnChangeTarget, TurnRevertResult, TurnReviewEnt
 import type { UpdateChannel, UpdaterStatus } from '../shared/updater';
 import type { UsageLlmCall, UsageSummary, UsageSummaryQuery } from '../shared/usageStats';
 import type { WebAccessStatusInfo } from '../shared/webAccess';
+import type { SshConnectInput, SshConnectReply, SshDiscoverInput, SshDiscoverReply, SshHostingStatus, SshKeyReply, SshListReply, SshReply } from '../shared/sshWorkspace';
 import type {
   WorkflowDefinitionDetails, WorkflowDefinitionUpdate, WorkflowNavigation, WorkflowOverview,
   WorkflowRunDetailsResult
@@ -277,6 +278,7 @@ const api = {
     canvasHandover: forward<[sourceId: string], import('../shared/canvasHandover').CanvasHandoverDraft>('sessions:canvasHandover', 1),
     canvasHandoverCancel: forward<[jobId: string], { ok: boolean; }>('sessions:canvasHandoverCancel', 1),
     select: (id: string) => ipcRenderer.invoke('sessions:select', id),
+    prepareJump: forward<[id: string], { ok: boolean }>('sessions:prepareJump', 1),
     continueArchived: (id: string) => ipcRenderer.invoke('sessions:continueArchived', id),
     deselect: forward<[id: string], boolean>('sessions:deselect', 1),
     touchUsed: (id: string) => ipcRenderer.send('sessions:touch-used', id),
@@ -429,6 +431,7 @@ const api = {
     resize: (sessionId: string, cols: number, rows: number) =>
       ipcRenderer.send('pty:resize', sessionId, cols, rows),
     getBuffer: forward<[sessionId: string], string>('pty:getBuffer', 1),
+    getSnapshot: forward<[sessionId: string], import('../shared/types').PtyBufferSnapshot | undefined>('pty:getSnapshot', 1),
     hostQuestions: forward<[sessionId: string], import('../shared/ipcEvents').IpcEventMap['pty:hostQuestions']['records']>('pty:hostQuestions', 1),
     answerHostQuestion: forward<[sessionId: string, questionId: string, action: 'answer' | 'abort', answers?: ChatUserQuestionView['answers']], { ok: boolean }>('pty:answerHostQuestion', 4)
   },
@@ -710,6 +713,18 @@ const api = {
     status: noArgs<import('../shared/inboundMcp').InboundMcpSetupStatus>('inboundMcp:status'),
     install: noArgs<import('../shared/inboundMcp').InboundMcpSetupStatus>('inboundMcp:install')
   },
+  sshWorkspace: {
+    list: noArgs<SshListReply>('sshWorkspace:list'),
+    hosting: forward<[enabled?: boolean], SshReply<{ status: SshHostingStatus }>>('sshWorkspace:hosting', 1),
+    discover: forward<[input: SshDiscoverInput], SshDiscoverReply>('sshWorkspace:discover', 1),
+    select: forward<[requestId: string, choiceId: string], SshConnectReply>('sshWorkspace:select', 2),
+    connect: forward<[input: SshConnectInput], SshConnectReply>('sshWorkspace:connect', 1),
+    cancel: forward<[requestId: string], SshReply>('sshWorkspace:cancel', 1),
+    chooseKey: noArgs<SshKeyReply>('sshWorkspace:chooseKey'),
+    focus: forward<[id: string], SshReply>('sshWorkspace:focus', 1),
+    disconnect: forward<[id: string], SshReply>('sshWorkspace:disconnect', 1),
+    forget: forward<[id: string], SshReply>('sshWorkspace:forget', 1)
+  },
   accountSync: {
     run: forward<[action: import('../shared/accountSync').AccountAction], import('../shared/accountSync').AccountResult>('accountSync:run', 1),
     editing: forward<[active: boolean], { ok: true } | { ok: false; error: string }>('accountSync:editing', 1)
@@ -796,7 +811,7 @@ const api = {
     list: noArgs<{ workspaces: WorkspaceInfo[]; activeWorkspaceId: string; recommendedRoot: string; recommendedName: string; }>('workspaces:list'),
     pickDir: forward<[multiple?: boolean], { ok: boolean; path?: string; paths?: string[]; message?: string; }>('workspaces:pickDir', 1),
     open: forward<[arg?: string | WorkspaceOpenOptions], WorkspaceSwitchResult>('workspaces:open', 1),
-    switch: forward<[id: string], WorkspaceSwitchResult>('workspaces:switch', 1),
+    switch: forward<[id: string, opts?: import('../shared/types').WorkspaceSwitchOptions], WorkspaceSwitchResult>('workspaces:switch', 2),
     update: forward<[id: string, opts: WorkspaceUpdateOptions], WorkspaceSwitchResult>('workspaces:update', 2),
     close: forward<[id: string], WorkspaceSwitchResult>('workspaces:close', 1),
     listFiles: forward<[workspaceId?: string, query?: string, requestId?: string, options?: { rootId?: string }], { files: WorkspaceFileEntry[]; directory?: WorkspaceFileEntry } & Partial<WorkspaceQueryResult<WorkspaceListedFile>>>('workspace:listFiles', 4)

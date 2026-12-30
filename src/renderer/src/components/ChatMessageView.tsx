@@ -284,17 +284,30 @@ function toolActivityKind(visual: ReturnType<typeof classifyTool>, name: string,
   return visual.isCommand || normalized === 'command_execution' ? 'terminal' : 'tool';
 }
 
-type ToolCallPresentation = {
+type ToolCallSummaryPresentation = {
+  input: Record<string, unknown>;
   visual: ReturnType<typeof classifyTool>;
+  planMarkdown: string | null;
+};
+
+type ToolCallDetailPresentation = {
   prettyArgs: string;
   prettyResult: string;
-  planMarkdown: string | null;
+  diffText: string | undefined;
   uiWidget: ReturnType<typeof uiRenderWidgetFromToolCall>;
 };
 
-function presentToolCall(tc: ToolCallRecord): ToolCallPresentation {
+/** 摘要行只需轻量分类与计划标题；重型 JSON 美化与 diff 延迟到详情展开挂载后再算。 */
+function presentToolSummary(tc: ToolCallRecord): ToolCallSummaryPresentation {
   const input = tc.input ?? safeParseObject(tc.arguments);
   const visual = classifyTool(tc.name, input);
+  // 计划类工具（cursor createPlan 等）：参数就是计划全文，卡面只给一行标题
+  const planMarkdown = isPlanToolName(tc.name) ? planMarkdownFromInput(input) : null;
+  return { input, visual, planMarkdown };
+}
+
+function presentToolDetails(tc: ToolCallRecord, summary: ToolCallSummaryPresentation): ToolCallDetailPresentation {
+  const { visual } = summary;
   let prettyArgs = tc.arguments;
   try {
     let args = tc.input ?? JSON.parse(tc.arguments || '{}');
@@ -314,11 +327,14 @@ function presentToolCall(tc: ToolCallRecord): ToolCallPresentation {
   } catch {
     // 保留原始串
   }
-  // 计划类工具（cursor createPlan 等）：参数就是计划全文，卡面只给一行标题
-  const planMarkdown = isPlanToolName(tc.name) ? planMarkdownFromInput(input) : null;
   // 智能界面双轨（决策 2026-10-11）：ui.render 工具卡直挂部件（模型零搬运）
   const uiWidget = tc.status !== 'running' ? uiRenderWidgetFromToolCall(tc.name, tc.result) : null;
-  return { visual, prettyArgs, prettyResult, planMarkdown, uiWidget };
+  const diffText =
+    tc.patch ??
+    (visual.edits?.length
+      ? buildReplaceDiffText(visual.path ?? tc.name, visual.edits)
+      : undefined);
+  return { prettyArgs, prettyResult, diffText, uiWidget };
 }
 
 function ToolCallSummary({
@@ -328,7 +344,7 @@ function ToolCallSummary({
   prefix
 }: {
   tc: ToolCallRecord;
-  parsed: ToolCallPresentation;
+  parsed: ToolCallSummaryPresentation;
   onFileLink?: (href: string) => void;
   prefix?: string;
 }): React.JSX.Element {
@@ -363,6 +379,68 @@ function ToolCallSummary({
   );
 }
 
+const ToolCallDetails = React.memo(function ToolCallDetails({
+  tc,
+  summary
+}: {
+  tc: ToolCallRecord;
+  summary: ToolCallSummaryPresentation;
+}): React.JSX.Element {
+  const { visual, planMarkdown } = summary;
+  // 仅展开挂载后才计算 JSON 美化、diff 和 widget 元数据，收起态零成本
+  const details = React.useMemo(
+    () => presentToolDetails(tc, summary),
+    [tc.input, tc.arguments, tc.name, tc.result, tc.status, tc.patch, summary]
+  );
+  const { prettyArgs, prettyResult, diffText, uiWidget } = details;
+  return (
+    <div className="tool-detail">
+      {uiWidget ? <span className="tool-ui-artifact-note">{t('交互内容已在回答中展示')}</span> : null}
+      {diffText ? (
+        <>
+          <label>{t('改动')}</label>
+          <MiniDiffView diffText={diffText} />
+        </>
+      ) : null}
+      {visual.content !== undefined ? (
+        <>
+          <label>{t('内容')}</label>
+          <pre className="tool-content-pre">{clipLines(visual.content, 80)}</pre>
+        </>
+      ) : null}
+      {!diffText && visual.isCommand && visual.path ? (
+        <>
+          <label>{t('命令')}</label>
+          <pre>{visual.path}</pre>
+        </>
+      ) : null}
+      {/* 命令单独展示，参数区保留超时、工作目录等其他入参。 */}
+      {prettyArgs &&
+      !diffText &&
+      visual.content === undefined &&
+      (!visual.isCommand || !visual.path || visual.commandParam) &&
+      !planMarkdown ? (
+        <>
+          <label>{t('参数')}</label>
+          <pre>{prettyArgs}</pre>
+        </>
+      ) : null}
+      {tc.result && visual.verb !== '写入' ? (
+        <>
+          <label>{visual.verb === '读取' && tc.status === 'ok' ? t('内容') : t('结果')}</label>
+          <pre>{clipLines(prettyResult, 200)}</pre>
+        </>
+      ) : null}
+      {planMarkdown ? (
+        <>
+          <label>{t('计划')}</label>
+          <pre>{clipLines(planMarkdown, 80)}</pre>
+        </>
+      ) : null}
+    </div>
+  );
+});
+
 const ToolCallCard = React.memo(function ToolCallCard({
   tc,
   onFileLink
@@ -370,69 +448,19 @@ const ToolCallCard = React.memo(function ToolCallCard({
   tc: ToolCallRecord;
   onFileLink?: (href: string) => void;
 }): React.JSX.Element {
-  // 解析/分类/美化都依赖原始字符串：流式期间父组件每拍重渲，这里必须按内容缓存
-  // （JSON.parse + stringify 是卡片渲染的大头，几百文件的工具卡不缓存会连着重解析）
-  const parsed = React.useMemo(() => presentToolCall(tc), [tc.input, tc.arguments, tc.name, tc.result, tc.status, tc.patch]);
+  // 摘要分类按入参缓存；大结果 JSON 美化与 diff 留在 ToolCallDetails，折叠态不执行
+  const summary = React.useMemo(() => presentToolSummary(tc), [tc.input, tc.arguments, tc.name]);
   // Codex image_generation 事件的 savedPath 经门控后内联缩略图；门控拒绝远程/相对/非图片路径
   const image = React.useMemo(() => generatedImageSource(tc.input), [tc.input]);
-  const { visual, prettyArgs, prettyResult, planMarkdown, uiWidget } = parsed;
-  const diffText =
-    tc.patch ??
-    (visual.edits?.length
-      ? buildReplaceDiffText(visual.path ?? tc.name, visual.edits)
-      : undefined);
   return (
     <div className="tool-call-block">
       {tc.previewPath ? <CapturePreview path={tc.previewPath} /> : null}
       {image ? <ToolImagePreview path={image.path} prompt={image.prompt} /> : null}
       <AnimatedDetails
         className={`tool-card tool-lite ${tc.status}${tc.status === 'running' ? ' is-live' : ''}`}
-        summary={<ToolCallSummary tc={tc} parsed={parsed} onFileLink={onFileLink} />}
+        summary={<ToolCallSummary tc={tc} parsed={summary} onFileLink={onFileLink} />}
       >
-        <div className="tool-detail">
-          {uiWidget ? <span className="tool-ui-artifact-note">{t('交互内容已在回答中展示')}</span> : null}
-          {diffText ? (
-            <>
-              <label>{t('改动')}</label>
-              <MiniDiffView diffText={diffText} />
-            </>
-          ) : null}
-          {visual.content !== undefined ? (
-            <>
-              <label>{t('内容')}</label>
-              <pre className="tool-content-pre">{clipLines(visual.content, 80)}</pre>
-            </>
-          ) : null}
-          {!diffText && visual.isCommand && visual.path ? (
-            <>
-              <label>{t('命令')}</label>
-              <pre>{visual.path}</pre>
-            </>
-          ) : null}
-          {/* 命令单独展示，参数区保留超时、工作目录等其他入参。 */}
-          {prettyArgs &&
-          !diffText &&
-          visual.content === undefined &&
-          (!visual.isCommand || !visual.path || visual.commandParam) &&
-          !planMarkdown ? (
-            <>
-              <label>{t('参数')}</label>
-              <pre>{prettyArgs}</pre>
-            </>
-          ) : null}
-          {tc.result && visual.verb !== '写入' ? (
-            <>
-              <label>{visual.verb === '读取' && tc.status === 'ok' ? t('内容') : t('结果')}</label>
-              <pre>{clipLines(prettyResult, 200)}</pre>
-            </>
-          ) : null}
-          {planMarkdown ? (
-            <>
-              <label>{t('计划')}</label>
-              <pre>{clipLines(planMarkdown, 80)}</pre>
-            </>
-          ) : null}
-        </div>
+        <ToolCallDetails tc={tc} summary={summary} />
       </AnimatedDetails>
     </div>
   );
@@ -480,6 +508,42 @@ const TOOL_MOUNT_STEP = 160;
 
 type ToolStackItem = ToolCallRecord | { thinking: string; active?: boolean };
 
+const ToolCallStackList = React.memo(function ToolCallStackList({
+  items,
+  onFileLink,
+  liveThinkingOnly
+}: {
+  items: ToolStackItem[];
+  onFileLink?: (href: string) => void;
+  liveThinkingOnly: boolean;
+}): React.JSX.Element {
+  const [budget, setBudget] = React.useState(TOOL_MOUNT_FIRST);
+  useNextAnimationFrame(budget < items.length ? [budget, items.length] : null, () => {
+    setBudget(current => Math.min(current + TOOL_MOUNT_STEP, items.length));
+  });
+  return (
+    <div className="tool-call-group-list">
+      {items.slice(0, budget).map((item, idx) => 'thinking' in item ? (
+        item.active || liveThinkingOnly ? (
+          <div key={`thinking-${idx}`} className="tool-call-group-thought" aria-hidden={item.active || undefined}>
+            <ThinkingActivityIcon active={false} />
+            <span>{item.active ? t('思考中') : t('进行了一段思考')}</span>
+          </div>
+        ) : (
+          <ThinkingCard
+            key={`thinking-${idx}`}
+            text={item.thinking}
+            liveThinkingOnly={false}
+            historyLabel={t('进行了一段思考')}
+          />
+        )
+      ) : (
+        <ToolCallCard key={item.id} tc={item} onFileLink={onFileLink} />
+      ))}
+    </div>
+  );
+});
+
 function ToolCallStack({
   items,
   onFileLink,
@@ -503,20 +567,16 @@ function ToolCallStack({
     if (item.status === 'running') currentTool = item;
   }
   latestTool = currentTool ?? latestTool;
-  const [budget, setBudget] = React.useState(TOOL_MOUNT_FIRST);
-  useNextAnimationFrame(budget < items.length ? [budget, items.length] : null, () => {
-    setBudget(current => Math.min(current + TOOL_MOUNT_STEP, items.length));
-  });
-  const latestPresentation = React.useMemo(
-    () => latestTool ? presentToolCall(latestTool) : null,
-    [latestTool?.input, latestTool?.arguments, latestTool?.name, latestTool?.result, latestTool?.status, latestTool?.patch]
-  );
-  if (!latestTool || !latestPresentation) return null;
   const isRunning = streaming && !!currentTool;
-  const runningSummary = isRunning ? (
+  const latestSummary = React.useMemo(
+    () => isRunning && latestTool ? presentToolSummary(latestTool) : null,
+    [isRunning, latestTool?.input, latestTool?.arguments, latestTool?.name]
+  );
+  if (!latestTool) return null;
+  const runningSummary = isRunning && latestSummary ? (
     <ToolCallSummary
       tc={latestTool}
-      parsed={latestPresentation}
+      parsed={latestSummary}
       onFileLink={onFileLink}
       prefix={t('工具调用')}
     />
@@ -540,25 +600,7 @@ function ToolCallStack({
         className={`tool-call-group-details${endThinking ? ' is-thinking' : isRunning ? ' is-live' : ''}`}
         summary={summary}
       >
-        <div className="tool-call-group-list">
-          {items.slice(0, budget).map((item, idx) => 'thinking' in item ? (
-            item.active || liveThinkingOnly ? (
-              <div key={`thinking-${idx}`} className="tool-call-group-thought" aria-hidden={item.active || undefined}>
-                <ThinkingActivityIcon active={false} />
-                <span>{item.active ? t('思考中') : t('进行了一段思考')}</span>
-              </div>
-            ) : (
-              <ThinkingCard
-                key={`thinking-${idx}`}
-                text={item.thinking}
-                liveThinkingOnly={false}
-                historyLabel={t('进行了一段思考')}
-              />
-            )
-          ) : (
-            <ToolCallCard key={item.id} tc={item} onFileLink={onFileLink} />
-          ))}
-        </div>
+        <ToolCallStackList items={items} onFileLink={onFileLink} liveThinkingOnly={liveThinkingOnly} />
       </AnimatedDetails>
     </div>
   );
@@ -710,7 +752,7 @@ export function ChatHoverbar({
       {onFork && !message.queued ? (
         <button
           type="button"
-          className="chat-hoverbar-btn"
+          className="chat-hoverbar-btn chat-hoverbar-fork"
           title={t('从这里分叉出新会话')}
           aria-label={t('分叉会话')}
           onClick={(e) => {

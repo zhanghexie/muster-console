@@ -25,7 +25,7 @@ export interface FreeRect {
 /** 节点间连线（会话/便签；fromPort/toPort 为四缘锚点，旧数据可缺省） */
 export type FreePort = 'n' | 'e' | 's' | 'w';
 
-/** 由创建来源写入：fork / 交接边常显类型徽标；缺省 = 纯连线或便签连线 */
+/** 由创建来源写入：fork 绘分支时间线，交接保留类型徽标。缺省 = 纯连线或便签连线 */
 export type FreeEdgeKind = 'fork' | 'handover';
 
 export interface FreeEdge {
@@ -36,7 +36,7 @@ export interface FreeEdge {
   toPort?: FreePort;
   /** 自定义文本（自由层）；空/缺省不显示。类型徽标不存此字段 */
   label?: string;
-  /** 仅 fork / 交接边写入；类型徽标由此派生，不另存展示文案 */
+  /** 仅 fork / 交接边写入，展示内容按类型派生 */
   kind?: FreeEdgeKind;
 }
 
@@ -118,6 +118,10 @@ export const HULL_LABEL_INSET_X = 10;
 export const HULL_LABEL_INSET_Y = 5;
 /** 一键自动布局：层间横向间距（连线方向左→右） */
 export const AUTO_LAYER_GAP = 64;
+/** 从本层分出 Fork 时，在下一层之前给分支点和时刻让位。 */
+export const AUTO_FORK_GAP = 128;
+/** 时间轴等间隔读先后，无需按两个会话相差的时长拉长画布。 */
+export const FORK_STEP = 84;
 /** 一键自动布局：同层纵向堆叠间距（孤立列同款）。卡片内部备注/分支行距用的是 FREE_NODE_GAP，别混用 */
 export const AUTO_STACK_GAP = 20;
 /** 一键自动布局：簇间呼吸间距（含 hull 标签空间，保证相邻气泡不粘连） */
@@ -456,6 +460,7 @@ export interface AutoArrangeInput {
   stickies: readonly FreeSticky[];
   /** 全部连线（跨区连线不参与聚簇与分层，布局后照常绘制） */
   edges: readonly FreeEdge[];
+  createdAtById?: Readonly<Record<string, number>>;
   /** 侧栏工作区顺序（决定簇排布顺序；「未分区」固定垫底） */
   workspaceOrder: readonly string[];
   /** 会话卡实际高度（resolveArrangeHeights / 实测）；缺省 FREE_NODE_H。便签恒 FREE_STICKY_H */
@@ -473,7 +478,7 @@ export interface AutoArrangeResult {
  * 1) 会话按 workspaceId 聚簇，便签挂连线对端会话所在簇（多数票，平票取第一条边）；
  * 2) 簇内把连线当有向边（左→右）longest-path 分层（DFS 破环：回边不计层），
  *    便签视作图中节点参与分层；同层重心法扫掠降交叉（tie-break id 字典序）；
- *    同层纵向紧凑堆叠（实际高度 + AUTO_STACK_GAP）；簇内无连线节点在簇尾网格补位；
+ *    同源分叉按时间占位，主线向右延伸至最新分支；孤立节点在簇首单列排放；
  * 3) 簇包围盒用 workspaceHullOf 的 bbox（已含 hull 外扩 28px），簇间按侧栏工作区顺序
  *    逐行排布（行宽超 AUTO_ARRANGE_ROW_W 换行），「未分区」垫底，簇间距 AUTO_CLUSTER_GAP。
  */
@@ -485,6 +490,7 @@ export function autoArrange(input: AutoArrangeInput): AutoArrangeResult {
   const zoneOfSession = new Map<string, string>();
   const sessionH = new Map<string, number>();
   const order = input.workspaceOrder;
+  const forkRank = new Map(orderedForks(input.edges, input.createdAtById).map((edge, index) => [edge.to, index]));
   const sessionIds = input.sessions
     .map((s) => s.id)
     .sort();
@@ -566,6 +572,8 @@ export function autoArrange(input: AutoArrangeInput): AutoArrangeResult {
       succsOf.set(id, []);
     }
     const seenPair = new Set<string>();
+    const forkParent = new Map<string, string>();
+    const forkChildren = new Map<string, string[]>();
     for (const e of input.edges) {
       if (e.from === e.to || !memberSet.has(e.from) || !memberSet.has(e.to)) continue;
       const key = e.from < e.to ? `${e.from}\n${e.to}` : `${e.to}\n${e.from}`;
@@ -573,7 +581,16 @@ export function autoArrange(input: AutoArrangeInput): AutoArrangeResult {
       seenPair.add(key);
       predsOf.get(e.to)!.push(e.from);
       succsOf.get(e.from)!.push(e.to);
+      if (e.kind === 'fork') {
+        forkParent.set(e.to, e.from);
+        const children = forkChildren.get(e.from) ?? [];
+        children.push(e.to);
+        forkChildren.set(e.from, children);
+      }
     }
+
+    const byTime = (a: string, b: string): number => forkRank.get(a)! - forkRank.get(b)!;
+    for (const children of forkChildren.values()) children.sort(byTime);
 
     // longest-path 分层：DFS 破环（灰色 = 在栈，回边不计层），禁死循环
     const layer = new Map<string, number>();
@@ -636,8 +653,23 @@ export function autoArrange(input: AutoArrangeInput): AutoArrangeResult {
           return { id, bc };
         });
         keyed.sort((a, b) => a.bc - b.bc || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-        layers.set(l, keyed.map((k) => k.id));
-        keyed.forEach((k, i) => indexIn.set(k.id, i));
+        // 同层同源的分支在原有槽位里按时间排列，普通邻居仍按重心法排。
+        const ordered = keyed.map(k => k.id);
+        const siblingSlots = new Map<string, number[]>();
+        ordered.forEach((id, i) => {
+          const parent = forkParent.get(id);
+          if (!parent) return;
+          const slots = siblingSlots.get(parent) ?? [];
+          slots.push(i);
+          siblingSlots.set(parent, slots);
+        });
+        for (const slots of siblingSlots.values()) {
+          if (slots.length < 2) continue;
+          const siblings = slots.map(i => ordered[i]).sort(byTime);
+          slots.forEach((slot, i) => { ordered[slot] = siblings[i]; });
+        }
+        layers.set(l, ordered);
+        ordered.forEach((id, i) => indexIn.set(id, i));
       }
     }
 
@@ -649,7 +681,7 @@ export function autoArrange(input: AutoArrangeInput): AutoArrangeResult {
     const layeredX =
       isolated.length > 0 ? Math.max(...isolated.map(widthOf)) + AUTO_LAYER_GAP : 0;
 
-    // 层内坐标：层 x 按各层最大宽步进（AUTO_LAYER_GAP），节点在层内水平居中；
+    // 层内坐标：层 x 按各层最大宽步进，有分叉时为时间轴留出空间，节点在层内水平居中；
     // 同层纵向堆叠（实际高度 + AUTO_STACK_GAP）
     const pos = new Map<string, FreePoint>();
     let lx = 0;
@@ -660,7 +692,8 @@ export function autoArrange(input: AutoArrangeInput): AutoArrangeResult {
         pos.set(id, { x: layeredX + lx + (lw - widthOf(id)) / 2, y });
         y += hOf(id) + AUTO_STACK_GAP;
       }
-      lx += lw + AUTO_LAYER_GAP;
+      const count = Math.max(...layers.get(l)!.map(id => forkChildren.get(id)?.length ?? 0));
+      lx += lw + (count ? AUTO_FORK_GAP + (count - 1) * FORK_STEP : AUTO_LAYER_GAP);
     }
 
     // 纵向居中收敛：节点朝邻层邻居的中心靠拢（连线尽量水平拉直）。
@@ -672,6 +705,9 @@ export function autoArrange(input: AutoArrangeInput): AutoArrangeResult {
       for (const id of layers.get(l)!) centerY.set(id, pos.get(id)!.y + hOf(id) / 2);
     }
     const neighborsCenterAvg = (id: string): number | null => {
+      // 让最近一次 Fork 延续水平主线，较早的 Fork 沿各自泳道离开。
+      const latest = forkChildren.get(id)?.at(-1);
+      if (latest && layer.get(latest)! > layer.get(id)!) return centerY.get(latest)!;
       const ns = [...predsOf.get(id)!, ...succsOf.get(id)!];
       if (ns.length === 0) return null;
       let sum = 0;
@@ -982,15 +1018,16 @@ export interface WorkspaceHull {
 }
 
 /**
- * 工作区分区气泡：成员卡片四角求凸包 → 外扩 padding → 顶点圆角。
+ * 工作区分区气泡：成员卡片四角和区内分支的曲线采样点求凸包 → 外扩 padding → 顶点圆角。
  * 不持久化几何；成员为空返回 null。
  */
 export function workspaceHullOf(
   members: readonly FreePoint[],
-  heights?: readonly number[]
+  heights?: readonly number[],
+  bends: readonly FreePoint[] = []
 ): WorkspaceHull | null {
   if (members.length === 0) return null;
-  const corners: FreePoint[] = [];
+  const corners = [...bends];
   for (let i = 0; i < members.length; i++) {
     const r = nodeRect(members[i], heights?.[i]);
     corners.push(
@@ -1092,33 +1129,231 @@ function bezierControls(
   a: FreePoint,
   aOut: FreePoint,
   b: FreePoint,
-  bOut: FreePoint
+  bOut: FreePoint,
+  maxReach = Infinity
 ): { c1: FreePoint; c2: FreePoint } {
   const dist = Math.max(Math.abs(b.x - a.x), Math.abs(b.y - a.y));
-  const d = Math.min(Math.max(dist * 0.4, 40), 160);
+  const d = Math.min(Math.max(dist * 0.4, 40), 160, maxReach);
   return {
     c1: { x: a.x + aOut.x * d, y: a.y + aOut.y * d },
     c2: { x: b.x + bOut.x * d, y: b.y + bOut.y * d }
   };
 }
 
+const xy = (p: FreePoint): string => `${Math.round(p.x * 10) / 10} ${Math.round(p.y * 10) / 10}`;
+
+function cubicSegment(c1: FreePoint, c2: FreePoint, b: FreePoint): string {
+  return ` C ${xy(c1)}, ${xy(c2)}, ${xy(b)}`;
+}
+
+function cubicPoint(a: FreePoint, c1: FreePoint, c2: FreePoint, b: FreePoint, t: number): FreePoint {
+  const s = 1 - t;
+  return {
+    x: s ** 3 * a.x + 3 * s * s * t * c1.x + 3 * s * t * t * c2.x + t ** 3 * b.x,
+    y: s ** 3 * a.y + 3 * s * s * t * c1.y + 3 * s * t * t * c2.y + t ** 3 * b.y
+  };
+}
+
+function sampleSegment(points: FreePoint[], c1: FreePoint, c2: FreePoint, end: FreePoint): void {
+  const start = points[points.length - 1];
+  for (let i = 1; i < 8; i++) points.push(cubicPoint(start, c1, c2, end, i / 8));
+  points.push(end);
+}
+
 /** 三次贝塞尔路径：控制点沿两侧法线伸出，伸出量随距离自适应并夹在 [40, 160] */
 export function bezierPath(a: FreePoint, aOut: FreePoint, b: FreePoint, bOut: FreePoint): string {
   const { c1, c2 } = bezierControls(a, aOut, b, bOut);
-  const r = (n: number): string => Math.round(n * 10) / 10 + '';
-  return `M ${r(a.x)} ${r(a.y)} C ${r(c1.x)} ${r(c1.y)}, ${r(c2.x)} ${r(c2.y)}, ${r(b.x)} ${r(b.y)}`;
+  return `M ${xy(a)}${cubicSegment(c1, c2, b)}`;
 }
 
 /** 三次贝塞尔中点（t=0.5），连线标签锚点 */
 export function bezierMidpoint(a: FreePoint, aOut: FreePoint, b: FreePoint, bOut: FreePoint): FreePoint {
   const { c1, c2 } = bezierControls(a, aOut, b, bOut);
-  return {
-    x: 0.125 * a.x + 0.375 * c1.x + 0.375 * c2.x + 0.125 * b.x,
-    y: 0.125 * a.y + 0.375 * c1.y + 0.375 * c2.y + 0.125 * b.y
-  };
+  return cubicPoint(a, c1, c2, b, 0.5);
 }
 
 /** 终点切线方向（箭头朝向）：终点指向控制点 c2 的反方向 */
 export function endTangent(b: FreePoint, bOut: FreePoint): FreePoint {
   return { x: -bOut.x, y: -bOut.y };
+}
+
+/** 排在所有合法时间后面，兼容未记录时间和损坏的旧会话元数据。 */
+export function forkTime(at: number | undefined): number {
+  return typeof at === 'number' && at > 0 && at <= 8.64e15 ? at : Number.MAX_SAFE_INTEGER;
+}
+
+/** 同一毫秒或未知时间沿用边的原始次序，渲染与自动布局共用。 */
+export function orderedForks(edges: readonly FreeEdge[], createdAtById?: Readonly<Record<string, number>>): FreeEdge[] {
+  return edges.filter(e => e.kind === 'fork').sort((a, b) =>
+    forkTime(createdAtById?.[a.to]) - forkTime(createdAtById?.[b.to]));
+}
+
+export interface ForkRoute {
+  /** 每个出端口只画一次主线。主线上的命中段放在所有圆点下方。 */
+  rail?: string;
+  lead: string;
+  dot: FreePoint;
+  step: number;
+  path: string;
+  mid: FreePoint;
+  /** 与 SVG 使用同一组控制点，供时间避让和分区轮廓使用。 */
+  samples: FreePoint[];
+}
+
+/** 分支沿时间轴平滑分出，并沿目标端口法线进入卡片。 */
+function forkBranch(dot: FreePoint, { aOut, b, bOut }: EdgeAnchors, passesDot: boolean): Pick<ForkRoute, 'path' | 'mid' | 'samples'> {
+  const dx = b.x - dot.x;
+  const dy = b.y - dot.y;
+  // 沿用普通连线的整段三次贝塞尔。窄间距下缩短两端控制柄，防止越过彼此而反向。
+  const horizontal = bOut.x * dx < 0;
+  const out = horizontal ? { x: -bOut.x, y: 0 } : dy ? { x: 0, y: Math.sign(dy) } : aOut;
+  const { c1, c2 } = bezierControls(dot, out, b, bOut, horizontal ? Math.abs(dx) * 0.45 : Infinity);
+  const samples = [dot];
+  let path = `M ${xy(dot)}`;
+  const segment = (p: FreePoint, q: FreePoint, end: FreePoint): void => {
+    path += cubicSegment(p, q, end);
+    sampleSegment(samples, p, q, end);
+  };
+  // 早期分支恰好与主线重合时，从中点等分原曲线，连同两边相邻控制点一起抬起。
+  // 这样两段在中点相切，拖动目标脱离主线时也能逐渐回到原弧线。
+  const lift = horizontal && passesDot ? Math.min(36, Math.abs(dx) * 0.45) - Math.abs(dy) : 0;
+  if (lift > 0) {
+    const half = (p: FreePoint, q: FreePoint): FreePoint => ({ x: (p.x + q.x) / 2, y: (p.y + q.y) / 2 });
+    const raised = (p: FreePoint): FreePoint => ({ x: p.x, y: p.y - lift });
+    const left = half(dot, c1);
+    const right = half(c2, b);
+    const center = half(c1, c2);
+    segment(left, raised(half(left, center)), raised(center));
+    segment(raised(half(center, right)), right, b);
+  } else {
+    segment(c1, c2, b);
+  }
+  return { path, mid: samples[(samples.length - 1) / 2], samples };
+}
+
+/**
+ * 每个源端口一条水平时间轴。只在可用间距内分配横坐标，不移动或改写节点。
+ * 即使目标位于左侧或上下颠倒，主线上的事件也总是从左到右、由早到晚排列。
+ */
+export function forkRoutes(
+  branches: readonly { e: FreeEdge; an: EdgeAnchors }[],
+  createdAtById?: Readonly<Record<string, number>>
+): Map<string, ForkRoute> {
+  const groups = new Map<string, typeof branches[number][]>();
+  for (const branch of branches) {
+    const { e, an } = branch;
+    const key = JSON.stringify([e.from, an.aOut.x, an.aOut.y]);
+    const group = groups.get(key) ?? [];
+    group.push(branch);
+    groups.set(key, group);
+  }
+  const routes = new Map<string, ForkRoute>();
+  for (const group of groups.values()) {
+    group.sort((l, r) => forkTime(createdAtById?.[l.e.to]) - forkTime(createdAtById?.[r.e.to]));
+    const { a, aOut } = group[0].an;
+    const last = group.length - 1;
+    const distance = Math.min(...group.map(({ an: { b } }) => (b.x - a.x) * aOut.x + (b.y - a.y) * aOut.y));
+    const gap = distance > 0 ? distance : AUTO_FORK_GAP;
+    // 窄间距的手动布局也要给卡片边缘与箭头留空，宁可缩小圆点也不把它挤进卡片。
+    const spanBudget = gap - Math.min(100, gap * 0.48);
+    const step = aOut.x && last ? Math.min(FORK_STEP, spanBudget / last) : FORK_STEP;
+    const span = step * last;
+    const inset = (gap - span) * 0.45;
+    const x = a.x + aOut.x * inset - (aOut.x < 0 ? span : aOut.x === 0 ? span / 2 : 0);
+    const y = a.y + aOut.y * gap * 0.4;
+    const start = { x, y };
+    const end = { x: x + span, y };
+    const rail = aOut.x
+      ? `M ${xy(a)} L ${xy(aOut.x > 0 ? end : start)}`
+      : `M ${xy(a)} L ${xy({ x: a.x, y })} M ${xy(start)} L ${xy(end)}`;
+    // 左右出端从时间轴一端接入，上下出端从中间接入。每段主线归向外走遇到的第一个点。
+    const entry = aOut.x ? (aOut.x > 0 ? 0 : last) : last / 2;
+    group.forEach(({ e, an }, i) => {
+      const dot = { x: x + i * step, y };
+      const branch = forkBranch(dot, an, (an.b.x > dot.x && i < last) || (an.b.x < dot.x && i > 0));
+      const prev = { x: Math.abs(i - entry) < 1 ? a.x : dot.x + Math.sign(entry - i) * step, y };
+      const stem = !aOut.x && i === Math.ceil(entry) ? `${xy(a)} L ` : '';
+      const lead = `M ${stem}${xy(prev)} L ${xy(dot)}`;
+      routes.set(e.id, { ...branch, dot, step, lead, rail: i === 0 ? rail : undefined });
+    });
+  }
+  return routes;
+}
+
+/** 用曲线各小段的包围盒为时刻留白，兼顾同一画布上的普通边与交接。 */
+export function edgeCurveBoxes(an: EdgeAnchors, route: ForkRoute | undefined, scale: number): FreeRect[] {
+  const points = route?.samples ?? [an.a];
+  if (!route) {
+    const { c1, c2 } = bezierControls(an.a, an.aOut, an.b, an.bOut);
+    sampleSegment(points, c1, c2, an.b);
+  }
+  const pad = 3 * scale;
+  const boxes: FreeRect[] = [];
+  for (let i = 1; i < points.length; i++) {
+    const p = points[i - 1];
+    const q = points[i];
+    boxes.push({
+      x: Math.min(p.x, q.x) - pad, y: Math.min(p.y, q.y) - pad,
+      w: Math.abs(p.x - q.x) + 2 * pad, h: Math.abs(p.y - q.y) + 2 * pad
+    });
+  }
+  return boxes;
+}
+
+/** 自定义标签通常贴在支线上。末段太短时，移到分叉点上方，给圆点和箭头留出空间。 */
+export function forkLabelCenter(
+  { dot, mid }: ForkRoute, { a, b }: EdgeAnchors, w: number, scale: number, occupied: readonly FreeRect[]
+): FreePoint {
+  const offset = 14 + 10 * scale;
+  const center = (a.x + b.x) / 2;
+  const xs = Math.abs(center - dot.x) < w / 2 ? [dot.x, center] : [dot.x];
+  const choices = [mid];
+  for (const dy of [-offset, -offset - 26, offset, offset + 26]) {
+    for (const x of xs) choices.push({ x, y: dot.y + dy });
+  }
+  return choices.find(({ x, y }) => {
+    const box = { x: x - w / 2, y: y - 12, w, h: 24 };
+    return !occupied.some(rect => rectsIntersect(box, rect));
+  }) ?? mid;
+}
+
+/** 时间优先放在圆点旁、与支线相反的一侧。短连线利用弯道旁的空白，避免压住卡片与相邻时刻。 */
+export function placeForkStamp(
+  dot: FreePoint, { aOut, b }: EdgeAnchors, time: string, day: string,
+  scale: number, occupied: FreeRect[]
+): { center: FreePoint; day: string; stacked: boolean } | null {
+  const side = aOut.x || (b.x < dot.x ? -1 : 1);
+  const away = b.y <= dot.y ? 1 : -1;
+  const delta = b.y - dot.y;
+  const bend = delta * 0.68;
+  const middle = (b.x - dot.x) / 2;
+  const w = (time.length > 5 ? 52 : 35) * scale;
+  for (const date of day ? [day, ''] : ['']) {
+    const h = (date ? 30 : 16) * scale;
+    const width = w + (date ? 38 * scale : 0);
+    const dx = (width / 2 + 10 * scale) * side;
+    const dy = (10 * scale + h / 2) * away;
+    const choices: Array<[number, number, boolean]> = [
+      [0, dy, true],
+      // S 形曲线在中间两侧留出空白。让行内日期靠近弧线，避免悬在原先的竖直线旁。
+      [middle - dx, bend, false], [middle + dx, delta - bend, false],
+      [-dx, dy, false], [dx, dy, false],
+      [0, dy * 2, true], [0, -dy * 2, true],
+      [0, dy * 2.5, true], [0, -dy * 2.5, true],
+      [-dx, bend, false], [-dx, bend * 1.3, false], [dx, bend / 2, false],
+      [-dx, -dy, false], [dx, -dy, false],
+      [dx, dy * 2.5, false], [-dx, dy * 2.5, false]
+    ];
+    for (const [x, y, stacked] of choices) {
+      if (Math.abs(y) < 12 * scale) continue;
+      const center = { x: dot.x + x, y: dot.y + y };
+      const bw = stacked ? w : width;
+      const bh = stacked ? h : 16 * scale;
+      const box = { x: center.x - bw / 2, y: center.y - bh / 2, w: bw, h: bh };
+      if (occupied.some(rect => rectsIntersect(box, rect))) continue;
+      occupied.push(box);
+      return { center, day: date, stacked };
+    }
+  }
+  return null;
 }

@@ -10,7 +10,7 @@ export function useCanvasLayoutSynchronization(options: CanvasSyncOptions): void
   const awaitingForkKey = awaitingForkIds.join('\n');
   useEffect(() => {
     const reconcileIds = awaitingForkIds.length ? [...aliveIds, ...awaitingForkIds] : aliveIds;
-    const result = reconcileFreeViewNodes(reconcileIds, pendingPlaceRef.current);
+    const result = reconcileFreeViewNodes(reconcileIds, pendingPlaceRef.current, options.forkParents);
     setSelNodes(selection => selection.filter(id => visibleIdSet.has(id) || awaitingForkIds.includes(id)));
     if (!result) return;
     updateFreeViewLayout(() => result.layout);

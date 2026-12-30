@@ -6,6 +6,8 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { AppContext } from '../../../src/main/context';
 
 const state = vi.hoisted(() => ({ dir: '' }));
+vi.mock('electron', () => ({ ipcMain: { handle: vi.fn() } }));
+import { ipcMain } from 'electron';
 vi.mock('../../../src/main/turnChanges/runtime', () => ({ turnChangesDir: () => state.dir, turnChanges: () => ({ setCollisionHandler() {} }) }));
 vi.mock('../../../src/main/agentSession/host/base', () => ({ syncEntry() {}, persistEntry() {} }));
 vi.mock('../../../src/main/turnChanges/collisions', () => ({ recordTurnFileCollision() {} }));
@@ -40,4 +42,5 @@ it('exposes only the latest readable snapshot and never ranks by file mtime', as
   (ctx.agentSessions!.entries.get('s')!.messages as unknown[]).push(diagnostic);
   const withDiagnostic = await listRetainedTurnReviews(ctx, { kind: 'gui', id: 's' });
   expect(withDiagnostic.map(item => item.target.messageId)).toEqual([diagnostic.id, latest.id]);
+  expect(ipcMain.handle).not.toHaveBeenCalled();
 });

@@ -29,7 +29,7 @@ function canvasProps(): CanvasWorldProps {
     edgeLabelEdit: null, groupRename: null, commitGroupRename: vi.fn(), setGroupRename: vi.fn(),
     commitEdgeLabel: vi.fn(), setEdgeLabelEdit: vi.fn(), changeNoteEdit: vi.fn(), commitNoteEdit: vi.fn(),
     cancelNoteEdit: vi.fn(), changeStickyEdit: vi.fn(), commitStickyEdit: vi.fn(), cancelStickyEdit: vi.fn(),
-    onRequestCreate: vi.fn(), cancelHandover: vi.fn(), selNodeSet: new Set(), selEdgeSet: new Set(),
+    onRequestCreate: vi.fn(), onLocateFork: vi.fn(), cancelHandover: vi.fn(), selNodeSet: new Set(), selEdgeSet: new Set(),
     selGroupSet: new Set(), zoom: 1, hotZone: null, guides: [], linkDrag: null, linkPath: null,
     forkStubViews: [], handoverStubs: {}, handoverJobs: {}, sourceById: new Map(), edgeViews: [], groupViews: [], hullViews: []
   };

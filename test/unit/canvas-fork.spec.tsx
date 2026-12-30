@@ -12,7 +12,7 @@ vi.mock('../../src/renderer/src/store', () => ({ useUiStore: () => ({ flashTip }
 const point = { x: 500, y: 240 };
 const source = { id: 'source', name: 'Source session', runtimeLabel: 'Pi', status: 'idle',
   zoneId: '', isActive: false, forkSupport: 'gui' } satisfies FreeCanvasItem;
-const child = { ...source, id: 'child', name: 'Source session ·fork' };
+const child = { ...source, id: 'child', name: 'Source session ·fork', createdAt: new Date(2026, 4, 1, 14, 8, 51).getTime() };
 const second = { ...source, id: 'second', name: 'Second source' };
 const sourcePosition = { x: 40, y: 80 };
 
@@ -27,7 +27,8 @@ function deferredFork() {
 }
 
 function canvas(items: FreeCanvasItem[], onSelectSession = vi.fn()) {
-  return <FreeCanvas items={items} aliveIds={items.map(item => item.id)} zones={{}} workspaceOrder={[]}
+  return <FreeCanvas items={items} createdAtById={{ child: child.createdAt }} aliveIds={items.map(item => item.id)} zones={{}} workspaceOrder={[]}
+    forkParents={new Map(items.some(item => item.id === child.id) ? [[child.id, source.id]] : [])}
     active onSelectSession={onSelectSession} onContextMenu={vi.fn()} onRequestCreate={vi.fn()} />;
 }
 
@@ -90,6 +91,7 @@ it('Fork 等待期间立刻显示落点卡片和线，发布后替换为选中�
   view.rerender(canvas([source, second], onSelectSession));
   expect(getFreeViewLayout().nodes.child).toEqual(point);
   expectPending(container);
+  expect(container.querySelector('.fc-fork-event')).toBeNull();
   view.rerender(canvas([source, second, child], onSelectSession));
 
   expect(screen.queryByText('fork 中')).toBeNull();
@@ -102,15 +104,32 @@ it('Fork 等待期间立刻显示落点卡片和线，发布后替换为选中�
     from: source.id, to: child.id, fromPort: 'e', toPort: 'w', kind: 'fork'
   })]);
   expect(container.querySelector(`[data-fc-edge="${edge.id}"]`)).not.toBeNull();
-  expect(screen.getByText('fork', { selector: '.fc-edge-chip' })).not.toBeNull();
+  const branch = container.querySelector('.fc-fork-event')!;
+  expect(branch.querySelector('.fc-fork-time')?.textContent).toBe('14:08');
+  const beforePath = branch.querySelector('.fc-edge')?.getAttribute('d');
 
   drag(container, newCard, point, { x: 550, y: 280 });
   expect(getFreeViewLayout().nodes.child).toEqual({ x: 550, y: 280 });
+  expect(branch.querySelector('.fc-edge')?.getAttribute('d')).not.toBe(beforePath);
+  expect(branch.getAttribute('aria-label')).toContain('14:08:51');
   for (let click = 0; click < 2; click += 1) {
     fireEvent.pointerDown(newCard, { button: 0, pointerId: 1, clientX: 565, clientY: 295 });
     fireEvent.pointerUp(newCard, { pointerId: 1, clientX: 565, clientY: 295 });
   }
   expect(onSelectSession).toHaveBeenCalledWith(child.id);
+});
+
+it('会话列表先于画布 Fork 回执返回时只留一条边，并保留用户指定的落点和端口', async () => {
+  const fork = deferredFork();
+  currentApiMock().override('sessions.canvasFork', () => fork.promise);
+  const view = render(canvas([source]));
+  fireEvent.click(await openForkMenu(view.container));
+  view.rerender(canvas([source, child]));
+  expect(getFreeViewLayout().edges).toHaveLength(1);
+  const { id } = getFreeViewLayout().edges[0];
+  await act(async () => fork.resolve({ session: { id: child.id } }));
+  expect(getFreeViewLayout().nodes.child).toEqual(point);
+  expect(getFreeViewLayout().edges).toEqual([{ id, from: 'source', to: 'child', kind: 'fork', fromPort: 'e', toPort: 'w' }]);
 });
 
 it('Fork 失败时收起落点卡片和线，原样提示错误并保留布局', async () => {

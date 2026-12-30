@@ -13,6 +13,7 @@
  */
 import { frag as agentchatFrag } from './fragments/agentchat';
 import { frag as accountSyncFrag } from './fragments/account-sync';
+import { frag as sshWorkspaceFrag } from './fragments/ssh-workspace';
 import { frag as workflowGraphRunFrag } from './fragments/workflow-graph-run';
 import { frag as workflowRunErrorsFrag } from './fragments/workflow-run-errors';
 import { frag as workflowPanelRedesignFrag } from './fragments/workflow-panel-redesign';
@@ -58,6 +59,7 @@ import { frag as processMonitorFrag } from './fragments/process-monitor';
 import { frag as onboardingFrag } from './fragments/onboarding';
 
 export const en: Record<string, string> = {
+  ...sshWorkspaceFrag,
   '无法读取派活配置': 'Could not read worker routing settings',
   ...onboardingFrag,
   ...workerRoutingFrag,
@@ -236,7 +238,8 @@ export const en: Record<string, string> = {
   '打开手机应用': 'Open phone apps',
   '调度的手机': 'Dispatcher phone',
   '系统快捷键发送失败': 'Failed to send system shortcut',
-  '来信': 'Letter',
+  '来信': 'Mail from',
+  '已发给': 'Sent to',
   '重置记忆会话？': 'Reset memory conversation?',
   '重置调度会话？': 'Reset dispatcher conversation?',
   '重置会清空当前对话并开始新会话，不会删除已保存的记忆。': 'Resetting clears this conversation and starts a new one. Saved memories are kept.',
@@ -1137,6 +1140,11 @@ export const en: Record<string, string> = {
   '思路便签': 'Idea note',
   '该类型暂不支持': 'This runtime does not support this yet',
   'fork': 'fork',
+  '时间未知': 'Time unknown',
+  '回到「{{source}}」中分叉出「{{child}}」的消息': 'Go to the message in “{{source}}” where “{{child}}” was forked',
+  '点击跳转到原会话的分叉消息': 'Click to go to the fork message in the original session',
+  '已打开原会话，找不到对应的分叉消息': 'Opened the original session. The fork message could not be found.',
+  '已打开原会话，分叉记录读取失败：{{message}}': 'Opened the original session. Could not read the fork history: {{message}}',
   'fork 中': 'Forking',
   '交接中': 'Handing off',
   '取消交接': 'Cancel handoff',
@@ -1780,6 +1788,7 @@ export const en: Record<string, string> = {
   '修改': 'Modify',
   '交互内容': 'Interactive content',
   '交互内容加载失败': 'Failed to load interactive content',
+  '交互内容无响应（已自动熔断）': 'Interactive content became unresponsive (automatically isolated)',
   '交互状态保存失败': 'Failed to save interactive state',
   '请点击或用键盘触发此操作': 'Click or use the keyboard to perform this action',
   '交互操作失败': 'Interactive action failed',

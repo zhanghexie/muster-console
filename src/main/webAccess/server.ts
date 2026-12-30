@@ -1,10 +1,11 @@
 import { app, dialog, ipcMain } from 'electron';
-import fsp from 'node:fs/promises';
+import { sendText, serveStatic } from './static';
+import { discoveryEnabled, SshRegistration } from '../sshWorkspace/registration';
+import type { SshHostingStatus } from '../../shared/sshWorkspace';
 import http from 'node:http';
 import { AcceptedWork } from '../net/acceptedWork';
 import { userDataStorage } from '../runtimeKernel/storageRootResolver';
 import os from 'node:os';
-import path from 'node:path';
 import { MOBILE_CONNECT_PATH, MOBILE_CN_ORIGIN, MOBILE_CN_STUN } from '../../../packages/mobile-protocol';
 import { mobilePlatform } from '../../../packages/mobile-protocol/wire';
 import type { MobileRemoteStatus, MobileRendezvousSettings } from '../../shared/mobileRemoteAccess';
@@ -75,7 +76,6 @@ const COOKIE_NAME = 'ma_web_token';
 const SEND_ALLOW = new Set(['pty:input', 'pty:resize', 'sessions:touch-used']);
 const SEND_PREFIX_ALLOW = ['ui:confirm:', 'ui:dialog:', 'terminal:capture:'];
 
-const STATIC_ROOT = path.resolve(__dirname, '../renderer');
 const EXTENSION_VIEW_OBJECT_CHANNELS = new Set(['extensionSurface:call', 'workbench:panelAppearance', 'workbench:panelPlacement']);
 const EXTENSION_VIEW_TOKEN_CHANNELS = new Set(['extensionSurface:reload', 'extensionSurface:close']);
 const EXTENSION_VIEW_EVENTS = new Set(['extensionSurface:event', 'workbench:extensionInvalidated', 'workbench:panelReturned', 'workbench:panelError']);
@@ -88,27 +88,6 @@ function extensionViewToken(value: unknown): string | undefined {
 function tokenFilePath(): string {
   return userDataStorage(app.getPath('userData')).file('web-access');
 }
-
-const MIME: Record<string, string> = {
-  '.html': 'text/html; charset=utf-8',
-  '.js': 'text/javascript',
-  '.mjs': 'text/javascript',
-  '.css': 'text/css',
-  '.svg': 'image/svg+xml',
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.gif': 'image/gif',
-  '.webp': 'image/webp',
-  '.ico': 'image/x-icon',
-  '.json': 'application/json',
-  '.map': 'application/json',
-  '.txt': 'text/plain; charset=utf-8',
-  '.woff': 'font/woff',
-  '.woff2': 'font/woff2',
-  '.ttf': 'font/ttf',
-  '.wasm': 'application/wasm'
-};
 
 function safeEqual(a: string, b: string): boolean {
   const ab = Buffer.from(a);
@@ -139,11 +118,6 @@ function isAuthorized(req: http.IncomingMessage, url: URL, token: string): boole
   return !!provided && safeEqual(provided, token);
 }
 
-function sendText(res: http.ServerResponse, status: number, body: string): void {
-  res.writeHead(status, { 'Content-Type': 'text/plain; charset=utf-8' });
-  res.end(body);
-}
-
 /** out/renderer 未构建时（dev 直接拉起主进程）给一个可读的引导页 */
 function sendDevFallback(res: http.ServerResponse, token: string, port: number): void {
   res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
@@ -158,46 +132,6 @@ function sendDevFallback(res: http.ServerResponse, token: string, port: number):
 </ol>
 <p style="color:#888">${t('token 同时落在 userData/web-access.json。')}</p>
 </body></html>`);
-}
-
-async function serveStatic(pathname: string, res: http.ServerResponse): Promise<boolean> {
-  let decoded: string;
-  try {
-    decoded = decodeURIComponent(pathname);
-  } catch {
-    sendText(res, 400, 'Bad Request');
-    return true;
-  }
-  const joined = path.resolve(STATIC_ROOT, '.' + (/^[\\/]/.test(decoded) ? decoded : `/${decoded}`));
-  if (joined !== STATIC_ROOT && !joined.startsWith(STATIC_ROOT + path.sep)) {
-    sendText(res, 403, 'Forbidden');
-    return true;
-  }
-  let file = joined;
-  try {
-    const st = await fsp.stat(file).catch(() => null);
-    if (!st) {
-      if (decoded === '/' || decoded === '/index.html') {
-        return false; // 交给调用方走 dev fallback
-      }
-      sendText(res, 404, 'Not Found');
-      return true;
-    }
-    if (st.isDirectory()) file = path.join(file, 'index.html');
-    const body = await fsp.readFile(file);
-    const ext = path.extname(file).toLowerCase();
-    res.writeHead(200, {
-      'Content-Type': MIME[ext] ?? 'application/octet-stream',
-      // 资产带内容 hash，可长缓存；入口 html 必须 no-cache 保证升级即生效
-      'Cache-Control': decoded.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache'
-    });
-    res.end(body);
-    return true;
-  } catch (err) {
-    console.error('[web-access] static', decoded, err);
-    sendText(res, 500, 'Internal Error');
-    return true;
-  }
 }
 
 /** 把 HTTP /media 路径原样拼回自定义协议 URL（保留百分号编码，解析复用协议侧逻辑） */
@@ -238,6 +172,7 @@ function gatewayRequest(rangeHeader: string | undefined): Request {
 }
 
 type ClientMeta = {
+  ssh?: boolean;
   /** Host-generated ownership for open file views; renewed on each connection. */
   ownerId: string;
   /** 协议层心跳：收到 pong/任意帧置 true；扫表时未置则 terminate 僵尸 */
@@ -299,6 +234,48 @@ export class WebAccessServer {
   private persistedRaw: PersistedRaw = {};
   private port = DEFAULT_PORT;
   private disabledReason = '';
+  private ssh?: SshRegistration;
+  private sshError?: string;
+
+  /** Preferences can only be changed from this machine's privileged workbench. */
+  sshHosting(enabled?: boolean): SshHostingStatus {
+    if (process.env.MUSTER_SSH_DISCOVERY === '0') {
+      return { enabled: false, available: false, message: t('已通过 MUSTER_SSH_DISCOVERY=0 禁用 SSH 自动发现。') };
+    }
+    if (!this.ssh || !this.work.accepting) {
+      return { enabled: false, available: false, message: t('需要开启网页访问并允许通过本机 127.0.0.1 连接。') };
+    }
+    if (enabled !== undefined && (enabled !== this.ssh.active || this.sshError)) {
+      // A failed opt-in must not silently start publishing on the next launch.
+      // Both steps are synchronous. No client can authenticate before the preference commits.
+      if (enabled) {
+        this.publishSsh();
+        if (!this.ssh.active) return { enabled: false, available: true, message: this.sshError };
+      }
+      const saved = saveWebAccessInfo(tokenFilePath(), this.snapshotInfo(), { ...this.persistedRaw, sshDiscovery: enabled });
+      if (!saved.ok) {
+        if (enabled) this.ssh.revoke();
+        return { enabled: this.ssh.active, available: true, message: t('无法保存自动发现设置，请检查应用数据目录的写入权限。') };
+      }
+      this.persistedRaw = saved.raw;
+      if (!enabled) {
+        this.ssh.revoke();
+        this.sshError = undefined;
+        this.revokeClients('SSH discovery disabled', true);
+      }
+    }
+    return { enabled: this.ssh.active, available: true, message: this.sshError };
+  }
+
+  private publishSsh(): void {
+    try {
+      this.ssh?.publish();
+      this.sshError = undefined;
+    } catch {
+      this.sshError = t('无法登记集序。请检查用户主目录下 .muster-console-ssh 的权限，或使用手动网址。');
+      console.warn('[ssh-workspace] Could not publish a private user registration');
+    }
+  }
 
   /** 设置页「远程连接」展示用状态（同步、随时可查） */
   getStatusInfo(): WebAccessStatusBase {
@@ -601,15 +578,19 @@ export class WebAccessServer {
     this.hookToken = info.hookToken ?? '';
     this.hookSecret = info.hookSecret ?? '';
     this.pushSubscription = info.pushSubscription;
-    if (opts.revokeClients) this.revokeClients('token rotated');
+    if (opts.revokeClients) {
+      if (this.ssh?.active) this.publishSsh();
+      this.revokeClients('token rotated');
+    }
     if (opts.printUrls) this.printUrls();
     return { ok: true, status: this.getStatusInfo() };
   }
 
   /** 立即吊销全部已连客户端的请求资格（新 invoke/send 即刻失败），再优雅 close 4001。
    * close 是异步握手，不能等它完成才撤销；在途请求的撤回不属于本合同。 */
-  private revokeClients(reason: string): void {
-    for (const ws of [...this.clients.keys()]) {
+  private revokeClients(reason: string, sshOnly = false): void {
+    for (const [ws, client] of this.clients) {
+      if (sshOnly && !client.ssh) continue;
       this.releaseClient(ws);
       try {
         ws.close(4001, reason);
@@ -747,10 +728,16 @@ export class WebAccessServer {
       if (!this.work.accepting) throw new Error('Web access stopped during startup');
       this.port = bound.port;
       this.startMobile(ctx, userData);
-      saveInstancePorts(userData, {
-        instanceId: ensureInstanceId(userData),
-        webAccessPort: this.port
-      });
+      const instanceId = ensureInstanceId(userData);
+      saveInstancePorts(userData, { instanceId, webAccessPort: this.port });
+      const address = server.address();
+      if (address && typeof address !== 'string' && ['127.0.0.1', '0.0.0.0', '::', '::ffff:127.0.0.1'].includes(address.address)) {
+        this.ssh = new SshRegistration(os.homedir(), instanceId, this.port);
+        const preference = this.persistedRaw.sshDiscovery;
+        if (discoveryEnabled(app.isPackaged, process.env, typeof preference === 'boolean' ? preference : undefined)) {
+          this.publishSsh();
+        }
+      }
       // listen 就绪后的常驻兜底（防未预期错误变成 uncaughtException）
       server.on('error', (err) => console.error('[web-access] http error:', err));
       console.log(`[web-access] 网页访问已启动（host=${host} port=${this.port}）`);
@@ -769,6 +756,7 @@ export class WebAccessServer {
   private stopping?: Promise<void>;
   stopAdmission(): void {
     this.work.stopAdmission();
+    this.ssh?.revoke();
     this.stopMobileRendezvous();
     this.mobile?.stopAdmission();
   }
@@ -889,7 +877,7 @@ export class WebAccessServer {
         return;
       }
       if (pathname.startsWith('/media/ws/') || pathname.startsWith('/media/ext/')) {
-        if (!isAuthorized(req, url, this.token)) {
+        if (!isAuthorized(req, url, this.token) && !this.ssh?.accepts(req)) {
           sendText(res, 401, 'Unauthorized');
           return;
         }
@@ -977,7 +965,8 @@ export class WebAccessServer {
       ws.close(4002, 'bad request');
       return;
     }
-    if (!isAuthorized(req, url, this.token)) {
+    const ssh = this.ssh?.accepts(req) ?? false;
+    if (!ssh && !isAuthorized(req, url, this.token)) {
       // 带长度差诊断（不落 token 本体），排查「浏览器连不上但 Node 能连」类问题
       const provided = extractProvidedToken(req, url);
       console.warn(
@@ -986,7 +975,7 @@ export class WebAccessServer {
       ws.close(4001, "unauthorized");
       return;
     }
-    this.clients.set(ws, { ownerId: `web:${randomBytes(16).toString('hex')}`, isAlive: true, drop: null, capsDrop: [], extensionViews: new Set() });
+    this.clients.set(ws, { ssh, ownerId: `web:${randomBytes(16).toString('hex')}`, isAlive: true, drop: null, capsDrop: [], extensionViews: new Set() });
     ws.on('pong', () => {
       const meta = this.clients.get(ws);
       if (meta) meta.isAlive = true;
@@ -1118,7 +1107,8 @@ export class WebAccessServer {
         console.error(`[web-access] reply ${channel} failed:`, err);
       }
     };
-    if (!isWebIpcAllowed(channel, Array.isArray(rawArgs) ? rawArgs : [])) {
+    if ((this.clients.get(ws)?.ssh && channel.startsWith('webAccess:')) ||
+        !isWebIpcAllowed(channel, Array.isArray(rawArgs) ? rawArgs : [])) {
       const error = channel.startsWith('browser:')
         ? t('内置浏览器仅在 Muster 桌面应用中可用。请在桌面应用中继续此操作。')
         : channel.startsWith('uiWidget:')
