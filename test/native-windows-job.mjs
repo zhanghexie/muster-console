@@ -347,6 +347,7 @@ try {
     assert.match(decodedScript, /\[System\.IO\.File\]::Move\(\$tmpDll,\$dllPath\)/);
     assert.match(decodedScript, /\[System\.IO\.File\]::Move\(\$tmpHash,\$hashPath\)/);
     assert.match(decodedScript, /Add-Type -LiteralPath \$dllPath/);
+    assert.match(decodedScript, /type='started';consoleCache=\$script:consoleCache/);
     assert.match(decodedScript, /if \(!\$dllLoaded\) \{ Add-Type -TypeDefinition \$src \| Out-Null \}/);
     // Verify QuoteArgument backslash escaping survived template interpolation intact.
     assert.ok(decodedScript.includes("('\\' * (2*$slashes+1))"), 'QuoteArgument backslash literal must be preserved');
@@ -551,7 +552,7 @@ while ($null -ne ($command = [Console]::In.ReadLine())) {
             })
           ]);
           await once(proc, 'exit');
-          return { code, frames, stderr };
+          return { code, frames, stderr, cache: frames.find(frame => frame.type === 'started')?.consoleCache };
         } finally {
           if (timeoutId) clearTimeout(timeoutId);
           if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL');
@@ -576,6 +577,8 @@ while ($null -ne ($command = [Console]::In.ReadLine())) {
         assert.equal(coldB.code, 0);
         assert.equal(coldA.stderr, '', 'PTY bootstrap must emit no stderr');
         assert.equal(coldB.stderr, '', 'PTY bootstrap must emit no stderr');
+        const coldModes = [coldA.cache, coldB.cache];
+        assert.ok(coldModes.includes('cached'), 'expected a cached console on cold compile, got ' + JSON.stringify(coldModes));
         assert.ok(fs.existsSync(dllFile), 'compiled console DLL must be persisted in private cache dir');
         assert.ok(fs.existsSync(hashFile), 'SHA-256 sidecar must be persisted alongside DLL');
         const verifyOwner = [
@@ -602,6 +605,7 @@ while ($null -ne ($command = [Console]::In.ReadLine())) {
         const mtimeBefore = fs.statSync(dllFile).mtimeMs;
         const warm = await runBootstrap(ptyCacheDir);
         assert.equal(warm.code, 0);
+        assert.equal(warm.cache, 'cached', 'unchanged mtime alone does not prove the DLL was loaded');
         assert.equal(warm.stderr, '');
         assert.equal(fs.statSync(dllFile).mtimeMs, mtimeBefore, 'warm run must reuse cached DLL without recompiling');
 
@@ -611,6 +615,7 @@ while ($null -ne ($command = [Console]::In.ReadLine())) {
         fs.copyFileSync(dllFile, path.join(badHashDir, WINDOWS_PTY_CONSOLE_DLL_NAME));
         fs.writeFileSync(path.join(badHashDir, WINDOWS_PTY_CONSOLE_HASH_NAME), '0'.repeat(64), 'utf8');
         const badHashRun = await runBootstrap(badHashDir);
+        assert.match(badHashRun.cache, /^memory:/);
         assert.equal(badHashRun.code, 0, 'SHA-256 mismatch must safely fall back to in-memory Add-Type');
         assert.equal(badHashRun.stderr, '');
 
@@ -619,6 +624,7 @@ while ($null -ne ($command = [Console]::In.ReadLine())) {
         fs.mkdirSync(missingHashDir, { recursive: true });
         fs.copyFileSync(dllFile, path.join(missingHashDir, WINDOWS_PTY_CONSOLE_DLL_NAME));
         const missingHashRun = await runBootstrap(missingHashDir);
+        assert.match(missingHashRun.cache, /^memory:/);
         assert.equal(missingHashRun.code, 0, 'missing .sha256 must safely fall back to in-memory Add-Type');
         assert.equal(missingHashRun.stderr, '');
         assert.equal(fs.existsSync(path.join(missingHashDir, WINDOWS_PTY_CONSOLE_HASH_NAME)), false, 'must not bless pre-existing unverified DLL');
@@ -634,6 +640,7 @@ while ($null -ne ($command = [Console]::In.ReadLine())) {
           'utf8'
         );
         const fallback = await runBootstrap(corruptCacheDir);
+        assert.match(fallback.cache, /^memory:/);
         assert.equal(fallback.code, 0, 'corrupted cached DLL must safely fall back to in-memory Add-Type');
         assert.equal(fallback.stderr, '');
 
@@ -651,6 +658,7 @@ while ($null -ne ($command = [Console]::In.ReadLine())) {
         ].join('; ');
         runCacheCheck(untrustedAclDir, grantUsersModifyScript);
         const untrustedRun = await runBootstrap(untrustedAclDir);
+        assert.match(untrustedRun.cache, /^memory:directory/);
         assert.equal(untrustedRun.code, 0, 'untrusted ACL cache dir must safely fall back to in-memory Add-Type');
         assert.equal(untrustedRun.stderr, '');
         assert.deepEqual(fs.readdirSync(untrustedAclDir), [], 'must not write or trust DLL inside an untrusted ACL directory');

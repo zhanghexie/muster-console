@@ -81,6 +81,8 @@ try {
 ${WINDOWS_PTY_CONSOLE_CSHARP}
 '@
     $dllLoaded=$false
+    $stage='directory'
+    $prior=$Error[0]
     $cacheDir=$env:MUSTER_PTY_CACHE_DIR
     if (!$cacheDir) {
       if ($env:LOCALAPPDATA) { $cacheDir=[System.IO.Path]::Combine($env:LOCALAPPDATA,'MusterConsole','pty-cache') }
@@ -103,6 +105,7 @@ ${WINDOWS_PTY_CONSOLE_CSHARP}
           $hashPath=[System.IO.Path]::Combine($cacheDir,'${WINDOWS_PTY_CONSOLE_HASH_NAME}')
           $dllExists=[System.IO.File]::Exists($dllPath) -or [System.IO.Directory]::Exists($dllPath)
           if (!$dllExists) {
+            $stage='compile'
             $tag=$PID.ToString()+'.'+[Guid]::NewGuid().ToString('N')
             $tmpDll=[System.IO.Path]::Combine($cacheDir,('muster-pty-console-${WINDOWS_PTY_CONSOLE_HASH}.'+$tag+'.tmp.dll'))
             $tmpHash=[System.IO.Path]::Combine($cacheDir,('muster-pty-console-${WINDOWS_PTY_CONSOLE_HASH}.'+$tag+'.tmp.sha256'))
@@ -114,6 +117,7 @@ ${WINDOWS_PTY_CONSOLE_CSHARP}
               $hashEncoding=New-Object System.Text.UTF8Encoding($false)
               [System.IO.File]::WriteAllText($tmpHash,$computed,$hashEncoding)
               SetNewFileOwner $tmpHash $user
+              $stage='publish'
               try {
                 [System.IO.File]::Move($tmpDll,$dllPath)
                 $movedDll=$true
@@ -136,10 +140,12 @@ ${WINDOWS_PTY_CONSOLE_CSHARP}
             }
           }
           if ((IsRegularFile $dllPath) -and (IsRegularFile $hashPath) -and (IsTrustedAcl $cacheDir $currentUserSid) -and (IsTrustedAcl $dllPath $currentUserSid) -and (IsTrustedAcl $hashPath $currentUserSid)) {
+            $stage='verify'
             $expectedHash=[System.IO.File]::ReadAllText($hashPath).Trim().ToLowerInvariant()
             if ($expectedHash -match '^[0-9a-f]{64}$') {
               $actualHash=(Get-FileHash -LiteralPath $dllPath -Algorithm SHA256).Hash.ToLowerInvariant()
               if ($actualHash -eq $expectedHash) {
+                $stage='load'
                 Add-Type -LiteralPath $dllPath | Out-Null
                 if (('MusterInteractiveConsole' -as [type]) -ne $null) { $dllLoaded=$true }
               }
@@ -148,6 +154,12 @@ ${WINDOWS_PTY_CONSOLE_CSHARP}
         }
       }
     } catch { $dllLoaded=$false }
+    $script:consoleCache=if ($dllLoaded) { 'cached' } else { 'memory:'+ $stage }
+    if (!$dllLoaded -and $Error[0] -and $Error[0] -ne $prior) {
+      $err=$Error[0]
+      $cause=$err.Exception.GetBaseException()
+      $script:consoleCache+=':'+ $err.InvocationInfo.ScriptLineNumber +':'+ $cause.GetType().Name +':'+ $cause.HResult
+    }
     if (!$dllLoaded) { Add-Type -TypeDefinition $src | Out-Null }
     [MusterInteractiveConsole]::Protect()
   }
@@ -192,7 +204,7 @@ ${WINDOWS_PTY_CONSOLE_CSHARP}
           foreach($property in $message.env.PSObject.Properties){$info.EnvironmentVariables[$property.Name]=[string]$property.Value}
           $command=New-Object System.Diagnostics.Process; $command.StartInfo=$info
           if(!$command.Start()){throw 'Windows shell could not be started'}
-          Send @{type='started'}
+          Send @{type='started';consoleCache=$script:consoleCache}
         } catch {
           $originalError=$_.Exception.Message
           if($null -ne $command){$command.Dispose();$command=$null}
