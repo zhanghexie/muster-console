@@ -347,7 +347,11 @@ try {
     assert.match(decodedScript, /S-1-1-0/);
     assert.match(decodedScript, /S-1-5-32-545/);
     assert.match(decodedScript, /S-1-5-11/);
-    assert.match(decodedScript, /Get-FileHash -LiteralPath .* -Algorithm SHA256/);
+    assert.doesNotMatch(decodedScript, /\bGet-FileHash\b/i, 'cache verification works without the optional hashing cmdlet');
+    assert.match(decodedScript, /\[Security\.Cryptography\.SHA256\]::Create\(\)/);
+    assert.match(decodedScript, /\$sha\.ComputeHash\(\$stream\)/);
+    assert.match(decodedScript, /\$computed=FileDigest \$tmpDll/);
+    assert.match(decodedScript, /\$actualHash=FileDigest \$dllPath/);
     assert.match(decodedScript, /-OutputAssembly\s+\$tmpDll/);
     assert.match(decodedScript, /\[System\.IO\.File\]::Move\(\$tmpDll,\$dllPath\)/);
     assert.match(decodedScript, /\[System\.IO\.File\]::Move\(\$tmpHash,\$hashPath\)/);

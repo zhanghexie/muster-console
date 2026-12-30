@@ -75,6 +75,14 @@ try {
       [IO.File]::SetAccessControl($p,$acl)
     }
   }
+  function FileDigest([string]$p) {
+    $sha=[Security.Cryptography.SHA256]::Create()
+    try {
+      $stream=[IO.File]::OpenRead($p)
+      try { return [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-','').ToLowerInvariant() }
+      finally { $stream.Dispose() }
+    } finally { $sha.Dispose() }
+  }
   function ProtectConsole {
     $src=@'
 ${WINDOWS_PTY_CONSOLE_CSHARP}
@@ -113,7 +121,7 @@ ${WINDOWS_PTY_CONSOLE_CSHARP}
             try {
               Add-Type -TypeDefinition $src -OutputAssembly $tmpDll | Out-Null
               SetNewFileOwner $tmpDll $user
-              $computed=(Get-FileHash -LiteralPath $tmpDll -Algorithm SHA256).Hash.ToLowerInvariant()
+              $computed=FileDigest $tmpDll
               $hashEncoding=New-Object System.Text.UTF8Encoding($false)
               [System.IO.File]::WriteAllText($tmpHash,$computed,$hashEncoding)
               SetNewFileOwner $tmpHash $user
@@ -143,7 +151,7 @@ ${WINDOWS_PTY_CONSOLE_CSHARP}
             $stage='verify'
             $expectedHash=[System.IO.File]::ReadAllText($hashPath).Trim().ToLowerInvariant()
             if ($expectedHash -match '^[0-9a-f]{64}$') {
-              $actualHash=(Get-FileHash -LiteralPath $dllPath -Algorithm SHA256).Hash.ToLowerInvariant()
+              $actualHash=FileDigest $dllPath
               if ($actualHash -eq $expectedHash) {
                 $stage='load'
                 Add-Type -LiteralPath $dllPath | Out-Null
