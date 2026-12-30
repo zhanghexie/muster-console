@@ -17,6 +17,53 @@ export interface WorkspaceFilePatchOutcome {
 }
 export type WorkspaceFilePatch = (partial: Partial<WorkspaceFileConfig>, ownerWorkspaceId?: string) => Promise<WorkspaceFilePatchOutcome>;
 
+const workspaceConfigCache = new Map<string, WorkspaceFileConfig>();
+const workspaceConfigInFlight = new Map<string, Promise<WorkspaceFileConfig>>();
+
+/** 读取已缓存的工作区布局配置（0ms 同步，用于切区过场首帧直启动画）。 */
+export function getCachedWorkspaceConfig(workspaceId: string): WorkspaceFileConfig | undefined {
+  return workspaceConfigCache.get(workspaceId);
+}
+
+/** 记住最新工作区配置（reload/patch/prewarm 共用）。 */
+export function rememberWorkspaceConfig(workspaceId: string | null | undefined, config: WorkspaceFileConfig): void {
+  if (!workspaceId) return;
+  workspaceConfigCache.set(workspaceId, config);
+}
+
+/** 拉取并缓存指定工作区的 `.muster/workspace.json`（同 workspaceId 在途去重）。 */
+export function fetchWorkspaceConfig(workspaceId: string): Promise<WorkspaceFileConfig> {
+  const existing = workspaceConfigInFlight.get(workspaceId);
+  if (existing) return existing;
+  const req = window.api.workspaceFile
+    .getForWorkspace(workspaceId)
+    .then((result) => {
+      workspaceConfigCache.set(workspaceId, result.config);
+      return result.config;
+    })
+    .finally(() => {
+      if (workspaceConfigInFlight.get(workspaceId) === req) {
+        workspaceConfigInFlight.delete(workspaceId);
+      }
+    });
+  workspaceConfigInFlight.set(workspaceId, req);
+  return req;
+}
+
+/** 后台静默预热多工作区布局配置：打开看板或启动空闲后运行，确保跨区切换零 IPC 等待启动动画。 */
+export function prewarmWorkspaceConfigs(workspaceIds: readonly string[]): void {
+  if (typeof window === 'undefined' || typeof window.api?.workspaceFile?.getForWorkspace !== 'function') return;
+  for (const id of workspaceIds) {
+    if (!id || workspaceConfigCache.has(id) || workspaceConfigInFlight.has(id)) continue;
+    void fetchWorkspaceConfig(id).catch(() => { /* 预热失败不打扰用户，真正切区时再兜底拉取 */ });
+  }
+}
+
+export function clearWorkspaceConfigCacheForTest(): void {
+  workspaceConfigCache.clear();
+  workspaceConfigInFlight.clear();
+}
+
 export function useWorkspaceFile(): {
   cfg: WorkspaceFileConfig;
   /** 当次 cfg 引用（A2-6-1：水合类 effect deps 不随任意 patch 抖动，经它读当次值） */
@@ -43,6 +90,7 @@ export function useWorkspaceFile(): {
     readyRef.current = false;
     const next = await window.api.workspaceFile.get();
     if (gen !== genRef.current) return;
+    rememberWorkspaceConfig(next.workspaceId, next.config);
     setCfg(next.config);
     cfgRef.current = next.config;
     setWorkspaceId(next.workspaceId);
@@ -70,6 +118,7 @@ export function useWorkspaceFile(): {
     });
     if (!res || gen !== genRef.current || workspaceIdRef.current !== id) return { ok: false, config: cfgRef.current, reason: 'stale-owner' };
     if (!res.ok) return { ok: false, config: cfgRef.current, reason: 'stale-owner' };
+    rememberWorkspaceConfig(id, res.config);
     setCfg(res.config);
     cfgRef.current = res.config;
     return { ok: true, config: res.config };

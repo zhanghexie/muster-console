@@ -1115,22 +1115,37 @@ export function startGitReflogWatches(ctx: AppContext, pump: OrchestratorEventPu
     if (stopped) return;
     const desired = new Map<string, { root: string; workspaces: Set<string> }>();
     const config = ctx.config.get();
+    // 按规范路径去重：百个同仓隔离会话只查一次 readGitDirectories + realpathSync.native
+    const repoCache = new Map<string, string | null>();
     for (const workspace of config.workspaces) {
       if (workspace.rootsError) continue;
       const roots = sourceRootsFor(workspace).map(root => root.path);
-      for (const session of ctx.sessions.listByWorkspace(workspace.id)) {
-        if (session.worktreeGroups) for (const group of session.worktreeGroups.groups) {
-          if (group.source) roots.push(group.source.mainRepo, ...group.repos.map(repo => path.join(group.source!.mainRepo, repo.path)));
-        } else if (session.worktreeSource) roots.push(session.worktreeSource.mainRepo,
-          ...(session.worktreeRepoSet ?? []).map(repo => path.join(session.worktreeSource!.mainRepo, repo.path)));
+      if (typeof ctx.sessions.listWorktreeRepoPathsByWorkspace === 'function') {
+        roots.push(...ctx.sessions.listWorktreeRepoPathsByWorkspace(workspace.id));
+      } else {
+        for (const session of ctx.sessions.listByWorkspace(workspace.id)) {
+          if (session.worktreeGroups) for (const group of session.worktreeGroups.groups) {
+            if (group.source) roots.push(group.source.mainRepo, ...group.repos.map(repo => path.join(group.source!.mainRepo, repo.path)));
+          } else if (session.worktreeSource) roots.push(session.worktreeSource.mainRepo,
+            ...(session.worktreeRepoSet ?? []).map(repo => path.join(session.worktreeSource!.mainRepo, repo.path)));
+        }
       }
+      const wsSeen = new Set<string>();
       for (const repo of roots) {
-        const dirs = readGitDirectories(repo); if (!dirs) continue;
-        // Open both native watches on the same physical path used for deduplication.
-        // macOS FSEvents can miss the initial directory creation through an alias.
-        let root: string;
-        try { root = fs.realpathSync.native(dirs.commonDir); }
-        catch (error) { console.warn('[reflog] common-dir path unavailable', dirs.commonDir, error); continue; }
+        const repoKey = pathKey(path.resolve(repo));
+        if (wsSeen.has(repoKey)) continue;
+        wsSeen.add(repoKey);
+        let root = repoCache.get(repoKey);
+        if (root === undefined) {
+          const dirs = readGitDirectories(repo);
+          if (!dirs) { repoCache.set(repoKey, null); continue; }
+          // Open both native watches on the same physical path used for deduplication.
+          // macOS FSEvents can miss the initial directory creation through an alias.
+          try { root = fs.realpathSync.native(dirs.commonDir); }
+          catch (error) { console.warn('[reflog] common-dir path unavailable', dirs.commonDir, error); repoCache.set(repoKey, null); continue; }
+          repoCache.set(repoKey, root);
+        }
+        if (!root) continue;
         const key = pathKey(root), entry = desired.get(key) ?? { root, workspaces: new Set<string>() };
         entry.workspaces.add(workspace.id); desired.set(key, entry);
       }

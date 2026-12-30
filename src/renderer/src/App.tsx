@@ -58,7 +58,7 @@ import { CliRunNavigation } from './components/CliRunNavigation';
 import { useHistoryWsId } from './panelHistory';
 import { LeftNavigationRecorder, type LeftNavigationController } from './hooks/useLeftNavigationHistory';
 import { loadRightPanelRestore, saveRightPanelRestore } from './rightPanelRestore';
-import { useWorkspaceFile } from './hooks/useWorkspaceFile';
+import { fetchWorkspaceConfig, getCachedWorkspaceConfig, prewarmWorkspaceConfigs, useWorkspaceFile } from './hooks/useWorkspaceFile';
 import { useGlobalSidebarWidth } from './sidebarPreferences';
 import { useCenterSplitPrefs } from './hooks/useCenterSplitPrefs';
 import { resolveActualCenterSelection, resolveCenterSplitPrimary, supportsCenterSplitRef } from './centerSplitSupport';
@@ -363,6 +363,9 @@ export function App({ onWorkspaceClosePendingChange, setup, onRestartSetup }: {
   // revalidate 后台照常刷新）。枚举在主进程侧跑，不占渲染层。
   const prewarmWorkspace = workspaces.find(workspace => workspace.id === activeWorkspaceId) ?? null;
   useIdleTask(prewarmWorkspace, workspace => prewarmQuickOpenFiles(workspace.id, workspace.rootsRevision ?? 0), 2500, 12000);
+  // 跨工作区过场布局预热：空闲期预拉其余已打开工作区的 workspace.json，点击切换时 0ms 同步启动过场动画
+  const layoutPrewarmKey = workspaces.length > 1 ? workspaces.map(w => w.id).join(',') : null;
+  useIdleTask(layoutPrewarmKey, key => prewarmWorkspaceConfigs(key.split(',')), 800, 4000);
   const { cfg, ready: wsFileReady, workspaceId: wsFileWorkspaceId, patch: patchWsFile } = useWorkspaceFile();
   const { t } = useTranslation();
   const [splitPrefsError, setSplitPrefsError] = useScopedState<{ workspaceId: string | null; message: string } | null>([activeWorkspaceId], null);
@@ -444,7 +447,14 @@ export function App({ onWorkspaceClosePendingChange, setup, onRestartSetup }: {
   const closeUtilityPanel = useCallback((): void => setUtilityPanel(null), []);
   const toggleGlobalBoard = useCallback((): void => {
     setProcessMonitorOpen(false);
-    if (!setup || setup.step === 'board') setGlobalBoardOpen((v) => !v);
+    if (!setup || setup.step === 'board') {
+      setGlobalBoardOpen((v) => {
+        if (!v && closeWorkspaceList.current.length > 1) {
+          prewarmWorkspaceConfigs(closeWorkspaceList.current.map(w => w.id));
+        }
+        return !v;
+      });
+    }
   }, [setup?.step]);
   const toggleProcessMonitor = useCallback((): void => {
     setGlobalBoardOpen(false);
@@ -1774,15 +1784,13 @@ export function App({ onWorkspaceClosePendingChange, setup, onRestartSetup }: {
         }
         setWsTransit({ ...base, phase });
       },
-      doSwitch: (id) => switchWorkspaceRef.current(id),
+      doSwitch: (id, opts) => (opts !== undefined ? switchWorkspaceRef.current(id, opts) : switchWorkspaceRef.current(id)),
       sleep,
       nextFrame,
       reducedMotion: prefersReducedMotion,
       waitForVisible: waitForWorkspaceVisible,
-      resolveLayout: async (id): Promise<WorkspaceTransitLayout | null> => {
-        try {
-          const result = await window.api.workspaceFile.getForWorkspace(id);
-          const config = result.config;
+      resolveLayout: (id): WorkspaceTransitLayout | null | Promise<WorkspaceTransitLayout | null> => {
+        const buildLayout = (config: import('../../shared/metaAgent').WorkspaceFileConfig): WorkspaceTransitLayout => {
           const focus = !!config.focusMode;
           const targetFocusRatio = clamp(config.focusRatio ?? FOCUS_RATIO_DEFAULT, FOCUS_RATIO_MIN, FOCUS_RATIO_MAX);
           const appearance = resolveAppearance(getTheme(), {
@@ -1809,19 +1817,26 @@ export function App({ onWorkspaceClosePendingChange, setup, onRestartSetup }: {
             frameColor: appearance.surfaces.frame,
             canvasColor: appearance.surfaces.canvas
           };
-        } catch (error) {
+        };
+        const cached = getCachedWorkspaceConfig(id);
+        if (cached) {
+          // 缓存命中：0ms 同步返回布局，让过场动画与看板收起在同一帧启动；后台静默刷新防外改陈旧
+          void fetchWorkspaceConfig(id).catch(() => {});
+          return buildLayout(cached);
+        }
+        return fetchWorkspaceConfig(id).then(buildLayout).catch((error) => {
           console.warn('[workspace transit] target layout unavailable; using current layout', id, error);
           return null;
-        }
+        });
       }
     });
   }
-  const transitSwitch = useCallback((id: string) => {
+  const transitSwitch = useCallback((id: string, opts?: import('../../shared/types').WorkspaceSwitchOptions) => {
     const transit = transitRef.current!;
-    if (!transit.isRunning() && id === transitLayoutRef.current.activeWorkspaceId) {
+    if (!transit.isRunning() && id === transitLayoutRef.current.activeWorkspaceId && !opts?.targetSessionId) {
       return Promise.resolve({ ok: true });
     }
-    return transit.run(id);
+    return opts !== undefined ? transit.run(id, opts) : transit.run(id);
   }, []);
 
   useLayoutEffect(() => {
@@ -2315,7 +2330,12 @@ export function App({ onWorkspaceClosePendingChange, setup, onRestartSetup }: {
       <GlobalBoard
         open={globalBoardOpen}
         onClose={() => setGlobalBoardOpen(false)}
-        onOpen={() => setGlobalBoardOpen(true)}
+        onOpen={() => {
+          if (closeWorkspaceList.current.length > 1) {
+            prewarmWorkspaceConfigs(closeWorkspaceList.current.map(w => w.id));
+          }
+          setGlobalBoardOpen(true);
+        }}
         onOpenWorkerSettings={() => openSettings('worker')}
       />
       <ProcessMonitorPanel open={processMonitorOpen} onClose={() => setProcessMonitorOpen(false)} />

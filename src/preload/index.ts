@@ -277,6 +277,7 @@ const api = {
     canvasHandover: forward<[sourceId: string], import('../shared/canvasHandover').CanvasHandoverDraft>('sessions:canvasHandover', 1),
     canvasHandoverCancel: forward<[jobId: string], { ok: boolean; }>('sessions:canvasHandoverCancel', 1),
     select: (id: string) => ipcRenderer.invoke('sessions:select', id),
+    prepareJump: forward<[id: string], { ok: boolean }>('sessions:prepareJump', 1),
     continueArchived: (id: string) => ipcRenderer.invoke('sessions:continueArchived', id),
     deselect: forward<[id: string], boolean>('sessions:deselect', 1),
     touchUsed: (id: string) => ipcRenderer.send('sessions:touch-used', id),
@@ -797,7 +798,7 @@ const api = {
     list: noArgs<{ workspaces: WorkspaceInfo[]; activeWorkspaceId: string; recommendedRoot: string; recommendedName: string; }>('workspaces:list'),
     pickDir: forward<[multiple?: boolean], { ok: boolean; path?: string; paths?: string[]; message?: string; }>('workspaces:pickDir', 1),
     open: forward<[arg?: string | WorkspaceOpenOptions], WorkspaceSwitchResult>('workspaces:open', 1),
-    switch: forward<[id: string], WorkspaceSwitchResult>('workspaces:switch', 1),
+    switch: forward<[id: string, opts?: import('../shared/types').WorkspaceSwitchOptions], WorkspaceSwitchResult>('workspaces:switch', 2),
     update: forward<[id: string, opts: WorkspaceUpdateOptions], WorkspaceSwitchResult>('workspaces:update', 2),
     close: forward<[id: string], WorkspaceSwitchResult>('workspaces:close', 1),
     listFiles: forward<[workspaceId?: string, query?: string, requestId?: string, options?: { rootId?: string }], { files: WorkspaceFileEntry[]; directory?: WorkspaceFileEntry } & Partial<WorkspaceQueryResult<WorkspaceListedFile>>>('workspace:listFiles', 4)

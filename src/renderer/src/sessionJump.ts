@@ -9,6 +9,7 @@
  */
 import { markNeedsRead } from './panels/needsReadStore';
 import { setSessionMessageJump } from './chatSurface/sessionMessageJump';
+import type { WorkspaceSwitchOptions } from '../../shared/types';
 
 export interface JumpToSessionInput {
   sessionId: string;
@@ -16,7 +17,10 @@ export interface JumpToSessionInput {
   messageId?: string;
   workspaceId?: string;
   activeWorkspaceId?: string | null;
-  switchWorkspace?: (id: string) => Promise<{ ok: boolean; message?: string }>;
+  switchWorkspace?: (
+    id: string,
+    opts?: WorkspaceSwitchOptions
+  ) => Promise<{ ok: boolean; message?: string; targetSessionActivated?: boolean }>;
 }
 
 export interface JumpToSessionResult {
@@ -33,12 +37,20 @@ export async function jumpToSession(input: JumpToSessionInput): Promise<JumpToSe
   const sequence = ++jumpSequence;
   setSessionMessageJump(null);
   const workspaceId = input.workspaceId?.trim();
+  let alreadySelected = false;
   if (workspaceId && input.switchWorkspace && workspaceId !== input.activeWorkspaceId) {
-    const r = await input.switchWorkspace(workspaceId);
+    // 跨工作区过场期间并行预热目标会话（不改当前工作区 UI/activeId），让冷历史在 360ms 滑动窗内就绪
+    if (typeof window !== 'undefined' && typeof window.api?.sessions?.prepareJump === 'function') {
+      void Promise.resolve(window.api.sessions.prepareJump(sessionId)).catch(() => { /* 预热失败静默，正式切换兜底 */ });
+    }
+    const r = await input.switchWorkspace(workspaceId, { targetSessionId: sessionId });
     if (!r.ok) return r;
+    alreadySelected = r.targetSessionActivated === true;
   }
   markNeedsRead(sessionId);
-  await window.api.sessions.select(sessionId);
+  if (!alreadySelected) {
+    await window.api.sessions.select(sessionId);
+  }
   if (input.messageId && sequence === jumpSequence) {
     setSessionMessageJump({ sessionId, messageId: input.messageId });
   }

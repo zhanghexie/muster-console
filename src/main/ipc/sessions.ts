@@ -254,6 +254,7 @@ export function registerSessionIpc(ctx: AppContext): void {
     }
   );
   handle('sessions:select', (_e, id: string) => ctx.sessions.select(id));
+  handle('sessions:prepareJump', (_e, id: string) => ctx.sessions.prepareJump(id));
   handle('sessions:continueArchived', (_e, id: string) => ctx.sessions.continueArchived(id));
   handle('sessions:deselect', (_e, id: string) => ctx.sessions.deselect(id));
   handle('sessions:archivedTerminalHistory', (_e, id: string) => ctx.sessions.archivedTerminalHistory(id));

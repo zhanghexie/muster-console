@@ -4,7 +4,7 @@ import type { AppContext } from './context';
 import type { Orchestrator } from './agent/orchestrator';
 import type { WorkspaceFsWatcher } from './workspaceFsWatcher';
 import { shouldSelectNotifySession } from '../shared/notifySession';
-import { applyWorkspaceActivation } from './ipc/helpers';
+import { applyWorkspaceSwitchActivation } from './ipc/helpers';
 import { registerSessionIpc } from './ipc/sessions';
 import { registerCanvasLinkIpc } from './canvasLink';
 import { registerAgentSessionIpc } from './ipc/agentSession';
@@ -65,13 +65,19 @@ export function registerIpc(
     // 渲染层 StoreProvider 的 subscribeRevealNeedsRead 标已读（与 jumpToSession 同语义）。
     ctx.ui.setNotifyClickHandler((workspaceId, sessionId) => {
       const res = ctx.workspaces.switchTo(workspaceId);
-      applyWorkspaceActivation(ctx, orchestrator, syncFsWatches, res);
       const sid = sessionId?.trim();
-      if (shouldSelectNotifySession(sid) && ctx.sessions.get(sid)) {
-        void ctx.sessions.select(sid).catch((err) => {
-          console.warn('[notify:click] select session failed', err);
-        });
-      }
+      const targetSessionId = sid && shouldSelectNotifySession(sid) && ctx.sessions.get(sid) ? sid : undefined;
+      void applyWorkspaceSwitchActivation(ctx, orchestrator, syncFsWatches, res, {
+        syncWatches: false,
+        targetSessionId
+      }).then((activated) => {
+        if (targetSessionId && !activated.targetSessionActivated) {
+          return ctx.sessions.select(targetSessionId);
+        }
+        return undefined;
+      }).catch((err) => {
+        console.warn('[notify:click] select session failed', err);
+      });
     });
 
   } });

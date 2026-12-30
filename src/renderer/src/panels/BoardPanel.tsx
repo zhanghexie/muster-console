@@ -510,6 +510,9 @@ export function BoardPanel({ onClose, onOpenWorkerSettings, active = true, workf
             if (!selection.isCurrent(token)) return;
           }
         }
+        // 看板收起动画（200ms）与工作区切换过场（360ms 滑屏 + 后台预热）同帧并行启动：
+        // 点击瞬间立刻平滑收板，露出同步进行的工作区切换动画，不再等切区完全结束才关看板。
+        onClose?.();
         const r = await jumpToSession({
           sessionId,
           messageId,
@@ -526,7 +529,7 @@ export function BoardPanel({ onClose, onOpenWorkerSettings, active = true, workf
         }
       })().catch(reportError);
     },
-    [todos, scopedSessions, runtimes, selection, activeWorkspaceId, switchWorkspace, flashTip, reportError, t]
+    [todos, scopedSessions, runtimes, selection, onClose, activeWorkspaceId, switchWorkspace, flashTip, reportError, t]
   );
 
   const { requestArchive, archiveFlowNode } = useArchiveFlow(scopedSessions);

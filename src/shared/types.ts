@@ -771,12 +771,24 @@ export interface BubbleState {
   workspaceId?: string;
 }
 
+export interface WorkspaceSwitchOptions {
+  /** 跨工作区跳到指定会话：主进程在切区时原子激活该会话，避免先选中目标区旧会话再二次 select。 */
+  targetSessionId?: string;
+}
+
 export interface WorkspaceSwitchResult {
   ok: boolean;
   message?: string;
   rootDependencies?: WorkspaceRootDependency[];
   workspaces?: WorkspaceInfo[];
   activeWorkspaceId?: string;
+  /** 切区回执顺带附带本次最新会话投影，渲染层免发冗余 sessions:list 往返。 */
+  sessions?: SessionMeta[];
+  boardQueues?: import('./boardNext').BoardQueue[];
+  activeId?: string | null;
+  schedulerByWs?: Record<string, import('./schedulerStatus').SchedulerStatus>;
+  /** 传入 targetSessionId 且主进程已原子完成激活/打开时为 true。 */
+  targetSessionActivated?: boolean;
 }
 
 /** Main-process evidence preventing removal of a registered source folder. */

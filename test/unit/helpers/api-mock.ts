@@ -37,6 +37,7 @@ const DEFAULTS: Record<string, unknown> = {
   'fs.openFile': { ok: true },
   'fs.closeFile': { ok: true },
   'sessions.list': { sessions: [], activeId: null },
+  'sessions.prepareJump': { ok: true },
   'sessions.precheck': { isolate: false, dirty: false },
   'boardTodos.list': [],
   'workspaces.list': { workspaces: [], activeWorkspaceId: null },
@@ -56,6 +57,7 @@ const DEFAULTS: Record<string, unknown> = {
   'workspaces.close': { ok: true, workspaces: [], activeWorkspaceId: null },
   // 左栏（R-21 调度分组）挂载即拉 workspace.json；config 空对象=全走解析缺省
   'workspaceFile.get': { workspaceId: 'ws-a', config: {} },
+  'workspaceFile.getForWorkspace': { workspaceId: 'ws-a', config: {} },
   'workspaceFile.patch': { ok: true, workspaceId: 'ws-a', config: {} },
   'workspaceBookmarks.read': { ok: true, snapshot: { version: 1, bookmarks: [], bookmarkDefaultsVersion: 1 } }
 };

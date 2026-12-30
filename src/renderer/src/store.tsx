@@ -177,7 +177,10 @@ interface StoreValue {
   openWorkspace: (
     arg?: string | WorkspaceOpenOptions
   ) => Promise<{ ok: boolean; message?: string; }>;
-  switchWorkspace: (id: string) => Promise<{ ok: boolean; message?: string; }>;
+  switchWorkspace: (
+    id: string,
+    opts?: import('../../shared/types').WorkspaceSwitchOptions
+  ) => Promise<{ ok: boolean; message?: string; targetSessionActivated?: boolean }>;
   updateWorkspace: (id: string, opts: WorkspaceUpdateOptions) => Promise<Pick<WorkspaceSwitchResult, 'ok' | 'message' | 'rootDependencies'>>;
   closeWorkspace: (id: string) => Promise<{ ok: boolean; message?: string; }>;
   composerInsert: {
@@ -751,12 +754,7 @@ export function StoreProvider({ children }: { children: React.ReactNode; }): Rea
   );
 
   const applyWorkspaceResult = useCallback(
-    async (res: {
-      ok: boolean;
-      message?: string;
-      workspaces?: WorkspaceInfo[];
-      activeWorkspaceId?: string;
-    }) => {
+    async (res: WorkspaceSwitchResult) => {
       if (!res.ok) return res;
       if (res.workspaces) {
         setWorkspaces(res.workspaces);
@@ -772,6 +770,15 @@ export function StoreProvider({ children }: { children: React.ReactNode; }): Rea
         const nextActive = res.activeWorkspaceId || '';
         activeWorkspaceIdRef.current = nextActive;
         setActiveWorkspaceId(nextActive);
+      }
+      // 主进程已在切区回执附带本次最新会话投影时直接消费，免发一次冗余 sessions:list 全表往返；
+      // 未附带（旧协议/单测 mock）时保留回落拉取兜底。
+      if (res.sessions) {
+        applySessions(res.sessions);
+        syncQueues(res.boardQueues);
+        if (res.activeId !== undefined) applyActiveId(res.activeId);
+        if (res.schedulerByWs) setSchedulerByWs(res.schedulerByWs);
+        return res;
       }
       // 切区时再拉一次会话表：后台区生命周期一直在算，但偶发 IPC 丢失时避免图标停在旧态
       try {
@@ -804,13 +811,19 @@ export function StoreProvider({ children }: { children: React.ReactNode; }): Rea
   );
 
   const switchWorkspace = useCallback(
-    async (id: string) => {
-      if (id === activeWorkspaceIdRef.current) return { ok: true };
+    async (id: string, opts?: import('../../shared/types').WorkspaceSwitchOptions) => {
+      if (id === activeWorkspaceIdRef.current && !opts?.targetSessionId) return { ok: true };
       setSwitching(true);
       try {
-        const res = await window.api.workspaces.switch(id);
+        const res = opts !== undefined
+          ? await window.api.workspaces.switch(id, opts)
+          : await window.api.workspaces.switch(id);
         await applyWorkspaceResult(res);
-        return { ok: res.ok, message: res.message };
+        return {
+          ok: res.ok,
+          message: res.message,
+          ...(res.targetSessionActivated ? { targetSessionActivated: true } : {})
+        };
       } finally {
         setSwitching(false);
       }

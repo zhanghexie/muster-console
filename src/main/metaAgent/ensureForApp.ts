@@ -30,12 +30,24 @@ function syncDeclarationTrust(ctx: AppContext, root: string): void {
   }
 }
 
+const ensuredRootsByConfig = new WeakMap<object, Set<string>>();
+
+function ensuredRootKey(ctx: AppContext, resolved: string): string {
+  const key = pathKey(resolved);
+  const ws = ctx.config.get().workspaces.find((w) => !w.rootsError && pathKey(controlRootFor(w)) === key);
+  return `${key}#${ws?.rootsRevision ?? 0}`;
+}
+
 /** Soft-gate: ensure public workspace guidance, notify once when first created. */
 export function ensureWorkspaceMetaAgent(
   ctx: AppContext,
   root: string
 ): void {
   const resolved = path.resolve(root);
+  const cacheKey = ensuredRootKey(ctx, resolved);
+  const cacheHost = ctx.config as object;
+  let seen = ensuredRootsByConfig.get(cacheHost);
+  if (seen?.has(cacheKey)) return;
   try {
     if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) return;
   } catch {
@@ -45,6 +57,11 @@ export function ensureWorkspaceMetaAgent(
   try {
     const { created } = ensureMetaAgentScaffold(resolved);
     syncDeclarationTrust(ctx, resolved);
+    if (!seen) {
+      seen = new Set<string>();
+      ensuredRootsByConfig.set(cacheHost, seen);
+    }
+    seen.add(cacheKey);
     if (created) {
       ctx.notify.push({
         workspaceId: resolveWorkspaceId(ctx, resolved),
