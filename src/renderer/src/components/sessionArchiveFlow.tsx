@@ -6,7 +6,10 @@ import { AppConfirmDialog } from './AppConfirmDialog';
 import { archiveAffectedSessions, sessionMayInterrupt } from '../../../shared/sessionLifecycle';
 
 /** Desktop archive entry points share the interruption and worktree confirmation. */
-export function useArchiveFlow(sessions: readonly SessionMeta[] = [], onDismiss?: () => void): {
+export function useArchiveFlow(
+  sessions: readonly SessionMeta[] | (() => readonly SessionMeta[]) = [],
+  onDismiss?: () => void
+): {
   requestArchive: (s: SessionMeta, archived: boolean, selectionHint?: ArchiveSelectionHint, processed?: boolean) => void;
   /** 挂在组件任意位置的确认框节点 */
   archiveFlowNode: React.JSX.Element | null;
@@ -41,7 +44,8 @@ export function useArchiveFlow(sessions: readonly SessionMeta[] = [], onDismiss?
     } catch (error) { applying.current.delete(session.id); report(error); setInFlight(count => count - 1); }
   }, []);
   const requestArchive = useCallback((s: SessionMeta, archived: boolean, selectionHint?: ArchiveSelectionHint, processed?: boolean): void => {
-    const affected = archiveAffectedSessions(sessions.some(row => row.id === s.id) ? sessions : [...sessions, s], s.id);
+    const list = typeof sessions === 'function' ? sessions() : sessions;
+    const affected = archiveAffectedSessions(list.some(row => row.id === s.id) ? list : [...list, s], s.id);
     const active = affected.filter(row => sessionMayInterrupt(row)).map(row => row.id);
     const hasWorktree = affected.some(row => row.worktreePath || row.worktreeGroups?.groups.length);
     if (!archived || (!active.length && !hasWorktree)) {

@@ -576,12 +576,28 @@ function CenterPanelInner({
       ...(floating ? { transform: `translate(${gesture.drag!.floating.left - rect.left}px, ${gesture.drag!.floating.top - rect.top}px) scale(${gesture.drag!.scale})`, transformOrigin: '0 0', zIndex: 8 } : {})
     };
   };
+  const stableContentStyleRef = useRef<Partial<Record<CenterPaneSlot, React.CSSProperties>>>({});
   const contentStyleFor = (slot: CenterPaneSlot): React.CSSProperties | undefined => {
     const style = styleFor(slot);
-    if (fullscreenSlot != null && slot !== fullscreenSlot) return { ...style, display: 'none' };
-    return gesture.drag && gesture.drag.slot === slot
-      ? { ...style, background: 'var(--surface-canvas)', borderRadius: 'var(--radius-card)', boxShadow: 'var(--shadow-card)' }
-      : style;
+    const next: React.CSSProperties | undefined = fullscreenSlot != null && slot !== fullscreenSlot
+      ? { ...style, display: 'none' }
+      : gesture.drag && gesture.drag.slot === slot
+        ? { ...style, background: 'var(--surface-canvas)', borderRadius: 'var(--radius-card)', boxShadow: 'var(--shadow-card)' }
+        : style;
+    if (!next) {
+      delete stableContentStyleRef.current[slot];
+      return undefined;
+    }
+    const prev = stableContentStyleRef.current[slot];
+    if (prev) {
+      const prevKeys = Object.keys(prev) as Array<keyof React.CSSProperties>;
+      const nextKeys = Object.keys(next) as Array<keyof React.CSSProperties>;
+      if (prevKeys.length === nextKeys.length && nextKeys.every(key => prev[key] === next[key])) {
+        return prev;
+      }
+    }
+    stableContentStyleRef.current[slot] = next;
+    return next;
   };
 
   // 会话视图槽位：该会话显示在哪个 pane（null=不显示）；单开模式保持原

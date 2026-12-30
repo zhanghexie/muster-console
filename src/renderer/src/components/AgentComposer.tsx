@@ -23,7 +23,7 @@ import { useComposerMenus } from './agentComposer/useComposerMenus';
 import { useComposerSlashMenu } from './agentComposer/useComposerSlashMenu';
 import { useComposerCommands } from './agentComposer/useComposerCommands';
 import type { useComposerSessionActions } from './agentComposer/useComposerSessionActions';
-import { useSessionStore, useWorkspaceStore, useUiActionsStore } from '../store';
+import { useSessionQuery, useSessionSelector, useWorkspaceStore, useUiActionsStore } from '../store';
 import { isWebGateway } from '../webGatewayEnvironment';
 import { useComposerSubmit } from './agentComposer/useComposerSubmit';
 import { useComposerModelMention } from './agentComposer/useComposerModelMention';
@@ -116,10 +116,10 @@ function AgentComposerInner({
   chatStatus
 }: InputProps): React.JSX.Element {
   const { t } = useTranslation();
-  const { sessions } = useSessionStore();
+  const sessionQuery = useSessionQuery();
   const { workspaces } = useWorkspaceStore();
   const { requestOpenWorkspaceFile, requestShowWorkspace } = useUiActionsStore();
-  const receiverRuntime = sessions.find(s => s.id === sessionId)?.runtime;
+  const receiverRuntime = useSessionSelector(sessionId, s => s?.runtime);
   const objectsAvailable = !creation && !isWebGateway() && (surfaceKind === 'dispatch' || !!receiverRuntime &&
     (!isChatRuntimeId(receiverRuntime) || getChatCapabilities(receiverRuntime).hostToolsAvailable !== false));
   const draftBucket = creation ? null : draftKey ?? workspaceId;
@@ -150,7 +150,7 @@ function AgentComposerInner({
       notifyComposerError(t('新建任务尚无可校验的接收会话，请重新选择文件引用或在会话创建后引用对象'));
       return false;
     }
-    if (composerObjectReferences(text).some(item => (item.reference.kind !== 'file' && !objectsAvailable) || !validateComposerObjectReference(item.reference, workspaceId, sessions, workspaces))) {
+    if (composerObjectReferences(text).some(item => (item.reference.kind !== 'file' && !objectsAvailable) || !validateComposerObjectReference(item.reference, workspaceId, sessionQuery.getSessions(), workspaces))) {
       notifyComposerError(t('引用已失效或接收者无法读取，请移除或重新选择'));
       return false;
     }
@@ -520,7 +520,7 @@ function AgentComposerInner({
               onNoteTokenClick={onNoteTokenClick}
               onNoteTokenDelete={onNoteTokenDelete}
               onModelTokenClick={modelMention.open}
-              onObjectTokenClick={reference => { void navigateComposerObjectReference(reference, workspaceId, sessions, {
+              onObjectTokenClick={reference => { void navigateComposerObjectReference(reference, workspaceId, sessionQuery.getSessions(), {
                 workspaces, openFile: requestOpenWorkspaceFile, showWorkspace: requestShowWorkspace
               }).catch(error => notifyComposerError(String(error))); }}
             />

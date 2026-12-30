@@ -19,6 +19,8 @@ import { AppLogo } from '../components/AppLogo';
 import { getChatCapabilities } from '../../../shared/agentRuntimeCapabilities';
 
 const EMPTY_HARNESS = { on: false, injections: [] as const };
+const NOOP_UNSUBSCRIBE = (): void => {};
+const NOOP_SUBSCRIBE = (): (() => void) => NOOP_UNSUBSCRIBE;
 export interface AgentPaneControl { on: boolean; toggle: () => void }
 
 function AgentChatViewInner(props: {
@@ -44,13 +46,23 @@ function AgentChatViewInner(props: {
   const liveSurface = useAgentSessionSurface({ sessionId, visible, runtimeId, variant: props.variant });
   const { surface, replayKey } = useSessionReplay(liveSurface);
   // 壳只关心空态边沿；正文增量与 busy/context 更新由 ChatSurfaceView 自己订阅。
-  const getEmpty = useCallback(() => surface.getSnapshot().messages.length === 0, [surface]);
-  const empty = useSyncExternalStore(surface.subscribe, getEmpty);
+  // 保活隐藏态冻结订阅，避免后台流式会话持续唤醒所有隐藏壳。
+  const emptyFrozenRef = useRef<{ surface: typeof surface; value: boolean } | null>(null);
+  const getEmpty = useCallback(() => {
+    if (visible) return surface.getSnapshot().messages.length === 0;
+    if (emptyFrozenRef.current && emptyFrozenRef.current.surface === surface) {
+      return emptyFrozenRef.current.value;
+    }
+    const initial = surface.getSnapshot().messages.length === 0;
+    emptyFrozenRef.current = { surface, value: initial };
+    return initial;
+  }, [visible, surface]);
+  const empty = useSyncExternalStore(visible ? surface.subscribe : NOOP_SUBSCRIBE, getEmpty);
+  if (visible) emptyFrozenRef.current = { surface, value: empty };
 
-  const harnessView = useSyncExternalStore(
-    surface.harness?.subscribe ?? (() => () => void 0),
-    () => surface.harness?.get() ?? EMPTY_HARNESS
-  );
+  const harnessSubscribe = surface.harness?.subscribe ?? NOOP_SUBSCRIBE;
+  const getHarness = useCallback(() => surface.harness?.get() ?? EMPTY_HARNESS, [surface.harness]);
+  const harnessView = useSyncExternalStore(harnessSubscribe, getHarness);
   const harnessOn = harnessView.on;
   const canRecordRequests = getChatCapabilities(runtimeId ?? '').modelRequests === true;
   const toggleHarness = useCallback(() => surface.actions.setHarnessOn?.(!harnessOn), [surface.actions.setHarnessOn, harnessOn]);
@@ -133,6 +145,7 @@ function AgentChatViewInner(props: {
         onLocalCommand={onLocalCommand}
         findEnabled={visible}
         interactionActive={visible}
+        live={visible}
       />
     </div>
   );

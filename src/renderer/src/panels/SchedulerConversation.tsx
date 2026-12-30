@@ -10,7 +10,7 @@ import { resolveAppearance } from '../../../shared/resolvedAppearance';
 import { getResolvedAppearance, getTheme, subscribeAppearance } from '../theme';
 import { useWorkspaceAccentVersion } from '../useWorkspaceAccents';
 import { workspaceAvatarImageSrc, workspaceIconUrl } from '../workspaceIcons';
-import { useSessionStore, useWorkspaceStore } from '../store';
+import { useSessionQuery, useWorkspaceStore } from '../store';
 import { AppLogo } from '../components/AppLogo';
 import { ChatSurfaceView } from '../chatSurface/ChatSurfaceView';
 
@@ -55,7 +55,7 @@ type ConversationProps = Pick<React.ComponentProps<typeof ChatSurfaceView>,
 
 export function SchedulerConversation({ workspace, surface, ...view }: ConversationProps): React.JSX.Element {
   const { t } = useTranslation();
-  const { sessions, activeId } = useSessionStore();
+  const sessionQuery = useSessionQuery();
   const { workspaces } = useWorkspaceStore();
   const empty = useSyncExternalStore(surface.subscribe, () => surface.getSnapshot().messages.length === 0);
   const onLocalCommand = useCallback((kind: 'status' | 'statusVerbose' | 'stop' | 'help' | 'bind' | 'unbind'): void => {
@@ -75,7 +75,8 @@ export function SchedulerConversation({ workspace, surface, ...view }: Conversat
       echo?.(t('请在已授权的 Channel 对话中使用 /bind 或 /unbind 选择远程会话。'));
       return;
     }
-    const terminals = sessions
+    const activeId = sessionQuery.getActiveId();
+    const terminals = sessionQuery.getSessions()
       .filter(s => s.type === 'terminal' && s.workspaceId === surface.sessionId)
       .map(s => ({
         name: s.name,
@@ -99,7 +100,7 @@ export function SchedulerConversation({ workspace, surface, ...view }: Conversat
       agentMode: mode ?? 'default',
       terminals
     }, kind === 'statusVerbose' ? 'verbose' : 'brief'));
-  }, [workspace?.name, workspaces.length, sessions, activeId, surface, t]);
+  }, [workspace?.name, workspaces.length, sessionQuery, surface, t]);
 
   return (
     <ChatSurfaceView

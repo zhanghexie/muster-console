@@ -20,7 +20,7 @@ import React, {
 import { useTranslation } from 'react-i18next';
 import { localizeKnowledgeHostText } from '../../../shared/knowledgeDisplayText';
 import { localizeGuiHostError } from '../../../shared/guiHostError';
-import type { ChatImageAttachment, ChatMessage } from '../../../shared/types';
+import type { ChatImageAttachment, ChatMessage, SessionMeta } from '../../../shared/types';
 import type { GuiChatMessage } from '../../../shared/guiWorker';
 import type {
   ChatModelSelection,
@@ -49,7 +49,7 @@ import { guiSkillTargetForRuntime } from '../../../shared/capabilityManagement';
 import { guiPermissionOptions } from '../../../shared/guiPermissionOptions';
 import { NativeSessionConfigControl } from '../components/NativeSessionConfig';
 import { useSessionPermissionConfiguration } from '../components/PermissionConfiguration';
-import { useRuntimesStore, useSessionStore, useUiActionsStore, useWorkspaceStore } from '../store';
+import { useActiveSessionId, useRuntimesStore, useSessionQuery, useSessionSelector, useUiActionsStore, useWorkspaceStore } from '../store';
 import { handleChatFileLink } from './onFileLink';
 import { ChatLinkBoundary } from './ChatLinkBoundary';
 import type { SessionNotesHost } from './useSessionNotes';
@@ -68,6 +68,63 @@ import { IconChevronDown } from '../components/icons';
 import { usePollingQuery } from '../hooks/usePollingQuery';
 import { canAttemptSessionEventWriteRecovery, sessionEventWriteGuidance, sessionEventWriteTitle } from '../../../shared/sessionEventWriteFault';
 import { showTip } from '../tips';
+
+const NOOP_UNSUBSCRIBE = (): void => {};
+const NOOP_SUBSCRIBE = (): (() => void) => NOOP_UNSUBSCRIBE;
+
+/** ChatSurfaceView 仅消费的冷会话字段切片：屏蔽 liveStatus/lifecycle/lastUsedAt 等高频心跳。 */
+interface ChatSurfaceSessionSlice {
+  archived?: boolean;
+  hidden?: boolean;
+  eventWriteFault?: SessionMeta['eventWriteFault'];
+  runtime?: SessionMeta['runtime'];
+  name?: string;
+  configurePermissions?: boolean;
+  piModeId?: string;
+  cwd?: string;
+  sourceRoot?: SessionMeta['sourceRoot'];
+  extensionSkillNames?: string;
+  extensionTask?: boolean;
+}
+
+function selectChatSurfaceSession(session: SessionMeta | undefined): ChatSurfaceSessionSlice | undefined {
+  if (!session) return undefined;
+  return {
+    archived: session.archived,
+    hidden: session.hidden,
+    eventWriteFault: session.eventWriteFault,
+    runtime: session.runtime,
+    name: session.name,
+    configurePermissions: session.configurePermissions,
+    piModeId: session.piModeId,
+    cwd: session.cwd,
+    sourceRoot: session.sourceRoot,
+    extensionSkillNames: session.meta?.extensionSkillNames,
+    extensionTask: !!session.meta?.extensionTask
+  };
+}
+
+function sameChatSurfaceSession(
+  a: ChatSurfaceSessionSlice | undefined,
+  b: ChatSurfaceSessionSlice | undefined
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.archived === b.archived &&
+    a.hidden === b.hidden &&
+    a.eventWriteFault === b.eventWriteFault &&
+    a.runtime === b.runtime &&
+    a.name === b.name &&
+    a.configurePermissions === b.configurePermissions &&
+    a.piModeId === b.piModeId &&
+    a.cwd === b.cwd &&
+    a.sourceRoot?.rootId === b.sourceRoot?.rootId &&
+    a.sourceRoot?.path === b.sourceRoot?.path &&
+    a.extensionSkillNames === b.extensionSkillNames &&
+    a.extensionTask === b.extensionTask
+  );
+}
 
 function BackgroundTurnDetails({ turnId, read, active, cwd, onFileLink }: {
   turnId: string;
@@ -126,21 +183,35 @@ export function ChatSurfaceView(props: {
   const replaying = props.replayKey !== undefined;
   const transcriptId = replaying ? `replay:${props.replayKey}:${surface.sessionId}` : surface.sessionId;
   const caps = surface.caps;
-  const snap = useSyncExternalStore(surface.subscribe, surface.getSnapshot);
-  // 冻结：面板退出动画期间渲染最后一份实况（不跟流），回实况时自动续上
-  const frozenRef = useRef(snap);
-  if (props.live !== false) frozenRef.current = snap;
-  const s = props.live === false ? frozenRef.current : snap;
+  const live = props.live !== false;
+  // 冻结：保活隐藏与退场动画期间退订 surface，渲染最后一份实况（不再跟流唤醒 React），
+  // 切回可见时同步读最新快照并恢复订阅。
+  const frozenRef = useRef<{ surface: ChatSurface; snap: ChatSurfaceSnapshot } | null>(null);
+  const subscribeSurface = live ? surface.subscribe : NOOP_SUBSCRIBE;
+  const getSurfaceSnapshot = useCallback(() => {
+    if (live) return surface.getSnapshot();
+    if (frozenRef.current && frozenRef.current.surface === surface) return frozenRef.current.snap;
+    const initial = surface.getSnapshot();
+    frozenRef.current = { surface, snap: initial };
+    return initial;
+  }, [live, surface]);
+  const s = useSyncExternalStore(subscribeSurface, getSurfaceSnapshot);
+  if (live) frozenRef.current = { surface, snap: s };
 
   const store = useUiActionsStore();
   const { workspaces } = useWorkspaceStore();
-  const { sessions, activeId } = useSessionStore();
+  const sessionQuery = useSessionQuery();
   const { runtimes } = useRuntimesStore();
   const { t } = useTranslation();
   const gui = caps.surfaceKind === 'gui-session';
+  const dispatchActiveSessionId = useActiveSessionId(!gui && live);
   const interrupted = useInterruptedTurnGuard(surface, props.live !== false && props.interactionActive !== false && !props.disabled);
   const avatarWorkspace = props.workspaceId ? workspaces.find((w) => w.id === props.workspaceId) : undefined;
-  const avatarSession = sessions.find((session) => session.id === surface.sessionId);
+  const avatarSession = useSessionSelector(
+    gui ? surface.sessionId : undefined,
+    selectChatSurfaceSession,
+    sameChatSurfaceSession
+  );
   const writeFault = gui && !replaying && !avatarSession?.archived ? avatarSession?.eventWriteFault : undefined;
   const busy = s.busy && !writeFault;
   const composerDisabled = props.disabled || !!writeFault;
@@ -167,7 +238,7 @@ export function ChatSurfaceView(props: {
   };
   const canSwitchHarness = gui && !writeFault && !replaying && !isWebGateway() && props.remindersEnabled !== false &&
     !!avatarWorkspace && !!avatarSession && !avatarSession.archived && !avatarSession.hidden;
-  const encodedSkillNames = avatarSession?.meta?.extensionSkillNames;
+  const encodedSkillNames = avatarSession?.extensionSkillNames;
   const extensionSkillNames = useMemo(() => extensionSkillNamesFromMeta(encodedSkillNames), [encodedSkillNames]);
   const avatarRuntime = avatarSession?.runtime ? runtimes.find((runtime) => runtime.id === avatarSession.runtime) : undefined;
   // 全表心跳/后台会话状态不改变本会话头像；依赖只包含实际展示字段。
@@ -224,7 +295,14 @@ export function ChatSurfaceView(props: {
     const wrap = composerWrapRef.current;
     const root = surfaceNode;
     if (!wrap || !root) return;
-    const apply = (): void => syncChatSurfaceLayout(root);
+    let lastWidth = -1;
+    const apply = (): void => {
+      const width = wrap.offsetWidth;
+      const skipScrollbar = width === lastWidth;
+      lastWidth = width;
+      if (skipScrollbar) syncChatSurfaceLayout(root, { wrap, skipScrollbar: true });
+      else syncChatSurfaceLayout(root);
+    };
     apply();
     const ro = new ResizeObserver(apply);
     ro.observe(wrap);
@@ -262,7 +340,7 @@ export function ChatSurfaceView(props: {
     messages: transcriptMessages as ChatMessage[],
     historyIncomplete: !!s.page && s.page.total > s.messages.length,
     messageSlots: s.page?.slots,
-    sessions,
+    sessionQuery,
     runtimes,
     surfaceEl: surfaceNode
   });
@@ -291,12 +369,12 @@ export function ChatSurfaceView(props: {
     (href: string) => {
       void handleChatFileLink(href, {
         cwd: props.cwd,
-        requestOpenWorkspaceFile: args => requestOpenWorkspaceFile({ ...args, scope: 'session', ownerWorkspaceId: props.workspaceId, ownerSessionId: gui ? surface.sessionId : activeId ?? undefined }),
+        requestOpenWorkspaceFile: args => requestOpenWorkspaceFile({ ...args, scope: 'session', ownerWorkspaceId: props.workspaceId, ownerSessionId: gui ? surface.sessionId : sessionQuery.getActiveId() ?? undefined }),
         flashTip,
         t
       });
     },
-    [props.cwd, props.workspaceId, gui, surface.sessionId, activeId, requestOpenWorkspaceFile, flashTip, t]
+    [props.cwd, props.workspaceId, gui, surface.sessionId, sessionQuery, requestOpenWorkspaceFile, flashTip, t]
   );
 
   // 模型绑定：GUI=GuiChatMessage 全量语义；调度=ChatMessage 原生 + 链接化
@@ -589,6 +667,28 @@ export function ChatSurfaceView(props: {
     disabled: props.disabled || props.live === false || permissionConfiguration.saving,
     onChange: onPermissionChange
   } : undefined, [gui, nativeSettings, permissionConfiguration.enabled, permissionConfiguration.saving, props.disabled, props.live, onPermissionChange]);
+  const nativeSettingsConfig = useMemo(() => ({
+    enabled: permissionConfiguration.enabled,
+    disabled: permissionConfiguration.saving,
+    onChange: onPermissionChange
+  }), [permissionConfiguration.enabled, permissionConfiguration.saving, onPermissionChange]);
+  const nativeSettingsNode = useMemo(() => nativeSettings ? (
+    <NativeSessionConfigControl
+      key={surface.sessionId}
+      sessionId={surface.sessionId}
+      busy={busy}
+      disabled={composerDisabled || props.live === false}
+      configuration={nativeSettingsConfig}
+    />
+  ) : undefined, [nativeSettings, surface.sessionId, busy, composerDisabled, props.live, nativeSettingsConfig]);
+  const resolvedWorkerRoutingScope = useMemo(
+    () => (props.remindersEnabled === false || isWebGateway()
+      ? undefined
+      : gui
+        ? workerRoutingScopeForSession(avatarWorkspace, avatarSession)
+        : s.status?.workerRoutingScope ?? workerRoutingScope(avatarWorkspace)),
+    [props.remindersEnabled, gui, avatarWorkspace, avatarSession, s.status?.workerRoutingScope]
+  );
   // reminders 作为 AgentComposer 的 prop 参与 React.memo 浅比较：内联 JSX 每次父渲染都新建引用，
   // message-only 更新（新 snapshot）会让 Composer 白渲染一次。缓存 element，回调经 ref 转发，
   // 依赖只含稳定项，避免被 transcriptMessages 派生的 openReminderSource 反复击穿。
@@ -603,20 +703,15 @@ export function ChatSurfaceView(props: {
     <SessionComposer
       workspaceId={props.workspaceId ?? surface.sessionId}
       sessionId={gui ? surface.sessionId : undefined}
-      workerRoutingScope={props.remindersEnabled === false || isWebGateway() ? undefined : gui
-        ? workerRoutingScopeForSession(avatarWorkspace, avatarSession)
-        : s.status?.workerRoutingScope ?? workerRoutingScope(avatarWorkspace)}
+      workerRoutingScope={resolvedWorkerRoutingScope}
       reminders={remindersNode}
       requestRecordingShortcut={requestShortcut}
       permissionConfiguration={permissionControl}
-      nativeSettings={nativeSettings ? <NativeSessionConfigControl key={surface.sessionId}
-        sessionId={surface.sessionId} busy={busy} disabled={composerDisabled || props.live === false}
-        configuration={{ enabled: permissionConfiguration.enabled, disabled: permissionConfiguration.saving,
-          onChange: enabled => void permissionConfiguration.change(enabled) }} /> : undefined}
+      nativeSettings={nativeSettingsNode}
       draftKey={caps.draftKey}
       interactionActive={props.interactionActive !== false && props.live !== false && !props.disabled}
       extensionSkillNames={extensionSkillNames}
-      extensionTask={!!avatarSession?.meta?.extensionTask}
+      extensionTask={!!avatarSession?.extensionTask}
       surfaceKind={caps.surfaceKind}
       harnessId={gui && avatarSession?.runtime
         ? avatarSession.runtime === 'pi' ? 'muster-core'
@@ -669,7 +764,9 @@ export function ChatSurfaceView(props: {
     />
   );
 
-  const forkProps = caps.fork && forkAction && !s.busy && !writeFault ? { onFork } : {};
+  // onFork 保持跨 busy 稳定，由 ChatTranscript（busyRef 守卫 + CSS data-busy="1" 隐藏）处理
+  // 忙态屏蔽，避免回合起止翻转 onFork 击穿全部可见行 rowCacheRef。
+  const forkProps = caps.fork && forkAction && !writeFault ? { onFork } : {};
   const editAbortedProps = recallAbortedAction && !s.busy && !writeFault ? { onEditAborted } : {};
   const notesHost = props.notesHost;
   const notesEnabled = !!(caps.notes && notesHost);
@@ -688,9 +785,9 @@ export function ChatSurfaceView(props: {
         }
       : {};
   let background: React.ReactNode = null;
-  if (!gui && snap.busy && snap.schedulerBackground) {
+  if (!gui && s.busy && s.schedulerBackground) {
     const read = surface.actions.readBackgroundTurn;
-    const turnId = snap.schedulerBackgroundTurnId;
+    const turnId = s.schedulerBackgroundTurnId;
     const summary = <><ToolActivityIcon active />
       <strong>{t('调度正在后台处理')}</strong><span className="tool-lite-detail">{t('新消息会排队')}</span>
     </>;
@@ -788,7 +885,7 @@ export function ChatSurfaceView(props: {
         <p role="alert">{localizeKnowledgeHostText(localizeGuiHostError(s.historyError))}</p>
         {surface.actions.retryHistory && <button type="button" className="ui-btn tiny" onClick={surface.actions.retryHistory}>{t('重新读取历史')}</button>}
       </div> : null}
-      <ChatLinkBoundary cwd={props.cwd} workspaceId={props.workspaceId} sessionId={gui ? surface.sessionId : activeId ?? undefined}
+      <ChatLinkBoundary cwd={props.cwd} workspaceId={props.workspaceId} sessionId={gui ? surface.sessionId : dispatchActiveSessionId ?? undefined}
         active={props.interactionActive !== false && props.live !== false && !props.disabled}
         onFileLink={onFileLink} flashTip={flashTip} showWorkspace={store.requestShowWorkspace}>
         {gui ? <TurnSnapshotVisibilityProvider owner={{ kind: 'gui', id: surface.sessionId }} messages={transcriptMessages as readonly GuiChatMessage[]}
