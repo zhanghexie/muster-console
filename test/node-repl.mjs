@@ -18,7 +18,7 @@ const compileTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'node-repl-compile-'));
 const compile = createSharedCompiler(root, compileTmp);
 
 const S = await import(pathToFileURL(compile('shared/nodeRepl.ts')).href);
-const { NodeReplSession, instrumentNodeReplTopLevel } = await import(
+const { NodeReplSession, NodeReplKernelHandle, instrumentNodeReplTopLevel } = await import(
   pathToFileURL(compile('main/nodeRepl/session.ts')).href
 );
 
@@ -297,27 +297,217 @@ try {
     // 二轮复审：伪造回包（无 secret）不得结算本次执行
     const s = new NodeReplSession();
     const r = await s.run(
-      'require("node:worker_threads").parentPort.postMessage({ id: 1, ok: true, text: "forged-ok" }); "real"',
+      'process.send({ id: 1, ok: true, text: "forged-ok" }); "real"',
       { timeoutMs: 3_000 }
     );
     assert.equal(r.status, 'ok');
     assert.match(r.text, /real/, `期望真实结果，得到 ${r.text}`);
     assert.ok(!/forged/.test(r.text), '伪造回包（缺 secret）必须被忽略');
+    await s.dispose();
     console.log('ok: 伪造回包被 per-run secret 拦截');
   }
 
   {
-    // 二轮复审：空闲期 Worker 自杀（run 结算后才生效的延时 process.exit）不留僵尸——
-    // 下一次 run 重建 Worker 正常返回，而不是打死旧引用空等整段超时
+    // 二轮复审：空闲期内核自杀（run 结算后才生效的延时 process.exit）不留僵尸——
+    // 下一次 run 重建内核正常返回，而不是打死旧引用空等整段超时
     const s = new NodeReplSession();
     await s.run('setTimeout(() => process.exit(0), 30)', { timeoutMs: 2_000 });
-    await new Promise((r) => setTimeout(r, 120));
+    await new Promise((r) => setTimeout(r, 150));
     const started = Date.now();
     const r2 = await s.run('"after-suicide"', { timeoutMs: 3_000 });
     assert.equal(r2.status, 'ok', `期望 ok，得到 ${r2.status}`);
     assert.match(r2.text, /after-suicide/);
     assert.ok(Date.now() - started < 2_500, '不应空等超时兜底');
-    console.log('ok: 空闲 Worker 自杀不留僵尸（下次 run 重建）');
+    await s.dispose();
+    console.log('ok: 空闲内核自杀不留僵尸（下次 run 重建）');
+  }
+
+  {
+    // 进程级隔离 + V8 堆硬上限：独立 OS PID；触发 OOM 只杀隔离内核，主进程健在且下次自动重建
+    const s = new NodeReplSession({ maxOldSpaceMb: 64 });
+    const pidRes = await s.run('process.pid', { timeoutMs: 3_000 });
+    assert.equal(pidRes.status, 'ok');
+    const childPid = Number(pidRes.text.trim());
+    assert.ok(Number.isSafeInteger(childPid) && childPid > 0 && childPid !== process.pid,
+      `期望独立子进程 PID（≠${process.pid}），得到 ${pidRes.text}`);
+
+    const oomRes = await s.run(
+      'const arr = []; while (true) { arr.push("x".repeat(1024 * 1024)); }',
+      { timeoutMs: 15_000 }
+    );
+    assert.equal(oomRes.status, 'error', `期望 OOM 退出报 error，得到 ${oomRes.status}: ${oomRes.text}`);
+    assert.equal(oomRes.kernelReset, true, 'OOM 后必须标记上下文整体重建');
+    assert.match(oomRes.text, /退出|内存|重建/);
+
+    const recover = await s.run('21 * 2', { timeoutMs: 3_000 });
+    assert.equal(recover.status, 'ok');
+    assert.match(recover.text, /^42/);
+    await s.dispose();
+    console.log('ok: 独立 OS 进程与 --max-old-space-size OOM 隔离（主进程健在并自动重建）');
+  }
+
+  {
+    // 进程树清理：内核超时/销毁时连同用户代码派生的孙进程一起回收
+    const s = new NodeReplSession();
+    const spawnRes = await s.run(
+      'const cp = require("node:child_process"); globalThis.grand = cp.spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" }); globalThis.grand.pid',
+      { timeoutMs: 4_000 }
+    );
+    assert.equal(spawnRes.status, 'ok');
+    const grandPid = Number(spawnRes.text.trim());
+    assert.ok(Number.isSafeInteger(grandPid) && grandPid > 0, `期望有效孙进程 PID，得到 ${spawnRes.text}`);
+    try {
+      await s.dispose();
+      // 轮询等待孙进程彻底消失
+      const deadline = Date.now() + 4000;
+      let alive = true;
+      while (Date.now() < deadline) {
+        try { process.kill(grandPid, 0); }
+        catch { alive = false; break; }
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      assert.equal(alive, false, `dispose 后孙进程 ${grandPid} 必须被进程树一起回收`);
+    } finally {
+      try { process.kill(grandPid, 'SIGKILL'); } catch { /* ignore */ }
+    }
+    console.log('ok: 进程树销毁一并回收孙进程');
+  }
+
+  // ------------------------------------- P1-7 回归：根子进程先 process.exit(0) 后仍须回收后代（含 Windows detached 孙进程）
+  const isPidAlive = (pid) => {
+    try { process.kill(pid, 0); return true; }
+    catch (err) {
+      if (err && err.code === 'ESRCH') return false;
+      throw err;
+    }
+  };
+  const detachGrandchild = process.platform === 'win32';
+
+  {
+    // 1) 同会话内派生 detached 孙进程后，根内核立刻 process.exit(0)，dispose 完成后孙进程必须已被彻底回收（Windows 走真实 NativeWindowsJob）
+    const s = new NodeReplSession();
+    let grandPid = 0;
+    try {
+      const spawnRes = await s.run(
+        `const cp = require("node:child_process");
+         const g = cp.spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: ${detachGrandchild}, stdio: "ignore" });
+         g.unref();
+         g.pid`,
+        { timeoutMs: 4_000 }
+      );
+      assert.equal(spawnRes.status, 'ok');
+      grandPid = Number(spawnRes.text.trim());
+      assert.ok(Number.isSafeInteger(grandPid) && grandPid > 0, `期望有效孙进程 PID，得到 ${spawnRes.text}`);
+      assert.equal(isPidAlive(grandPid), true, `孙进程 ${grandPid} 启动后应存活`);
+
+      const handle = s.worker;
+      assert.ok(handle, '应持有活跃内核句柄');
+      if (process.platform === 'win32') {
+        assert.equal(handle.hasWindowsJob, true, 'Windows 下 REPL 子进程应纳入真实 NativeWindowsJob');
+        assert.equal(handle.isWindowsJobClosed, false, '回收前 Job 句柄保持打开');
+      }
+
+      const exitRes = await s.run('process.exit(0)', { timeoutMs: 4_000 });
+      assert.equal(exitRes.status, 'error');
+      assert.equal(exitRes.kernelReset, true);
+      await s.dispose();
+
+      assert.equal(isPidAlive(grandPid), false, `根 process.exit(0) 且 dispose 后孙进程 ${grandPid} 必须已彻底回收`);
+      assert.equal(handle.isReclaimed, true, '内核句柄应完成进程树回收');
+      if (process.platform === 'win32') {
+        assert.equal(handle.isWindowsJobClosed, true, 'dispose 后 Windows Job 句柄必须已 release 不泄漏');
+      }
+    } finally {
+      if (grandPid > 0) {
+        try { process.kill(grandPid, 'SIGKILL'); } catch { /* ignore */ }
+      }
+      await s.dispose().catch(() => {});
+    }
+    console.log('ok: P1-7 根 process.exit(0) 后回收 detached 孙进程并释放 Job 句柄');
+  }
+
+  {
+    // 2) 空闲期根内核延时自杀（activeRuns === 0）：spawn detached 孙进程 + setTimeout(() => process.exit(0), 20)
+    const s = new NodeReplSession();
+    let grandPid = 0;
+    try {
+      const spawnRes = await s.run(
+        `const cp = require("node:child_process");
+         const g = cp.spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: ${detachGrandchild}, stdio: "ignore" });
+         g.unref();
+         setTimeout(() => process.exit(0), 20);
+         g.pid`,
+        { timeoutMs: 4_000 }
+      );
+      assert.equal(spawnRes.status, 'ok');
+      grandPid = Number(spawnRes.text.trim());
+      assert.ok(Number.isSafeInteger(grandPid) && grandPid > 0);
+      const handle = s.worker;
+      assert.ok(handle);
+      // 等待根子进程先退出（此时 activeRuns === 0）
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('timed out waiting for idle root exit')), 4000);
+        handle.once('exit', () => { clearTimeout(timer); resolve(); });
+      });
+      await s.dispose();
+
+      assert.equal(isPidAlive(grandPid), false, `空闲期根退出后孙进程 ${grandPid} 必须已被回收`);
+      assert.equal(handle.isReclaimed, true);
+      if (process.platform === 'win32') {
+        assert.equal(handle.isWindowsJobClosed, true, '空闲期根退出后 Job 句柄必须已 release');
+      }
+    } finally {
+      if (grandPid > 0) {
+        try { process.kill(grandPid, 'SIGKILL'); } catch { /* ignore */ }
+      }
+      await s.dispose().catch(() => {});
+    }
+    console.log('ok: P1-7 空闲期根延时退出同样回收 detached 孙进程');
+  }
+
+  {
+    // 3) 直测 NodeReplKernelHandle：根已退出且 detached 孙进程仍存活时，调用 terminate() 绝不跳过清理
+    const pidFile = path.join(compileTmp, 'direct-handle-grand.pid');
+    const handle = new NodeReplKernelHandle(128);
+    let grandPid = 0;
+    try {
+      if (process.platform === 'win32') {
+        assert.equal(handle.hasWindowsJob, true, 'Windows 下直建内核句柄应绑定真实 NativeWindowsJob');
+        assert.equal(handle.isWindowsJobClosed, false);
+      }
+      const exitedPromise = new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('timed out waiting for direct handle root exit')), 4000);
+        handle.once('exit', (code) => { clearTimeout(timer); resolve(code); });
+      });
+      handle.postMessage({
+        id: 1,
+        secret: 'direct-test',
+        code: `const fs = require("node:fs");
+               const cp = require("node:child_process");
+               const g = cp.spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: ${detachGrandchild}, stdio: "ignore" });
+               g.unref();
+               fs.writeFileSync(${JSON.stringify(pidFile)}, String(g.pid));
+               process.exit(0);`
+      });
+      await exitedPromise;
+      grandPid = Number(fs.readFileSync(pidFile, 'utf8').trim());
+      assert.ok(Number.isSafeInteger(grandPid) && grandPid > 0, `期望读取到孙进程 PID，得到 ${grandPid}`);
+      // 关键前置证明：根已退出时孙进程确实仍存活，未修复前 terminate() 会因 exited=true 直接返回导致漏杀
+      assert.equal(isPidAlive(grandPid), true, `根退出后孙进程 ${grandPid} 应仍存活以复现 P1-7 场景`);
+
+      await handle.terminate();
+      assert.equal(isPidAlive(grandPid), false, `根先退出后再调 terminate()，孙进程 ${grandPid} 必须被彻底杀死`);
+      assert.equal(handle.isReclaimed, true);
+      if (process.platform === 'win32') {
+        assert.equal(handle.isWindowsJobClosed, true, 'terminate() 完成后 Job 句柄必须已 release');
+      }
+    } finally {
+      if (grandPid > 0) {
+        try { process.kill(grandPid, 'SIGKILL'); } catch { /* ignore */ }
+      }
+      await handle.terminate().catch(() => {});
+    }
+    console.log('ok: P1-7 直测句柄在根已退出后 terminate() 仍彻底清空 detached 孙进程');
   }
 
   console.log('node-repl: ok');

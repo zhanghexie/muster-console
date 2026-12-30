@@ -1786,6 +1786,7 @@ export const en: Record<string, string> = {
   '修改': 'Modify',
   '交互内容': 'Interactive content',
   '交互内容加载失败': 'Failed to load interactive content',
+  '交互内容无响应（已自动熔断）': 'Interactive content became unresponsive (automatically isolated)',
   '交互状态保存失败': 'Failed to save interactive state',
   '请点击或用键盘触发此操作': 'Click or use the keyboard to perform this action',
   '交互操作失败': 'Interactive action failed',
