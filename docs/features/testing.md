@@ -17,6 +17,8 @@
 
 `node test/sqlite-long-path.mjs` 验证 SQLite 长路径、共享 WAL、重开和内存库，并启动 Electron 内置 Node 覆盖同一长路径；该用例不替代 macOS/Linux 真机验收。`MUSTER_TEST_LONG_UPLOAD_PATH=1` 可让浏览器上传 E2E 使用长工作区，同时保持沙箱自身路径较短，以隔离 Git 长路径限制。
 
+在 `test/unit/node-main` 中，导入使用 Electron 的 IPC 模块时，用 `vi.mock('electron', …)` 提供所需接口。回合快照的保留与翻译用例只调用查询函数，并断言查询不会注册处理器。这样在干净环境并发运行时，两个测试不会争用同一个 Electron 下载解压目录。真实应用启动由 Electron 端到端测试覆盖。
+
 `test/unit/node-main/dev-sandbox.spec.ts` 在Windows用独立隐藏PowerShell进程持有禁止删除的真实文件句柄，验证清理被拒绝或明确记录延迟墓碑，释放后可以清理；macOS/Linux跳过此Windows专属锁例。外部进程持续持锁是系统限制，重试/重命名都失败时必须报告错误，不能返回重置成功。
 
 Electron 消息专项使用隔离应用数据和替代传输。`logical-channels.spec.ts` 验证全局 Channel、工作区绑定和远程权限，`phone-feishu-setup.spec.ts` 用专用 CLI 夹具验证旧手机来源。测试入口向各夹具传递统一截止时刻和构建加载所需的环境变量。

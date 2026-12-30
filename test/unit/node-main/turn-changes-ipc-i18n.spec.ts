@@ -2,6 +2,8 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { applyLocaleSetting } from '../../../src/shared/i18n';
 import type { AppContext } from '../../../src/main/context';
 
+vi.mock('electron', () => ({ ipcMain: { handle: vi.fn() } }));
+import { ipcMain } from 'electron';
 vi.mock('../../../src/main/turnChanges/runtime', () => ({ turnChanges: () => ({ setCollisionHandler() {} }) }));
 vi.mock('../../../src/main/agentSession/host/base', () => ({ syncEntry() {}, persistEntry() {} }));
 vi.mock('../../../src/main/turnChanges/collisions', () => ({ recordTurnFileCollision() {} }));
@@ -17,4 +19,5 @@ it('localizes unavailable review errors without changing access checks', () => {
   expect(() => listTurnReviews(ctx, null as any)).toThrow('Invalid session.');
   applyLocaleSetting('zh-CN');
   expect(() => listTurnReviews(ctx, { kind: 'gui', id: 'closed' })).toThrow('会话已关闭');
+  expect(ipcMain.handle).not.toHaveBeenCalled();
 });
