@@ -2,7 +2,7 @@
  * AgentSessionHost 横切底层：推送、日志、转写同步/落盘、看板活动信号、
  * 注入队列胶囊联动与用量元数据落盘节流。被其余 host/* 模块共用。
  */
-import type { GuiChatMessage, GuiWorkerPush } from '../../../shared/guiWorker';
+import type { GuiChatMessage, GuiMessageMetaPatch, GuiMessagePart, GuiWorkerPush } from '../../../shared/guiWorker';
 import { countInjectQueued } from '../../../shared/injectQueue';
 import type { GuiDriverConnectInput, GuiRuntimeDriver, GuiRuntimeProbeResult } from '../types';
 import type { HostCore, SessionEntry } from './internal';
@@ -52,21 +52,39 @@ export async function probeRuntime(
   }
 }
 
-export function push(host: HostCore, payload: GuiWorkerPush, toolOutputDelta?: string): void {
-  const isMessageEvent = payload.kind === 'sync' || payload.kind === 'delta' || payload.kind === 'part';
+export function push(
+  host: HostCore,
+  payload: GuiWorkerPush,
+  toolPartForStore?: Extract<GuiMessagePart, { kind: 'tool' }>
+): void {
+  const isMessageEvent =
+    payload.kind === 'sync' ||
+    payload.kind === 'delta' ||
+    payload.kind === 'part' ||
+    payload.kind === 'tool-delta' ||
+    payload.kind === 'message-meta';
   // Only message events advance the live cursor. Execution, usage and metadata
   // pushes must not create false gaps for a renderer that is recovering ranges.
   const entry = host.entries.get(payload.sessionId);
-  if (entry && !entry.closed && !entry.clearing && (payload.kind === 'delta' || payload.kind === 'part' && payload.part.kind === 'tool')) {
+  if (
+    entry &&
+    !entry.closed &&
+    !entry.clearing &&
+    (payload.kind === 'delta' || payload.kind === 'tool-delta' || (payload.kind === 'part' && payload.part.kind === 'tool'))
+  ) {
     // Accept the durable event before publishing the corresponding live event.
     const write = () => {
       if (payload.kind === 'delta') host.store.recordDelta(payload.sessionId, payload.messageId, payload.deltaKind, payload.delta);
-      else if (payload.part.kind === 'tool') host.store.recordToolPart(payload.sessionId, payload.messageId, payload.part, toolOutputDelta);
+      else if (payload.kind === 'tool-delta') {
+        if (toolPartForStore) host.store.recordToolPart(payload.sessionId, payload.messageId, toolPartForStore, payload.delta);
+      } else if (payload.part.kind === 'tool') {
+        host.store.recordToolPart(payload.sessionId, payload.messageId, payload.part);
+      }
     };
     try { write(); }
     catch (error) {
       if (!(error instanceof SessionEventFlushBackpressure)) throw error;
-      const message = entry.messages.find(item => item.id === payload.messageId);
+      const message = entry.messages?.find(item => item.id === payload.messageId);
       host.deferForEventWriteFlush(entry, error, { write, message });
       return;
     }
@@ -146,7 +164,7 @@ export function syncEntry(host: HostCore, entry: SessionEntry): void {
  * 全量，实测渲染层固定开销 3.39ms/次（主进程另有同量克隆）。part 粒度把每次的
  * payload 压到一个工具卡。消息级变化（计划卡、审批、排队、错误）仍走全量 sync。
  */
-export function syncPart(host: HostCore, entry: SessionEntry, msg: GuiChatMessage, partIndex: number, toolOutputDelta?: string): void {
+export function syncPart(host: HostCore, entry: SessionEntry, msg: GuiChatMessage, partIndex: number): void {
   const part = msg.parts[partIndex];
   if (!part) {
     // 下标对不上时先记录完整目标消息，再发布尾部投影。
@@ -160,7 +178,59 @@ export function syncPart(host: HostCore, entry: SessionEntry, msg: GuiChatMessag
     messageId: msg.id,
     partIndex,
     part
-  }, toolOutputDelta);
+  });
+}
+
+/**
+ * 运行中工具卡增量输出：IPC 只推本次追加片段（O(delta)），落盘继续复用
+ * store.recordToolPart 的 tool-output-delta 通道。
+ */
+export function syncToolDelta(
+  host: HostCore,
+  entry: SessionEntry,
+  msg: GuiChatMessage,
+  partIndex: number,
+  toolId: string,
+  delta: string
+): void {
+  if (!delta) return;
+  const part = msg.parts[partIndex];
+  if (!part || part.kind !== 'tool' || part.tool.id !== toolId) {
+    persistEntry(host, entry, [msg]);
+    syncEntry(host, entry);
+    return;
+  }
+  push(
+    host,
+    {
+      kind: 'tool-delta',
+      sessionId: entry.sessionId,
+      messageId: msg.id,
+      partIndex,
+      toolId,
+      delta
+    },
+    part
+  );
+}
+
+/**
+ * 单消息元数据局部补丁（turnChanges / engineInputRef）：替代 120 条尾部全量 sync，
+ * 显著降低每回合审阅状态跃迁（preparing/collecting/finalizing/ready）时的 IPC 序列化压力。
+ */
+export function syncMessageMeta(
+  host: HostCore,
+  entry: SessionEntry,
+  msg: GuiChatMessage,
+  patch: GuiMessageMetaPatch
+): void {
+  if (entry.eventWriteFlush) return;
+  push(host, {
+    kind: 'message-meta',
+    sessionId: entry.sessionId,
+    messageId: msg.id,
+    patch
+  });
 }
 
 export function retainEventWrite(entry: SessionEntry, changes: MessageChanges): void {

@@ -18,7 +18,7 @@ import { createSharedCompiler } from './helpers/shared-compile.mjs';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gui-part-'));
 const compile = createSharedCompiler(root, tmp);
-const { applyGuiMessagePart } = await import(pathToFileURL(compile('shared/guiWorker.ts')).href);
+const { applyGuiMessageMeta, applyGuiMessagePart, applyGuiToolOutputDelta } = await import(pathToFileURL(compile('shared/guiWorker.ts')).href);
 
 const toolPart = (id, status, output) => ({
   kind: 'tool',
@@ -89,8 +89,8 @@ const baseMessages = () => [
   );
   assert.match(
     src,
-    /export function appendToolProgress\([\s\S]*?syncPart\(host, entry, assistant, hit\)/,
-    '子代理 tool-progress 必须走 syncPart（贴工具卡，不摊进主对话）'
+    /export function appendToolProgress\([\s\S]*?syncToolDelta\(host, entry, assistant, hit, part\.tool\.id, delta\)/,
+    '子代理 tool-progress 必须走 syncToolDelta（增量追加工具输出，不再每次克隆全量 output）'
   );
   // 两条退路：挂了计划卡（消息级变化）、找不到对应工具卡（driver 违约）
   assert.match(
@@ -141,7 +141,32 @@ const baseMessages = () => [
     /this\.batcher\.flush\(\);\s*const next = applyGuiMessagePart/,
     'part 落定前必须排干 delta 队列（同消息 partIndex 定位顺序敏感）'
   );
+  assert.match(surfaceSrc, /payload\.kind === 'tool-delta'/, '必须处理 tool-delta 增量工具输出');
+  assert.match(surfaceSrc, /payload\.kind === 'message-meta'/, '必须处理 message-meta 单消息元数据补丁');
+}
+
+// ---------- 6. tool-delta 与 message-meta 增量工具函数契约 ----------
+{
+  const before = baseMessages();
+  const after = applyGuiToolOutputDelta(before, 'm-asst', 1, 't1', 'chunk-1');
+  assert.ok(after);
+  assert.equal(after[0], before[0], 'tool-delta 不应新建其他消息引用');
+  assert.equal(after[1].parts[0], before[1].parts[0], 'tool-delta 不应新建同消息其他 part 引用');
+  assert.equal(after[1].parts[1].tool.output, 'chunk-1');
+  const after2 = applyGuiToolOutputDelta(after, 'm-asst', 1, 't1', '+chunk-2');
+  assert.equal(after2[1].parts[1].tool.output, 'chunk-1+chunk-2');
+  assert.equal(applyGuiToolOutputDelta(before, 'm-asst', 1, 'wrong-id', 'x'), null, 'toolId 不匹配必须返回 null 触发 resync');
+  assert.equal(applyGuiToolOutputDelta(before, 'm-asst', 0, 't1', 'x'), null, '非工具 part 下标必须返回 null');
+  assert.equal(applyGuiToolOutputDelta(before, 'missing', 1, 't1', 'x'), null, '消息不存在必须返回 null');
+
+  const metaPatch = { turnChanges: { id: 'tc-1', state: 'ready', files: [], warnings: [] } };
+  const withMeta = applyGuiMessageMeta(before, 'm-asst', metaPatch);
+  assert.ok(withMeta);
+  assert.equal(withMeta[0], before[0], 'message-meta 只更新目标消息');
+  assert.equal(withMeta[1].turnChanges, metaPatch.turnChanges);
+  assert.equal(applyGuiMessageMeta(withMeta, 'm-asst', metaPatch), withMeta, '相同引用补丁不重建数组');
+  assert.equal(applyGuiMessageMeta(before, 'missing', metaPatch), null, '缺失目标消息返回 null 触发 resync');
 }
 
 fs.rmSync(tmp, { recursive: true, force: true });
-console.log('gui-part-push: 5 组断言全过');
+console.log('gui-part-push: 6 组断言全过');

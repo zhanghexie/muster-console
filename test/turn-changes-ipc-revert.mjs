@@ -30,7 +30,9 @@ module.require = name => {
   if (name === './runtime') return { turnChanges: () => service };
   if (name === './retention') return { latestAvailableSnapshot: async () => { throw new Error('Unexpected disk lookup'); } };
   if (name === '../agentSession/host/base') return {
-    syncEntry: (host, entry) => host.sync(entry), persistEntry: (host, entry) => host.persist(entry)
+    syncEntry: (host, entry) => host.sync(entry),
+    syncMessageMeta: (host, entry) => host.sync(entry),
+    persistEntry: (host, entry) => host.persist(entry)
   };
   if (name === './collisions') return { recordTurnFileCollision() {} };
   return require(name);

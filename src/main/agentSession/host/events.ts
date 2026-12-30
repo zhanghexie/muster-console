@@ -12,7 +12,7 @@ import { t } from '../../../shared/i18n';
 import type { GuiDriverStreamEvent, GuiRuntimeConnection } from '../types';
 import { GuiDeliveryError } from '../types';
 import { MAX_QUEUE, type HostCore, type SessionEntry } from './internal';
-import { applyInjectQueueChange, log, persistEntry, push, syncEntry, syncPart } from './base';
+import { applyInjectQueueChange, log, persistEntry, push, syncEntry, syncMessageMeta, syncPart, syncToolDelta } from './base';
 import { pushContext } from './usage';
 import { acknowledgeHostIntro, handleInjectionUpdate } from './injection';
 import { capturePlanSubmission } from './plan';
@@ -173,7 +173,7 @@ export function appendToolProgress(host: HostCore, entry: SessionEntry, toolCall
   const part = parts[hit];
   if (part.kind !== 'tool') return;
   part.tool.output = (part.tool.output ?? '') + delta;
-  syncPart(host, entry, assistant, hit, delta);
+  syncToolDelta(host, entry, assistant, hit, part.tool.id, delta);
 }
 
 const acknowledgedInputs = new WeakMap<SessionEntry, NonNullable<SessionEntry['lastTurnInput']>>();
@@ -230,7 +230,7 @@ export function handleEvent(host: HostCore, entry: SessionEntry, ev: GuiDriverSt
         const message = { ...entry.messages[index]!, engineInputRef };
         entry.messages[index] = message;
         persistEntry(host, entry, [message]);
-        syncEntry(host, entry);
+        syncMessageMeta(host, entry, message, { engineInputRef });
       } catch (error) {
         log(host, entry, 'warn', `发送原文保存失败：${(error as Error).message}`);
         push(host, { kind: 'error', sessionId: entry.sessionId, message: t('发送原文保存失败') });

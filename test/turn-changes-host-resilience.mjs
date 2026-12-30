@@ -71,9 +71,9 @@ async function checkLateOwner(kind) {
     if(kind==='entry') lateHost.entries.set(lateRow.id,{...entry,messages:[]});
     if(kind==='message') entry.messages=[];
     if(kind==='snapshot') message.turnChanges={...message.turnChanges,id:'replacement-snapshot'};
-    const before=pushes.filter(event=>event.kind==='sync').length;
+    const before=pushes.filter(event=>event.kind==='sync'||event.kind==='message-meta').length;
     releaseSave();await tracked.finish();await delay(40);
-    assert.equal(pushes.filter(event=>event.kind==='sync').length,before,'late GUI completion cannot publish after '+kind+' ownership changes');
+    assert.equal(pushes.filter(event=>event.kind==='sync'||event.kind==='message-meta').length,before,'late GUI completion cannot publish after '+kind+' ownership changes');
     if(kind==='snapshot') assert.equal(message.turnChanges.id,'replacement-snapshot','late GUI completion cannot overwrite the replacement snapshot');
   } finally {
     releaseSave();if(tracked)await tracked.finish();acceptanceService.save=save;await lateHost.close(lateRow.id);

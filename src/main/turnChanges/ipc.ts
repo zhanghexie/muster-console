@@ -3,7 +3,7 @@ import type { AppContext } from '../context';
 import { handle } from '../ipc/handle';
 import { turnChanges, turnChangesDir } from './runtime';
 import { latestAvailableSnapshot } from './retention';
-import { persistEntry, syncEntry } from '../agentSession/host/base';
+import { persistEntry, syncMessageMeta } from '../agentSession/host/base';
 import type { TurnChangeOwner, TurnChangeTarget, TurnReviewEntry } from '../../shared/turnChanges';
 import { invokeChannels, type turnDiffPayload } from '../../shared/ipcRequests';
 import { t } from '../../shared/i18n';
@@ -60,7 +60,7 @@ function resolve(ctx: AppContext, target: TurnChangeTarget) {
     const context = host.getWorkspaceContext(target.id);
     return { message, canWrite: context ? (file: string) => pathWritableInContext(file, context) : undefined, owner: `gui:${target.id}`, roots: context?.writableDirectories.map(d => d.path) ?? [entry.cwd],
       isCurrent: () => host.entries.get(target.id) === entry && !entry.closed && entry.messages.includes(message),
-      publish: () => { persistEntry(host, entry, [message]); syncEntry(host, entry); } };
+      publish: () => { persistEntry(host, entry, [message]); syncMessageMeta(host, entry, message, { turnChanges: message.turnChanges }); } };
   }
   if (target?.kind === 'dispatch') throw new Error(t('本轮改动快照不可用'));
   throw new Error(t('无效的会话'));

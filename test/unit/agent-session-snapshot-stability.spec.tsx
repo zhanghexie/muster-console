@@ -120,4 +120,74 @@ describe('GUI snapshot transcript identity', () => {
     expect(retained.error).toBe('catalog refresh failed');
     expect(retained.items[0].id).toBe('source-update');
   });
+
+  it('keeps page/slots identity stable through streaming delta, tool-delta and message-meta pushes', async () => {
+    const surface = await mount([
+      message('u1', 'run'),
+      {
+        id: 'a1',
+        role: 'assistant',
+        parts: [
+          { kind: 'text', text: 'hi' },
+          { kind: 'tool', tool: { id: 't1', name: 'bash', status: 'running', input: {}, output: '' } }
+        ],
+        ts: 2
+      }
+    ]);
+    const snap0 = surface.getSnapshot();
+    const page0 = snap0.page;
+    expect(page0).toBeTruthy();
+
+    act(() => {
+      currentApiMock().emit('agentSession:event', {
+        sessionId: surface.sessionId,
+        kind: 'delta',
+        messageId: 'a1',
+        partIndex: 0,
+        deltaKind: 'text',
+        delta: ' there'
+      });
+      currentApiMock().emit('agentSession:event', {
+        sessionId: surface.sessionId,
+        kind: 'tool-delta',
+        messageId: 'a1',
+        partIndex: 1,
+        toolId: 't1',
+        delta: 'line 1\n'
+      });
+      currentApiMock().emit('agentSession:event', {
+        sessionId: surface.sessionId,
+        kind: 'tool-delta',
+        messageId: 'a1',
+        partIndex: 1,
+        toolId: 't1',
+        delta: 'line 2\n'
+      });
+    });
+
+    await waitFor(() => {
+      const a1 = surface.getSnapshot().messages[1] as GuiChatMessage;
+      expect(a1.parts[0]).toEqual({ kind: 'text', text: 'hi there' });
+      expect(a1.parts[1]).toMatchObject({ kind: 'tool', tool: { id: 't1', output: 'line 1\nline 2\n' } });
+    });
+
+    const snap1 = surface.getSnapshot();
+    expect(snap1.page).toBe(page0);
+    expect(snap1.page?.slots).toBe(page0?.slots);
+    expect(snap1.messages[0]).toBe(snap0.messages[0]);
+
+    const tc = { id: 'snap-1', state: 'ready' as const, files: [], warnings: [] };
+    act(() => {
+      currentApiMock().emit('agentSession:event', {
+        sessionId: surface.sessionId,
+        kind: 'message-meta',
+        messageId: 'a1',
+        patch: { turnChanges: tc }
+      });
+    });
+    const snap2 = surface.getSnapshot();
+    expect(snap2.page).toBe(page0);
+    expect(snap2.messages[0]).toBe(snap0.messages[0]);
+    expect((snap2.messages[1] as GuiChatMessage).turnChanges).toBe(tc);
+  });
 });

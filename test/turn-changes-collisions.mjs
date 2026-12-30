@@ -10,7 +10,7 @@ const file=path.join(root,'src/main/turnChanges/collisions.ts');
 const compiled=ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,esModuleInterop:true}}).outputText;
 let syncs=0,persists=0;
 const module=new Module(file);
-module.require=name=>name==='../agentSession/host/base'?{syncEntry:()=>syncs++,persistEntry:()=>persists++}:name==='../../shared/i18n'?{t:(key,args={})=>key.replace(/\{\{(\w+)\}\}/g,(_,k)=>args[k]??'')}:require(name);
+module.require=name=>name==='../agentSession/host/base'?{syncEntry:()=>syncs++,syncMessageMeta:()=>syncs++,persistEntry:()=>persists++}:name==='../../shared/i18n'?{t:(key,args={})=>key.replace(/\{\{(\w+)\}\}/g,(_,k)=>args[k]??'')}:require(name);
 module._compile(compiled,file);
 const {recordTurnFileCollision}=module.exports;
 const a={owner:'gui:a',messageId:'ma',cwd:root,summary:{id:'sa',state:'collecting',files:[],warnings:[],concurrentEdits:[{path:'second.ts',otherOwner:'dispatch:ws',otherLabel:'dispatch:ws'}]}};
