@@ -853,6 +853,10 @@
   block-size: 24px;
 }
 
+.chat-list[data-busy="1"] .chat-hoverbar-fork {
+  display: none;
+}
+
 .chat-text.pending {
   color: var(--fg-secondary);
 }

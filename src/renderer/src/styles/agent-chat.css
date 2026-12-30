@@ -390,6 +390,17 @@
   bottom: calc(var(--composer-overlay-h, 120px) + var(--composer-scroll-gap, 24px));
 }
 
+/* 切断 --composer-overlay-h / --chat-sb / --chat-content-inset 向长转写消息树与输入壳的
+   CSS 自定义属性继承扩散：输入条高度弹簧每帧更新 --composer-overlay-h 时，仅外层容器与
+   跳底按钮消费该变量，子树初值不变从而避免 Blink 整树样式重算。 */
+.chat-surface-view .chat-list > *,
+.chat-surface-view .trace-scroll > *,
+.chat-surface-view .agent-chat-composer-wrap {
+  --composer-overlay-h: initial;
+  --chat-sb: initial;
+  --chat-content-inset: initial;
+}
+
 .chat-surface-view .chat-input-row {
   padding: 0;
 }

@@ -52,6 +52,8 @@ export interface MeasuredVirtualizerInput {
   measuredRowHeights?: MeasuredHeights;
   /** Measured top margins for rows whose height was observed in the DOM. */
   measuredMargins?: MeasuredMargins;
+  /** Optional pre-built height model for O(log N) scroll checks without re-sorting measurements. */
+  heightModel?: VirtualHeightModel;
   /** Hard cap for the returned render window. Omit for no row-count cap. */
   maxWindow?: number;
   /** Direction used to choose which side survives a hard cap. */
@@ -187,7 +189,8 @@ function normalizeMarginMap(input: MeasuredMargins | undefined, total: number): 
   return result;
 }
 
-interface HeightModel {
+export interface VirtualHeightModel {
+  readonly total: number;
   readonly measured: Record<string, number>;
   readonly margins: Record<string, number>;
   readonly indices: number[];
@@ -197,6 +200,28 @@ interface HeightModel {
   prefix(index: number): number;
   row(index: number): number;
   marginTop(index: number): number;
+}
+
+type HeightModel = VirtualHeightModel;
+
+/** Pre-compile sparse row heights/margins into an O(log M) prefix-sum lookup model. */
+export function createVirtualHeightModel(
+  total: number,
+  estimate: number,
+  measuredHeights: MeasuredHeights | undefined,
+  measuredMargins: MeasuredMargins | undefined,
+  rowGap = 0
+): VirtualHeightModel {
+  const safeTotal = normalizeTotal(total);
+  const safeEstimate = positiveHeight(estimate, DEFAULT_ESTIMATED_ROW_HEIGHT);
+  const safeGap = Math.max(0, finiteNumber(rowGap, 0));
+  return makeHeightModel(
+    safeTotal,
+    safeEstimate,
+    normalizeHeightMap(measuredHeights, safeTotal),
+    normalizeMarginMap(measuredMargins, safeTotal),
+    safeGap
+  );
 }
 
 function rowTop(model: HeightModel, index: number): number {
@@ -229,6 +254,7 @@ function makeHeightModel(
     prefixDeltas.push(prefixDeltas[prefixDeltas.length - 1]! + delta);
   }
   return {
+    total,
     measured,
     margins,
     indices,
@@ -323,13 +349,20 @@ export function computeVirtualWindow(input: MeasuredVirtualizerInput): MeasuredV
     input.estimatedRowHeight ?? input.rowHeight,
     DEFAULT_ESTIMATED_ROW_HEIGHT
   );
-  const measured = normalizeHeightMap(
-    input.measuredHeights ?? input.measuredRowHeights,
-    total
-  );
-  const margins = normalizeMarginMap(input.measuredMargins, total);
   const gap = Math.max(0, finiteNumber(input.rowGap, 0));
-  const model = makeHeightModel(total, estimate, measured, margins, gap);
+  const reusable = input.heightModel &&
+    input.heightModel.total === total &&
+    input.heightModel.estimate === estimate &&
+    input.heightModel.gap === gap
+    ? input.heightModel
+    : null;
+  const model = reusable ?? makeHeightModel(
+    total,
+    estimate,
+    normalizeHeightMap(input.measuredHeights ?? input.measuredRowHeights, total),
+    normalizeMarginMap(input.measuredMargins, total),
+    gap
+  );
   const contentHeight = model.prefix(total);
   const viewportHeight = Math.max(
     0,
