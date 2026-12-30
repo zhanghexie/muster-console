@@ -1,14 +1,9 @@
+import { createHash } from 'node:crypto';
+import os from 'node:os';
 import path from 'node:path';
 import type { ResolvedLaunch } from '../../shared/types';
 
-/** A console-subsystem held root; Electron's GUI executable cannot be the ConPTY console anchor. */
-const WINDOWS_PTY_BOOTSTRAP = String.raw`
-$ErrorActionPreference='Stop'
-$pipe=$null; $reader=$null; $writer=$null; $command=$null
-try {
-  function ProtectConsole {
-  Add-Type -TypeDefinition @'
-using System;
+const WINDOWS_PTY_CONSOLE_CSHARP = String.raw`using System;
 using System.Runtime.InteropServices;
 public static class MusterInteractiveConsole {
   private delegate bool Handler(uint kind);
@@ -25,9 +20,119 @@ public static class MusterInteractiveConsole {
       System.Threading.WaitHandle.WaitAny(new [] { ((IAsyncResult)input).AsyncWaitHandle, processEvent });
     }
   }
+}`;
+
+export const WINDOWS_PTY_CONSOLE_HASH = createHash('sha256')
+  .update(WINDOWS_PTY_CONSOLE_CSHARP, 'utf8')
+  .digest('hex');
+
+export const WINDOWS_PTY_CONSOLE_DLL_NAME = `muster-pty-console-${WINDOWS_PTY_CONSOLE_HASH}.dll`;
+export const WINDOWS_PTY_CONSOLE_HASH_NAME = `${WINDOWS_PTY_CONSOLE_DLL_NAME}.sha256`;
+
+export function defaultWindowsPtyCacheDir(
+  env: NodeJS.ProcessEnv = process.env,
+  homedir: string = os.homedir()
+): string {
+  const explicit = env.MUSTER_PTY_CACHE_DIR?.trim();
+  if (explicit) return explicit;
+  const localAppData = env.LOCALAPPDATA?.trim();
+  if (localAppData) {
+    return path.win32.join(localAppData, 'MusterConsole', 'pty-cache');
+  }
+  const userProfile = env.USERPROFILE?.trim() || homedir;
+  return path.win32.join(userProfile, 'AppData', 'Local', 'MusterConsole', 'pty-cache');
 }
-'@ | Out-Null
-  [MusterInteractiveConsole]::Protect()
+
+/** A console-subsystem held root; Electron's GUI executable cannot be the ConPTY console anchor. */
+const WINDOWS_PTY_BOOTSTRAP = `
+$ErrorActionPreference='Stop'
+$ProgressPreference='SilentlyContinue'
+$pipe=$null; $reader=$null; $writer=$null; $command=$null
+try {
+  function IsRegularFile([string]$p) {
+    if (![System.IO.File]::Exists($p)) { return $false }
+    $fi=New-Object System.IO.FileInfo($p)
+    return (($fi.Attributes -band ([System.IO.FileAttributes]::ReparsePoint -bor [System.IO.FileAttributes]::Directory)) -eq 0) -and ($fi.Length -gt 0)
+  }
+  function IsTrustedAcl([string]$p,[string]$ownerExpected) {
+    $acl=Get-Acl -LiteralPath $p
+    $ownerSid=$acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+    if ($ownerSid -ne $ownerExpected) { return $false }
+    $untrustedSids=@('S-1-1-0','S-1-5-32-545','S-1-5-11')
+    $writeMask=([int]([System.Security.AccessControl.FileSystemRights]::Write -bor [System.Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor [System.Security.AccessControl.FileSystemRights]::Delete -bor [System.Security.AccessControl.FileSystemRights]::ChangePermissions -bor [System.Security.AccessControl.FileSystemRights]::TakeOwnership)) -bor 0x50000000
+    foreach ($rule in $acl.Access) {
+      if ($rule.AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow) { continue }
+      $sid=$null
+      try { $sid=$rule.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value } catch { return $false }
+      if (($untrustedSids -contains $sid) -and (([int]$rule.FileSystemRights -band $writeMask) -ne 0)) { return $false }
+    }
+    return $true
+  }
+  function ProtectConsole {
+    $src=@'
+${WINDOWS_PTY_CONSOLE_CSHARP}
+'@
+    $dllLoaded=$false
+    $cacheDir=$env:MUSTER_PTY_CACHE_DIR
+    if (!$cacheDir) {
+      if ($env:LOCALAPPDATA) { $cacheDir=[System.IO.Path]::Combine($env:LOCALAPPDATA,'MusterConsole','pty-cache') }
+      elseif ($env:USERPROFILE) { $cacheDir=[System.IO.Path]::Combine($env:USERPROFILE,'AppData','Local','MusterConsole','pty-cache') }
+    }
+    try {
+      if ($cacheDir) {
+        $currentUserSid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        if (![System.IO.Directory]::Exists($cacheDir)) { [void][System.IO.Directory]::CreateDirectory($cacheDir) }
+        $dirInfo=New-Object System.IO.DirectoryInfo($cacheDir)
+        if ($dirInfo.Exists -and (($dirInfo.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0) -and (IsTrustedAcl $cacheDir $currentUserSid)) {
+          $dllPath=[System.IO.Path]::Combine($cacheDir,'${WINDOWS_PTY_CONSOLE_DLL_NAME}')
+          $hashPath=[System.IO.Path]::Combine($cacheDir,'${WINDOWS_PTY_CONSOLE_HASH_NAME}')
+          $dllExists=[System.IO.File]::Exists($dllPath) -or [System.IO.Directory]::Exists($dllPath)
+          if (!$dllExists) {
+            $tag=$PID.ToString()+'.'+[Guid]::NewGuid().ToString('N')
+            $tmpDll=[System.IO.Path]::Combine($cacheDir,('muster-pty-console-${WINDOWS_PTY_CONSOLE_HASH}.'+$tag+'.tmp.dll'))
+            $tmpHash=[System.IO.Path]::Combine($cacheDir,('muster-pty-console-${WINDOWS_PTY_CONSOLE_HASH}.'+$tag+'.tmp.sha256'))
+            $movedDll=$false
+            try {
+              Add-Type -TypeDefinition $src -OutputAssembly $tmpDll | Out-Null
+              $computed=(Get-FileHash -LiteralPath $tmpDll -Algorithm SHA256).Hash.ToLowerInvariant()
+              $hashEncoding=New-Object System.Text.UTF8Encoding($false)
+              [System.IO.File]::WriteAllText($tmpHash,$computed,$hashEncoding)
+              try {
+                [System.IO.File]::Move($tmpDll,$dllPath)
+                $movedDll=$true
+              } catch {
+                try { if ([System.IO.File]::Exists($tmpDll)) { [System.IO.File]::Delete($tmpDll) } } catch {}
+              }
+              if ($movedDll) {
+                try {
+                  if ([System.IO.File]::Exists($hashPath) -and (IsRegularFile $hashPath) -and (IsTrustedAcl $hashPath $currentUserSid)) { [System.IO.File]::Delete($hashPath) }
+                  [System.IO.File]::Move($tmpHash,$hashPath)
+                } catch {
+                  try { if ([System.IO.File]::Exists($tmpHash)) { [System.IO.File]::Delete($tmpHash) } } catch {}
+                }
+              } else {
+                try { if ([System.IO.File]::Exists($tmpHash)) { [System.IO.File]::Delete($tmpHash) } } catch {}
+              }
+            } catch {
+              try { if ([System.IO.File]::Exists($tmpDll)) { [System.IO.File]::Delete($tmpDll) } } catch {}
+              try { if ([System.IO.File]::Exists($tmpHash)) { [System.IO.File]::Delete($tmpHash) } } catch {}
+            }
+          }
+          if ((IsRegularFile $dllPath) -and (IsRegularFile $hashPath) -and (IsTrustedAcl $cacheDir $currentUserSid) -and (IsTrustedAcl $dllPath $currentUserSid) -and (IsTrustedAcl $hashPath $currentUserSid)) {
+            $expectedHash=[System.IO.File]::ReadAllText($hashPath).Trim().ToLowerInvariant()
+            if ($expectedHash -match '^[0-9a-f]{64}$') {
+              $actualHash=(Get-FileHash -LiteralPath $dllPath -Algorithm SHA256).Hash.ToLowerInvariant()
+              if ($actualHash -eq $expectedHash) {
+                Add-Type -LiteralPath $dllPath | Out-Null
+                if (('MusterInteractiveConsole' -as [type]) -ne $null) { $dllLoaded=$true }
+              }
+            }
+          }
+        }
+      }
+    } catch { $dllLoaded=$false }
+    if (!$dllLoaded) { Add-Type -TypeDefinition $src | Out-Null }
+    [MusterInteractiveConsole]::Protect()
   }
   $name=$env:MUSTER_PTY_OWNER_ENDPOINT.Substring(9)
   $pipe=New-Object System.IO.Pipes.NamedPipeClientStream('.', $name, [System.IO.Pipes.PipeDirection]::InOut, [System.IO.Pipes.PipeOptions]::Asynchronous)
@@ -42,10 +147,10 @@ public static class MusterInteractiveConsole {
     $result='"'; $slashes=0
     foreach($character in $value.ToCharArray()) {
       if($character -eq [char]92){$slashes++;continue}
-      if($character -eq [char]34){$result+=('\' * (2*$slashes+1))+'"';$slashes=0;continue}
-      $result+=('\' * $slashes)+$character; $slashes=0
+      if($character -eq [char]34){$result+=('\\' * (2*$slashes+1))+'"';$slashes=0;continue}
+      $result+=('\\' * $slashes)+$character; $slashes=0
     }
-    return $result+('\' * (2*$slashes))+'"'
+    return $result+('\\' * (2*$slashes))+'"'
   }
   Send @{type='hello';token=$env:MUSTER_PTY_OWNER_TOKEN;pid=$PID}
   $pending=$reader.ReadLineAsync(); $launched=$false; $reported=$false
@@ -96,10 +201,18 @@ public static class MusterInteractiveConsole {
 }
 `;
 
-export function windowsPtyBootstrap(endpoint: string, token: string): ResolvedLaunch {
+export function windowsPtyBootstrap(
+  endpoint: string,
+  token: string,
+  cacheDir: string = defaultWindowsPtyCacheDir()
+): ResolvedLaunch {
   return {
     command: path.win32.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
     args: ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(WINDOWS_PTY_BOOTSTRAP, 'utf16le').toString('base64')],
-    env: { MUSTER_PTY_OWNER_ENDPOINT: endpoint, MUSTER_PTY_OWNER_TOKEN: token }
+    env: {
+      MUSTER_PTY_OWNER_ENDPOINT: endpoint,
+      MUSTER_PTY_OWNER_TOKEN: token,
+      MUSTER_PTY_CACHE_DIR: cacheDir
+    }
   };
 }
