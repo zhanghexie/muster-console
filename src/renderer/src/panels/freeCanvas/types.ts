@@ -158,13 +158,18 @@ export interface FreeCanvasProps {
    * 一键自动布局按此聚簇——作用范围=全部节点，不能只看可见的 items。
    */
   zones: Record<string, string>;
+  /** 包括被筛选隐藏的会话，供 Fork 事件和自动布局共用。 */
+  createdAtById?: Readonly<Record<string, number>>;
+  /** 新加入画布的 GUI 分支对应的直接来源。 */
+  forkParents?: ReadonlyMap<string, string>;
   /** 侧栏工作区顺序（自动布局的簇排布顺序） */
   workspaceOrder: string[];
   /** 视图当前是否在场（xfade 常驻双视图：隐藏侧须停用键盘/滚轮手势） */
   active: boolean;
   /** 由 BoardPanel 持有的会话重命名状态，只传给当前可见视图。 */
   sessionRename?: { id: string; input: BoardSessionRenameInputProps };
-  onSelectSession: (id: string) => void;
+  /** 点击 Fork 圆点时，id 是原会话，forkChildId 用于查找这一支的消息截点。 */
+  onSelectSession: (id: string, forkChildId?: string) => void;
   onContextMenu: (e: ReactMouseEvent, sessionId: string) => void;
   /** 双击空白 / 便签发起任务：打开 NewTaskDialog */
   onRequestCreate: (opts: {

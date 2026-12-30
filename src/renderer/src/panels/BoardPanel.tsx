@@ -1,5 +1,6 @@
 import { useCanvasHandoverDraft } from '../hooks/useCanvasHandoverDraft';
 import { useDomEvent } from '../hooks/useDomEvent';
+import { useRequestOwner } from '../hooks/useRequestOwner';
 import { ErrorTip } from '../components/ErrorTip';
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { WorktreeCleanupErrorDialog, worktreeCleanupFailure, type WorktreeCleanupFailure } from '../components/WorktreeCleanupErrorDialog';
@@ -38,6 +39,7 @@ import {
 import { BOARD_FILTER_PANEL_ORDER, type BoardFilterPanel } from './freeViewGeom';
 import { markNeedsUnread, useNeedsRead } from './needsReadStore';
 import { jumpToSession } from '../sessionJump';
+import { legacyForkMessageId } from './freeCanvas/forkSource';
 import { ContextMenu } from '../components/ContextMenu';
 import { runSessionRestart, sessionRestartActions } from '../sessionRestartActions';
 import { NewTaskDialog } from '../components/NewTaskDialog';
@@ -426,22 +428,20 @@ export function BoardPanel({ onClose, onOpenWorkerSettings, active = true, workf
     Object.values(buckets).flatMap(items => items.filter(({ s }) => !s.archived).map(({ s, next }) => toFreeItem(s, next))),
     [buckets, toFreeItem]);
 
-  const allFreeIds = useMemo(
-    () =>
-      sessions
-        .filter((s) => isGlobalBoardSession(s) && !s.archived)
-        .map((s) => s.id),
-    [sessions]
-  );
-
-  /** 全部未归档工作会话的分区归属（含过滤隐藏的；'' = 未分区）——自动布局聚簇用 */
-  const allFreeZones = useMemo(() => {
-    const m: Record<string, string> = {};
+  // 自动布局使用全量会话，以免筛选改变分区或分叉的先后次序。
+  const { allFreeIds, allFreeZones, createdAtById, forkParents } = useMemo(() => {
+    const allFreeIds: string[] = [];
+    const allFreeZones: Record<string, string> = {};
+    const createdAtById: Record<string, number> = {};
+    const forkParents = new Map<string, string>();
     for (const s of sessions) {
       if (!isGlobalBoardSession(s) || s.archived) continue;
-      m[s.id] = workspaceAlive(s.workspaceId) ? s.workspaceId! : '';
+      allFreeIds.push(s.id);
+      allFreeZones[s.id] = workspaceAlive(s.workspaceId) ? s.workspaceId! : '';
+      createdAtById[s.id] = s.createdAt;
+      if (s.forkOrigin?.sessionId) forkParents.set(s.id, s.forkOrigin.sessionId);
     }
-    return m;
+    return { allFreeIds, allFreeZones, createdAtById, forkParents };
   }, [sessions, workspaceAlive]);
 
   /** 侧栏工作区顺序（自动布局的簇排布顺序；ChromeBar 即按此数组序渲染） */
@@ -481,8 +481,10 @@ export function BoardPanel({ onClose, onOpenWorkerSettings, active = true, workf
 
   // 点击卡片：选中并聚焦终端（reveal 会自动收回本面板切回工作页）。
   // 点跨工作区卡片：先切工作区再选中，否则终端不可见。
+  const selection = useRequestOwner(active);
   const select = useCallback(
-    (sessionId: string): void => {
+    (sessionId: string, forkChildId?: string): void => {
+      const token = selection.begin();
       const todo = todos.find(item => item.id === sessionId);
       if (todo) {
         if (taskOpenRef.current) return;
@@ -493,18 +495,38 @@ export function BoardPanel({ onClose, onOpenWorkerSettings, active = true, workf
       }
       void (async () => {
         const s = scopedSessions.find((x) => x.id === sessionId);
+        let messageId: string | undefined;
+        let lookupError: string | undefined;
+        if (forkChildId && s) {
+          const child = scopedSessions.find(row => row.id === forkChildId);
+          const origin = child?.forkOrigin;
+          if (origin?.sessionId === sessionId) messageId = origin.messageId;
+          else if (!origin && child && forkSupportOf(s.runtime, runtimeSurface(runtimes.find(r => r.id === s.runtime))) === 'gui') {
+            try {
+              messageId = await legacyForkMessageId(sessionId, forkChildId, () => selection.isCurrent(token));
+            } catch (error) {
+              lookupError = error instanceof Error ? error.message : String(error);
+            }
+            if (!selection.isCurrent(token)) return;
+          }
+        }
         const r = await jumpToSession({
           sessionId,
+          messageId,
           workspaceId: s?.workspaceId,
           activeWorkspaceId,
           switchWorkspace
         });
         if (!r.ok) {
           flashTip(t('无法跳转：{{message}}', { message: r.message ?? t('工作区可能已关闭') }));
+        } else if (forkChildId && !messageId) {
+          flashTip(lookupError
+            ? t('已打开原会话，分叉记录读取失败：{{message}}', { message: lookupError })
+            : t('已打开原会话，找不到对应的分叉消息'));
         }
-      })();
+      })().catch(reportError);
     },
-    [todos, scopedSessions, activeWorkspaceId, switchWorkspace, flashTip, t]
+    [todos, scopedSessions, runtimes, selection, activeWorkspaceId, switchWorkspace, flashTip, reportError, t]
   );
 
   const { requestArchive, archiveFlowNode } = useArchiveFlow(scopedSessions);
@@ -752,6 +774,8 @@ export function BoardPanel({ onClose, onOpenWorkerSettings, active = true, workf
                 todoTask: todo.task, workspaceName: workspaceNameOf(todo.workspaceId),
                 zoneId: workspaceAlive(todo.workspaceId) ? todo.workspaceId! : '', isActive: false
               }))]}
+              createdAtById={createdAtById}
+              forkParents={forkParents}
               aliveIds={[...allFreeIds, ...todos.map(todo => todo.id)]}
               zones={{ ...allFreeZones, ...Object.fromEntries(todos.map(todo => [todo.id, workspaceAlive(todo.workspaceId) ? todo.workspaceId! : ''])) }}
               workspaceOrder={workspaceOrder}

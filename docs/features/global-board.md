@@ -27,6 +27,8 @@
 
 ## 1. 功能与入口
 
+自由视图将 [Fork 时间线](board-free-view.md#fork-时间线)直接画在连线上。同一出端的分叉点按子会话创建时刻从左到右排列。悬停查看完整时间与两端名称，点击圆点打开原会话，滚动到分叉消息并聚焦，点击时间或线条选中分支。手动布局保留原位，点击「自动布局」可展开分支。
+
 看板卡片聚焦任务名称、会话状态与最近回复，不展示 Worker 的模型路由摘要、指定档位或尝试详情折叠块。状态列取消向 `BoardCard` 传入 `workerRouting`，自由视图同样不增加路由展示。路由状态、模型及尝试记录继续保存在会话元数据，并由 `sessions.observe` 的 routing / routeAttempts 提供诊断；派活和故障后继行为不受影响。组件回归 `test/unit/board-worker-routing.spec.tsx` 从完整会话元数据渲染状态卡，验证路由内容消失而状态和回复保留。
 
 状态与自由视图的会话卡片共用内联重命名输入框。Enter 和 Escape 在输入法组合期间交给候选操作，输入框检查原生 `isComposing` 与 `keyCode === 229`。普通 Enter 或失焦通过 `sessions:rename` 保存，普通 Escape 取消。组件回归见 `test/unit/free-canvas-rename.spec.tsx` 和 `test/unit/frontend-ime-actions.spec.tsx`。

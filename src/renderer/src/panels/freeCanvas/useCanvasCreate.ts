@@ -76,7 +76,11 @@ export function useCanvasCreate(options: CanvasCreateOptions): {
       updateFreeViewLayout((l) => {
         const nodesNext = { ...l.nodes, [sessionId]: world };
         let edgesNext = l.edges;
-        if (from && !findDuplicateEdge(l.edges, from.id, sessionId)) {
+        if (from?.kind === 'fork' && l.edges.some(e => e.kind === 'fork' && e.from === from.id && e.to === sessionId)) {
+          // 会话广播可能先于 IPC 回执落位，保留刚建的边并用实际拖动端口覆盖自动选边。
+          edgesNext = l.edges.map(e => e.kind === 'fork' && e.from === from.id && e.to === sessionId
+            ? { ...e, fromPort: from.port ?? 'e', toPort } : e);
+        } else if (from && !findDuplicateEdge(l.edges, from.id, sessionId)) {
           edgesNext = [
             ...l.edges,
             {

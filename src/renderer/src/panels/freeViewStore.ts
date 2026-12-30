@@ -10,6 +10,7 @@ import {
   type FreeViewLayout,
   type FreeViewMode,
   syncLayoutNodes,
+  uid,
   type FreePoint,
   type BoardFilterPanel
 } from './freeViewGeom';
@@ -107,7 +108,9 @@ export function setBoardFilterPanelIds(ids: BoardFilterPanel[] | null): void {
 }
 
 /** Reconcile persisted layout against the full alive set, preserving explicitly seeded positions. */
-export function reconcileFreeViewNodes(aliveIds: string[], pending: Record<string, FreePoint>): { layout: FreeViewLayout; firstFill: boolean } | null {
+export function reconcileFreeViewNodes(
+  aliveIds: string[], pending: Record<string, FreePoint>, forkParents?: ReadonlyMap<string, string>
+): { layout: FreeViewLayout; firstFill: boolean } | null {
   const current = getFreeViewLayout();
   const nodes = { ...current.nodes };
   let seeded = false;
@@ -118,6 +121,14 @@ export function reconcileFreeViewNodes(aliveIds: string[], pending: Record<strin
   const next = syncLayoutNodes(base, aliveIds);
   if (!next && !seeded) return null;
   const layout = next ?? base;
+  // 从聊天消息分叉时画布可以未挂载。只在子节点首次落位时建边，后续保留用户的编辑和删除。
+  if (next && forkParents?.size) {
+    const linked = new Set(next.edges.map(edge => edge.to));
+    for (const [to, from] of forkParents) {
+      if (current.nodes[to] || linked.has(to) || to === from || !next.nodes[from] || !next.nodes[to]) continue;
+      next.edges.push({ id: uid('e'), kind: 'fork', from, to });
+    }
+  }
   const firstFill = Object.keys(current.nodes).length === 0 && Object.keys(layout.nodes).length > 0;
   return { layout, firstFill };
 }

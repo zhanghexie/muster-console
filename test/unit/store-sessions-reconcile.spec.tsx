@@ -37,6 +37,7 @@ const BASE: Required<SessionMeta> = {
   name: '会话一',
   autoNamed: false,
   createdAt: 1000,
+  forkOrigin: { sessionId: 's0', messageId: 'cut' },
   lastUsedAt: 2000,
   boardReplyPreview: '最近回复',
   boardReply: { id: 'reply', finishedAt: 1200 },

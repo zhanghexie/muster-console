@@ -1,4 +1,5 @@
 import { useDomEvent } from '../hooks/useDomEvent';
+import { useSessionMessageJump } from './sessionMessageJump';
 import { extensionSkillNamesFromMeta } from '../../../shared/composerSkills';
 import { BrandLoading } from '../components/BrandLoader';
 /**
@@ -186,6 +187,7 @@ export function ChatSurfaceView(props: {
     avatarSession?.name
   ]);
   const [surfaceNode, setSurfaceNode] = useState<HTMLDivElement | null>(null);
+  useSessionMessageJump(gui && !replaying && transcriptActive && !s.historyLoading ? surface.sessionId : null, surfaceNode);
   const setSurfaceNodeRef = useCallback((el: HTMLDivElement | null) => {
     setSurfaceNode(el);
   }, []);

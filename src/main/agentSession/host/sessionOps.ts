@@ -153,6 +153,7 @@ export async function forkSession(
             }
           }
           await host.store.saveForkPrefix(session.id,messages(),assertCurrent);
+          session.forkOrigin = { sessionId, messageId: selected.id };
           host.store.saveHostIntroDelivery(session.id, { attempt: 0, delivered: false });
           if(native)host.store.clearPendingFork(session.id);
           else{

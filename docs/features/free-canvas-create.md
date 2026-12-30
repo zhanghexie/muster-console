@@ -9,7 +9,7 @@
 
 ## 1. 功能职责
 
-自由视图二期：从会话节点四缘圆点拉线落到空白处，弹出菜单三选一——**Fork**、**交接**、**思路便签**。松手在已有节点上仍是纯连线。另有双击空白 / 状态视图「新建」打开 `NewTaskDialog` 落点建会话，以及连线双层标签（类型徽标 + 自定义文本）。
+自由视图二期：从会话节点四缘圆点拉线落到空白处，弹出菜单三选一——**Fork**、**交接**、**思路便签**。松手在已有节点上仍是纯连线。另有双击空白 / 状态视图「新建」打开 `NewTaskDialog` 落点建会话，以及连线上的分叉时刻、交接徽标与自定义文本。
 
 ## 2. 关键文件
 
@@ -25,7 +25,7 @@
 | `runtime/builtins/scripts/claude-code.mjs` | `mode==='fork'` → `claude --resume <源> --fork-session --session-id <新>` |
 | `test/fork-capability.mjs` / `test/free-view.mjs` | 能力矩阵、stickies/label/kind 解析与修剪 |
 | `test/canvas-fork-source-config.mjs` / `test/unit/node-main/canvas-fork.spec.ts` / `test/unit/canvas-fork.spec.tsx` | GUI fork 来源配置与画布 IPC。组件回归覆盖等待时的卡片和连线、真实会话替换、错误反馈、并发与卸载 |
-| `test/e2e/canvas-fork.spec.ts` | 隔离 Electron 和模拟 DeepSeek ACP：缺少模型目录缓存时 fork 并验证首轮上下文 |
+| `test/e2e/canvas-fork.spec.ts` | 隔离 Electron 和模拟 DeepSeek ACP：缺少模型目录缓存时 fork 并验证首轮上下文、跨工作区圆点跳转和旧页消息定位 |
 | `test/unit/*handover*.spec.tsx` / `test/unit/node-main/handover-*.spec.ts` / `test/e2e/canvas-handover.spec.ts` | 固定交接信息、历史文档、任务绑定、目录授权、排队与删除 |
 
 画布 fork 和交接 IPC 对可识别的宿主错误按界面语言展示；原始错误、交接文档内容及传给代理的协议不随语言变化。 连线菜单的延迟帧由 `useCanvasLinkMenu` 持有并在卸载时取消；`useCanvasHandoverJobs` 持有准备任务和画布占位，取消或卸载后若草稿迟到则调用取消接口清理，不打开新建任务窗口。
@@ -49,6 +49,8 @@
 - `cursor-cli` / `opencode` → 菜单灰置 + tooltip「该类型暂不支持」
 
 空 GUI 会话（无消息）无法走 forkSession：退化为同 runtime 空会话（仍继承预设、权限、模型和参数，不发消息）。GUI fork 复制同源会话的配置时不要求模型目录缓存存在，也不自动启动模型发现；若首轮发送时参数描述不可用且存在参数覆盖或配置，仍需手动刷新。创建期间源配置变化会拒绝发布。
+
+从聊天消息或画布发起的 GUI fork 都在子会话的 `forkOrigin` 记录直接来源及消息 ID。画布首次放置子会话时会自动建立连线，点时间圆点可回到原消息。手动拖出的边保留所选端口，详见[自由视图](board-free-view.md)。
 
 画布 fork 通过内部 sourceSessionId 继承来源根身份；交接草稿捕获源会话所属工作区与源根，任务窗口默认使用该工作区和根。共用树的 fork 保留原 cwd，不取得清理所有权；树/源目录失效拒绝创建或启动。
 
@@ -81,8 +83,8 @@
 
 | 层 | 数据 | 显示 |
 |----|------|------|
-| 类型徽标 | `FreeEdge.kind?: 'fork' \| 'handover'`（仅创建时写入；不存展示文案） | fork / 交接 chip，不可编辑删除 |
-| 自定义文本 | `FreeEdge.label?: string` | 双击连线内联编辑（`.fc-group-input` 同款：Esc/失焦保存，清空不显示） |
+| 类型与时间 | `FreeEdge.kind?: 'fork' \| 'handover'`（仅创建时写入；不存展示文案） | Fork 从目标会话的 `createdAt` 读取时刻，沿[横向时间线](board-free-view.md#fork-时间线)直接画在分支点旁。交接保留类型徽标。类型和时间均不可单独编辑 |
+| 自定义文本 | `FreeEdge.label?: string` | 双击连线或时间内联编辑（`.fc-group-input` 同款：Esc/失焦保存，清空不显示）。单击分叉圆点打开原会话的分叉消息 |
 
 纯连线与便签连线无类型徽标。选中连线 Delete 仍删整条边。编辑时 `input` 隔离画布快捷键（Delete/Backspace/单键不生效）。旧数据无 `label`/`kind`/`stickies` 缺省兼容。
 

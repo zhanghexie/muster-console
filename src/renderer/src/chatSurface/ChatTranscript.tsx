@@ -140,6 +140,7 @@ export const PROGRESSIVE_STEP_PARTS = 140;
 export const STREAM_REMAP_THROTTLE_MS = 100;
 /** 停靠点跳转 reveal 事件（ChatHistoryPanel 在目标锚点不在 DOM 时派发到滚动容器上） */
 const CLIP_REVEAL_EVENT = 'chat-clip:reveal';
+type RevealDetail = string | { historyMessageId: string; focus?: boolean };
 
 export function isTranscriptAtBottom(el: {
   scrollHeight: number;
@@ -432,13 +433,18 @@ function ChatTranscriptInner<
     };
     readingCorrectionRef.current = requestAnimationFrame(correct);
   }, [reconcileReadingAnchor, stopReadingCorrection]);
-  const navigateToElement = useCallback((target: HTMLElement | (() => HTMLElement | null), center = false) => {
+  const navigateToElement = useCallback((
+    target: HTMLElement | (() => HTMLElement | null), align: 'start' | 'center' | 'message' = 'start'
+  ) => {
     const el = scrollRef.current;
     if (!el || !interactionActiveRef.current) return;
     cancelReadingWork();
     pendingRestoreRef.current = null;
     clipAnchorRef.current = null;
     detachFromBottom();
+    // 旧页初次测量可能还是占位高度。短消息居中保留上下文，长回复从开头读。
+    const inset = (height: number) => align === 'center' || (align === 'message' && height <= el.clientHeight / 2)
+      ? (el.clientHeight - height) / 2 : 8;
     // Only this target is measured while navigating. Its skipped content can
     // become real on entry, so a fixed estimate would finish at the wrong place.
     let lastTop = el.scrollTop;
@@ -446,12 +452,15 @@ function ChatTranscriptInner<
       const node = typeof target === 'function' ? target() : target;
       if (!node?.isConnected || !el.contains(node)) return lastTop;
       const rect = node.getBoundingClientRect();
-      lastTop = el.scrollTop + rect.top - el.getBoundingClientRect().top - (center ? (el.clientHeight - rect.height) / 2 : 8);
+      lastTop = el.scrollTop + rect.top - el.getBoundingClientRect().top - inset(rect.height);
       return lastTop;
     };
-    scrollController.jumpTo(top);
+    // 导航结束后首批行高仍会变化，沿用现有阅读锚点做短暂补偿。
+    scrollController.jumpTo(top, align === 'message' && typeof target !== 'function' ? () => {
+      correctReadingAnchor({ node: target, get offset() { return -inset(target.offsetHeight); } });
+    } : undefined);
     setShowJump(!isTranscriptAtBottom(el));
-  }, [cancelReadingWork, detachFromBottom, scrollController]);
+  }, [cancelReadingWork, correctReadingAnchor, detachFromBottom, scrollController]);
   const rememberScroll = useTranscriptScrollMemory({ node: scrollNode, sessionId, clipExtra,
     interactionActive: props.interactionActive !== false, pendingRestore: pendingRestoreRef,
     stickBottom: stickBottomRef, atBottom: isTranscriptAtBottom });
@@ -463,8 +472,8 @@ function ChatTranscriptInner<
   const progressiveRef = useRef<{ sid: string; budget: number; decided: boolean }>({ sid: '', budget: Infinity, decided: false });
   const [progressTick, setProgressTick] = useState(0);
   /** 停靠点跳转 reveal 的目标消息 id：扩窗渲染提交后滚到其锚点 */
-  const revealTargetRef = useRef<string | null>(null);
-  const revealLoadRef = useRef<{ id: string; sessionId: string; ready: boolean } | null>(null);
+  const revealTargetRef = useRef<{ id: string; focus: boolean } | null>(null);
+  const revealLoadRef = useRef<{ id: string; sessionId: string; ready: boolean; detail: RevealDetail } | null>(null);
   const [revealLoadTick, setRevealLoadTick] = useState(0);
   const revealOwner = useRequestOwner(sessionId);
   /** delta 高频路径的映射缓存：内容没变就复用旧映射，让 ChatMessageView 的 memo 生效 */
@@ -906,8 +915,8 @@ function ChatTranscriptInner<
             if (liveTarget?.isConnected && root.contains(liveTarget)) return liveTarget;
             liveTarget = root.querySelector<HTMLElement>(`[data-mid="${CSS.escape(messageId)}"] mark.chat-find-hit.is-active`);
             return liveTarget;
-          }, true);
-        } else navigateToElement(target, true);
+          }, 'center');
+        } else navigateToElement(target, 'center');
       }
     },
     [findQuery, findActive, navigateToElement]
@@ -1802,18 +1811,37 @@ function ChatTranscriptInner<
     if (anchor && !stickBottomRef.current) correctReadingAnchor({ node: anchor, offset: mem.anchorOffset });
   }, [renderedWindow, props.interactionActive, correctReadingAnchor]);
 
+  // 跨会话跳转时把焦点从已关闭的看板交给消息，普通阅读和历史面板不改变焦点。
+  const revealMounted = useCallback((target: HTMLElement, focus: boolean) => {
+    revealTargetRef.current = null;
+    revealLoadRef.current = null;
+    if (!interactionActiveRef.current) return;
+    if (focus) {
+      target.tabIndex = -1;
+      target.focus({ preventScroll: true });
+    }
+    navigateToElement(target, focus ? 'message' : 'start');
+  }, [navigateToElement]);
+  useDomEvent(scrollNode, 'focusout', event => {
+    const target = event.target;
+    if (target instanceof HTMLElement && target.matches('.chat-turn-anchor[tabindex="-1"]')) {
+      target.removeAttribute('tabindex');
+    }
+  });
+
   // 停靠点跳转 reveal：历史面板点到未挂载的旧回合时（querySelector 落空），
   // 在滚动容器上派发 chat-clip:reveal；这里一次扩窗覆盖目标，渲染提交后由
   // 下方补偿 effect 滚到其锚点。非裁剪态锚点恒在 DOM，本事件不会发生
   useDomEvent(scrollNode, CLIP_REVEAL_EVENT, (ev: Event): void => {
       const el = scrollNode;
       if (!el) return;
-      const detail = (ev as CustomEvent<string | { historyMessageId: string } | undefined>).detail;
+      const detail = (ev as CustomEvent<RevealDetail>).detail;
       const fromHistory = typeof detail === 'object' && detail !== null;
       const id = fromHistory ? detail.historyMessageId : detail;
       if (typeof id !== 'string' || !id) return;
+      const focus = fromHistory && detail.focus === true;
       const mounted = el.querySelector<HTMLElement>(`[data-mid="${CSS.escape(id)}"]`);
-      if (mounted) { navigateToElement(mounted); return; }
+      if (mounted) { revealMounted(mounted, focus); return; }
       cancelReadingWork(); scrollController.cancel();
       detachFromBottom();
       let idx = props.messageIndex?.(id) ?? -1;
@@ -1834,17 +1862,21 @@ function ChatTranscriptInner<
           reportMissing();
           return;
         }
-        if (revealLoadRef.current?.id === id && revealLoadRef.current.sessionId === sessionId) return;
+        if (revealLoadRef.current?.id === id && revealLoadRef.current.sessionId === sessionId) {
+          revealLoadRef.current.detail = detail;
+          revealTargetRef.current = { id, focus };
+          return;
+        }
         const token = revealOwner.begin();
-        const request = { id, sessionId, ready: false };
+        const request = { id, sessionId, ready: false, detail };
         revealLoadRef.current = request;
-        revealTargetRef.current = id;
+        revealTargetRef.current = { id, focus };
         void ensureMessageLoaded(id).then((found) => {
           if (!revealOwner.isCurrent(token) || revealLoadRef.current !== request) return;
-          if (!found || !scrollRef.current || revealTargetRef.current !== id) {
-            if (!found && revealTargetRef.current === id) reportMissing();
+          if (!found || !scrollRef.current || revealTargetRef.current?.id !== id) {
+            if (!found && revealTargetRef.current?.id === id) reportMissing();
             revealLoadRef.current = null;
-            if (revealTargetRef.current === id) revealTargetRef.current = null;
+            if (revealTargetRef.current?.id === id) revealTargetRef.current = null;
             return;
           }
           // A resolved range request can precede React's message commit. Let
@@ -1854,13 +1886,13 @@ function ChatTranscriptInner<
           setRevealLoadTick(tick => tick + 1);
         }).catch(() => {
           if (!revealOwner.isCurrent(token) || revealLoadRef.current !== request) return;
-          if (revealTargetRef.current === id) reportMissing();
+          if (revealTargetRef.current?.id === id) reportMissing();
           revealLoadRef.current = null;
-          if (revealTargetRef.current === id) revealTargetRef.current = null;
+          if (revealTargetRef.current?.id === id) revealTargetRef.current = null;
         });
         return;
       }
-      revealTargetRef.current = id;
+      revealTargetRef.current = { id, focus };
       // 渐进预算直接放行到挂满（显式跳转，一次性挂载成本可接受）；
       // 显式导航优先于阅读位置恢复
       pendingRestoreRef.current = null;
@@ -1909,17 +1941,15 @@ function ChatTranscriptInner<
     const el = scrollRef.current;
     if (!el) return;
     const request = revealLoadRef.current;
-    if (request?.ready && request.sessionId === sessionId && revealTargetRef.current === request.id && messages.some(message => message.id === request.id)) {
+    if (request?.ready && request.sessionId === sessionId && revealTargetRef.current?.id === request.id && messages.some(message => message.id === request.id)) {
       revealLoadRef.current = null;
-      el.dispatchEvent(new CustomEvent(CLIP_REVEAL_EVENT, { detail: request.id }));
+      el.dispatchEvent(new CustomEvent(CLIP_REVEAL_EVENT, { detail: request.detail }));
     }
-    const revealId = revealTargetRef.current;
-    if (revealId) {
-      const target = el.querySelector<HTMLElement>(`[data-mid="${revealId}"]`);
+    const reveal = revealTargetRef.current;
+    if (reveal) {
+      const target = el.querySelector<HTMLElement>(`[data-mid="${CSS.escape(reveal.id)}"]`);
       if (target) {
-        revealTargetRef.current = null;
-        clipAnchorRef.current = null;
-        navigateToElement(target);
+        revealMounted(target, reveal.focus);
         return;
       }
       // 目标仍未挂载（扩窗不足）：保留 ref 下次窗口变化再试；消息已被删则不会触发
@@ -1948,7 +1978,7 @@ function ChatTranscriptInner<
       lastScrollTopRef.current = el.scrollTop;
       if (visible) correctReadingAnchor(visible);
     }
-  }, [renderedWindow, sessionId, messages, revealLoadTick]);
+  }, [renderedWindow, sessionId, messages, revealLoadTick, revealMounted]);
 
   useLayoutEffect(() => {
     const wasPending = wasSnapshotPending.current;

@@ -140,6 +140,28 @@
   cursor: context-menu;
 }
 
+/* 只强调实际分叉消息。提问沿用气泡，回复在阅读列内留出底纹边距，行高不变。 */
+.chat-turn-anchor[tabindex="-1"]:focus > .chat-msg.user .chat-text {
+  background: var(--interaction-selected);
+  color: var(--fg-selected-primary);
+  border-color: var(--border-focus);
+}
+
+.chat-turn-anchor[tabindex="-1"]:focus:not(:has(> .chat-msg.user .chat-text)) {
+  background: var(--interaction-selected);
+  color: var(--fg-selected-primary);
+  margin-inline: -6px;
+  padding-inline: 6px;
+  border-radius: var(--radius-control);
+}
+
+@media (forced-colors: active) {
+  .chat-turn-anchor[tabindex="-1"]:focus {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+}
+
 /* 居中层只负责定位（不参与动画，避免与 mp-panel 的 transform 三态打架）；
    pointer-events 关，面板外的点击落回转写。列锚在会话区底部：跳转的消息锚在
    转写顶部，下方藏面板、上方整段会话内容都可见 */
@@ -727,6 +749,7 @@
 .chat-msg.chat-quiet.is-right-aligned .chat-hoverbar { justify-content: flex-end; }
 
 .chat-msg.chat-quiet:hover .chat-hoverbar,
+.chat-turn-anchor:focus > .chat-msg.chat-quiet .chat-hoverbar,
 .chat-msg.chat-quiet:focus-within .chat-hoverbar {
   opacity: 1;
   pointer-events: auto;

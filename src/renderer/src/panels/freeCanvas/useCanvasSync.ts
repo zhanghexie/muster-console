@@ -10,6 +10,7 @@ import type { FreeCanvasItem } from './types';
 
 export interface CanvasSyncOptions {
   aliveIds: string[];
+  forkParents?: ReadonlyMap<string, string>;
   /** 可见会话 id key（items 变化才重跑选集清洗；与拆分前同口径） */
   visibleKey: string;
   visibleIdSet: ReadonlySet<string>;

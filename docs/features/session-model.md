@@ -23,7 +23,7 @@
 
 ### GUI 初始化和单行持久化
 
-`src/shared/guiWorker.ts` 的 `GuiSessionInitialMeta` 从 `SessionMeta` 选取可在新建或分叉时继承的字段，`types.ts` 保留类型再导出。会话 ID、历史句柄和工作树归属不随初始化参数继承。
+`src/shared/guiWorker.ts` 的 `GuiSessionInitialMeta` 从 `SessionMeta` 选取可在新建或分叉时继承的字段，`types.ts` 保留类型再导出。会话 ID、历史句柄和工作树归属不随初始化参数继承。GUI 分叉复制完历史后，由宿主在新会话行写入 `forkOrigin?: { sessionId, messageId }`，随会话保存并广播。每次记录直接来源，和子代理的 `parentSessionId` 相互独立。
 
 `sessions.ts` 的 `requireSessionRow` 按 ID 查原始会话行，包含保留工作树的记录。需要可见会话的入口仍使用 `peek`。普通重置和严格重置共用 `clearRuntimeIdentity` 清理续接标识，严格重置另清理 `guiHarnessHandoff`。
 

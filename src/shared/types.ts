@@ -249,6 +249,8 @@ export interface SessionMeta {
    */
   autoNamed?: boolean;
   createdAt: number;
+  /** GUI Fork 创建时实际复制到的最后一条原消息。只记录直接来源，不建立子代理归属。 */
+  forkOrigin?: { sessionId: string; messageId: string };
   /** 最近一次真使用时间（用户键盘输入/任务运行时更新；选中查看、终端输出均不更新）；排序与「x 前」展示用此字段，缺省回落 createdAt */
   lastUsedAt?: number;
   /** 最近助手正文的有界预览；正常打开历史时可补齐或刷新。 */
