@@ -521,6 +521,11 @@
   white-space: nowrap;
 }
 
+::highlight(chat-find) {
+  background-color: var(--status-warning-bg);
+  color: inherit;
+}
+
 mark.chat-find-hit {
   background: var(--status-warning-bg);
   color: inherit;
