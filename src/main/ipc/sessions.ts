@@ -61,7 +61,9 @@ export function registerSessionIpc(ctx: AppContext): void {
     const host = ctx.agentSessions;
     if (!host) return { ok: false, error: t('GUI 会话宿主未就绪') };
     try {
-      if (isChatRuntimeId(ctx.sessions.get(sessionId)?.runtime ?? '')) openForUserAction(host, sessionId);
+      const session = ctx.sessions.get(sessionId);
+      if (session?.deviceExecution) return { ok: false, error: t('请在远程工作区调整此任务的模型和权限。') };
+      if (isChatRuntimeId(session?.runtime ?? '')) openForUserAction(host, sessionId);
     } catch (error) { return { ok: false, error: errorMessage(error) }; }
     return host.setConfigurePermissions(sessionId, enabled);
   });

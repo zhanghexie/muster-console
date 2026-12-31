@@ -1,6 +1,7 @@
 import { usePendingDecision } from '../hooks/usePendingDecision';
 import { composerFileReference, composerSkillReference } from '../../../shared/noteAnnotations';
 import { ErrorTip } from './ErrorTip';
+import { IconDevices } from './icons';
 import React, { useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
@@ -61,6 +62,7 @@ function AgentComposerInner({
   workerRoutingScope,
   reminders,
   requestRecordingShortcut,
+  executionDevice,
   nativeSettings,
   permissionConfiguration,
   busy,
@@ -120,7 +122,7 @@ function AgentComposerInner({
   const { workspaces } = useWorkspaceStore();
   const { requestOpenWorkspaceFile, requestShowWorkspace } = useUiActionsStore();
   const receiverRuntime = useSessionSelector(sessionId, s => s?.runtime);
-  const objectsAvailable = !creation && !isWebGateway() && (surfaceKind === 'dispatch' || !!receiverRuntime &&
+  const objectsAvailable = !creation && !executionDevice && !isWebGateway() && (surfaceKind === 'dispatch' || !!receiverRuntime &&
     (!isChatRuntimeId(receiverRuntime) || getChatCapabilities(receiverRuntime).hostToolsAvailable !== false));
   const draftBucket = creation ? null : draftKey ?? workspaceId;
   const inputPendingQuestion = !!pendingQuestion;
@@ -498,6 +500,7 @@ function AgentComposerInner({
                         : backgroundBusy
                           ? t('后台处理中，发送后将排队…')
                           : t('Agent 正在工作，输入内容发送后将排队…')
+                    : executionDevice ? t('向执行设备发送文字…')
                     : surfaceKind === 'dispatch'
                       ? t('和调度一起工作（/ 快捷指令，@ 选择文件、Harness 等）')
                       : t('和 Worker 一起工作（/ 快捷指令，@ 选择文件、Harness 等）'))
@@ -575,7 +578,12 @@ function AgentComposerInner({
               {usage ? (
                 <ComposerContextUsage usage={usage} staleAt={staleUsageAt} thinkingLevel={thinkingLevel} />
               ) : null}
-              {statusModel || chatStatus?.modelParameters?.length || chatStatus?.modelPickerTarget || harnessId ? (
+              {executionDevice ? (
+                <span className="composer-execution-device"
+                  title={t('文字发往 {{host}}。请在远程工作区调整模型和权限。', { host: executionDevice })}>
+                  <IconDevices size={14} /><bdi>{t('执行设备 · {{host}}', { host: executionDevice })}</bdi>
+                </span>
+              ) : statusModel || chatStatus?.modelParameters?.length || chatStatus?.modelPickerTarget || harnessId ? (
                 <ComposerModelCluster
                   interactionActive={interactionActive}
                   statusModel={statusModel || (harnessId ? t('跟随引擎默认') : t('模型参数'))}

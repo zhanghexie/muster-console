@@ -57,6 +57,7 @@ export function delegateRegistration(session: SessionMeta): string {
   const attempt = session.workerRouting?.attempts.at(-1);
   return delegateFingerprint({
     id: session.id, created: session.createdAt, ownership: JSON.parse(taskWorktreeOwnership(session)), physical: [...directories].map(directoryIdentity),
+    device: session.deviceExecution,
     parent: session.parentSessionId, character: session.subagentCharacterId, runtime: session.runtime, cli: session.cliLaunchOptions,
     configured: session.configurePermissions, model: session.modelOverride, params: session.modelParameters, thinking: session.thinkingLevel,
     mode: session.guiMode, native: session.nativeConfig, preset: session.piModeId, route: session.workerRouting?.plan,

@@ -144,11 +144,11 @@ describe('首次设置弹窗', () => {
     expect(await screen.findByRole('button', { name: /使用推荐文件夹/ })).toBeTruthy();
     expect(screen.getByRole('button', { name: '创建工作区' })).toBeTruthy();
     currentApiMock().override('sshWorkspace.list', async () => ({ ok: true, profiles: [] }));
-    fireEvent.click(screen.getByRole('button', { name: '通过 SSH 连接' }));
+    fireEvent.click(screen.getByRole('button', { name: '打开远程工作区' }));
     expect(await screen.findByLabelText('SSH 主机')).toBeTruthy();
     expect(currentApiMock().mockOf('workspaces.open')).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: '取消' }));
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'SSH 工作区' })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '打开远程工作区' })).toBeNull());
     fireEvent.click(screen.getByRole('button', { name: '重新开始新手引导' }));
     expect(restart).toHaveBeenCalledOnce();
   });

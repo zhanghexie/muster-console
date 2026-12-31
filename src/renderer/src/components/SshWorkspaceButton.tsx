@@ -2,7 +2,7 @@ import React, { useCallback, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { randomUuid } from '../../../shared/randomUuid';
-import { sshAddress, type SshAuth, type SshDiscoverInput, type SshConnectReply, type SshDiscoverReply, type SshWorkspaceProfile } from '../../../shared/sshWorkspace';
+import { deviceLabel, sshAddress, type SshAuth, type SshDiscoverInput, type SshConnectReply, type SshDiscoverReply, type SshWorkspaceProfile } from '../../../shared/sshWorkspace';
 import { useAsyncQuery } from '../hooks/useAsyncQuery';
 import { useIpcEvent } from '../hooks/useIpcEvent';
 import { useNativeDialog } from '../hooks/useNativeDialog';
@@ -11,7 +11,9 @@ import { useOverlayDismiss } from '../keybindings/KeybindingHost';
 import { isWebGateway } from '../webGatewayEnvironment';
 import { BrandLoading } from './BrandLoader';
 import { CustomSelect } from './CustomSelect';
-import { IconChevronRight, IconClose, IconFolder, IconPlus, IconShield, IconTerminal } from './icons';
+import { IconChevronRight, IconClose, IconDevices, IconExternalLink, IconFolder, IconPlus, IconRefresh, IconShield, IconTerminal } from './icons';
+import { StatusBadge } from './StatusBadge';
+import { DeviceSharing } from './DeviceSharing';
 import { usePresence, usePresenceValue } from './motion';
 import '../styles/ssh-workspace.css';
 
@@ -32,8 +34,8 @@ function Step({ children }: { children: React.ReactElement | null }) {
     ref={element => { element?.toggleAttribute('inert', !children); }}>{value}</div>;
 }
 
-export function SshWorkspaceButton({ disabled, onConnected }: {
-  disabled?: boolean; onConnected?: () => void;
+export function SshWorkspaceButton({ disabled, onConnected, workspaceId, onOpen }: {
+  disabled?: boolean; onConnected?: () => void; workspaceId?: string; onOpen?: () => void;
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
@@ -55,11 +57,12 @@ export function SshWorkspaceButton({ disabled, onConnected }: {
   useNativeDialog(dialog, presence.mounted, open);
 
   if (isWebGateway()) return null;
+  const label = workspaceId ? t('执行设备') : t('打开远程工作区');
   return <>
-    <button type="button" className="btn ssh-ws-trigger" disabled={disabled}
-      aria-haspopup="dialog" aria-label={t('通过 SSH 连接')} title={t('连接另一台电脑上的集序工作区')}
-      onClick={() => setOpen(true)}>
-      <IconTerminal size={15} />{t('通过 SSH 连接')}
+    <button type="button" className={workspaceId ? 'agent-chat-clear-btn agent-panel-icon-btn' : 'btn ssh-ws-trigger'} disabled={disabled}
+      aria-haspopup="dialog" aria-label={label} title={workspaceId ? label : t('连接另一台电脑上的集序工作区')}
+      onClick={() => { onOpen?.(); setOpen(true); }}>
+      {workspaceId ? <IconDevices size={18} /> : <><IconExternalLink size={15} />{label}</>}
     </button>
     {createPortal(
       <dialog ref={bind} className="modal ssh-ws-dialog mp-panel" {...presence.spread} data-overlay-root data-select-portal
@@ -69,33 +72,90 @@ export function SshWorkspaceButton({ disabled, onConnected }: {
         onKeyDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()}>
         {presence.mounted && <>
           <div className="modal-head">
-            <h1 id={heading}>{t('SSH 工作区')}</h1>
+            <h1 id={heading}>{label}</h1>
             <button type="button" className="modal-close" aria-label={t('关闭')} onClick={dismiss}><IconClose size={16} /></button>
           </div>
-          <Manager open={open} pending={pending} onDismiss={dismiss} onConnected={() => { dismiss(); onConnected?.(); }} />
+          <Manager open={open} pending={pending} workspaceId={workspaceId}
+            onDismiss={dismiss} onConnected={() => { dismiss(); onConnected?.(); }} />
         </>}
       </dialog>, document.body
     )}
   </>;
 }
 
-function Manager({ open, pending, onDismiss, onConnected }: {
+export function DeviceManager({ workspaceId }: { workspaceId?: string }) {
+  const pending = useRef<string | null>(null);
+  const cancel = useCallback(() => {
+    const request = pending.current;
+    pending.current = null;
+    if (request) void window.api.sshWorkspace.cancel(request).catch(() => {});
+  }, []);
+  const bind = useCallback((element: HTMLDivElement | null) => { if (!element) cancel(); }, [cancel]);
+  return <div ref={bind} className="device-manager">
+    <Manager open inline workspaceId={workspaceId} pending={pending} onDismiss={cancel} onConnected={cancel} />
+  </div>;
+}
+
+function Manager({ open, pending, onDismiss, onConnected, workspaceId, inline }: {
+  workspaceId?: string; inline?: boolean;
   open: boolean; pending: React.MutableRefObject<string | null>; onDismiss: () => void; onConnected: () => void;
 }) {
   const { t } = useTranslation();
-  const owner = useRequestOwner(open);
+  const owner = useRequestOwner(open ? workspaceId ?? true : false);
   const id = useId();
   const [revision, refresh] = React.useReducer(n => n + 1, 0);
   useIpcEvent(open ? 'sshWorkspace:changed' : null, refresh);
   const query = useAsyncQuery(open ? [revision] : null, () => window.api.sshWorkspace.list());
   const [selected, setSelected] = useState<Profile | 'new' | null>(null);
   const [confirm, setConfirm] = useState<Confirm | null>(null);
+  const [picker, setPicker] = useState<{ discovery: Discovery; profile: Profile }>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const profiles = query.data?.ok ? query.data.profiles : undefined;
   const loadError = query.error ? t('无法读取 SSH 连接记录，请重试。') : query.data?.ok === false ? query.data.error : '';
-  const showLogin = !!selected || profiles?.length === 0;
+  const deviceMode = !!workspaceId || !!inline;
+  const showLogin = !!selected || (!inline && profiles?.length === 0);
+  const listing = open && !showLogin && !confirm && !picker;
+  const active = useAsyncQuery(listing && !workspaceId && profiles?.length ? [revision] : null,
+    async () => (await window.api.workspaces.list()).activeWorkspaceId);
+  const scope = workspaceId || active.data;
+  const info = useAsyncQuery(listing && scope && profiles?.length ? [scope, revision] : null,
+    () => window.api.sshWorkspace.overview(scope!));
+  const overview = info.data?.ok ? info.data.overview : undefined;
   const select = (profile: typeof selected) => { setSelected(profile); setError(''); };
+  const attached = () => { select(null); refresh(); };
+  const back = () => {
+    const request = pending.current;
+    pending.current = null;
+    if (request) void window.api.sshWorkspace.cancel(request).catch(() => {});
+    setPicker(undefined);
+    setConfirm(null);
+    setBusy(false);
+    select(null);
+  };
+  useOverlayDismiss(!!inline && !!(selected || picker || confirm), back);
+
+  async function browse(profile: Profile, choiceId?: string) {
+    if (busy || !open) return;
+    const request = choiceId ? pending.current : randomUuid();
+    if (!request) return;
+    pending.current = request;
+    const generation = owner.begin();
+    setBusy(true);
+    setError('');
+    try {
+      const reply = choiceId ? await window.api.sshWorkspace.select(request, choiceId)
+        : await window.api.sshWorkspace.browse(profile.id, request);
+      if (!owner.isCurrent(generation) || pending.current !== request) return;
+      if (reply.ok && 'choices' in reply) { setPicker({ discovery: reply, profile }); return; }
+      pending.current = null;
+      setPicker(undefined);
+      if (!reply.ok) setError(reply.error);
+      else onConnected();
+    } catch {
+      if (owner.isCurrent(generation) && pending.current === request) { back(); setError(t('无法打开远端工作区，请重新查找。')); }
+    } finally { if (owner.isCurrent(generation)) setBusy(false); }
+  }
 
   async function manage(action: 'focus' | Confirm['action'], profile: Profile) {
     if (busy || !open) return;
@@ -119,34 +179,58 @@ function Manager({ open, pending, onDismiss, onConnected }: {
     {!profiles && !loadError && <BrandLoading>{t('正在读取 SSH 连接…')}</BrandLoading>}
     {loadError && <div role="alert" className="ssh-ws-error">{loadError} <button type="button" className="btn"
       disabled={query.loading} onClick={refresh}>{t('重试')}</button></div>}
-    <Step>{profiles?.length && !showLogin && !confirm ? <>
-      <p className="ssh-ws-hint">{t('在独立窗口接着使用远端的工作区、会话和任务。文件和命令都在远端处理。')}</p>
-      <ul className="ssh-ws-list">
+    <Step>{profiles && !showLogin && !confirm && !picker ? <>
+      {!profiles.length && <p className="ssh-ws-hint">{t('添加一台运行集序的电脑，打开它的工作区或让它分担任务。')}</p>}
+      {workspaceId && !inline && <p className="ssh-ws-hint">{t('本机负责调度。第一个任务在本机执行，后续独立任务可分给已开启的设备。')}</p>}
+      {info.data?.ok === false && <p role="alert" className="ssh-ws-error">{info.data.error}</p>}
+      {info.error ? <p role="alert" className="ssh-ws-error">{t('无法检查仓库，请重新连接设备。')}</p> : null}
+      <ul className="device-list">
         {profiles.map((profile, i) => <li key={profile.id}>
-          <div className="ssh-ws-info" id={id + '-target-' + profile.id}>
-            <strong><bdi>{sshAddress(profile)}</bdi></strong>
-            <span>{t('网页端口 {{port}}', { port: profile.webPort })}{profile.automatic ? ' · ' + t('自动发现') : ''} · {profile.state === 'connected'
-              ? t('已连接') : profile.state === 'interrupted' ? t('连接中断') : t('未连接')}</span>
-          </div>
+          <div className="device-heading">
+            <IconDevices size={19} />
+            <div className="ssh-ws-info" id={id + '-target-' + profile.id}>
+              <div className="device-name"><h3 title={deviceLabel(profile)}><bdi>{deviceLabel(profile)}</bdi></h3>
+                <StatusBadge className={profile.state === 'connected' ? 'success' : 'muted'}
+                  label={profile.state === 'connected' ? t('已连接') : profile.state === 'interrupted' ? t('连接中断') : t('未连接')} />
+              </div>
+              <small dir="ltr" title={sshAddress(profile)}>SSH · <bdi>{sshAddress(profile)}</bdi> · {t('网页端口 {{port}}', { port: profile.webPort })}</small>
+            </div>
           <div className="ssh-ws-controls">
-            <button type="button" className="btn" disabled={busy} autoFocus={i === 0}
+            {(profile.state !== 'connected' || profile.windowOpen || !profile.automatic) &&
+            <button type="button" className="btn" disabled={busy} autoFocus={!inline && i === 0}
               aria-describedby={id + '-target-' + profile.id}
               onClick={() => profile.state === 'connected' ? void manage('focus', profile) : select(profile)}>
               {profile.state === 'connected' ? t('打开窗口') : profile.state === 'interrupted' ? t('重新连接') : t('连接')}
-            </button>
+            </button>}
             <button type="button" className="btn ghost" disabled={busy} aria-describedby={id + '-target-' + profile.id} onClick={() => {
               setError(''); setConfirm({ action: profile.state === 'offline' ? 'forget' : 'disconnect', profile });
             }}>{profile.state === 'offline' ? t('忘记') : t('断开')}</button>
           </div>
+          </div>
           {profile.error && <p className="ssh-ws-error">{profile.error}</p>}
+          {profile.automatic && profile.state === 'connected' && <div className="device-action">
+            <span className="device-icon"><IconExternalLink size={17} /></span>
+            <div className="device-copy"><h4>{t('打开远程工作区')}</h4>
+              <p>{t('在新窗口继续 {{host}} 上的会话和任务。', { host: deviceLabel(profile) })}</p></div>
+            <button type="button" className="btn" disabled={busy} aria-describedby={id + '-target-' + profile.id}
+              onClick={() => void browse(profile)}>{t('选择工作区…')}</button>
+          </div>}
+          {scope && profile.automatic && (profile.state === 'connected' || overview?.devices[profile.id]?.enabled) &&
+            <DeviceSharing key={scope} profile={profile} workspaceId={scope} overview={overview}
+              loading={info.loading} disabled={busy || !!info.error || info.data?.ok === false} refresh={refresh} />}
+          {deviceMode && !profile.automatic && <p className="ssh-ws-hint">{t('请使用 SSH 自动发现重新添加设备，手动网址只能打开工作区。')}</p>}
         </li>)}
       </ul>
       <div className="modal-actions">
+        {!!profiles.length && <button type="button" className="btn ghost" onClick={refresh} disabled={busy || info.loading}
+          aria-label={t('刷新设备')}><IconRefresh size={14} />{t('刷新')}</button>}
         <button type="button" className="btn primary" disabled={busy} onClick={() => select('new')}>
-          <IconPlus size={14} />{t('新建 SSH 连接')}
+          <IconPlus size={14} />{t('添加设备')}
         </button>
       </div>
     </> : null}</Step>
+    <Step>{picker ? <WorkspaceChoices address={sshAddress(picker.profile)} discovery={picker.discovery} busy={busy}
+      onBack={back} onPick={choiceId => void browse(picker.profile, choiceId)} /> : null}</Step>
     <Step>{confirm && <>
       <div id={id + '-confirm-target'} className="ssh-ws-info ssh-ws-confirm-target">
         <strong><bdi>{sshAddress(confirm.profile)}</bdi></strong>
@@ -165,12 +249,14 @@ function Manager({ open, pending, onDismiss, onConnected }: {
     </>}</Step>
     <Step>{showLogin && !confirm ? <Login key={selected && selected !== 'new' ? selected.id : 'new'}
       open={open} profile={selected && selected !== 'new' ? selected : undefined} pending={pending}
-      onConnected={onConnected} onDismiss={onDismiss} onBack={profiles?.length ? () => select(null) : undefined} /> : null}</Step>
+      onAttached={deviceMode ? attached : undefined} onConnected={inline ? attached : onConnected}
+      onDismiss={inline ? back : onDismiss} onBack={inline || profiles?.length ? () => select(null) : undefined} /> : null}</Step>
     {error && <p className="ssh-ws-error" role="alert">{error}</p>}
   </div>;
 }
 
-function Login({ open, profile, pending, onBack, onDismiss, onConnected }: {
+function Login({ open, profile, pending, onBack, onDismiss, onConnected, onAttached }: {
+  onAttached?: () => void;
   open: boolean; profile?: Profile; pending: React.MutableRefObject<string | null>;
   onBack?: () => void; onDismiss: () => void; onConnected: () => void;
 }) {
@@ -231,9 +317,17 @@ function Login({ open, profile, pending, onBack, onDismiss, onConnected }: {
         : await window.api.sshWorkspace.discover(input);
       if (!owner.isCurrent(generation) || pending.current !== requestId) return;
       if (reply.ok && 'choices' in reply) {
-        choosing = true;
         setChallenge(undefined);
         setSecret('');
+        if (onAttached && reply.choices.length && new Set(reply.choices.map(item => item.webPort)).size === 1) {
+          const saved = await window.api.sshWorkspace.attach(requestId, reply.choices[0].choiceId);
+          if (!owner.isCurrent(generation) || pending.current !== requestId) return;
+          pending.current = null;
+          if (saved.ok) onAttached();
+          else setError(saved.error);
+          return;
+        }
+        choosing = true;
         setDiscovery(reply);
         return;
       }
@@ -242,7 +336,10 @@ function Login({ open, profile, pending, onBack, onDismiss, onConnected }: {
       if (isChallenge(reply)) setChallenge(reply);
       else { setChallenge(undefined); setError(reply.error); }
     } catch {
-      if (owner.isCurrent(generation)) { setChallenge(undefined); setError(t('无法连接远端集序，请检查 SSH 和网页访问设置后重试。')); }
+      if (owner.isCurrent(generation)) {
+        if (pending.current === requestId) void window.api.sshWorkspace.cancel(requestId).catch(() => {});
+        setChallenge(undefined); setError(t('无法连接远端集序，请检查 SSH 和网页访问设置后重试。'));
+      }
     } finally {
       if (!choosing && pending.current === requestId) pending.current = null;
       if (owner.isCurrent(generation)) setBusy(false);
@@ -263,10 +360,10 @@ function Login({ open, profile, pending, onBack, onDismiss, onConnected }: {
     const generation = owner.begin();
     setBusy(true);
     try {
-      const reply = await window.api.sshWorkspace.select(requestId, choiceId);
+      const reply = await window.api.sshWorkspace[onAttached ? 'attach' : 'select'](requestId, choiceId);
       if (!owner.isCurrent(generation) || pending.current !== requestId) return;
       pending.current = null;
-      if (reply.ok) { onConnected(); return; }
+      if (reply.ok) { (onAttached ?? onConnected)(); return; }
       setDiscovery(undefined);
       setError(reply.error);
     } catch {
@@ -301,6 +398,7 @@ function Login({ open, profile, pending, onBack, onDismiss, onConnected }: {
       onSubmit={event => { event.preventDefault(); event.stopPropagation(); void connect(); }}>
       <p className="ssh-ws-hint">{resuming ? t('重新登录 SSH，继续使用原窗口中的会话和草稿。')
         : manual ? t('在独立窗口接着使用远端的工作区、会话和任务。文件和命令都在远端处理。')
+          : onAttached ? t('通过 SSH 登录运行集序的系统账号。添加设备不会打开窗口或切换远端工作区。')
           : t('用运行集序的系统账号登录，通过 SFTP 查找远端已打开的工作区。')}</p>
       <fieldset className="ssh-ws-fields" disabled={busy}>
         {profile ? <div className="ssh-ws-info">
@@ -370,7 +468,7 @@ function Login({ open, profile, pending, onBack, onDismiss, onConnected }: {
         </div>
       </fieldset>
       {error && <p className="ssh-ws-error" role="alert">{error}</p>}
-      {submit(resuming ? t('重新连接') : manual ? t('连接') : t('查找工作区'))}
+      {submit(resuming ? t('重新连接') : manual ? t('连接') : onAttached ? t('连接设备') : t('查找工作区'))}
     </form> : null}</Step>
     <Step>{challenge ? <>
       <p className="ssh-ws-host"><IconShield size={16} /><bdi>{sshAddress({ host: host.trim(), username: username.trim(), port: Number(port) })}</bdi></p>
@@ -382,14 +480,14 @@ function Login({ open, profile, pending, onBack, onDismiss, onConnected }: {
       {challenge.previous && <p className="ssh-ws-hint">{t('确认主机密钥已更换后，先忘记该主机的所有连接，再重新添加。')}</p>}
       {submit(t('已核对，信任并连接'), challenge.fingerprint)}
     </> : null}</Step>
-    <Step>{discovery ? <WorkspaceChoices discovery={discovery} busy={busy}
+    <Step>{discovery ? <WorkspaceChoices discovery={discovery} busy={busy} deviceOnly={!!onAttached}
       address={sshAddress({ username: username.trim(), host: host.trim(), port: Number(port) })}
       onBack={busy ? onDismiss : backToLogin} onPick={choiceId => void chooseWorkspace(choiceId)} /> : null}</Step>
   </div>;
 }
 
-function WorkspaceChoices({ discovery, address, busy, onBack, onPick }: {
-  discovery: Discovery; address: string; busy: boolean; onBack: () => void; onPick: (choiceId: string) => void;
+function WorkspaceChoices({ discovery, address, busy, onBack, onPick, deviceOnly }: {
+  discovery: Discovery; address: string; busy: boolean; onBack: () => void; onPick: (choiceId: string) => void; deviceOnly?: boolean;
 }) {
   const { t } = useTranslation();
   const groups = new Map<number, Discovery['choices']>();
@@ -400,12 +498,16 @@ function WorkspaceChoices({ discovery, address, busy, onBack, onPick }: {
   }
   return <div className="ssh-ws-picker">
     <p className="ssh-ws-host"><IconTerminal size={16} /><bdi>{address}</bdi></p>
-    <p className="ssh-ws-hint">{t('选择要打开的工作区。切换会同步到远端桌面，文件和任务仍在远端。')}</p>
+    <p className="ssh-ws-hint">{deviceOnly ? t('这台电脑有多个集序实例，请选择要连接的实例。')
+      : t('选择要打开的工作区。切换会同步到远端桌面，文件和任务仍在远端。')}</p>
     {discovery.warning && <p className="ssh-ws-error" role="status">{discovery.warning}</p>}
     <div className="ssh-ws-groups">
       {[...groups].map(([port, items]) => <fieldset key={port} disabled={busy}>
         <legend>{t('网页端口 {{port}}', { port })}</legend>
-        {items.map(item => <button key={item.choiceId} type="button" className="ssh-ws-choice"
+        {deviceOnly ? <button type="button" className="ssh-ws-choice" onClick={() => onPick(items[0].choiceId)}>
+          <IconDevices size={17} /><span className="ssh-ws-project"><bdi>{items.map(item => item.name).join(' · ')}</bdi></span>
+          <IconChevronRight size={15} />
+        </button> : items.map(item => <button key={item.choiceId} type="button" className="ssh-ws-choice"
           autoFocus={item === discovery.choices[0]} onClick={() => onPick(item.choiceId)}>
           <IconFolder size={17} />
           <span className="ssh-ws-project">
@@ -418,7 +520,7 @@ function WorkspaceChoices({ discovery, address, busy, onBack, onPick }: {
       </fieldset>)}
     </div>
     <div className="modal-actions">
-      {busy && <BrandLoading size={14}>{t('正在打开工作区…')}</BrandLoading>}
+      {busy && <BrandLoading size={14}>{deviceOnly ? t('正在连接…') : t('正在打开工作区…')}</BrandLoading>}
       <button type="button" className="btn" onClick={onBack}>{busy ? t('取消连接') : t('返回')}</button>
     </div>
   </div>;

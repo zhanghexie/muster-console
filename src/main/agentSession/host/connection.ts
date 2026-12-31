@@ -23,6 +23,7 @@ import { renderWorkerDirectoryScope } from '../../../shared/workspaceExecutionCo
 import { captureWorkspaceExecutionContext } from '../../workspaceExecutionContext';
 import { controlRootFor } from '../../workspacePaths';
 import { captureWorkerSession } from '../../agent/workerExecution';
+import { deviceConnection } from '../../deviceDispatch/connection';
 import { hasConfiguredPermissions, type HostCore, type SessionEntry } from './internal';
 import { getDriver, log } from './base';
 import { currentTurnUserTs, prepareHostIntro, recordInjectionSnapshot } from './injection';
@@ -245,6 +246,14 @@ async function prepareConnection(host: HostCore, entry: SessionEntry, requiredRe
     if (entry.closed || entry.clearing) throw new Error(t('会话已关闭或正在清空'));
     entry.connectionModelKey = modelKey;
     entry.connectionContextKey = contextKey;
+    if (session?.deviceExecution) {
+      const remote = deviceConnection(host.ctx, session);
+      entry.connectionAdmissionModel = admitted ?? (effModel.modelId ? effModel : undefined);
+      connectionConfigurationChecks.set(remote, { ownsSession: binding.isCurrent, assertCurrent: assertConfigurationCurrent });
+      entry.connection = remote;
+      host.startEventPump(entry, remote);
+      return remote;
+    }
     // B2（capability-delivery-mcp-relay-plan）：pi 的进程内 MCP 代理桥已退役——
     // 第三方 MCP 不再直连引擎，经宿主中转（mcp.search/mcp.call）。
     const extensionAgent = host.ctx.extensionSystem?.agent;

@@ -1814,3 +1814,14 @@ g.fc-fork-event .fc-arrow { fill: currentColor; }
   outline: 2px solid var(--border-focus);
   outline-offset: 1px;
 }
+
+.board-card-device {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  font-size: var(--font-caption);
+  color: var(--fg-secondary);
+  min-width: 0;
+}
+.board-card-device svg { flex: none; }
+.board-card-device bdi { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

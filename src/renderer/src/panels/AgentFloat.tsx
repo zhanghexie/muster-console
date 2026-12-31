@@ -65,6 +65,7 @@ import { useSchedulerReplyRead } from './schedulerReplyRead';
 import { SchedulerConversation, SchedulerIdentity, schedulerMessageRole, useSchedulerActionStyle } from './SchedulerConversation';
 import { SchedulerOverview, type SchedulerPhoneTarget } from './SchedulerOverview';
 import { SchedulerMemoryButton, SchedulerPanelHeader, SchedulerPhoneButton, SchedulerResetButton } from './SchedulerPanelHeader';
+import { SshWorkspaceButton } from '../components/SshWorkspaceButton';
 import { SchedulerMemorySheet } from './SchedulerMemorySheet';
 const subscribeEmpty = (): (() => void) => () => undefined;
 
@@ -1169,6 +1170,8 @@ function AgentFloatInner({
                     phone.controller.close();
                   }} />
                 </>} tools={<>
+                  <SshWorkspaceButton key={shownChatId} workspaceId={shownChatId} disabled={!panelReady}
+                    onOpen={() => { closeMemorySheet(); phone.controller.close(); expertView.close(); }} />
                   <SchedulerPhoneButton open={phone.state.open} disabled={!panelReady} triggerRef={phoneTriggerRef} onClick={() => {
                     closeMemorySheet();
                     expertView.close();

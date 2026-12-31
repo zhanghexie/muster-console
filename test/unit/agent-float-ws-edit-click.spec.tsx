@@ -73,7 +73,7 @@ describe('AgentFloat 工作区头像交互', () => {
 
     fireEvent.click(within(header).getByRole('button', { name: '新建工作区' }));
     const create = within(await screen.findByRole('dialog', { name: '新建工作区' }));
-    expect(create.getByRole('button', { name: '通过 SSH 连接' })).toBeTruthy();
+    expect(create.getByRole('button', { name: '打开远程工作区' })).toBeTruthy();
     expect(currentApiMock().mockOf('sshWorkspace.list')).not.toHaveBeenCalled();
     expect(currentApiMock().mockOf('workspaces.open')).not.toHaveBeenCalled();
   });

@@ -35,9 +35,11 @@ import { buildBriefWithNamedSkills } from '../capabilities/hosts/chat';
 import {
   activeWorkerCount,
   admitDelegate,
+  canUseDeviceSlot,
   bindDelegateRunner,
   enqueueDelegate,
   readMaxConcurrentWorkers,
+  recheckBusyDevice,
   reserveDelegateSlot
 } from './delegateQueue';
 import { assertSessionTargetCurrent, legacySessionSourceRoot, resolveSessionTarget } from '../sessions/targets';
@@ -67,6 +69,8 @@ import { workflowAssistantMessageId } from '../workflow/graphWorker';
 const recoveryEpoch = randomUUID();
 
 export interface DelegateTaskInput {
+  /** Live receiver reservation. Never part of a persisted queue request. */
+  deviceSlot?: import('../deviceDispatch/coordinator').DeviceSlot;
   /** Only the owning run's trusted adapter can choose an external recovery owner. */
   queueOwner?: 'workflow' | 'cli-run';
   previousQueueId?: string;
@@ -333,7 +337,12 @@ async function delegateTaskWithSource(ctx: AppContext, input: DelegateTaskInput)
   const name = character ? subagentSessionName(character.id, taskName) : taskName;
 
   assertCurrentMutation();
-  if (!input.skipConcurrencyQueue && !reserveDelegateSlot(ctx, workspaceId, input)) {
+  const slot = input.deviceSlot ?? (!input.skipConcurrencyQueue && ctx.deviceDispatch && plan?.candidates[0] &&
+    input.queueRequest?.principal.owner === 'scheduler' && canUseDeviceSlot(ctx, workspaceId) &&
+    !cooldownFor(ctx, target, plan.candidates[0].config)
+    ? await ctx.deviceDispatch.reserve({ ...input, capturedRoute: plan, capturedSource: target.sourceRoot },
+      undefined, () => recheckBusyDevice(ctx, workspaceId)) : undefined);
+  if (!slot && !input.skipConcurrencyQueue && !reserveDelegateSlot(ctx, workspaceId, input)) {
     const q = enqueueDelegate(ctx, workspaceId, { ...input, capturedRoute: plan, characterId: character?.id, name, rootId: target.sourceRoot.rootId, cwd, capturedSource: target.sourceRoot, rootsRevision: undefined, skipConcurrencyQueue: true });
     return {
       notified: false,
@@ -467,7 +476,7 @@ async function delegateTaskWithSource(ctx: AppContext, input: DelegateTaskInput)
       if (!outputIssues.has(runtime)) outputIssues.set(runtime, workflowOutputHarnessIssue(ctx, runtime, input.extensionMeta?.workflowScheduledReuse === '1'));
       return outputIssues.get(runtime);
     };
-    const routeSessionId = input.queueControl?.sessionId ?? input.reservedSessionId ?? (plan || input.attachments?.length ? randomUUID() : undefined);
+    const routeSessionId = input.queueControl?.sessionId ?? slot?.execution.job ?? input.reservedSessionId ?? (plan || input.attachments?.length ? randomUUID() : undefined);
     const create = async (
       runtime: string,
       initialMeta: ReturnType<typeof resolveLaunchConfiguration>['inheritMeta'],
@@ -479,6 +488,7 @@ async function delegateTaskWithSource(ctx: AppContext, input: DelegateTaskInput)
       ...(deliveryOrigin ? { deliveryOrigin, requirementsRef, validateDeliverySource: requirements } : {}),
       ...(routeSessionId ? { reservedSessionId: routeSessionId } : {}),
       ...(input.queueControl ? { queueControl: input.queueControl } : {}),
+      ...(slot ? { deviceExecution: slot.execution } : {}),
       ...(input.extensionMeta || input.creationKey ? { meta: { ...input.extensionMeta,
         ...(input.queueRequest ? { delegateRequestHash: input.queueRequest.fingerprint } : {}),
         ...(input.previousQueueId ? { delegatePreviousQueueId: input.previousQueueId } : {}),
@@ -490,6 +500,7 @@ async function delegateTaskWithSource(ctx: AppContext, input: DelegateTaskInput)
       ...(cliLaunchOptions ? { cliLaunchOptions } : {}),
       ...(routing ? { workerRouting: routing } : {}),
       assertRoutingCurrent() {
+        slot?.assertCurrent();
         assertCurrentMutation();
         if (input.isCancelled?.()) throw new WorkerOptionError('Worker task was cancelled before launch.');
         if (routing) assertWorkerRouteCurrent(ctx, target, routing.plan);
@@ -503,7 +514,7 @@ async function delegateTaskWithSource(ctx: AppContext, input: DelegateTaskInput)
       ...(repoSetForCreate !== undefined ? { repoSet: repoSetForCreate } : {}),
       injectHostIntro: true,
       ...(!ctx.sessions.isChatRuntime(runtime) && hasTask ? { initialPrompt: cliBrief ??= await buildCliBrief(routeSessionId) } : {}),
-      activate: input.select !== false,
+      activate: !slot && input.select !== false,
       ...(parent ? { parentSessionId: parent.id, subagentCharacterId: character!.id } : {}),
       ...(initialMeta ? { inheritMeta: initialMeta } : {})
     });
@@ -524,7 +535,7 @@ async function delegateTaskWithSource(ctx: AppContext, input: DelegateTaskInput)
         throw error;
       }
     }
-    const candidates = plan.candidates;
+    const candidates = slot ? plan.candidates.slice(0, 1) : plan.candidates;
     const permissionOwnerId = parent?.id ?? input.routingCallerSessionId;
     const routing: WorkerRouteState = { plan, attempts: [], phase: 'starting',
       ...(parent || input.routingCallerSessionId || input.configurePermissions === true ? { crossHarnessRestricted: true } : {}) };
@@ -625,7 +636,7 @@ async function delegateTaskWithSource(ctx: AppContext, input: DelegateTaskInput)
     () => undefined,
     () => undefined
   );
-  const { session, isolate } = await staged;
+  const { session, isolate } = await staged.catch(error => { slot?.finish(false); throw error; });
   const isGuiRuntime = ctx.sessions.isChatRuntime(session.runtime);
 
   let inject: DelegateTaskResult['inject'];
@@ -635,6 +646,7 @@ async function delegateTaskWithSource(ctx: AppContext, input: DelegateTaskInput)
   const releaseWake = reusedSession ? holdMailboxWake(ctx, session.id, workspaceId) : undefined;
   try {
     assertCurrentMutation();
+    slot?.assertCurrent();
     if (input.isCancelled?.()) throw new Error('Worker task was cancelled before assignment.');
     // Keep post-registration failures inside the sessionId-bearing error boundary.
     const principal = currentPrincipal();
@@ -725,9 +737,9 @@ async function delegateTaskWithSource(ctx: AppContext, input: DelegateTaskInput)
       (failure as Error & { sessionId?: string }).sessionId = session.id;
     }
     throw failure;
-  } finally { releaseWake?.(); }
+  } finally { releaseWake?.(); slot?.finish(!!inject); }
 
-  if (input.select !== false) {
+  if (!session.deviceExecution && input.select !== false) {
     // select 按 workspaceId 隔离：同区才抢中栏+reveal；跨区只记该区待显示
     void ctx.sessions.select(session.id);
   }

@@ -35,6 +35,8 @@ export interface PreparedWorktreeRepo {
 
 /** Host-only preparation. A directory array alone never authorizes repository writes. */
 export interface PreparedWorktreeGroup {
+  /** Internal only. A task sent by another device may start from a different, locally available commit. */
+  deviceBase?: string;
   sessionId: string;
   branch: string;
   path: string;
@@ -64,11 +66,16 @@ async function prepareRepo(mainRepo: string, relativePath: string, branch: strin
 }
 
 /** Read all nested baselines, including parent gitlinks, before any tree is created. */
-export async function prepareWorktreeGroup(mainRepo: string, sessionId: string, nestedPaths: string[], storageRoot: string, directoryName = sessionWorktreeDirName(sessionId)): Promise<PreparedWorktreeGroup> {
+export async function prepareWorktreeGroup(mainRepo: string, sessionId: string, nestedPaths: string[], storageRoot: string, directoryName = sessionWorktreeDirName(sessionId), deviceBase?: string): Promise<PreparedWorktreeGroup> {
   if (!/^[A-Za-z0-9][A-Za-z0-9_-]{7,}$/.test(sessionId)) throw new Error('invalid task session identity');
   if (!directoryName || directoryName === '.' || directoryName === '..' || /[\\/:*?"<>|\x00]/.test(directoryName)) throw new Error('invalid task worktree directory name');
   const branch = sessionWorktreeBranch(sessionId);
-  const main = await prepareRepo(mainRepo, '', branch);
+  if (deviceBase !== undefined && (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(deviceBase) || nestedPaths.length)) throw new Error('invalid device task baseline');
+  const main = await prepareRepo(mainRepo, '', branch, deviceBase);
+  if (deviceBase) {
+    if (main.baseCommit !== deviceBase) throw new Error('device task baseline unavailable');
+    main.kind = 'independent';
+  }
   const nested: PreparedWorktreeRepo[] = [];
   const storageKey = executionPathKey(storageRoot);
   // Use a captured physical destination so a later storage Junction retarget cannot
@@ -105,7 +112,7 @@ export async function prepareWorktreeGroup(mainRepo: string, sessionId: string, 
   }
   for (const repo of [main, ...nested]) { Object.freeze(repo.dirtyPaths); Object.freeze(repo); }
   Object.freeze(nested);
-  return Object.freeze({ sessionId, branch, path: target, storagePath: storageRoot, storageKey, main, nested });
+  return Object.freeze({ sessionId, branch, path: target, storagePath: storageRoot, storageKey, main, nested, ...(deviceBase ? { deviceBase } : {}) });
 }
 
 /** A prepared branch/ref or Junction must not silently change during an await. */
@@ -117,7 +124,8 @@ export async function assertPreparedWorktreeGroupCurrent(plan: PreparedWorktreeG
     if ((await git(repo.mainRepo, ['rev-parse', '--verify', 'HEAD^{commit}'])).trim() !== repo.headCommit
       || (await git(repo.mainRepo, ['rev-parse', '--abbrev-ref', 'HEAD'])).trim() !== repo.headBranch) throw new Error(`source repository baseline changed: ${repo.mainRepo}`);
     // A pinned submodule may deliberately start behind its current source HEAD.
-    if (repo.kind !== 'submodule' && (await git(repo.mainRepo, ['rev-parse', '--verify', `${repo.baseBranch}^{commit}`])).trim() !== repo.baseCommit) throw new Error(`source repository baseline changed: ${repo.mainRepo}`);
+    const ref = repo === plan.main && plan.deviceBase ? plan.deviceBase : repo.baseBranch;
+    if (repo.kind !== 'submodule' && (await git(repo.mainRepo, ['rev-parse', '--verify', `${ref}^{commit}`])).trim() !== repo.baseCommit) throw new Error(`source repository baseline changed: ${repo.mainRepo}`);
   }
 }
 

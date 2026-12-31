@@ -139,11 +139,17 @@ The agent reads the schedule, selects both stars and checks the 15-minute warnin
 
 Keep Muster running on the remote computer with web access and SSH discovery enabled. Sign in with the same operating system account that runs Muster. The SSH service needs SFTP and local port forwarding. Only the SSH port needs to be reachable from your computer.
 
-1. In the local desktop app, click **+** next to **Workspace**, then **Connect via SSH** in the **New workspace** dialog. Enter the SSH host, port and username. Choose a password, private key file or SSH agent.
+1. In the local desktop app, click **+** next to **Workspace**, then **Open remote workspace** in the **New workspace** dialog. Enter the SSH host, port and username. Choose a password, private key file or SSH agent.
 2. Select **Find workspaces**. On first use, verify the SSH host fingerprint through a trusted channel.
 3. Pick an open workspace by name and path. A separate window opens its existing sessions and tasks. Switching workspaces also changes the active workspace on the remote desktop.
 
-Files and commands stay on the remote computer. Disconnecting leaves its tasks running. Manage discovery in **Settings → Remote access → SSH workspaces**. Older hosts can still connect with a private web URL. [Connection management and troubleshooting](docs/features/ssh-workspaces.md)
+Files and commands stay on the remote computer. Disconnecting leaves its tasks running. Manage discovery in **Settings → Devices & connections → This computer**. Older hosts can still connect with a private web URL. [Connection management and troubleshooting](docs/features/ssh-workspaces.md)
+
+## Share local tasks with another computer
+
+Open the same Git repository on both computers. The other computer needs your current commit and the selected model. In its **Settings → Devices & connections**, turn on **Accept tasks** for that project. On your computer, open **Execution devices** in the scheduler, add or select an SSH device, turn on **Share local tasks** and set the concurrency limit.
+
+The first task runs locally. Additional eligible tasks can run in isolated worktrees using the other computer's model account. Commits return to the local task branch for review on your board. Under **This computer**, you can also set a local concurrency limit. [Dispatch rules and reconnection](docs/features/device-dispatch.md)
 
 ## Muster mobile app
 

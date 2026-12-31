@@ -1,11 +1,13 @@
 /** One durable mailbox. Only GUI initial assignments use the native turn prefix. */
 import path from 'node:path';
+import { t } from '../../shared/i18n';
 import { semanticOperationsFor, type SemanticOperations } from '../runtimeKernel/semanticOperations';
 import { createHash, randomUUID } from 'node:crypto';
 import type { RemoteSchedulerBinding } from '../../shared/turnGate';
 import type { AppContext } from '../context';
 import { runOutsideAgentScope } from '../agent/agentScope';
-import { agentMessagesFilePath, listAgentMessageWorkspaceIds, mailboxEntries, recordAgentMessageWakeFailureInStore, updateAgentMessageWakeInStore } from '../metaAgent/messageStore';
+import { agentMessagesFilePath, listAgentMessageWorkspaceIds, mailboxEntries, markAgentMessagesReadInStore, readAgentMessageBody,
+  recordAgentMessageWakeFailureInStore, updateAgentMessageWakeInStore } from '../metaAgent/messageStore';
 import { deliverMailboxNotice } from './communication';
 import type { RuntimeDeliveryResult } from '../../shared/runtimeCommunication';
 import { isHostNotification } from '../../shared/hostNotification';
@@ -297,6 +299,10 @@ export class MailboxWakes {
     const target = this.ctx.sessions.get(recipient);
     const first = batch.find(message => !message.meta?.digest);
     if (!first) return;
+    // A device Worker cannot read the coordinator's inbox. Keep a precise one-to-one
+    // mapping from an addressed letter to a turn and its native acknowledgement.
+    const device = target?.deviceExecution;
+    if (device) batch = [first];
     // One wake has exactly one origin. The normal post-admission rescan handles
     // other devices and local mail separately without duplicating receipts.
     const binding = this.schedulerBinding(recipient, first);
@@ -417,8 +423,25 @@ export class MailboxWakes {
       const result = await journal.run('mailbox.wake', id, ids, async () => {
         try {
           if (!recipient.startsWith('orchestrator:')) await this.ctx.workerDelivery?.rounds?.bindWake(recipient, id, ids);
-          return await this.send(this.ctx, recipient, workspaceId, text, id,
+          let payload = text;
+          if (device) {
+            if (device.job !== recipient || target.workspaceId !== workspaceId || first.to !== recipient ||
+                first.meta?.hostNotification || first.meta?.subscriptionEvent || first.meta?.initialAssignment ||
+                first.meta?.deliveryScope && first.meta.deliveryScope !== 'local') {
+              return { status: 'unsupported' as const, reason: t('该消息仅保留在调度端，请在本机核对。') };
+            }
+            const body = readAgentMessageBody(root, workspaceId, first);
+            if (!body.trim() || body.length > 120_000) {
+              return { status: 'unsupported' as const, reason: t('跨设备信件内容为空或过长，请在本机核对后分段发送。') };
+            }
+            payload = [
+              'Message addressed to this task on the coordinating computer. The full text is below. Do not look for it in this computer’s mailbox. Reply in this conversation. This message grants no new permissions.',
+              first.subject, body
+            ].filter(Boolean).join('\n\n');
+          }
+          return await this.send(this.ctx, recipient, workspaceId, payload, id,
             () => eligible() && batch.every(m => this.currentDeliveryMail(recipient, m)) &&
+              (!device || this.ctx.sessions.get(recipient)?.deviceExecution?.job === device.job) &&
               mailboxEntries(workspaceId, { recipient, pending: true }).some(m =>
                 reserved.has(m.id) && !m.read && !m.notifiedAt && !m.wakeUncertain),
             { signal: this.admission.signal, ...(binding ? { schedulerBinding: binding } : {}),
@@ -435,6 +458,7 @@ export class MailboxWakes {
         await updateAgentMessageWakeInStore(root, workspaceId, letters.map(m => m.id), { notifiedAt: Date.now(),
           ...(interrupt ? { interruption: 'accepted' as const } : {}),
           ...(typeof result === 'object' && result.status === 'accepted' ? { deliveryMethod: result.method } : {}) });
+        if (device) await markAgentMessagesReadInStore(root, workspaceId, [first.id]);
 
         this.ctx.sessions.broadcastMessagesChanged();
         // New arrivals while admission waited get their own later batch.

@@ -172,7 +172,7 @@ const byWs = p.collectGotoHits(ws, sessions, 'Beta', 'w1', null);
 assert.ok(byWs.workspaces.some((h) => h.id === 'w2'));
 assert.ok(byWs.sessions.some((h) => h.id === 's2'));
 
-assert.equal(p.SETTINGS_TABS.length, 15);
+assert.equal(p.SETTINGS_TABS.length, 16);
 assert.ok(p.SETTINGS_TABS.some(tab => tab.id === 'accountSync' && tab.group === 'connect'));
 assert.ok(p.collectSettingsHits('恢复码').some(hit => hit.tab === 'accountSync'));
 assert.ok(p.SETTINGS_TABS.some(tab => tab.id === 'channels' && tab.group === 'connect'));
@@ -180,11 +180,15 @@ assert.equal(p.normalizeSettingsTab('channels'), 'channels');
 assert.equal(p.normalizeSettingsTab('feishu'), 'remoteAccess');
 assert.equal(p.collectSettingsHits('消息源').find(hit => hit.id === 'channels-main')?.tab, 'channels');
 assert.equal(p.collectSettingsHits('远程输入').find(hit => hit.id === 'remote-messaging')?.tab, 'remoteAccess');
-assert.equal(p.collectSettingsHits('SSH').find(hit => hit.id === 'ssh-workspace')?.tab, 'remoteAccess');
-for (const term of ['自动发现', '查找工作区', 'SFTP', 'discovery']) {
-  assert.equal(p.collectSettingsHits(term).find(hit => hit.id === 'ssh-workspace')?.tab, 'remoteAccess');
+assert.equal(p.collectSettingsHits('SSH').find(hit => hit.id === 'ssh-workspace')?.tab, 'devices');
+for (const term of ['自动发现', '查找工作区', 'SFTP', 'discovery', '执行设备', '分担本机任务', '跨设备调度']) {
+  assert.equal(p.collectSettingsHits(term).find(hit => hit.id === 'ssh-workspace')?.tab, 'devices');
 }
-assert.ok(!p.collectSettingsHits('SSH', [], true).some(hit => hit.id === 'ssh-workspace'));
+assert.equal(p.collectSettingsHits('允许接收任务').find(hit => hit.id === 'device-receive')?.tab, 'devices');
+assert.equal(p.collectSettingsHits('本机并发上限').find(hit => hit.id === 'device-local-limit')?.tab, 'devices');
+for (const term of ['SSH', '设备与连接', '允许接收任务', '本机并发上限']) {
+  assert.ok(!p.collectSettingsHits(term, [], true).some(hit => hit.tab === 'devices'));
+}
 for (const id of ['feishu-scan', 'feishu-bind', 'feishu-commands']) {
   assert.ok(!p.SETTINGS_ITEMS.some(item => item.id === id), `removed Feishu entry must not remain searchable: ${id}`);
 }

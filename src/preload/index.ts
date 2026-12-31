@@ -715,6 +715,10 @@ const api = {
   },
   sshWorkspace: {
     list: noArgs<SshListReply>('sshWorkspace:list'),
+    overview: forward<[workspaceId: string, localOnly?: boolean], SshReply<{ overview: import('../shared/sshWorkspace').DeviceOverview }>>('sshWorkspace:overview', 2),
+    change: forward<[workspaceId: string, input: import('../shared/sshWorkspace').DeviceChange], SshReply>('sshWorkspace:change', 2),
+    attach: forward<[requestId: string, choiceId: string], SshConnectReply>('sshWorkspace:attach', 2),
+    browse: forward<[id: string, requestId: string], SshDiscoverReply>('sshWorkspace:browse', 2),
     hosting: forward<[enabled?: boolean], SshReply<{ status: SshHostingStatus }>>('sshWorkspace:hosting', 1),
     discover: forward<[input: SshDiscoverInput], SshDiscoverReply>('sshWorkspace:discover', 1),
     select: forward<[requestId: string, choiceId: string], SshConnectReply>('sshWorkspace:select', 2),

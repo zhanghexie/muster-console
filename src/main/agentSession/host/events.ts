@@ -424,6 +424,7 @@ function acknowledgeNativeTurn(host: HostCore, entry: SessionEntry, userMessageI
       !entry.assistant || entry.assistant.error || entry.assistant.aborted || entry.lastSentPayload == null ||
       entry.execution?.result === 'failed' || entry.execution?.result === 'aborted' ||
       entry.closed || entry.clearing || entry.abortRequested || entry.abortPreparing || entry.turnRetryTimer) return;
+  if (userMessageId.startsWith('device-task-')) entry.acknowledgedDeviceInput = userMessageId;
   const receipt = entry.mailboxTurn;
   if (receipt?.submitted && receipt.messageId === userMessageId && receipt.executionTurnId === entry.activeExecutionTurnId) {
     receipt.settle('confirmed');

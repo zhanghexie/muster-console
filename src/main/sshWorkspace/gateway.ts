@@ -6,8 +6,9 @@ import { SshNotice } from './profiles';
 import type { Registration } from './registration';
 import type { SshTransport } from './transport';
 
+export class GatewayAccessError extends SshNotice {}
 export function accessError(token: string): SshNotice {
-  return new SshNotice(token.startsWith('muster-ssh.')
+  return new GatewayAccessError(token.startsWith('muster-ssh.')
     ? t('远端集序的自动发现授权已失效，请重新查找工作区。')
     : t('远端集序拒绝了网址。请在远端「设置 → 远程访问」重新复制网址。'));
 }

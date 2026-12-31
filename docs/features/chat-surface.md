@@ -49,6 +49,8 @@ AgentFloat / SchedulerOverview（单窗与并排行）            AgentChatView�
 
 调度和 GUI 的 `AgentComposer` 以 `draftBucket` 为键保留待发附件。调度面板关开和 GUI 会话重挂都恢复同一桶内的图片和读取状态。附件保留在当前渲染进程内存中，应用重启后需重新添加。发送和会话删除的清理规则见 [多模态输入与会话附件](multimodal-input.md)。
 
+`ChatSurfaceView` 的会话字段切片保留 `deviceExecution.label`。在[跨设备任务](device-dispatch.md)的发起端，输入区显示执行设备，隐藏本机模型、权限和附件入口，保留文字发送与停止，忙时追加文字排入后续回合。普通会话和执行端实际 Worker 的能力不变。
+
 GUI 快照按消息源引用与 Harness 开关复用可见消息数组；busy/context/模型目录等元数据更新不重新过滤消息或重建排队摘要。GUI 壳只订阅空态边沿，批注角色在调用时读取最新快照；正文仍由 ChatSurfaceView 独立订阅。聊天适配器、壳与统一视图通过独立 UiActions Context 取得稳定动作，命令面板、文件打开等 UI 请求不再广播到这些消费者。头像 Context 仅依赖实际展示字段，后台会话状态不改变其引用。
 
 GUI 任务首条消息由宿主标记来源，`guiMessageView` 映射气泡时省略首部派活块。开启 [Harness 透明](trajectory-view.md) 后，`ChatMessageView` 从 `engineInput` 读取已提交文本，隐藏成对的 `source="automatic"` 宿主说明并在标题旁提示。自动块以外的正文、用户输入的同名标签和原始发送记录均保留。

@@ -380,6 +380,7 @@ export function BoardPanel({ onClose, onOpenWorkerSettings, active = true, workf
       <BoardCard
         key={item.s.id}
         sessionId={item.s.id}
+        deviceLabel={item.s.deviceExecution?.label}
         replyPreview={fault || gateRed ? undefined : detail}
         workspaceName={grouped || workspaceFilterIds?.length === 1 ? undefined : workspaceNameOf(item.s.workspaceId)}
         stateLabel={t(boardStateText[next.state])}

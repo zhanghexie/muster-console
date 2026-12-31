@@ -14,7 +14,8 @@ beforeEach(() => { setFreeViewMode('status'); setFilterActiveWorkspace(false); }
 it('头像和时间在首行；工作区、摘要、验收说明、风险、任务和分支仍保留', () => {
   const view = render(<BoardCard sessionId="s" name="任务" runtimeLabel="Codex" status="blocked"
     relTimeTs={Date.now()} isActive={false} onSelect={vi.fn()} onContextMenu={vi.fn()}
-    liveLabel="等待验收" reviewSessionId="r" reviewSummary="验收说明" reviewRisks="风险" branch="codex/test" reviewable />);
+    deviceLabel="workstation" liveLabel="等待验收" reviewSessionId="r" reviewSummary="验收说明" reviewRisks="风险" branch="codex/test" reviewable />);
+  expect(screen.getByText('执行设备 · workstation')).toBeTruthy();
   const head = view.container.querySelector('.board-card-head')!;
   expect(head.querySelector('.session-row-content .session-state-slot')).toBeTruthy();
   expect(head.querySelector('.session-row-content .session-rail-content')).toBeTruthy();

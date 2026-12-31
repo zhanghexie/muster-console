@@ -47,6 +47,45 @@ function world(overrides = {}) {
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
+test('a device worker receives only its addressed text and marks it read after the actual receipt', async () => {
+  const w = world();
+  w.people.get('c').deviceExecution = { job: 'c' };
+  const other = await w.seed({ id: 'mail-other', from: 'human', to: 'a', text: 'unrelated message' });
+  const text = 'Please amend the previous result. ' + 'x'.repeat(1024) + ' end of instruction.';
+  const addressed = await w.seed({ id: 'mail-device', from: 'human', to: 'c', subject: 'Review notes', text });
+  const sends = [];
+  const wakes = new MailboxWakes(w.ctx, async (_ctx, recipient, ws, payload, _id, needed) => {
+    assert.equal(recipient, 'c');
+    assert.equal(ws, 'ws');
+    assert.equal(needed(), true);
+    sends.push(payload);
+    assert.equal(w.ledger().messages.find(m => m.id === addressed.id).read, false);
+    return { status: 'accepted', method: 'sent' };
+  });
+  try {
+    await wakes.flush('c', 'ws');
+    await wakes.flush('c', 'ws');
+  } finally { wakes.dispose(); }
+  assert.equal(sends.length, 1);
+  assert.ok(sends[0].includes(text));
+  assert.ok(sends[0].includes('Review notes'));
+  assert.doesNotMatch(sends[0], /host\.mail\.read|unrelated message/);
+  const messages = w.ledger().messages;
+  assert.equal(messages.find(m => m.id === addressed.id).read, true);
+  assert.equal(messages.find(m => m.id === other.id).read, false);
+});
+
+test('an unanswered device wake stays unread and does not turn into a delivery receipt', async () => {
+  const w = world();
+  w.people.get('c').deviceExecution = { job: 'c' };
+  await w.seed({ id: 'mail-device', from: 'human', to: 'c', text: 'Correction' });
+  const wakes = new MailboxWakes(w.ctx, async () => ({ status: 'deferred', reason: 'busy' }));
+  try { await wakes.flush('c', 'ws'); } finally { wakes.dispose(); }
+  const [item] = w.ledger().messages;
+  assert.equal(item.read, false);
+  assert.equal(item.notifiedAt, undefined);
+});
+
 test('corrupted host event letter is retired without blocking the batch', async () => {
   const w = world();
   const bad = await w.seed({ id: 'mail-bad', from: 'host', to: 'orchestrator:ws', text: 'not-json{',

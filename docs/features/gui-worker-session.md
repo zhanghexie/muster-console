@@ -14,6 +14,10 @@ GUI 清空会话并开始新对话时，宿主 ID 不变，但会清理旧对话
 
 Core 的每次模型调用在 `harness.calls` 中保留 SDK 的 `stopReason`。最后一次调用以 `length` 结束时，回合收口后在气泡提示已达输出上限；早先工具步骤的正文仍保留。旧记录缺少停止原因时，仅在已结束、末段为推理且最后一次调用的输出 token 全为推理时说明未生成答复正文。
 
+### 远端执行的 GUI Worker
+
+[跨设备调度](device-dispatch.md)的发起端会话带 `deviceExecution`，连接到远端任务而不在本机启动同一模型。会话仍由原事件泵收取状态和回复。执行端会话带 `deviceWorker`，使用本地的 Harness、模型和工具，并在固定工作树内开发。工具审批和完整工具轨迹在执行端处理。
+
 ### 会话事件写入故障
 
 `host/base.ts` 遇到背压时调用 `HostCore.deferForEventWriteFlush`。`host/eventWriteFault.ts` 管理等待、故障和补写。`SessionEntry.eventWriteFlush` 记录同一会话实例上在途写入的等待和消费方取消信号，阻止重复补写和提前推送。它通过 `HostCore.finishStorageFaultTurn` 同步收口忙碌回合，补写成功后按需调用 `resumeAfterEventWrite`。两个入口由 `AgentSessionHost` 装配，队列推进前复核当前登记的 entry 身份，具体派发仍由 `turn.ts` 处理。旧 entry 的迟到恢复不能推进新会话。回归见 `gui-host-lifecycle.mjs` 和 `test/unit/node-main/gui-cold-browse.spec.ts`。

@@ -22,6 +22,7 @@ import { workspaceAvatarImageSrc, workspaceAvatarValue } from '../workspaceIcons
 import { SchedulerConversation, SchedulerIdentity, schedulerMessageRole, useSchedulerActionStyle } from './SchedulerConversation';
 import { SchedulerOverviewResize, type SchedulerOverviewSize } from './SchedulerOverviewResize';
 import { SchedulerMemoryButton, SchedulerPanelHeader, SchedulerPhoneButton, SchedulerResetButton } from './SchedulerPanelHeader';
+import { SshWorkspaceButton } from '../components/SshWorkspaceButton';
 import { SchedulerMemorySheet } from './SchedulerMemorySheet';
 import { SchedulerOverviewFilter, SchedulerStatusPicker } from './SchedulerOverviewStatus';
 import { animateStageLayout, captureStagePanelBounds, type StagePanelBounds } from './schedulerOverviewStageMotion';
@@ -236,6 +237,8 @@ const SchedulerOverviewCard = React.memo(function SchedulerOverviewCard({
           </>} tools={<>
             <SchedulerStatusPicker active={active} status={status} kinds={statusKinds}
               onChoose={statusId => onChooseStatus(workspace.id, statusId)} />
+            <SshWorkspaceButton workspaceId={workspace.id} disabled={!active}
+              onOpen={() => { closeMemory(); closePhone(); expertView.close(); }} />
             <SchedulerPhoneButton open={stageManager ? phoneOpen : columnPhoneOpen} disabled={!active} triggerRef={phoneTriggerRef} onClick={() => {
               closeMemory();
               expertView.close();

@@ -96,6 +96,7 @@ export interface AppContext {
   schedulerStatus: import('./schedulerStatusStore').SchedulerStatusStore;
   /** 网页访问网关（远程连接 · 网址连接）：晚绑定（在 registerIpc 之后启动） */
   webAccess: WebAccessServer | null;
+  deviceDispatch?: import('./deviceDispatch/coordinator').DeviceDispatch;
   bindWebAccess: (s: WebAccessServer) => void;
   /** 内置浏览器（虚拟屏浏览器页）：晚绑定（依赖 config 与主窗口，CDP 端口 ready 后才可知） */
   browser: import('./browser/tabs').BrowserTabService | null;

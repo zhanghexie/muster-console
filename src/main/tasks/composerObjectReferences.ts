@@ -8,6 +8,7 @@ import { pathInExecutionDirectories } from '../workspaceExecutionContext';
 import { requireWorkspace } from '../workspacePaths';
 import { composerFileReference } from '../../shared/noteAnnotations';
 import { getChatCapabilities, isChatRuntimeId } from '../../shared/agentRuntimeCapabilities';
+import { deviceTextError } from '../deviceDispatch/input';
 
 /** Startup has no process/turn read lease yet. Never pass opaque draft tokens to a new engine. */
 export function assertPendingTaskReferencesSupported(text: string): void {
@@ -21,6 +22,7 @@ export async function prepareComposerObjectReferences(ctx: AppContext, workspace
   if (refs.length > 40) throw new Error('引用过多，请保留最多 40 个对象引用');
   if (!ctx.workspaces.list().some(w => w.id === workspaceId)) throw new Error('引用工作区已关闭，请重新选择');
   const actor = actorSessionId ? ctx.sessions.peek(actorSessionId) : undefined;
+  if (actor?.deviceExecution) throw deviceTextError();
   const actorRuntime = actor?.runtime;
   if (actorSessionId && (!actor || actor.archived || actor.workspaceId !== workspaceId)) throw new Error('接收会话已变化，请重新选择引用');
   if (refs.some(item => item.reference.kind !== 'file') && actorRuntime && isChatRuntimeId(actorRuntime) &&

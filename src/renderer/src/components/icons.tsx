@@ -11,6 +11,13 @@ type IconProps = {
   className?: string;
 };
 
+export function IconDevices(p: IconProps): React.JSX.Element {
+  return <svg {...base(p)}><path d="M6.5 10.5H2.8A1.3 1.3 0 0 1 1.5 9.2V3.8c0-.72.58-1.3 1.3-1.3h8.4c.72 0 1.3.58 1.3 1.3V5M6 10.5v3m-2.5 0h4"/><rect x="9.5" y="6.5" width="5" height="7.5" rx="1.1"/></svg>;
+}
+export function IconDispatch(p: IconProps): React.JSX.Element {
+  return <svg {...base(p)}><rect x="6" y="1.5" width="4" height="3.5" rx=".8"/><path d="M8 5v3M3.5 11V8h9v3"/><rect x="1.5" y="11" width="4" height="3.5" rx=".8"/><rect x="10.5" y="11" width="4" height="3.5" rx=".8"/></svg>;
+}
+
 export function IconGlobe(p: IconProps): React.JSX.Element { return <svg {...base(p)}><circle cx="8" cy="8" r="6"/><ellipse cx="8" cy="8" rx="2.5" ry="6"/><path d="M2 8h12"/></svg>; }
 export function IconHome(p: IconProps): React.JSX.Element { return <svg {...base(p)}><path d="M2 7 8 2l6 5M3.5 6v7.5h9V6M6.5 13.5V9h3v4.5"/></svg>; }
 export function IconLayout(p: IconProps): React.JSX.Element { return <svg {...base(p)}><rect x="2" y="2.5" width="12" height="11" rx="1.5"/><path d="M8 2.5v11"/></svg>; }

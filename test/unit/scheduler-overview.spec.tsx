@@ -8,10 +8,13 @@ import { getDraft } from '../../src/renderer/src/composerDrafts';
 import { setInteractionPreferences } from '../../src/renderer/src/interactionPreferences';
 import { resetOrchestratorListenersForTest } from '../../src/renderer/src/chatSurface/orchestratorSurface';
 import { currentApiMock } from './helpers/api-mock';
+import { installNativeDialogMock } from './helpers/native-dialog';
 import type { WorkspaceInfo } from '../../src/shared/types';
 import { workspaceIconValue } from '../../src/shared/workspaceIcons';
 import { WORKSPACE_SORT_HOLD_MS } from '../../src/renderer/src/hooks/useWorkspaceReorder';
 import { MOTION } from '../../src/renderer/src/components/motion';
+
+installNativeDialogMock();
 
 const ALPHA: WorkspaceInfo = { id: 'overview-alpha', name: 'Alpha', path: '/example/alpha', openedAt: 1 };
 const BETA: WorkspaceInfo = { id: 'overview-beta', name: 'Beta', path: '/example/beta', openedAt: 2 };
@@ -804,6 +807,24 @@ describe('调度并排对话', () => {
     expect(columns()).toHaveLength(2);
   });
 
+  it('从并排视图管理执行设备时只查询当前列的仓库', async () => {
+    const trigger = await renderWorkbench();
+    const mock = currentApiMock();
+    mock.override('sshWorkspace.list', async () => ({ ok: true, profiles: [{
+      id: 'studio', host: 'studio.example', username: 'dev', port: 22, webPort: 7950,
+      automatic: true, auth: 'agent', state: 'connected', fingerprint: 'test', hasSavedLink: false
+    }] }));
+    mock.override('sshWorkspace.overview', async () => ({
+      ok: true, overview: { workspace: 'Beta', receive: 0, devices: {} }
+    }));
+    fireEvent.click(trigger);
+    const { panel } = expandedOverview();
+    fireEvent.click(within(panel('Beta')).getByRole('button', { name: '执行设备' }));
+    await screen.findByRole('dialog', { name: '执行设备' });
+    await waitFor(() => expect(mock.mockOf('sshWorkspace.overview')).toHaveBeenCalledExactlyOnceWith(BETA.id));
+    expect(mock.mockOf('sshWorkspace.change')).not.toHaveBeenCalled();
+  });
+
   it('展开标头对齐单窗顺序，记忆和手机使用所选工作区', async () => {
     const trigger = await renderWorkbench();
     fireEvent.click(trigger);
@@ -813,7 +834,7 @@ describe('调度并排对话', () => {
     const labels = (selector: string) => Array.from(header.querySelectorAll(`${selector} button`),
       button => button.getAttribute('aria-label'));
     expect(labels('.agent-panel-main-actions')).toEqual(['重置', '打开记忆子系统', '专家朋友']);
-    expect(labels('.agent-panel-tools-right')).toEqual(['更改面板状态（未标记）', '打开手机应用']);
+    expect(labels('.agent-panel-tools-right')).toEqual(['更改面板状态（未标记）', '执行设备', '打开手机应用']);
     expect(header.children[1].querySelector('.agent-panel-title')?.textContent).toBe('Beta');
 
     const mock = currentApiMock();

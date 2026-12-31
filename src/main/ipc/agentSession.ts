@@ -50,6 +50,9 @@ import { GUI_HISTORY_BUSY } from '../../shared/guiWorker';
 
 export function registerAgentSessionIpc(ctx: AppContext): void {
   registerTurnChangesIpc(ctx);
+  // A coordinator owns the transcript, not the model or tool permissions of its peer.
+  const deviceSettingsError = (id?: string) => id && ctx.sessions.get(id)?.deviceExecution
+    ? { ok: false as const, error: t('请在远程工作区调整此任务的模型和权限。') } : undefined;
   const preparingSends = new Map<string, Set<AbortController>>();
   const cancelPreparingSends = (id: string) => {
     for (const controller of preparingSends.get(id) ?? []) controller.abort(new Error(t('已取消发送，原消息仍在输入框。')));
@@ -253,7 +256,7 @@ export function registerAgentSessionIpc(ctx: AppContext): void {
     'agentSession:setMode',
     (_e, args: { sessionId: string; mode: import('../../shared/types').GuiWorkerMode }) => {
       const id = String(args?.sessionId ?? '');
-      return withUserSession(id, host => host.setMode(id, args?.mode));
+      return deviceSettingsError(id) ?? withUserSession(id, host => host.setMode(id, args?.mode));
     }
   );
   handle('agentSession:listPiModes', () =>
@@ -527,6 +530,8 @@ export function registerAgentSessionIpc(ctx: AppContext): void {
     }
   });
   handle('agentSession:setModelConfiguration', async (event, request: SetModelConfigurationInput): Promise<SetModelConfigurationResult> => {
+    const blocked = deviceSettingsError(request?.sessionId);
+    if (blocked) return blocked;
     if (request?.harness !== undefined && !ipcCaller(event).id.startsWith('desktop:')) return { ok: false, error: t('请在桌面会话中切换 Harness') };
     try { return await setPickerModelConfiguration(ctx, request); }
     catch (error) { return { ok: false, error: safeModelError((error as Error).message || String(error)) }; }
@@ -558,37 +563,32 @@ export function registerAgentSessionIpc(ctx: AppContext): void {
         model: { providerId: string; modelId: string; params?: Array<{ id: string; value: string }> } | null;
         expected?: SessionHarnessModelExpected;
       }
-    ) =>
-      ctx.agentSessions
-        ? ctx.agentSessions.setSessionModel(
-            String(args?.sessionId ?? ''),
-            args?.model
-              ? {
-                  providerId: String(args.model.providerId ?? ''),
-                  modelId: String(args.model.modelId ?? ''),
-                  ...(args.model.params?.length ? { params: args.model.params } : {})
-                }
-              : null,
-            args?.expected
-          )
-        : { ok: false, error: t('GUI 会话宿主未就绪') }
+    ) => deviceSettingsError(args?.sessionId) ?? ctx.agentSessions?.setSessionModel(
+      String(args?.sessionId ?? ''),
+      args?.model
+        ? {
+            providerId: String(args.model.providerId ?? ''),
+            modelId: String(args.model.modelId ?? ''),
+            ...(args.model.params?.length ? { params: args.model.params } : {})
+          }
+        : null,
+      args?.expected
+    ) ?? { ok: false, error: t('GUI 会话宿主未就绪') }
   );
   handle(
     'agentSession:setPiMode',
-    (_e, args: { sessionId: string; modeId: string }) =>
-      ctx.agentSessions
-        ? ctx.agentSessions.setPiMode(String(args?.sessionId ?? ''), String(args?.modeId ?? ''))
-        : { ok: false, error: t('GUI 会话宿主未就绪') }
+    (_e, args: { sessionId: string; modeId: string }) => deviceSettingsError(args?.sessionId) ??
+      ctx.agentSessions?.setPiMode(String(args?.sessionId ?? ''), String(args?.modeId ?? '')) ??
+        { ok: false, error: t('GUI 会话宿主未就绪') }
   );
   handle(
     'agentSession:setThinking',
     (
       _e,
       args: { sessionId: string; level: import('../../shared/types').GuiThinkingLevel | null }
-    ) =>
-      ctx.agentSessions
-        ? ctx.agentSessions.setThinkingLevel(String(args?.sessionId ?? ''), args?.level ?? null)
-        : { ok: false, error: t('GUI 会话宿主未就绪') }
+    ) => deviceSettingsError(args?.sessionId) ??
+      ctx.agentSessions?.setThinkingLevel(String(args?.sessionId ?? ''), args?.level ?? null) ??
+        { ok: false, error: t('GUI 会话宿主未就绪') }
   );
   handle(
     'agentSession:planAction',
@@ -689,7 +689,8 @@ export function registerAgentSessionIpc(ctx: AppContext): void {
   });
   handle('agentSession:refreshNativeConfig', (_e, sessionId: string) => ctx.agentSessions?.refreshNativeConfig(String(sessionId)) ?? null);
   handle('agentSession:setNativeConfig', (_e, args: { sessionId: string; change: import('../../shared/nativeSessionConfig').NativeConfigChange }) =>
-    ctx.agentSessions?.setNativeConfig(String(args?.sessionId ?? ''), args?.change) ?? { ok: false, error: t('GUI 会话宿主未就绪') });
+    deviceSettingsError(args?.sessionId) ?? ctx.agentSessions?.setNativeConfig(String(args?.sessionId ?? ''), args?.change) ??
+      { ok: false, error: t('GUI 会话宿主未就绪') });
   handle('agentSession:describeModelParameters', async (event, target: import('../agentSession/host/modelParameters').ParameterTarget & { source?: SessionTargetInput }) => {
     const host = ctx.agentSessions;
     if (!host) return null;
@@ -759,7 +760,9 @@ export function registerAgentSessionIpc(ctx: AppContext): void {
       return failure(error instanceof Error ? error.message : t('模型参数发现来源不可用'));
     }
   });
-  handle('agentSession:setModelParameters', (_e, args: { sessionId: string; changes: unknown }) => ctx.agentSessions?.setModelParameters(String(args?.sessionId), args?.changes) ?? { ok: false, error: 'Session host unavailable' });
+  handle('agentSession:setModelParameters', (_e, args: { sessionId: string; changes: unknown }) =>
+    deviceSettingsError(args?.sessionId) ?? ctx.agentSessions?.setModelParameters(String(args?.sessionId), args?.changes) ??
+      { ok: false, error: 'Session host unavailable' });
   handle('agentSession:saveParameterProfiles', (_e, profiles: unknown) => ctx.agentSessions?.saveParameterProfiles(profiles) ?? { ok: false, error: 'Session host unavailable' });
   handle('agentSession:clear', (_e, sessionId: string) => {
     const id = String(sessionId ?? '');

@@ -151,13 +151,16 @@ export class DelegateRecovery {
     return { row: queued, input };
   }
 
+  /** Apply the same snapshot checks before probing a receiver and before local launch. */
+  readForLaunch(row: DelegateRecord, withFiles: boolean) {
+    try { return this.store.restore(row, withFiles); }
+    catch { this.block(row, 'snapshot_unavailable', row.sessionId); throw new DelegateBindingError(); }
+  }
+
   claim(queueId: string): { input: DelegateTaskInput; control: DelegateLaunchControl; callerSessionId?: string } | undefined {
     const before = this.pending.get(queueId);
     if (!before || before.state !== 'queued' || this.closing || !this.started) return;
-    const { input, binding } = (() => {
-      try { return this.store.restore(before, true); }
-      catch { this.block(before, 'snapshot_unavailable', before.sessionId); throw new DelegateBindingError(); }
-    })();
+    const { input, binding } = this.readForLaunch(before, true);
     let current = this.update(before, { state: 'launching', step: before.sessionId ? 'registered' : 'claimed' });
     if (before.sessionId) {
       const registered = this.matchingSession(current);

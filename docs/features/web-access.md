@@ -11,7 +11,7 @@ HTTP+WebSocket 网关：浏览器打开网页后拿到与桌面壳等价的 `win
 
 设置、Git、文件面板等使用相同的业务通道，桌面专用操作由主进程权限策略限制。另一台桌面端可通过 [SSH 工作区](ssh-workspaces.md) 连接远端回环上的本网关。SSH 窗口的临时标记带 `ssh.` 前缀，只重试当前端口，忽略保存的开发网关地址和 7950 回退。网页端隐藏 SSH 管理入口，主进程拒绝来自网页的 `sshWorkspace:*` 调用，事件中继也不会转发本机连接状态。
 
-网关允许 IPv4 回环连接且启用 SSH 自动发现时，`SshRegistration` 在系统账号主目录发布独立的实例授权。只有来自回环、没有 Origin 且提供匹配 Bearer 头的 `/ws`、`/media/ws/` 和 `/media/ext/` 请求可用它认证。该授权不能加载网页入口，不能用查询参数或 Cookie 传递。自动连接沿用 Web 工作台权限，额外拒绝 `webAccess:*` 以免返回长期网址和 Hook 凭据。手动网址兼容路径仍按网页 Token 鉴权。所有 SSH 窗口都隐藏远程访问凭据设置。
+网关允许 IPv4 回环连接且启用 SSH 自动发现时，`SshRegistration` 在系统账号主目录发布独立的实例授权。只有来自回环、没有 Origin 且提供匹配 Bearer 头的 `/ws`、`/media/ws/`、`/media/ext/` 和 `POST /ssh-dispatch/v1` 请求可用它认证。最后一个端点经 SSH 转发处理[跨设备调度](device-dispatch.md)的固定命令，拒绝普通网页 Token，接单还需工作区授权。该授权不能加载网页入口，不能用查询参数或 Cookie 传递。自动连接沿用 Web 工作台权限，额外拒绝 `webAccess:*` 以免返回长期网址和 Hook 凭据。手动网址兼容路径仍按网页 Token 鉴权。所有 SSH 窗口都隐藏远程访问凭据设置。
 
 桌面 `sshWorkspace:hosting` 控制本机被发现，偏好 `sshDiscovery` 随 `web-access.json` 其他字段原子保存。关闭成功立即撤销登记，只断开通过发现授权建立的连接。网页 Token 成功轮换时同步替换登记并撤销所有旧连接，轮换写盘失败则维持旧状态。停止接入时撤销登记，应用异常退出后残留的旧文件无法在下一次运行时认证。
 

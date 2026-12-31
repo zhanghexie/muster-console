@@ -40,6 +40,7 @@ import {prepareRecall,clearRecall,finishRecall} from '../../memory/recallDedup';
 import { reserveInitialAssignment } from '../../messages/assignment';
 import { assertWorkerRouteCurrent, prepareWorkerModelMentions, validateWorkerReference } from '../../tasks/workerRouting';
 import { hasWorkerModelMentions } from '../../../shared/workerModelMention';
+import { deviceTextError, isDeviceTaskText } from '../../deviceDispatch/input';
 import { resolveSessionTarget } from '../../sessions/targets';
 import { assertWorkspaceExecutionContextCurrent } from '../../workspaceExecutionContext';
 import { classifyWorkerRuntimeFailure, type WorkerRuntimeFailure } from '../../tasks/workerRoutingPolicy';
@@ -208,6 +209,10 @@ async function startTurnOwned(
     }
 
     const source = host.ctx.sessions.get(entry.sessionId);
+    const remote = !!source?.deviceExecution;
+    if (remote && (input.images?.length || !isDeviceTaskText(input.text) || entry.forkTranscript || entry.forkTranscriptSource)) {
+      throw deviceTextError();
+    }
     const route = source?.workerRouting;
     const routeTarget = route && route.phase === 'starting' ? await resolveSessionTarget(host.ctx.config.get(), route.plan.scope) : undefined;
     if (route && routeTarget) {
@@ -215,7 +220,7 @@ async function startTurnOwned(
       if ('targetRef' in route.plan.requested && !input.retryInitialDelivery) await validateWorkerReference(host.ctx, routeTarget, route.plan.requested.targetRef);
     }
     if (originalUserText !== undefined && !source?.workspaceId && hasWorkerModelMentions(input.text)) throw new Error('Worker model references need a registered source folder.');
-    const preparedText = originalUserText !== undefined && source?.workspaceId ? await prepareWorkerModelMentions(host.ctx,
+    const preparedText = !remote && originalUserText !== undefined && source?.workspaceId ? await prepareWorkerModelMentions(host.ctx,
       { sessionId: entry.sessionId, workspaceId: source.workspaceId, rootId: source.sourceRoot?.rootId, cwd: source.sourceRoot?.cwd ?? entry.cwd, capturedSource: source.sourceRoot }, input.text, 'worker') : input.text;
     const parameters = await parameterSnapshot(host, entry.sessionId);
     if (entry.closed || entry.assistant !== assistant) return;
@@ -256,7 +261,7 @@ async function startTurnOwned(
     }
     // skill 正文装配只进引擎（转写仍是 token）：/skill:name 显式加载 + 点名即加载
     // （A2；单回合 20k 预算，超限拒自动注入；详见 shared/skillInject.ts）
-    const skillPrep = messagingInput ? { text: preparedText, injectedIds: [] } : await prepareEngineSkillText(preparedText, {
+    const skillPrep = messagingInput || remote ? { text: preparedText, injectedIds: [] } : await prepareEngineSkillText(preparedText, {
       target: guiSkillTargetForRuntime(entry.runtimeId, host.ctx.runtimes.list()),
       cwd: entry.turnWorkspaceContext?.cwd ?? entry.cwd,
       workspaceContext: entry.turnWorkspaceContext,
@@ -270,7 +275,7 @@ async function startTurnOwned(
     entry.forkTranscript=pendingForkTranscript;
     // 后台任务静默结果摘要（同样只进引擎不进 UI；置前不影响用户消息正文）
     const includedTaskId = input.userMessageId?.startsWith('background-wake-') ? input.userMessageId.slice('background-wake-'.length) : undefined;
-    const bgDigest = host.ctx.bgTasks?.prepareDigest(entry.sessionId, includedTaskId) ?? null;
+    const bgDigest = remote ? null : host.ctx.bgTasks?.prepareDigest(entry.sessionId, includedTaskId) ?? null;
     if (bgDigest) {
       entry.preparedBgDigest = { turnId: entry.activeExecutionTurnId!, prepared: bgDigest };
     }
@@ -280,7 +285,7 @@ async function startTurnOwned(
     const staleHint = takeReadStateHint(entry);
     let widgetContext: string | undefined;
     try {
-      widgetContext = await uiWidgetTurnContext(app.getPath('userData'), entry.sessionId);
+      if (!remote) widgetContext = await uiWidgetTurnContext(app.getPath('userData'), entry.sessionId);
     } catch (error) {
       log(host, entry, 'warn', `交互选择读取失败：${String((error as Error).message)}`);
     }
@@ -289,7 +294,7 @@ async function startTurnOwned(
       return;
     }
     let knowledgeContext = '';
-    if (!messagingInput) try {
+    if (!messagingInput && !remote) try {
       const root=resolveMemoryWorkspaceRoot(host.ctx,entry.workspaceId,entry.workspaceId?undefined:entry.cwd);
       const scope=liveTurnRepository(entry)??assistant.turnChanges?.repository;
       const recall=root?await getMemoryService()?.recallKnowledge(root,input.text,'worker',scope?.scopeStable?{root:scope.root,branch:scope.branch}:undefined):'';
@@ -366,7 +371,11 @@ async function startTurnOwned(
       await assignment?.rejectBeforeSubmission();
       throw new Error('stale_delivery: the Worker instruction changed before submission.');
     }
-    const context = [widgetContext, staleHint, takePlanApprovedFeedback(entry), bgDigest?.text, pendingForkTranscript];
+    // Device credentials, skills, memories and absolute paths belong to the receiving host.
+    const deviceScope = source?.deviceWorker
+      ? 'This is a cross-device task. Work only in the assigned isolated worktree. Commit only the requested changes there. Report verification and remaining issues in your final reply. Use host.sessions.setStatus to declare done when complete or needs_you if blocked. The originating computer handles review and integration. Do not push or merge.'
+      : undefined;
+    const context = remote ? [] : [widgetContext, staleHint, takePlanApprovedFeedback(entry), bgDigest?.text, pendingForkTranscript, deviceScope];
     const userInput = knowledgeContext ? `${skillPrep.text}\n\n${knowledgeContext}` : skillPrep.text;
     const prependContext = (prefix: string) => prefix ? `${prefix}\n\n${userInput}` : userInput;
     // Assignment and handoff delivery have their own acknowledgement state.
@@ -379,7 +388,7 @@ async function startTurnOwned(
     if (assignment) {
       entry.assignmentDelivery = { executionTurnId: entry.activeExecutionTurnId!, userMessageId: input.userMessageId, handle: assignment };
     }
-    const engineText = assignment || entry.workerRouteHandoff || deliveryBrief
+    const engineText = remote ? prependContext(formatGuiHostContext(deliveryBrief)) : assignment || entry.workerRouteHandoff || deliveryBrief
       ? prependContext(formatGuiHostContext(assignment?.prefix, entry.workerRouteHandoff, deliveryBrief, ...context)) : entry.lastSentPayload;
     void sendEngineTurn(host, entry, conn, engineText, input.images, {
       userText: originalUserText,

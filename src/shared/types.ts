@@ -227,6 +227,9 @@ export interface TaskDelegateResult {
 }
 
 export interface SessionMeta {
+  /** Coordinator and execution records are distinct, never inferred from a display label. */
+  deviceExecution?: import('./sshWorkspace').DeviceExecution;
+  deviceWorker?: { job: string; checkout: string; base: string };
   /** Host-side failure to write this GUI session's event log. */
   eventWriteFault?: import('./sessionEventWriteFault').SessionEventWriteFault;
   /** Set only by the host's expert-friend creation path. */

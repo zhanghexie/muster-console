@@ -4,6 +4,7 @@ import { channel } from 'node:diagnostics_channel';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { mock } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { createFixtureDirectory, createSharedCompiler } from './helpers/shared-compile.mjs';
 
@@ -425,6 +426,42 @@ try {
   refresh();
   await drain();
   assert.equal(read(closed).status, 'handedOff');
+  // A receiver may be occupied by its own jobs. No lifecycle event will arrive
+  // on the coordinator when that capacity frees up.
+  const localBusy = { id: 'busy-local', workspaceId: 'w', type: 'terminal', lifecycle: 'working' };
+  rows.push(localBusy);
+  let probes = 0;
+  ctx.deviceDispatch = {
+    hasConnectedShare: () => true, effectiveLimit: () => 1, startingJobs: () => [],
+    reserve: async (input, job, onBusy) => {
+      assert.equal(input.task, 'private device-wait');
+      assert.equal(job, pending(waiting).reservedId);
+      if (++probes === 1) { onBusy(); return; }
+      return { finish() {} };
+    }
+  };
+  // An unreadable head must be quarantined even when the only free slot is remote.
+  const damaged = asScheduler(() => enqueue('device-damaged'));
+  const damagedDb = db();
+  try { damagedDb.prepare("UPDATE delegate_queue SET payload='{}' WHERE queue_id=?").run(damaged.queueId); }
+  finally { damagedDb.close(); }
+  const waiting = asScheduler(() => enqueue('device-wait'));
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    await drain();
+    assert.equal(read(damaged).issue, 'snapshot_unavailable');
+    assert.equal(probes, 1);
+    assert.equal(read(waiting).status, 'queued');
+    mock.timers.tick(10_000);
+    assert.equal(probes, 2, 'retry the queue head even while the coordinator is still occupied');
+    await drain();
+    assert.equal(read(waiting).status, 'handedOff');
+    assert.equal(probes, 2);
+  } finally {
+    mock.timers.reset();
+    delete ctx.deviceDispatch;
+    rows.splice(rows.indexOf(localBusy), 1);
+  }
   const removed = enqueue('removed');
   config.workspaces = [];
   refresh();

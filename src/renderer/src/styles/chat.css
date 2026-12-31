@@ -2470,6 +2470,20 @@ div.scheduler-background-turn {
   justify-content: flex-end;
 }
 
+.composer-execution-device {
+  display: inline-flex;
+  align-items: center;
+  min-inline-size: 0;
+  max-inline-size: min(26ch, 43cqi);
+  min-block-size: 24px;
+  gap: 5px;
+  color: var(--fg-secondary);
+  font-size: var(--font-caption);
+}
+
+.composer-execution-device svg { flex: none; }
+.composer-execution-device bdi { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
 .agent-composer-toolbar .composer-plus-wrap {
   align-self: flex-end;
   padding: 0;

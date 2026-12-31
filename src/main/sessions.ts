@@ -2086,6 +2086,13 @@ export class SessionsService {
     return s ? this.project(s) : undefined;
   }
 
+  /** Device status requests poll one task. Avoid projecting every unrelated session on each read. */
+  findDeviceWorker(job: string): SessionMeta | undefined {
+    const row = this.sessions.find(s => s.deviceWorker?.job === job && !s.hidden && !s.expertFriend && !s.retainedWorktreeOnly);
+    if (!row || this.config.get().closedWorkspaces?.some(ws => ws.id === row.workspaceId)) return;
+    return this.project(row);
+  }
+
   /** 原始会话行（不经 project）。message 判定 ended 用这个，避免 GUI 投影盖掉 status。 */
   peek(id: string): SessionMeta | undefined {
     return this.sessions.find(x => x.id === id && !x.retainedWorktreeOnly);

@@ -25,6 +25,7 @@ import { handleExternalFileRequest, handleWorkspaceMediaRequest } from '../works
 import { workspacePreviewsFor } from '../workspacePreview';
 import { workspaceRootUsesFor } from '../workspaceRootUses';
 import type { AppContext } from '../context';
+import { DEVICE_ENDPOINT, receiveDeviceCommand } from '../deviceDispatch/protocol';
 import { notifyTriggerLabel, type NotifyBus } from '../notify/bus';
 import { formatNotifyText } from '../../shared/types';
 import type { SessionStatusPush } from '../../shared/webPush';
@@ -828,6 +829,11 @@ export class WebAccessServer {
     }
     const pathname = url.pathname;
     try {
+      if (pathname === DEVICE_ENDPOINT) {
+        await receiveDeviceCommand(req, res, () => this.work.accepting && !!this.ssh?.accepts(req),
+          this.ctx?.deviceDispatch?.receive);
+        return;
+      }
       if (pathname === MOBILE_CONNECT_PATH) {
         if (!this.mobile) { sendText(res, 503, 'Mobile pairing unavailable'); return; }
         if (url.search || url.hash) { sendText(res, 400, 'Bad Request'); return; }
