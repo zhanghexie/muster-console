@@ -193,6 +193,13 @@ async function waitUntil(label, predicate, timeoutMs = 1200) {
   }
 }
 
+// Each reconnect replaces resolveConnect. Wait for the requested attempt so a
+// previous resolver cannot complete the wrong connection or leave a launch slot held.
+function waitForDriverConnect(state, attempt = 1) {
+  return waitUntil(`driver connection #${attempt}`, () =>
+    state.connects === attempt && typeof state.resolveConnect === 'function');
+}
+
 async function testDriverEventWake() {
   for (const method of ['abort', 'close']) {
     const { driver, state } = makeFakeDriver();
@@ -1192,7 +1199,7 @@ async function testDesktopQueuedBeforeStopCannotResume() {
   ctx.desktopTurns = () => turns;
   host.registerDriver(driver); openExecution(host, session('s1')); ctx.__sessionsDb.set('s1', session('s1'));
   const first = host.send('s1', 'first user instruction');
-  await sleep(20); state.resolveConnect(); await first; await sleep(30);
+  await waitForDriverConnect(state); state.resolveConnect(); await first; await sleep(30);
   assert.equal(await turns.use('s1', begins[0][1], 'fixture', async () => 1), 1);
   const queued = await host.send('s1', 'queued before stop', undefined, { steerOnBusy: false });
   assert.equal(queued.queued, true);
@@ -1440,7 +1447,7 @@ async function testDesktopAttachmentAcceptedBeforeStopCannotResume() {
   await turns.stop();
   finishAttachment();
   assert.equal((await result).ok, true);
-  await sleep(20); state.resolveConnect(); await sleep(20);
+  await waitForDriverConnect(state); state.resolveConnect(); await sleep(20);
   assert.equal(begins.length, 1);
   await assert.rejects(turns.use('s1', begins[0][1], 'fixture', async () => 1), /predates the latest stop/,
     'attachment conversion must not refresh a pre-stop user instruction');
@@ -1459,7 +1466,7 @@ async function testDesktopInjectedMessagesAreNotUserInstructions() {
   ctx.desktopTurns = () => ({ begin(owner, turnId, current, userInstruction) { begins.push({ owner, turnId, current, userInstruction }); }, end() {} });
   host.registerDriver(driver); openExecution(host, session('s1')); ctx.__sessionsDb.set('s1', session('s1'));
   const first = host.send('s1', 'automated task', undefined, { fromInject: true });
-  await sleep(20); state.resolveConnect(); await first; await sleep(30);
+  await waitForDriverConnect(state); state.resolveConnect(); await first; await sleep(30);
   assert.equal(begins[0].userInstruction, false, '自动注入的首轮不代表用户恢复桌面');
   state.redirectReturns = true;
   assert.equal((await host.send('s1', 'automatic steer', undefined, { fromInject: true })).steered, true);
@@ -1518,7 +1525,7 @@ async function testAbortDuringConnecting() {
   ctx.__sessionsDb.set('s1', session('s1'));
   // 发送 → startTurn await ensureConnection（connect 挂起中）→ 用户点停止
   const sendP = host.send('s1', '干活');
-  await sleep(20);
+  await waitForDriverConnect(state);
   assert.equal(state.connects, 1, '连接已发起');
   assert.equal(host.isBusy('s1'), true, 'busy 已置位（防并发）');
   await host.abort('s1');
@@ -1542,14 +1549,14 @@ async function testLatePrepareFailureDoesNotFinishReplacement() {
   const oldSummary = { id: 'old-snapshot', state: 'error', files: [], warnings: ['文件基线不可用：controlled'] };
   nextTurnChangeBegin = { summary: oldSummary, ready: new Promise(resolve => { settleOldReady = resolve; }), toolStart() {}, toolEnd() {}, finish: async () => ({ ...oldSummary }) };
   await host.send('s1', '旧请求');
-  await sleep(20);
+  await waitForDriverConnect(state);
   assert.equal(state.connects, 1, '旧回合已建连（同步登记后引擎立即启动）');
   await host.abort('s1');
   state.resolveConnect(); // 连接落地，旧回合按中止收口
   await sleep(20);
   assert.equal(host.isBusy('s1'), false);
   await host.send('s1', '重新发送的请求');
-  await sleep(20);
+  await waitForDriverConnect(state, 2);
   assert.equal(state.connects >= 2, true, '新回合不等基线，直接建连');
   settleOldReady(); // 旧准备的迟到结果
   await sleep(20);
@@ -1573,7 +1580,7 @@ async function testHangingPreparationNeverBlocksEngine() {
   const summary = { id: 'hanging-snapshot', state: 'collecting', files: [], warnings: [] };
   nextTurnChangeBegin = { summary, ready: new Promise(() => {}), toolStart() {}, toolEnd() {}, finish: async () => ({ ...summary, state: 'error', warnings: ['文件基线不可用'] }) };
   const sendP = host.send('s1', '干活');
-  await sleep(20);
+  await waitForDriverConnect(state);
   assert.equal(state.connects, 1, '连接不被基线准备阻塞');
   state.resolveConnect();
   await sendP; await sleep(40);
@@ -1594,7 +1601,7 @@ async function testCloseDuringConnecting() {
   openExecution(host, session('s1'));
   ctx.__sessionsDb.set('s1', session('s1'));
   const sendP = host.send('s1', '干活');
-  await sleep(20);
+  await waitForDriverConnect(state);
   await host.close('s1'); // connect 还在途
   state.resolveConnect(); // 迟到落地：closed 检查必须把它关掉
   await sendP;
@@ -1618,7 +1625,7 @@ async function testApprovalAnchorAndErrorSettle() {
     return origDriverConnect(input);
   };
   const sendP = host.send('s1', '跑个命令');
-  await sleep(20);
+  await waitForDriverConnect(state);
   state.resolveConnect();
   await sendP;
   await sleep(30);
@@ -1723,7 +1730,7 @@ async function testQueueDispatch() {
   ctx.__sessionsDb.set('s1', session('s1'));
   // 第一轮：连接挂起中再排一条（busy 入队）
   const p1 = scope.runAsSchedulerTool(() => memory.runWithTurnUserText('scheduler evidence', () => host.send('s1', '第一条')));
-  await sleep(20);
+  await waitForDriverConnect(state);
   const sourceAgent = { sessionId: 'child-pixel', name: '像素 · 按钮布局', characterId: 'pixel' };
   const queued = await scope.runAsAgentSession('child-pixel', () =>
     host.send('s1', '第二条', undefined, { fromInject: true, source: 'agent', sourceAgent }));
@@ -1767,7 +1774,7 @@ async function testAbortHoldQueueForSteerFallback() {
   ctx.__sessionsDb.set('s1', session('s1'));
 
   const first = host.send('s1', '当前回合');
-  await sleep(20);
+  await waitForDriverConnect(state);
   const queued = await host.send('s1', '立即改做', undefined, { steerOnBusy: false });
   assert.equal(queued.queued, true);
   const queuedId = host.getHistory('s1').messages.find((m) => m.queued)?.id;
@@ -1804,7 +1811,7 @@ async function testSteeringFailedRequeue() {
   openExecution(host, session('s1'));
   ctx.__sessionsDb.set('s1', session('s1'));
   const p1 = host.send('s1', '干活');
-  await sleep(20);
+  await waitForDriverConnect(state);
   state.resolveConnect();
   await p1;
   await sleep(30);
@@ -1839,7 +1846,7 @@ async function testSteeringFailedQueueFullErrorReceipt() {
   const pushes = [];
   host.onPush((p) => pushes.push(p));
   const p1 = host.send('s1', '干活');
-  await sleep(20);
+  await waitForDriverConnect(state);
   state.resolveConnect();
   await p1;
   await sleep(30);
@@ -2182,7 +2189,7 @@ async function testSteerVsQueue() {
   openExecution(host, session('s1'));
   ctx.__sessionsDb.set('s1', session('s1'));
   const sendP = host.send('s1', 'first');
-  await sleep(20);
+  await waitForDriverConnect(state);
   state.resolveConnect();
   await sendP;
   await sleep(30);
@@ -2227,7 +2234,7 @@ async function testUserSteerCapabilityGate() {
   ctx.__sessionsDb.set('s1', session('s1', { runtime: 'claude' }));
 
   const first = host.send('s1', '当前回合');
-  await sleep(20);
+  await waitForDriverConnect(state);
   state.resolveConnect();
   await first;
   await sleep(35);
@@ -2256,7 +2263,7 @@ async function testSteerSplitsTranscriptTurn() {
   openExecution(host, session('s1'));
   ctx.__sessionsDb.set('s1', session('s1'));
   const sendP = host.send('s1', '第一条');
-  await sleep(20);
+  await waitForDriverConnect(state);
   state.resolveConnect();
   await sendP;
   await sleep(30);
@@ -2537,7 +2544,7 @@ async function testExternalLegacyModeRejected() {
   openExecution(host, session('s1', { runtime: 'acp', piModeId: 'cursor' }));
   ctx.__sessionsDb.set('s1', session('s1', { runtime: 'acp', piModeId: 'cursor' }));
   const sendP = host.send('s1', '干活');
-  await sleep(20);
+  await waitForDriverConnect(state);
   assert.equal(host.isBusy('s1'), true);
   // External modes use the native contract even for old sessions.
   const res = await host.setMode('s1', 'ask');
@@ -2576,7 +2583,7 @@ async function testNativePendingSettings() {
   const row = session('s1', { runtime: 'codex-gui', guiMode: 'auto', configurePermissions: true });
   openExecution(host, row);
   const refresh = host.refreshNativeConfig('s1');
-  for (let i = 0; !state.resolveConnect && i < 20; i++) await sleep(5);
+  await waitForDriverConnect(state);
   state.resolveConnect();
   const first = await refresh;
   assert.equal(first.options[0].currentValue, 'build');
@@ -2611,7 +2618,7 @@ async function testSetModelThreeStates() {
   assert.equal(ctx.__sessionsDb.get('s1').modelOverride.modelId, 'm2');
 
   const sendP = host.send('s1', '干活');
-  await sleep(20);
+  await waitForDriverConnect(state);
   assert.equal(host.isBusy('s1'), true);
   const mid = await host.setSessionModel('s1', { providerId: 'p1', modelId: 'm3' });
   assert.equal(mid.ok, true, '运行中应接下回合生效而不是拒绝');
@@ -2799,7 +2806,7 @@ async function testResendSendsExpandedSkillPayload() {
     openExecution(host, session('s1', { cwd }));
     ctx.__sessionsDb.set('s1', session('s1', { cwd }));
     const sendP = host.send('s1', '/skill:demo 干活');
-    await sleep(20);
+    await waitForDriverConnect(state);
     state.resolveConnect();
     await sendP;
     await waitUntil('initial skill resend test send', () => state.sends.length === 1);
@@ -2848,7 +2855,7 @@ async function testSteerFallsBackWhenTurnClosesDuringExpand() {
     openExecution(host, session('s1', { cwd }));
     ctx.__sessionsDb.set('s1', session('s1', { cwd }));
     const firstP = host.send('s1', 'first');
-    await sleep(20);
+    await waitForDriverConnect(state);
     state.resolveConnect();
     await firstP;
     await sleep(30);
@@ -2892,7 +2899,7 @@ async function testCompactionEnvelopeAndPush() {
     if (p.kind === 'compaction') pushes.push(p);
   });
   const sendP = host.send('s1', '干活');
-  await sleep(20);
+  await waitForDriverConnect(state);
   state.resolveConnect();
   await sendP;
   await sleep(30);
@@ -2947,7 +2954,7 @@ async function testNetworkErrorRetriesThenContinues() {
   openExecution(host, session('s1'));
   ctx.__sessionsDb.set('s1', session('s1'));
   const sendP = host.send('s1', '干活');
-  await sleep(20);
+  await waitForDriverConnect(state);
   state.resolveConnect();
   await sendP;
   await waitUntil('initial network test send', () => state.sends.length === 1);
@@ -2994,7 +3001,7 @@ async function testNetworkErrorContinueAfterProgress() {
   openExecution(host, session('s1'));
   ctx.__sessionsDb.set('s1', session('s1'));
   const sendP = host.send('s1', '干活');
-  await sleep(20);
+  await waitForDriverConnect(state);
   state.resolveConnect();
   await sendP;
   await sleep(30);
@@ -3032,7 +3039,7 @@ async function testNetworkErrorExhaustReportsOutcome() {
   openExecution(host, session('s1'));
   ctx.__sessionsDb.set('s1', session('s1'));
   const sendP = host.send('s1', '干活');
-  await sleep(20);
+  await waitForDriverConnect(state);
   state.resolveConnect();
   await sendP;
   await sleep(30);
@@ -3061,7 +3068,7 @@ async function testUserAbortDoesNotRetryNetworkError() {
   openExecution(host, session('s1'));
   ctx.__sessionsDb.set('s1', session('s1'));
   const sendP = host.send('s1', '干活');
-  await sleep(20);
+  await waitForDriverConnect(state);
   state.resolveConnect();
   await sendP;
   await sleep(30);
@@ -3155,7 +3162,7 @@ async function testEditQueuedPreservesImages(replacePrefix = false) {
   ctx.__sessionsDb.set('s1', session('s1'));
 
   const p1 = host.send('s1', '第一条');
-  await sleep(20);
+  await waitForDriverConnect(state);
   const imgs = [{ data: 'AAAA', mimeType: 'image/png', name: 'shot.png' }];
   const { formatGuiHostContext } = require(path.join(root, 'src/shared/guiHostContext.ts'));
   const prefix = formatGuiHostContext('Automatic worker context');
@@ -3253,7 +3260,7 @@ async function testManualRetryReusesUserMessage() {
   ctx.__sessionsDb.set('s1', session('s1'));
 
   const sendP = host.send('s1', '同一句消息');
-  await sleep(20);
+  await waitForDriverConnect(state);
   state.resolveConnect();
   await sendP;
   await sleep(30);
@@ -3325,7 +3332,7 @@ async function testRecallAbortedRemovesTurnAndReturnsDraft() {
 
   // 第一轮正常完成
   const sendP1 = host.send('s1', '第一轮保留');
-  await sleep(20);
+  await waitForDriverConnect(state);
   state.resolveConnect();
   await sendP1;
   await sleep(20);
@@ -3381,7 +3388,7 @@ async function testTurnCompleteSummaryStampsHarness() {
   openExecution(host, session('s1'));
   ctx.__sessionsDb.set('s1', session('s1'));
   const sendP = host.send('s1', '干活');
-  await sleep(20);
+  await waitForDriverConnect(state);
   state.resolveConnect();
   await sendP;
   await sleep(30);
@@ -3491,7 +3498,7 @@ async function testInjectionSnapshotEnvelope() {
     if (p.kind === 'injections') injPushes.push(p);
   });
   const sendP = host.send('s1', '第一条');
-  await sleep(20);
+  await waitForDriverConnect(state);
   state.resolveConnect();
   await sendP;
   await sleep(40);
@@ -3542,7 +3549,7 @@ async function testInjectionSnapshotEnvelope() {
   // 逐轮重连（内容不变）→ 去重不换代
   await host.setSessionModel('s1', { providerId: 'p1', modelId: 'm2' });
   const sendP2 = host.send('s1', '第二条');
-  await sleep(40);
+  await waitForDriverConnect(state, 2);
   state.resolveConnect();
   await sendP2;
   await sleep(40);
@@ -3556,7 +3563,7 @@ async function testInjectionSnapshotEnvelope() {
   ctx.config.get = () => ({ ...baseCfg, agentRules: [{ id: 'r1', enabled: true, text: '新规约' }] });
   await host.setSessionModel('s1', { providerId: 'p1', modelId: 'm3' });
   const sendP3 = host.send('s1', '第三条');
-  await sleep(40);
+  await waitForDriverConnect(state, 3);
   state.resolveConnect();
   await sendP3;
   await sleep(40);
@@ -3646,7 +3653,7 @@ async function testEmptyTurnGuard() {
   openExecution(host, session('s1'));
   ctx.__sessionsDb.set('s1', session('s1'));
   const sendP = host.send('s1', '干活');
-  await sleep(20);
+  await waitForDriverConnect(state);
   state.resolveConnect();
   await sendP;
   await sleep(30);
@@ -3689,7 +3696,7 @@ async function testWorkspaceContextLifecycle() {
   const uses = workspaceRootUsesFor(ctx.config);
   host.registerDriver(driver); openExecution(host, row); ctx.__sessionsDb.set(row.id, row);
   try {
-    const first = host.send(row.id, 'first'); await sleep(30);
+    const first = host.send(row.id, 'first'); await waitForDriverConnect(state);
     assert.deepEqual(uses.list('ws').map(use => use.rootId), ['a', 'b'], 'all roots are held while connecting');
     assert.equal(state.inputs[0].workspaceContext.controlRoot, a);
     assert.equal(state.inputs[0].workspaceContext.cwd, a);
@@ -3700,7 +3707,7 @@ async function testWorkspaceContextLifecycle() {
     assert.ok(injected && injected.text.includes(JSON.stringify(b)) && !injected.text.includes(JSON.stringify(c)));
     state.queue.push({ type: 'text-delta', delta: 'done' }); state.queue.push({ type: 'turn-complete' }); await sleep(45);
     assert.equal(uses.list('ws').length, 0, 'idle engine does not pin source folders');
-    const second = host.send(row.id, 'second'); await sleep(30);
+    const second = host.send(row.id, 'second'); await waitForDriverConnect(state, 2);
     assert.equal(state.connects, 2, 'directory revision rebuilds the connection');
     assert.equal(state.inputs[1].workspaceContext.roots.length, 3);
     assert.equal(state.inputs[1].cwd, a, 'default change does not relocate session cwd');
@@ -3907,7 +3914,7 @@ async function testExecutionOwnership() {
   host.registerDriver(driver); openExecution(host, session('execution'));
   ctx.__sessionsDb.set('execution', session('execution'));
   await host.send('execution', 'first');
-  await sleep(20); state.resolveConnect(); await sleep(40);
+  await waitForDriverConnect(state); state.resolveConnect(); await sleep(40);
   const execution = { id: 'owned-turn', revision: 1, at: Date.now(), result: 'completed', process: 'draining' };
   state.queue.push({ type: 'execution', state: execution });
   state.queue.push({ type: 'text-delta', delta: 'answer' });
@@ -3937,7 +3944,7 @@ async function testMailboxWakeAdmission() {
   const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'gui-mailbox-'));
   const {driver,state}=makeFakeDriver();const {host,ctx}=makeHost(tmp);
   host.registerDriver(driver);openExecution(host, session('s1'));ctx.__sessionsDb.set('s1',session('s1'));
-  const first=host.send('s1','人正在工作');await sleep(20);
+  const first=host.send('s1','人正在工作');await waitForDriverConnect(state);
   const busy=await host.send('s1','有新信',undefined,{host:true,requireIdle:true,messageId:'wake-1'});
   assert.equal(busy.ok,false);assert.equal(busy.error,'busy');
   assert.equal(host.entries.get('s1').queue.length,0);assert.equal(host.getHistory('s1').messages.some(m=>m.id==='wake-1'),false);
@@ -4547,7 +4554,7 @@ async function testNativeMailboxIntent() {
   const desktopBegins = [];
   ctx.desktopTurns = () => ({ begin(owner, turnId, current, userInstruction) { desktopBegins.push({ owner, turnId, current, userInstruction }); }, end() {} });
   host.registerDriver(driver); openExecution(host, session('s1')); ctx.__sessionsDb.set('s1', session('s1'));
-  await host.send('s1', 'working'); await sleep(20); state.resolveConnect();
+  await host.send('s1', 'working'); await waitForDriverConnect(state); state.resolveConnect();
   // 回合管道（skill 装配/uiWidget 上下文/记忆检索）在连接落地后仍需多个 await+fs，
   // 固定 30ms 在满套件负载下赶不上 conn.send——有界等待引擎实际发出
   for (let i = 0; i < 100 && state.sends.length < 1; i++) await sleep(10);
@@ -4659,6 +4666,12 @@ async function testHarnessModelAdmissionLifecycle() {
   const { host, ctx } = makeHost(tmp);
   const { driver, state } = makeFakeDriver();
   driver.runtimeId = 'codex-gui';
+  // Simulate a cold native driver that has not started after the former 25 ms wait.
+  const connect = driver.connect;
+  driver.connect = async input => {
+    if (state.connects === 0) await sleep(50);
+    return connect(input);
+  };
   driver.describeModelParameters = async input => ({ runtimeId: 'codex-gui', providerId: 'codex-gui', modelId: input.modelOverride?.modelId || 'disabled', parameters: [] });
   host.registerDriver(driver);
   const model = modelId => ({ providerId: 'codex-gui', modelId });
@@ -4680,11 +4693,11 @@ async function testHarnessModelAdmissionLifecycle() {
   assert.equal(set.ok, true); assert.equal(row.modelOverride.modelId, 'allowed-b');
   const { ensureConnection } = require(path.join(root, 'src/main/agentSession/host/connection.ts'));
   const entry = host.entries.get(row.id);
-  const selectedConnection = ensureConnection(host, entry); await sleep(25);
+  const selectedConnection = ensureConnection(host, entry); await waitForDriverConnect(state);
   assert.equal(state.inputs[0].modelOverride.modelId, 'allowed-b');
   state.resolveConnect(); await selectedConnection;
   await host.setSessionModel(row.id, null);
-  const first = ensureConnection(host, entry); await sleep(25);
+  const first = ensureConnection(host, entry); await waitForDriverConnect(state, 2);
   assert.equal(state.connects, 2); assert.equal(state.inputs[1].modelOverride.modelId, 'allowed-a');
   state.resolveConnect(); await first;
   assert.equal(entry.connectionAdmissionModel.modelId, 'allowed-a');
@@ -4706,7 +4719,7 @@ async function testHarnessModelAdmissionLifecycle() {
   const race = session('admission-race', { runtime: 'codex-gui' });
   ctx.__sessionsDb.set(race.id, race); openExecution(host, race);
   host.modelAdmission.selections.update('runtime:codex-gui', ['allowed-a']);
-  const pending = ensureConnection(host, host.entries.get(race.id)); await sleep(25);
+  const pending = ensureConnection(host, host.entries.get(race.id)); await waitForDriverConnect(state, 3);
   host.modelAdmission.selections.update('runtime:codex-gui', ['allowed-b']);
   state.resolveConnect();
   await assert.rejects(() => pending, /该模型已在设置中禁用/);
