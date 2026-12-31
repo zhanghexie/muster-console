@@ -25,7 +25,7 @@
 `orchestrator/memoryInjection.ts` 在 `composeReadPathTurnText` 中构造回合前缀，不改 UI 中的用户原文：
 
 1. 桶首次建立、clear 后首轮或 compact 后置 `memoryInjectionDue`；读取 `MemoryService.injectKnowledge(root,'scheduler')`。
-2. 常驻核心1200字符与全局偏好800字符按生效状态/条件装箱，内容哈希 versionToken 不变时不重复注入。
+2. 按生效状态和适用条件选择持续约束与全局偏好，预算见[召回与注入](memory-system.md#召回与注入)。画像上限使用共享常量 [PROFILE_INJECTION_BUDGET](../../src/shared/knowledge.ts)。内容哈希 `versionToken` 不变时跳过重复注入。
 3. due 时立即现采现写机械态势，再加入 `【态势快照】`；态势预算4000字符，独立于知识预算。
 4. 用户回合按当前任务召回历史参考（1600字符总预算），加入独立 standing intents 消息扫描；host 自治回合不做这段额外查询。
 5. 发送前由实际引擎另行拼入[本分支的交付变化](scheduler-prompt-injection.md#当前调度分支的交付变化)。无变化时增加 0 字符。宿主后台回合清除知识召回去重记录时保留交付基线。
@@ -59,6 +59,6 @@
 > 依据 campaign-intent-drafts/D01.md 草案定稿（用户 2026-10-26「不抽查直接定稿」）；歧义点处置：22 项卡片决策＋长尾按草案推荐，明细见专项账本「意图定稿决策」节。
 
 - 为谁/什么场景：调度跨会话记忆=调度私有知识（memory.note/remember 提交+后台记忆会话整理入 `controlRoot/.muster/knowledge/scheduler/`）+全局用户偏好+机械态势 SITUATION.md（宿主生成，模型只读）；新调度上下文首轮注入核心知识/偏好/态势快照，用户回合按当前任务召回历史参考。
-- 为什么这样设计：按需低频提交取代自动抽取（完成/压缩/关闭都不跑抽取，返回入队不等于保存）；专用记忆 Pi 会话只给 candidates/search/evidence/commit/defer 五工具（判重/取舍/冲突处理，不做开发派活通信），无需审批但删除只能由用户明确要求恢复；预算分级（核心 1200/偏好 800/任务召回 1600/态势 4000 字符）+versionToken 内容哈希不重注入+召回整体 1500ms 超时不挡调度回合；召回前重检删除/失效不恢复旧知识；SITUATION.md 按 controlRoot 固定定位（切默认源码根不切库）+30s trailing 节流+冷启动注入前强制现采（point-in-time 快照语义，注入后后台刷新不改写过去上下文，实时未读以 readMessages 为准）。
+- 为什么这样设计：按需低频提交取代自动抽取（完成/压缩/关闭都不跑抽取，返回入队不等于保存）；专用记忆 Pi 会话只给 candidates/search/evidence/commit/defer 五工具（判重/取舍/冲突处理，不做开发派活通信），无需审批但删除只能由用户明确要求恢复；持续约束、偏好、任务召回和态势分别限制预算+versionToken 内容哈希不重注入+召回整体 1500ms 超时不挡调度回合；召回前重检删除/失效不恢复旧知识；SITUATION.md 按 controlRoot 固定定位（切默认源码根不切库）+30s trailing 节流+冷启动注入前强制现采（point-in-time 快照语义，注入后后台刷新不改写过去上下文，实时未读以 readMessages 为准）。
 - 明确不做：不自动运行记忆抽取；模型没有写 SITUATION.md 的工具；清空调度聊天不删机械态势或知识库；旧 MEMORY.md 双文件策展系统退休（memory.write/append 不能再用），历史 jsonl 只读不回灌；未对真实库运行迁移、未物理合并多库。
 - 候选采集采用按需提交。调度调用 `memory.note`，或在本轮用户明确要求时调用 `memory.remember`。自动抽取会改变触发频率和来源信任边界。

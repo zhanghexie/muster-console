@@ -1,8 +1,7 @@
 # ChatSurface 统一会话合同
 
 > 调度 Agent、GUI Worker 与记忆会话共用
-> **一份渲染层合同 + 各用途适配器 + 一个转写视图**。调度、Worker 与记忆使用同一套 AgentComposer/ChatTranscript；用途差异只由 surface caps 和后端适配器控制。方案与决策记录见
-> docs/plans/implemented/chat-surface-plan.md（2026-09-06 实施）。
+> **一份渲染层合同 + 各用途适配器 + 一个转写视图**。调度、Worker 与记忆使用同一套 AgentComposer/ChatTranscript；用途差异只由 surface caps 和后端适配器控制。
 
 ## 架构
 

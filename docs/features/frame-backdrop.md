@@ -10,11 +10,11 @@ Windows 11 22H2（build 22621）及以上的桌面主窗口默认启用 Electron
 
 ## 关键路径
 
-- `src/renderer/src/RootLayout.tsx` / `useWorkspaceAppearance.ts`：桌面与移动分支共用 scope hook，经 `workspaceAccentEnabled(id)` 与 `workspaceAccent(id)` 解析覆盖/全局默认，在 layoutEffect 中调用 `setWorkspaceAppearance({workspaceId,accent,enabled})`，paint 前发布一致的最终颜色。`src/renderer/src/theme.ts` 管理唯一 revision、root CSS 与 `data-workspace-material="frosted|solid"`，同时通知 CM、xterm、扩展并同步原生窗口。`frosted` 仅是均匀材质混合的内部状态名。旧 `useWorkspaceMaterial` 保留为独立调用/测试入口，也只设置 resolver 开关；正式 App 不再分别染框或调用 `useFrameBackdropChrome`。入口范围和持久化见 [theme-system.md](theme-system.md)。
+- `src/renderer/src/RootLayout.tsx` / `useWorkspaceAppearance.ts`：桌面与移动分支共用 scope hook，经 `workspaceAccentEnabled(id)` 与 `workspaceAccent(id)` 解析覆盖/全局默认，在 layoutEffect 中调用 `setWorkspaceAppearance({workspaceId,accent,enabled})`，paint 前发布一致的最终颜色。`src/renderer/src/theme.ts` 管理唯一 revision、root CSS 与 `data-workspace-material="frosted|solid"`，同时通知 CM、xterm、扩展并同步原生窗口。`frosted` 仅是均匀材质混合的内部状态名。旧 `useWorkspaceMaterial` 保留为独立调用/测试入口，也只设置 resolver 开关；正式 App 由上述路径统一更新框色。入口范围和持久化见 [theme-system.md](theme-system.md)。
 - `src/main/windowMaterial.ts`、`src/main/index.ts`：创建主窗口后、加载渲染页面前经 `nativeMaterialFor(platform, release)` 分流——win32 build ≥ 22621 初始化 `setBackgroundMaterial('mica')`，darwin 初始化 `setVibrancy('sidebar')`（`MAC_VIBRANCY` 常量），其余实色——以每窗口状态记录实际成功的材质；原生材质窗口保持透明 Chromium 底，36px `titleBarOverlay` 的普通态背景同样透明（该 API 仅 win32/linux 存在，mac 天然跳过），符号色沿用现有规则，悬停反馈由原生控件提供。降级窗口与按钮区使用当前实色框色。`applyWindowChrome` 统一同步 `nativeTheme.themeSource`、窗口底与控制区；原生同步失败会告警并回退实色（Mica 复位 `none`、Vibrancy 复位 `null`）。
 - `src/main/themes.ts`、`src/main/ipc/app.ts`、`src/preload/index.ts`：主题服务与 `app:setChromeTheme` 共用上述窗口同步路径，避免主题切换重新铺上实色窗口底。IPC 接收 `{ panel, ink, appearance? }` 并返回 `{ ok, material?: 'mica' | 'vibrancy' | 'solid' }`；省略 appearance 时主进程使用实际生效主题。
 - `src/shared/resolvedAppearance.ts`、`src/renderer/src/theme.ts`、`src/renderer/src/windowChrome.ts`：主题与 scope 统一得到 nativeChrome 实色回退框/配对前景/appearance，并经 `syncWindowChrome` 同步。桌面主进程确认后 html 才设 `data-native-material="mica"`（Windows）或 `'vibrancy'`（macOS）；失败、浏览器或旧响应保持 `solid`，过期响应不覆盖新状态。框容器消费 `frame-fg-*`，选中状态消费 `frame-fg-selected-*`；浅色不会再由独立 CSS 分支重写另一套文字种子。
-- `src/renderer/src/styles/material.css`：材质 aliases 只指向 `--surface-canvas/input`，不进行第二次 color-mix；`--material-rim` 是 resolver 发布的 6% ink 装饰边缘。输入垫底与阅读面同色，没有噪点或背景贴图。原生材质模式（`html:is([data-native-material='mica'], [data-native-material='vibrancy'])`）清空 html/body/#root 的底，`.app-shell` 只画 `--workspace-native-tint`；顶栏、主工作框、设置框、折叠框和切换骨架的框区透明，宽屏 Git 框同样透明。调宽不降低整页 opacity；设置挂载时仅给 `.app-shell.has-settings-page` 的两个直接子级 `.chrome-bar`、`.main-view` 设置 `opacity:0`、`pointer-events:none` 与 `transition:none`，父层合成使显式可见后代也不能透出，不展开后代隐藏规则。禁止以 `.app-shell:has(> .settings-page)` 推导该状态：设置内容的 DOM 变动会经祖先关系选择器使整棵工作台重新计算样式。`styles.css` 最后导入本文件，旧 backdrop.css 不进入正式包。
+- `src/renderer/src/styles/material.css`：材质 aliases 只指向 `--surface-canvas/input`，不进行第二次 color-mix；`--material-rim` 是 resolver 发布的 6% ink 装饰边缘。输入垫底与阅读面同色，没有噪点或背景贴图。原生材质模式（`html:is([data-native-material='mica'], [data-native-material='vibrancy'])`）清空 html/body/#root 的底，`.app-shell` 只画 `--workspace-native-tint`；顶栏、主工作框、设置框、折叠框和切换骨架的框区透明，宽屏 Git 框同样透明。调宽不降低整页 opacity；设置挂载时仅给 `.app-shell.has-settings-page` 的两个直接子级 `.chrome-bar`、`.main-view` 设置 `opacity:0`、`pointer-events:none` 与 `transition:none`，父层合成使显式可见后代也不能透出，不展开后代隐藏规则。禁止以 `.app-shell:has(> .settings-page)` 推导该状态：设置内容的 DOM 变动会经祖先关系选择器使整棵工作台重新计算样式。`styles.css` 最后导入本文件。
 - `src/renderer/src/components/settings/SettingsModal.tsx`：设置页挂载后的 layout effect 仅给实际直接父级 `.app-shell` 加 `has-settings-page`，卸载时清理；原生材质下还保存两个直接兄弟 `.chrome-bar`、`.main-view` 的原始 inert 属性并启用 inert，阻止不可见底层接收键盘、焦点和辅助技术访问，卸载或实底回退时恢复原值。仅监听 html 的材质属性以处理晚到确认。沿用既有 presence 保留到退场结束，关闭动作本身不提前露出工作台。设置页内容切换、异步加载和 DOM 更新不反复切换父级 class；独立组件测试或其他挂载容器不修改无关根节点。该接线不改变设置布局、草稿保活或动画 token。
 - `src/renderer/src/components/SessionsFloatSurface.tsx`：折叠速览下层侧栏继续常驻，借 `usePresence` 在覆盖关闭动画结束后移除 `is-retained`；Mica CSS 隐藏未保留或工作区切换中隐藏的侧栏及所有后代，防止透明工作框下透出重影，同时保留草稿和组件状态。
 - `src/renderer/src/assets/frosted-grain.png`：历史模拟材质资产暂留源码，正式样式不引用、不加载，生产渲染包不使用；不再作为窗口或内容面贴图。
@@ -23,7 +23,7 @@ Windows 11 22H2（build 22621）及以上的桌面主窗口默认启用 Electron
 
 ## 旧效果的状态
 
-外观设置和命令面板不再提供旧渐变、几何模板、壁纸、实时毛玻璃与灯带入口。启动过程不初始化 `frameBackdrop` / `frameFx` / `panelGlow`；`FrameBackdrop` 和选择器不挂到主窗口或设置页；旧背景 CSS 不进入应用样式包。相应配置结构、文件管理和独立组件代码暂留作数据兼容，不主动清理用户的壁纸文件。均匀主题色混合跟随已有主题色启用状态；原生 Mica 由桌面平台能力决定，两者均与这些旧效果配置无关。
+应用保留旧模板、壁纸和灯带配置的读写能力及用户已有的壁纸文件。旧选择器、背景图层、灯带状态和样式已移除。窗口外观由工作区主题色和平台支持的原生材质决定。
 
 ## 范围与边界
 

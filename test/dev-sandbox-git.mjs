@@ -8,11 +8,24 @@ import { createSharedCompiler } from './helpers/shared-compile.mjs';
 
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'sandbox-git-'));
 try {
+  process.env.GIT_CONFIG_NOSYSTEM = '1';
+  process.env.GIT_CONFIG_GLOBAL = path.join(temp, 'empty.gitconfig');
+  fs.writeFileSync(process.env.GIT_CONFIG_GLOBAL, '');
   const compile = createSharedCompiler(process.cwd(), path.join(temp, 'compiled'));
   const { seedSingleRepo, needsSeedRepo } = await import(pathToFileURL(compile('main/devSandboxGit.ts')));
+  const { gitCommandArgs, gitCommandEnvironment } = await import(pathToFileURL(compile('main/git/gitEnvironment.ts')));
+  const init = ['init', '-b', 'main'];
+  for (const platform of ['win32', 'darwin', 'linux']) {
+    const expected = platform === 'win32' ? ['-c', 'core.longpaths=true', ...init] : init;
+    assert.deepEqual(gitCommandArgs(init, platform), expected);
+  }
+  assert.deepEqual(gitCommandEnvironment({
+    GIT_DIR: 'parent', Git_Work_Tree: 'other', GIT_INDEX_FILE: 'index', GIT_CONFIG_COUNT: '1',
+    GIT_CONFIG_KEY_0: 'key', GIT_CONFIG_VALUE_0: 'value', PATH: 'keep'
+  }), { PATH: 'keep' });
   const parent = path.join(temp, 'parent');
   fs.mkdirSync(parent);
-  const run = (cwd, args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  const run = (cwd, args) => execFileSync('git', gitCommandArgs(args), { cwd, env: gitCommandEnvironment(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   run(parent, ['init', '-b', 'main']);
   run(parent, ['config', '--local', 'user.name', 'Parent User']);
   run(parent, ['config', '--local', 'user.email', 'parent@example.invalid']);
@@ -29,6 +42,11 @@ try {
   }), /simulated init failure/);
   assert.equal(calls, 1, 'no mutation may follow a failed init');
   assert.throws(() => seedSingleRepo(path.join(parent, 'fake'), {}, 'initial', undefined, undefined, () => ''), /missing local .git/);
+  assert.throws(() => seedSingleRepo(path.join(parent, 'wrong-root'), {}, 'initial', undefined, undefined, (cwd, args) => {
+    if (args[0] === 'init') return run(cwd, args);
+    assert.equal(args[0], 'rev-parse');
+    return parent;
+  }), /repository root mismatch/);
   const failConfig = path.join(parent, 'fail-config');
   const attempted = [];
   assert.throws(() => seedSingleRepo(failConfig, {}, 'initial', undefined, undefined, (cwd, args) => {
@@ -43,15 +61,20 @@ try {
   assert.equal(run(parent, ['for-each-ref', '--format=%(refname):%(objectname)']), beforeRefs);
 
   const nested = path.join(parent, 'long'.repeat(22), 'path'.repeat(22), 'demo');
-  seedSingleRepo(nested, { 'a.txt': 'main' }, 'initial', { branchName: 'feature/test', files: { 'a.txt': 'branch' }, commitMsg: 'branch' });
+  const extension = '.muster/extensions/hello-action/action.js';
+  seedSingleRepo(nested, { 'a.txt': 'main', [extension]: 'hello' }, 'initial', {
+    branchName: 'feature/test', files: { 'a.txt': 'branch' }, commitMsg: 'branch'
+  });
+  assert.equal(fs.readFileSync(path.join(nested, extension), 'utf8'), 'hello');
   assert.equal(needsSeedRepo(nested), false);
-  const runLong = args => execFileSync('git', ['-c', 'core.longpaths=true', '-C', nested, ...args], { cwd: path.parse(nested).root, encoding: 'utf8' }).trim();
+  const runLong = args => execFileSync('git', ['-c', 'core.longpaths=true', '-C', nested, ...args], { cwd: path.parse(nested).root, env: gitCommandEnvironment(), encoding: 'utf8' }).trim();
   assert.equal(fs.realpathSync.native(runLong(['rev-parse', '--show-toplevel'])), fs.realpathSync.native(nested));
   assert.match(runLong(['branch', '--list']), /feature\/test/);
   assert.equal(fs.readFileSync(path.join(parent, '.git', 'config'), 'utf8'), before);
   assert.equal(fs.readFileSync(path.join(parent, '.git', 'HEAD'), 'utf8'), beforeHead);
   assert.equal(run(parent, ['for-each-ref', '--format=%(refname):%(objectname)']), beforeRefs);
-  console.log('dev sandbox Git isolation regression passed');
 } finally {
   fs.rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
+
+console.log('dev sandbox Git isolation regression passed');

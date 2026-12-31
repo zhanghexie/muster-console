@@ -10,6 +10,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+
+const { PRODUCT_BRAND } = createRequire(import.meta.url)('../src/shared/productIdentity.ts');
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..');
@@ -41,7 +44,7 @@ function runOfflineAssertions() {
 
   // 3. demo-playground 富媒体资产断言
   const htmlContent = fs.readFileSync(path.join(pgDir, 'docs/dashboard.html'), 'utf-8');
-  assert.ok(htmlContent.includes('canvas') && htmlContent.includes('MetaAgent'), 'HTML 仪表盘内容完整');
+  assert.ok(htmlContent.includes('<canvas') && htmlContent.includes(`<title>${PRODUCT_BRAND} `), 'HTML 仪表盘内容完整');
 
   const pdfBuf = fs.readFileSync(path.join(pgDir, 'docs/architecture-report.pdf'));
   assert.ok(pdfBuf.toString('ascii', 0, 8).startsWith('%PDF-1.4'), 'PDF 文件头合法');

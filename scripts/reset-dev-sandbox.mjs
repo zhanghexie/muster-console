@@ -4,7 +4,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { execFileSync } from 'node:child_process';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..');
@@ -95,32 +94,25 @@ if (hasTemplate) {
 // 若无模板，走代码兜底生成
 console.log('[reset-sandbox] 未发现快照模板，使用代码兜底生成 3 个初始测试仓库...');
 
-function runGit(cwd, args) {
+// 在删除任何演示仓之前加载应用的 Git 实现，无需先构建 Electron。
+async function loadSandboxGit() {
   try {
-    return execFileSync('git', args, {
-      cwd,
-      encoding: 'utf-8',
-      stdio: ['ignore', 'pipe', 'pipe'],
-      windowsHide: true
-    }).trim();
-  } catch (err) {
-    const msg = err.stderr || err.message || String(err);
-    console.warn(`[reset-sandbox:git] git ${args.join(' ')} failed in ${cwd}:`, msg);
-    return '';
+    const { build } = await import('esbuild');
+    const { outputFiles } = await build({
+      entryPoints: [path.join(repoRoot, 'src/main/devSandboxGit.ts')],
+      bundle: true, platform: 'node', format: 'esm', write: false, logLevel: 'silent',
+      // 保持异常堆栈可读，避免输出整段 data URL。
+      footer: { js: '//# sourceURL=devSandboxGit.bundle.mjs' }
+    });
+    const source = Buffer.from(outputFiles[0].contents).toString('base64');
+    const { seedSingleRepo } = await import(`data:text/javascript;base64,${source}`);
+    if (typeof seedSingleRepo !== 'function') throw new Error('Missing seedSingleRepo in devSandboxGit.ts');
+    return seedSingleRepo;
+  } catch (cause) {
+    throw new Error('[reset-sandbox] 无法加载沙箱 Git 模块。请检查源码是否完整，并在项目根目录运行 npm install --include=dev 安装开发依赖。', { cause });
   }
 }
-
-function writeFiles(baseDir, files) {
-  for (const [relPath, content] of Object.entries(files)) {
-    const fullPath = path.join(baseDir, relPath);
-    fs.mkdirSync(path.dirname(fullPath), { recursive: true });
-    if (Buffer.isBuffer(content)) {
-      fs.writeFileSync(fullPath, content);
-    } else {
-      fs.writeFileSync(fullPath, content, 'utf-8');
-    }
-  }
-}
+const seedSingleRepo = await loadSandboxGit();
 
 function buildSamplePdf() {
   const text = `BT
@@ -240,30 +232,9 @@ function buildSampleHtmlDashboard() {
 </html>`;
 }
 
-function seedRepo(repoDir, files, commitMsg, extraBranch, uncommittedModifications) {
-  if (fs.existsSync(repoDir)) {
-    fs.rmSync(repoDir, { recursive: true, force: true });
-  }
-  fs.mkdirSync(repoDir, { recursive: true });
-  writeFiles(repoDir, files);
-
-  runGit(repoDir, ['init', '-b', 'main']);
-  runGit(repoDir, ['config', 'user.name', 'Muster Demo']);
-  runGit(repoDir, ['config', 'user.email', 'demo@muster.local']);
-  runGit(repoDir, ['add', '.']);
-  runGit(repoDir, ['commit', '-m', commitMsg]);
-
-  if (extraBranch) {
-    runGit(repoDir, ['checkout', '-b', extraBranch.branchName]);
-    writeFiles(repoDir, extraBranch.files);
-    runGit(repoDir, ['add', '.']);
-    runGit(repoDir, ['commit', '-m', extraBranch.commitMsg]);
-    runGit(repoDir, ['checkout', 'main']);
-  }
-
-  if (uncommittedModifications) {
-    writeFiles(repoDir, uncommittedModifications);
-  }
+function seedRepo(repoDir, ...seed) {
+  fs.rmSync(repoDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  seedSingleRepo(repoDir, ...seed);
 }
 
 // 1. demo-playground

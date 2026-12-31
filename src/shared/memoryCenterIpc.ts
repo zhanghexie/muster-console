@@ -1,8 +1,6 @@
 /**
- * 记忆中心 hub IPC DTO（memory-refactor §11 P5 面板批；preload/renderer/main 三方共享）。
- * 类型真源只放传输层形状：条目格式复用 memoryFormat / entryFormat 的解析产物；
- * 实现在 main/memory/center.ts（纯逻辑）+ main/memory/ipc.ts（通道登记）。
- * 现有 memory:*（工作区 MEMORY.md 行卡读写）保持不变，本通道是 hub 六页签的补充面。
+ * 记忆中心的共享数据结构，含旧版展示类型。
+ * 提醒逻辑见 main/memory/centerState.ts。可调用通道以 main/memory/ipc.ts 的注册为准。
  */
 import type { DuplicatePair } from './memoryFormat';
 import type { MemoryInjectionInfo, MemoryRecoveryItem } from './memoryIpc';

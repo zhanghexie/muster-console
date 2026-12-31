@@ -92,6 +92,9 @@ function limitDaily(plan, changed, daily) {
   const required = requiredChecks(offlineChecks, changed);
   const self = new Set(changed.filter(file => file.startsWith('test/')).map(file => file.slice(5)));
   if (controlsRequired) required.add('capability-ui-controls.mjs');
+  if (changed.some(file => file === 'docs/README.md' || /^docs\/features\/[^/]+\.md$/.test(file))) {
+    required.add('docs-feature-index.mjs');
+  }
   for (const name of required) {
     if (daily.includes(name) && !plan.selected.includes(name)) plan.selected.push(name);
     self.add(name);

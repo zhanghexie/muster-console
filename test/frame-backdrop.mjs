@@ -2,7 +2,7 @@
  * 窗口背景（docs/features/frame-backdrop.md）：
  * 1) 共享模型：规整 / 按工作区解析 / 引用中的壁纸 / 浅底判定；
  * 2) 壁纸落盘：按内容哈希去重、格式与大小校验、只清 backdrops/ 下未引用文件；
- * 3) CSS 契约：模板类齐全、背景层一律静态、毛玻璃关即隐藏、.app-shell 不再自涂渐变（否则盖住背景层）。
+ * 3) CSS 契约：旧背景层已移除，工作区框色与设置页遮挡仍由现行样式提供。
  * 运行: node test/frame-backdrop.mjs
  */
 import assert from 'node:assert/strict';
@@ -104,16 +104,7 @@ try {
 
   // ---------- 3) CSS 契约 ----------
   const styles = path.join(root, 'src', 'renderer', 'src', 'styles');
-  const css = fs.readFileSync(path.join(styles, 'backdrop.css'), 'utf8');
-  for (const b of m.FRAME_BACKDROPS) {
-    if (b.kind === 'gradient' || b.kind === 'solid') {
-      assert.ok(css.includes(`.frame-backdrop.fb-${b.id} {`), `backdrop.css 应有 .fb-${b.id}`);
-    }
-  }
-  const bodyOnly = css.replace(/\/\*[\s\S]*?\*\//g, '');
-  const backdropRules = bodyOnly.slice(0, bodyOnly.indexOf('.fb-picker {'));
-  assert.ok(!/\banimation\s*:|\btransition\s*:/.test(backdropRules), '背景层一律静态（禁 animation/transition）');
-  assert.match(bodyOnly, /html\.no-frame-fx \.frame-backdrop \{\s*display: none;/, '毛玻璃关时背景整体隐藏');
+  assert.ok(!fs.existsSync(path.join(styles, 'backdrop.css')), 'retired backdrop stylesheet must stay removed');
   assert.ok(
     !fs.readFileSync(path.join(root, 'src', 'renderer', 'src', 'styles.css'), 'utf8').includes('backdrop.css'),
     '旧背景样式应退出应用样式入口'

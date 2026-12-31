@@ -56,9 +56,9 @@
 | 常用 | `general` 通用 · `appearance` 外观。已完成[首次设置](first-run.md)的桌面主窗口在「通用 → 新手引导」提供重新开始入口。保存或撤销草稿后可使用。 |
 | AI | `worker` Harness 接入 · `agent` 模型与输入 · `capabilityManagement` 能力管理 · `capabilities` 调度 Agent · `memory` 记忆 · `textTools` 文本工具 |
 | 连接 | `notify` 通知 · `channels` Channels · `accountSync` [账号与同步](account-sync.md) · `devices` 设备与连接（桌面） · `remoteAccess` 远程访问 |
-| 其他 | `keybindings` 快捷键 · `localStorage` 本机存储 · `about` 关于（含反馈令牌） |
+| 其他 | `keybindings` 快捷键 · `localStorage` 本机存储 · `about` 关于（含[反馈审核](feedback.md)） |
 
-页签 id 是外部契约（focusItem、命令面板、测试）。旧 `feedback` 页签经 `normalizeSettingsTab` 映射到 `about`，`feedback-credential` 搜索或跳转定位到关于页的反馈配置；反馈区始终提供审核入口，版本信息仍在加载时反馈配置也可使用。能力管理内保留 Skills / MCP / 应用能力 / 宿主接入四个分类，CLI 使用工作台工具的基础配置状态置于独立宿主接入页，失败数在分类栏常显，启动自动配置、失败警告与重试，不设集成页或高级设置。cap-catalog / inbound-mcp 锚点保留，旧 integrations 顶层 id 仍经 normalizeSettingsTab 映射到 capabilityManagement；inbound-mcp 定位自动切到宿主接入。
+页签 id 是外部契约（focusItem、命令面板、测试）。旧 `feedback` 页签经 `normalizeSettingsTab` 映射到 `about`，`feedback` 搜索项定位到关于页的反馈区。本机工作台可审核反馈或打开 GitHub 项目，无需配置反馈令牌。网页端提示回到本机操作。能力管理内保留 Skills / MCP / 应用能力 / 宿主接入四个分类，CLI 使用工作台工具的基础配置状态置于独立宿主接入页，失败数在分类栏常显，启动自动配置、失败警告与重试，不设集成页或高级设置。cap-catalog / inbound-mcp 锚点保留，旧 integrations 顶层 id 仍经 normalizeSettingsTab 映射到 capabilityManagement；inbound-mcp 定位自动切到宿主接入。
 
 本机存储页使用同一资源列表和主题下拉，保留紧凑统计与占比条；扫描、可清理范围、确认和结果语义见 [本机存储](local-storage.md)。
 

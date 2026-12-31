@@ -29,7 +29,7 @@
 - 自定义图像素在 `userData/avatars/user.png`；`config.json` 的 image 项不内嵌 data URL。`config.get()` 会 hydrate 成 data URL 给渲染层。
 - 从上传图改为内置符号或 emoji 会清除用户上传文件；切回上传仍走原文件持久化路径。`setUserAvatar` 的慢响应守卫和失败回滚同时适用于内置符号，避免陈旧保存结果覆盖新选择。
 - **热更新兼容**：旧主进程不认识 `kind=builtin`，会把 `value=scout` 回写为 `kind=emoji`。归一层将这类白名单 id（含旧字符串形式）恢复为 builtin，适用于保存返回、旧配置加载与重启，避免符号闪一下变成 ID 文字；任意 URL 和未知 id 不走该恢复。2026-10-20 用户现场主进程启动时间为 15:45，早于本次类型扩展，新启动 Electron 用例不能独自覆盖这个版本差异。
-- 渲染层模块态 `src/renderer/src/userAvatar.ts`（与 locale / panelGlow 同款三段：默认 → `initUserAvatar` 校正 → `setUserAvatar` 立刻改 + `config.update`）。
+- [渲染层头像状态](../../src/renderer/src/userAvatar.ts)先使用默认值，启动时由 `initUserAvatar` 读取配置。用户选择头像后，`setUserAvatar` 立即更新显示并调用 `config.update` 保存。
 - 头像图片超出落盘上限或数据无效时，保存失败原因按当前语言提示，已有头像保持不变。
 - 子代理 `SessionMeta.subagentCharacterId` 保存创建时角色。投递核从发送者生成 `sourceAgent={sessionId,name,characterId?}`，只允许内置角色 id，经 GUI 注入、排队、历史落盘/恢复、分叉和展示转换保留；旧汇报不随发送者改名/删除换脸。图片由 `src/renderer/src/subagentAvatars.ts` 静态导入，无任意 URL 或正文解析。
 

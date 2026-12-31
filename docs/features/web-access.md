@@ -47,7 +47,6 @@ HTTP+WebSocket 网关：浏览器打开网页后拿到与桌面壳等价的 `win
 | `test/e2e/web-extension-panel.spec.ts` | 独立 Electron 沙箱与 Chromium 验证工作日报资源、待办交互、跨面板事件、重载、重连与关闭 |
 | `test/ws-protocol.mjs` | 纯函数：心跳/caps/outbox/token/候选地址 |
 | `test/web-api-packing.mjs` | 纯函数：ARG_PACKERS 字段矩阵 |
-| `docs/plans/implemented/web-access-plan.md` | 实施设计（架构决策与理由） |
 
 ## 数据流 / 通道
 
