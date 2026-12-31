@@ -177,6 +177,7 @@
 
 ## 方案与计划（plans/）
 
+- [集序性能重构 · 24 小时交付计划](plans/desktop-runtime-performance-strategy.md) · 保留 Electron，打通独立执行、双机调度、增量通信与退出恢复
 - [调度的前台对话、派活与上下文](plans/scheduler-conversation-and-delegation.md)
 - [测试分层与精简](plans/test-layering-and-e2e-reduction.md)
 - [可维护性改进与验收](plans/maintainability.md) · 评分依据、日常选测、跨端接口与会话服务拆分
