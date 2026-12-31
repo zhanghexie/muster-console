@@ -1,6 +1,6 @@
 # 交验前置门（维度门，R-14 一期）
 
-> 状态：实现说明 v1（2026-09-21：一期落地——机械门两维度 + 调度语义教学 + 强制验收留痕。二期（独立评审 Worker / 维度路由 / quorum 聚合）原定于 docs/plans/archive/collab-retro-plan.md R-14，该计划已归档，二期如需推进按新架构重新评估）
+> 状态：实现说明 v1（2026-09-21：一期落地——机械门两维度 + 调度语义教学 + 强制验收留痕。二期（独立评审 Worker / 维度路由 / quorum 聚合）尚未实施，如需推进按新架构重新评估）
 > 代码主入口：纯逻辑 `src/shared/dimensionGates.ts`、收集 runner `src/main/dimensionGates/runner.ts`、触发与落盘 `src/main/sessions.ts`（`scheduleDimensionGates` / `applyDimensionGates` / `clearDimensionGates`）、验收硬阻断 `src/main/capabilities/hosts/sessions.ts`（`sessions.review`）
 > 关联：[board-status.md](board-status.md)（needs_you 三档与验收动作）、[orchestrator-events.md](orchestrator-events.md)（dim_gate_red 编排事件）、[global-board.md](global-board.md)（看板展示面）、[animation-system.md](animation-system.md)（motion 维度检查的规约本体）
 

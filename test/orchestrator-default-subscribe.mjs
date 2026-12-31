@@ -54,11 +54,8 @@ const { dispatchRuntimeFacts } = await import(
   pathToFileURL(compile('main/awareness/dispatch.ts')).href
 );
 
-const { ACTOR_SESSION_ID_ARG } = await import(
-  pathToFileURL(compile('main/capabilities/hosts/actors.ts')).href
-);
 
-const { runAsSchedulerTool } = await import(
+const { runAsAgentSession, runAsSchedulerTool } = await import(
   pathToFileURL(compile('main/agent/agentScope.ts')).href
 );
 
@@ -383,10 +380,9 @@ function kindsOf(subs) {
     resolveBubbleWorkspaceId: () => ws1,
     config: { get: () => ({ workspaces: [{ id: ws1, path: 'E:/ws' }], agentRules: [] }) }
   };
-  const sub = await awarenessHost['events.subscribe'](ctx, {
-    kinds: 'session.phase',
-    [ACTOR_SESSION_ID_ARG]: 'se-b'
-  });
+  const sub = await runAsAgentSession('se-b', () => awarenessHost['events.subscribe'](ctx, {
+    kinds: 'session.phase'
+  }));
   assert.equal(sub.ok, true);
   assert.equal(store.listSubscriptions('se-b').length, 1);
   assert.equal(store.listSubscriptions(orch1).length, 2);

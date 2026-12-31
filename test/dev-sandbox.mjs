@@ -1,151 +1,121 @@
-/**
- * 开发者隔离沙箱 (devSandbox) 单元自测。
- * 验证：3 个测试仓库的自动创建、Git 树完整性、分支状态、重置还原逻辑。
- * 运行: node test/dev-sandbox.mjs
- */
+/** Exercise the real reset CLI inside a disposable parent repository. */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
+import { createTemporaryFixture } from './helpers/temporary-fixture.mjs';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const root = path.resolve(__dirname, '..');
-
-const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sandbox-test-'));
-const workspacesDir = path.join(tmpDir, 'workspaces');
-
-function runGit(cwd, args) {
-  return execFileSync('git', args, {
-    cwd,
-    encoding: 'utf-8',
-    stdio: ['ignore', 'pipe', 'pipe'],
-    windowsHide: true
-  }).trim();
+const { gitCommandArgs } = createRequire(import.meta.url)('../src/main/git/gitEnvironment.ts');
+// Keep development dependencies resolvable but use an isolated path with URL-sensitive characters.
+await using fixture = createTemporaryFixture('sandbox-reset-', { workspaceRoot: process.cwd() });
+const root = path.join(fixture.path, '演示项目 #1');
+const script = 'scripts/reset-dev-sandbox.mjs';
+for (const file of [script, 'src/main/devSandboxGit.ts', 'src/main/git/gitEnvironment.ts']) {
+  const dest = path.join(root, file);
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  fs.copyFileSync(path.resolve(file), dest);
 }
+const env = {
+  ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key))),
+  GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: path.join(root, 'empty.gitconfig'),
+  GIT_CEILING_DIRECTORIES: path.dirname(root), MUSTER_DEV_MOBILE_WS: ''
+};
+fs.writeFileSync(env.GIT_CONFIG_GLOBAL, '');
+const git = (cwd, ...args) => execFileSync('git', gitCommandArgs(['-C', cwd, ...args]), {
+  cwd: root, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true
+}).trim();
+git(root, 'init', '-b', 'main');
+git(root, 'config', '--local', 'user.name', 'Parent User');
+git(root, 'config', '--local', 'user.email', 'parent@example.invalid');
+fs.writeFileSync(path.join(root, '.gitignore'), '.dev-sandbox/\n');
+git(root, 'add', '.gitignore');
+git(root, 'commit', '-m', 'parent');
+fs.writeFileSync(path.join(root, 'pending.txt'), 'not ready to commit');
+git(root, 'add', 'pending.txt');
 
-function writeFiles(baseDir, files) {
-  for (const [relPath, content] of Object.entries(files)) {
-    const fullPath = path.join(baseDir, relPath);
-    fs.mkdirSync(path.dirname(fullPath), { recursive: true });
-    fs.writeFileSync(fullPath, content, 'utf-8');
-  }
+const parentState = () => ({
+  config: fs.readFileSync(path.join(root, '.git', 'config'), 'utf8'),
+  head: git(root, 'symbolic-ref', 'HEAD'),
+  refs: git(root, 'for-each-ref', '--format=%(refname):%(objectname)'),
+  index: git(root, 'ls-files', '--stage')
+});
+const before = parentState();
+assert.match(before.index, /pending\.txt/);
+const sandbox = path.join(root, '.dev-sandbox');
+const playground = path.join(sandbox, 'workspaces', 'demo-playground');
+const frontend = path.join(sandbox, 'workspaces', 'demo-frontend');
+const backend = path.join(sandbox, 'workspaces', 'demo-backend');
+
+// Fail only Git init. Any later Git operation would still reach the disposable parent.
+const stub = path.join(root, 'reject-init.mjs');
+fs.writeFileSync(stub, `
+  import child from 'node:child_process';
+  import { appendFileSync } from 'node:fs';
+  import { syncBuiltinESMExports } from 'node:module';
+  const original = child.execFileSync;
+  child.execFileSync = (file, args, opts) => {
+    if (file === 'git') {
+      const { GIT_DIR, GIT_INDEX_FILE } = opts.env ?? process.env;
+      appendFileSync('git-calls.txt', JSON.stringify({ args, cwd: opts.cwd, GIT_DIR, GIT_INDEX_FILE }) + '\\n');
+      if (args.includes('init')) throw new Error('sandbox init failure fixture');
+    }
+    return original(file, args, opts);
+  };
+  syncBuiltinESMExports();
+`);
+function reset(rejectInit = false) {
+  const flags = rejectInit ? ['--import', pathToFileURL(stub).href] : [];
+  const result = spawnSync(process.execPath, [...flags, script], {
+    cwd: root, encoding: 'utf8', windowsHide: true,
+    env: { ...env, GIT_DIR: path.join(root, '.git'), GIT_INDEX_FILE: path.join(root, '.git', 'index') }
+  });
+  if (result.error) throw result.error;
+  assert.deepEqual(parentState(), before, 'reset must preserve parent config, refs, branch and staged files');
+  return result;
 }
+const failed = reset(true);
+assert.match(failed.stderr, /sandbox init failure fixture/);
+assert.doesNotMatch(failed.stderr, /data:text\/javascript;base64,/);
+assert.equal(failed.status, 1, 'a failed init cannot be reported as a successful reset');
+const calls = () => fs.readFileSync(path.join(root, 'git-calls.txt'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+const windows = process.platform === 'win32';
+assert.deepEqual(calls(), [{
+  args: [...(windows ? ['-c', 'core.longpaths=true', '-C', path.toNamespacedPath(playground)] : []), 'init', '-b', 'main'],
+  cwd: windows ? path.parse(playground).root : playground
+}], 'only init may run, without inherited Git overrides');
+assert.equal(fs.existsSync(path.join(sandbox, 'userData', 'sessions.json')), false);
 
-function seedRepo(repoDir, files, commitMsg, extraBranch) {
-  if (fs.existsSync(repoDir)) {
-    fs.rmSync(repoDir, { recursive: true, force: true });
-  }
-  fs.mkdirSync(repoDir, { recursive: true });
-  writeFiles(repoDir, files);
-
-  runGit(repoDir, ['init', '-b', 'main']);
-  runGit(repoDir, ['config', 'user.name', 'Muster Console Demo']);
-  runGit(repoDir, ['config', 'user.email', 'demo@muster.local']);
-  runGit(repoDir, ['add', '.']);
-  runGit(repoDir, ['commit', '-m', commitMsg]);
-
-  if (extraBranch) {
-    runGit(repoDir, ['checkout', '-b', extraBranch.branchName]);
-    writeFiles(repoDir, extraBranch.files);
-    runGit(repoDir, ['add', '.']);
-    runGit(repoDir, ['commit', '-m', extraBranch.commitMsg]);
-    runGit(repoDir, ['checkout', 'main']);
-  }
+// Retrying a partial reset must replace it with three real, independently rooted repositories.
+fs.writeFileSync(path.join(playground, 'dirty.txt'), 'discard me');
+const seeded = reset();
+assert.equal(seeded.status, 0, seeded.stderr);
+for (const repo of [playground, frontend, backend]) {
+  assert.equal(fs.realpathSync.native(git(repo, 'rev-parse', '--show-toplevel')), fs.realpathSync.native(repo));
+  assert.equal(git(repo, 'branch', '--show-current'), 'main');
+  assert.equal(git(repo, 'config', '--local', 'user.name'), 'Muster Console Demo');
 }
+assert.equal(fs.existsSync(path.join(playground, 'dirty.txt')), false);
+assert.equal(fs.existsSync(path.join(playground, '.muster', 'HOST.md')), false);
+assert.match(git(playground, 'log', '-1', '--pretty=%s'), /initial demo playground/);
+assert.match(git(frontend, 'show', 'main:src/App.tsx'), /<div>Frontend<\/div>/);
+assert.match(git(frontend, 'show', 'feature/dark-mode:src/App.tsx'), /<div>Dark Mode<\/div>/);
+assert.ok(fs.existsSync(path.join(backend, 'src/server.ts')));
 
-// 1. 初始化 3 个测试仓库
-const playgroundDir = path.join(workspacesDir, 'demo-playground');
-const frontendDir = path.join(workspacesDir, 'demo-frontend');
-const backendDir = path.join(workspacesDir, 'demo-backend');
+// A broken development install must not erase the existing demo.
+fs.unlinkSync(path.join(root, 'src/main/devSandboxGit.ts'));
+const unavailable = reset();
+assert.equal(unavailable.status, 1);
+assert.match(unavailable.stderr, /npm install --include=dev/);
+assert.equal(git(frontend, 'branch', '--show-current'), 'main');
 
-seedRepo(
-  playgroundDir,
-  {
-    'package.json': '{"name":"demo-playground"}',
-    'src/index.ts': 'console.log("hello")',
-    '.muster/workspace.json': '{"statusVocabulary":["待办"]}',
-    '.muster/extensions/hello-action/manifest.json': '{"name":"hello"}',
-    '.muster/extensions/hello-action/action.js': 'console.log("hello")',
-    'README.md': '# Demo'
-  },
-  'feat: initial playground'
-);
-
-seedRepo(
-  frontendDir,
-  {
-    'package.json': '{"name":"demo-frontend"}',
-    'src/App.tsx': 'export const App = () => <div>Main</div>;',
-    'README.md': '# Frontend'
-  },
-  'feat: initial frontend',
-  {
-    branchName: 'feature/dark-mode',
-    files: {
-      'src/App.tsx': 'export const App = () => <div>Dark</div>;'
-    },
-    commitMsg: 'feat: dark mode'
-  }
-);
-
-seedRepo(
-  backendDir,
-  {
-    'package.json': '{"name":"demo-backend"}',
-    'src/server.ts': 'export const add = (a, b) => a + b;',
-    'README.md': '# Backend'
-  },
-  'feat: initial backend'
-);
-
-// 2. 断言 demo-playground
-assert.ok(fs.existsSync(path.join(playgroundDir, '.git')), 'playground .git 必须存在');
-assert.equal(fs.existsSync(path.join(playgroundDir, '.muster', 'HOST.md')), false, 'sandbox does not seed a core protocol file');
-assert.ok(fs.existsSync(path.join(playgroundDir, '.muster', 'extensions', 'hello-action', 'action.js')), '扩展必须存在');
-const pgLog = runGit(playgroundDir, ['log', '-1', '--oneline']);
-assert.ok(pgLog.includes('feat: initial playground'), 'playground commit 必须正确');
-
-// 3. 断言 demo-frontend (多分支与分支切换)
-assert.ok(fs.existsSync(path.join(frontendDir, '.git')), 'frontend .git 必须存在');
-const branches = runGit(frontendDir, ['branch']).split('\n').map((b) => b.trim().replace(/^\*\s*/, ''));
-assert.ok(branches.includes('main'), 'frontend 必须包含 main 分支');
-assert.ok(branches.includes('feature/dark-mode'), 'frontend 必须包含 feature/dark-mode 分支');
-
-// 检查 main 下的内容
-assert.equal(fs.readFileSync(path.join(frontendDir, 'src/App.tsx'), 'utf-8'), 'export const App = () => <div>Main</div>;');
-
-// 切换分支并检查
-runGit(frontendDir, ['checkout', 'feature/dark-mode']);
-assert.equal(fs.readFileSync(path.join(frontendDir, 'src/App.tsx'), 'utf-8'), 'export const App = () => <div>Dark</div>;');
-runGit(frontendDir, ['checkout', 'main']);
-
-// 4. 断言 demo-backend
-assert.ok(fs.existsSync(path.join(backendDir, '.git')), 'backend .git 必须存在');
-assert.ok(fs.existsSync(path.join(backendDir, 'src/server.ts')), 'backend server.ts 必须存在');
-
-// 5. 模拟重置（修改文件后还原）
-fs.writeFileSync(path.join(playgroundDir, 'dirty.txt'), 'dirty content');
-assert.ok(fs.existsSync(path.join(playgroundDir, 'dirty.txt')));
-
-// 重新执行 seedRepo
-seedRepo(
-  playgroundDir,
-  {
-    'package.json': '{"name":"demo-playground"}',
-    'src/index.ts': 'console.log("hello")',
-    'README.md': '# Demo'
-  },
-  'feat: initial playground'
-);
-assert.ok(!fs.existsSync(path.join(playgroundDir, 'dirty.txt')), '重置后 dirty.txt 应该被清除');
-
-// 清理 tmp
-try {
-  fs.rmSync(tmpDir, { recursive: true, force: true });
-} catch {
-  /* ignore */
-}
-
-console.log('PASS dev-sandbox: 3 个测试仓库生成、Git 提交树、多分支与重置还原均验证通过');
+// The template route still works without invoking Git or loading the seed module.
+const template = path.join(root, '.dev-sandbox-template', 'workspaces', 'demo-playground');
+fs.mkdirSync(template, { recursive: true });
+fs.writeFileSync(path.join(template, 'README.md'), 'saved snapshot');
+const restored = reset(true);
+assert.equal(restored.status, 0, restored.stderr);
+assert.equal(fs.readFileSync(path.join(playground, 'README.md'), 'utf8'), 'saved snapshot');
+assert.equal(calls().length, 1);
+console.log('dev-sandbox: failed init, parent isolation, retry, branches and template restore passed');

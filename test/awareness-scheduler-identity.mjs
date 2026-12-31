@@ -23,10 +23,7 @@ const { dispatchRuntimeFacts } = await import(
 const { RuntimeAwarenessStore } = await import(
   pathToFileURL(compile('main/awareness/store.ts')).href
 );
-const { ACTOR_SESSION_ID_ARG } = await import(
-  pathToFileURL(compile('main/capabilities/hosts/actors.ts')).href
-);
-const { runAsSchedulerTool } = await import(
+const { runAsAgentSession, runAsSchedulerTool } = await import(
   pathToFileURL(compile('main/agent/agentScope.ts')).href
 );
 const { projectSessionFacts } = await import(
@@ -159,10 +156,9 @@ function identityMissing(fn, re) {
   assert.equal(emitted.fact.sessionId, orchId);
   await assert.rejects(
     () =>
-      awarenessHost['events.emit'](ctx, {
-        id: 'sched-ready',
-        [ACTOR_SESSION_ID_ARG]: 'se-a'
-      }),
+      runAsAgentSession('se-a', () => awarenessHost['events.emit'](ctx, {
+        id: 'sched-ready'
+      })),
     (e) => {
       assert.match(e.message, /不是该事件的登记发射方/);
       return true;
@@ -179,35 +175,31 @@ function identityMissing(fn, re) {
   const awareness = new RuntimeAwarenessStore(dir);
   const ctx = mockCtx(awareness);
 
-  const own = await awarenessHost['share.set'](ctx, {
-    text: 'Worker 自己的公示',
-    [ACTOR_SESSION_ID_ARG]: 'se-a'
-  });
+  const own = await runAsAgentSession('se-a', () => awarenessHost['share.set'](ctx, {
+    text: 'Worker 自己的公示'
+  }));
   assert.equal(own.entry.sessionId, 'se-a');
 
   identityMissing(
     () =>
-      awarenessHost['share.set'](ctx, {
+      runAsAgentSession('se-a', () => awarenessHost['share.set'](ctx, {
         text: '冒充调度',
-        sessionId: orchId,
-        [ACTOR_SESSION_ID_ARG]: 'se-a'
-      }),
+        sessionId: orchId
+      })),
     /其他会话/
   );
 
-  await awarenessHost['events.register'](ctx, {
+  await runAsAgentSession('se-a', () => awarenessHost['events.register'](ctx, {
     id: 'worker-ready',
     description: 'Worker 提出',
-    why: '自审应拒',
-    [ACTOR_SESSION_ID_ARG]: 'se-a'
-  });
+    why: '自审应拒'
+  }));
   identityMissing(
     () =>
-      awarenessHost['events.review'](ctx, {
+      runAsAgentSession('se-a', () => awarenessHost['events.review'](ctx, {
         id: 'worker-ready',
-        decision: 'approve',
-        [ACTOR_SESSION_ID_ARG]: 'se-a'
-      }),
+        decision: 'approve'
+      })),
     /不能审核自己/
   );
 

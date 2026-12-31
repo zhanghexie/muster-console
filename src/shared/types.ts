@@ -227,6 +227,9 @@ export interface TaskDelegateResult {
 }
 
 export interface SessionMeta {
+  /** Coordinator and execution records are distinct, never inferred from a display label. */
+  deviceExecution?: import('./sshWorkspace').DeviceExecution;
+  deviceWorker?: { job: string; checkout: string; base: string };
   /** Host-side failure to write this GUI session's event log. */
   eventWriteFault?: import('./sessionEventWriteFault').SessionEventWriteFault;
   /** Set only by the host's expert-friend creation path. */
@@ -619,6 +622,8 @@ export interface ToolCallRecord {
   previewPath?: string;
   /** 仅展示。宿主已核验的读图来源，与截图产物和生成图片分开。 */
   viewedImagePath?: string;
+  /** 原生查看工具完成的外部图片，仅用户主动加载后才预览。 */
+  externalViewedImagePath?: string;
   /** 仅 UI：编辑类工具的 unified patch（git-diff 展示） */
   patch?: string;
 }
@@ -722,6 +727,10 @@ export interface ChatMessage {
   schedulerBackground?: true;
   /** Original host input, when the background turn was admitted with a display row. */
   schedulerInputId?: string;
+  /** Host-only, one queued native phone instruction. Removed before any history projection or dequeue. */
+  schedulerMobileProof?: string;
+  /** A background remote run cannot be retried as a local desktop event. */
+  schedulerRemoteWake?: true;
   /**
    * 转写身份：scheduler = 调度注入，agent = 跨会话代理消息（引擎仍是 user 回合）。
    * 省略 = 用户真输入。host:true 优先于本字段（通栏不改）。

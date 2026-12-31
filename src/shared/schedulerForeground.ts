@@ -7,8 +7,19 @@ export const SCHEDULER_PUBLIC_MESSAGE_PREFIX = 'scheduler-public-';
 
 export type SchedulerHistoryScope = 'foreground' | 'all';
 
-/** Keep conversation content and translate card anchors from the interleaved parts. */
+/** Queue authorization belongs to the scheduler store, never to a chat reader. */
+export function schedulerHistoryMessage(message: ChatMessage): ChatMessage {
+  if (message.schedulerMobileProof === undefined) return message;
+  const { schedulerMobileProof: _proof, ...visible } = message;
+  return visible;
+}
+
 export function schedulerConversationMessage(message: ChatMessage): ChatMessage {
+  return schedulerStoredMessage(schedulerHistoryMessage(message));
+}
+
+/** Keep conversation content and translate card anchors from the interleaved parts. */
+export function schedulerStoredMessage(message: ChatMessage): ChatMessage {
   if (message.role !== 'assistant') return message;
   const parts = message.parts;
   if (!parts?.some(part => part.kind !== 'text') && !message.toolCalls && !message.thinking &&

@@ -7,6 +7,7 @@ import { useLiveThinkingOnly } from '../thinkingDisplayPreference';
 import React, { useSyncExternalStore } from 'react';
 import { distinctReadMail, readMailPresentations, type ReadMailPresentation } from '../../../shared/mailReadPresentation';
 import { ReadMailCards, SentMailCard } from './ReadMailCards';
+import { ChatDisclosure } from './ChatDisclosure';
 import { useTranslation } from 'react-i18next';
 import { localizeGuiHostError } from '../../../shared/guiHostError';
 import { displayGuiEngineInput } from '../../../shared/guiHostContext';
@@ -53,7 +54,7 @@ import { makeNoteToken } from '../../../shared/noteAnnotations';
 import { hasWorkerModelMentions, summarizeWorkerModelMentions } from '../../../shared/workerModelMention';
 import { ImageLightbox } from './ImageLightbox';
 import { ToolImagePreview } from './ToolImagePreview';
-import { ViewedImages } from './ViewedImages';
+import { hasViewedImage, ViewedImages } from './ViewedImages';
 import { generatedImageSource } from '../chatSurface/generatedImageSource';
 import { TerminalActivityIcon, ThinkingActivityIcon, ToolActivityIcon, WaitingActivityIcon, WriteActivityIcon } from './ActivityIcons';
 import { WaitingTip } from './WaitingTip';
@@ -346,7 +347,7 @@ function ToolCallSummary({
   tc: ToolCallRecord;
   parsed: ToolCallSummaryPresentation;
   onFileLink?: (href: string) => void;
-  prefix?: string;
+  prefix?: React.ReactNode;
 }): React.JSX.Element {
   const { t } = useTranslation();
   const { visual, planMarkdown } = parsed;
@@ -362,7 +363,7 @@ function ToolCallSummary({
         : activityKind === 'write' ? <WriteActivityIcon active={live} />
         : <ToolActivityIcon active={live} />}
       <span className="tool-lite-label">
-        {prefix ? <span className="tool-call-summary-prefix">{prefix}</span> : null}
+        {prefix}
         {prefix && (verb || detail) ? <span className="tool-lite-sep"> · </span> : null}
         <span className="tool-lite-verb">{verb}</span>
         {detail ? <span className="tool-lite-sep"> · </span> : null}
@@ -544,19 +545,28 @@ const ToolCallStackList = React.memo(function ToolCallStackList({
   );
 });
 
+function toolCallCountLabel(n: number): string {
+  return n === 1 ? t('1 次工具调用') : t('{{n}} 次工具调用', { n });
+}
+
+type ObservedThought = { text: string; slot: ThinkingSlot };
+
 function ToolCallStack({
-  items,
+  items = [],
   onFileLink,
   streaming = false,
   thinking,
+  header,
   liveThinkingOnly = true
 }: {
-  items: ToolStackItem[];
+  items?: ToolStackItem[];
   onFileLink?: (href: string) => void;
   streaming?: boolean;
-  thinking?: { text: string; slot: ThinkingSlot };
+  thinking?: ObservedThought;
+  header?: ObservedThought;
   liveThinkingOnly?: boolean;
 }): React.JSX.Element | null {
+  const [open, setOpen] = React.useState(false);
   let currentTool: ToolCallRecord | undefined;
   let latestTool: ToolCallRecord | undefined;
   let toolCount = 0;
@@ -568,57 +578,87 @@ function ToolCallStack({
   }
   latestTool = currentTool ?? latestTool;
   const isRunning = streaming && !!currentTool;
+  const lastItem = items[items.length - 1];
+  const endThinking = lastItem && 'thinking' in lastItem ? thinking : undefined;
+  const showTool = !endThinking && (isRunning || !!header);
   const latestSummary = React.useMemo(
-    () => isRunning && latestTool ? presentToolSummary(latestTool) : null,
-    [isRunning, latestTool?.input, latestTool?.arguments, latestTool?.name]
+    () => showTool && latestTool ? presentToolSummary(latestTool) : null,
+    [showTool, latestTool?.input, latestTool?.arguments, latestTool?.name]
   );
-  if (!latestTool) return null;
-  const runningSummary = isRunning && latestSummary ? (
+  // 首段思考在首个工具到达前后沿用同一节点。次数和下方摘要共用一个开合状态。
+  const heading = header && (
+    <ThinkingCard
+      {...header}
+      liveThinkingOnly={liveThinkingOnly}
+      beforeBadge={latestTool && <>
+        <button type="button" className="tool-call-group-count" aria-expanded={open}
+          onClick={() => setOpen(value => !value)}>
+          {toolCallCountLabel(toolCount)}
+        </button>
+        <span aria-hidden="true"> · </span>
+      </>}
+    />
+  );
+  const count = !header && latestTool && <span className="tool-call-group-count">{toolCallCountLabel(toolCount)}</span>;
+  const summary = !latestTool ? null : endThinking ? (
+    <>
+      {count}
+      <ThinkingIndicator
+        key={`${endThinking.slot.key}:${endThinking.slot.startedAt}`}
+        text={endThinking.text}
+        durationMs={endThinking.slot.durationMs}
+      />
+    </>
+  ) : latestSummary ? (
     <ToolCallSummary
       tc={latestTool}
       parsed={latestSummary}
       onFileLink={onFileLink}
-      prefix={t('工具调用')}
+      prefix={count}
     />
-  ) : null;
-  // 折叠行只反映「最后一个活动段」：工具收尾时工具摘要覆盖思考徽章（不再追加在
-  // 徽章后）；思考收尾时保留时长徽章并附工具数，避免连续「工具+思考」把工具信息整行掩盖。
-  const lastItem = items[items.length - 1];
-  const endThinking = lastItem && 'thinking' in lastItem ? thinking : undefined;
-  const summary = endThinking ? (
-    <ThinkingIndicator key={`${endThinking.slot.key}:${endThinking.slot.startedAt}`} text={endThinking.text} durationMs={endThinking.slot.durationMs} afterBadge={toolCount > 0 ? <span className="tool-call-group-count">{t('{{n}} 个工具', { n: toolCount })}</span> : null} />
-  ) : runningSummary ?? (
+  ) : (
     <>
       <ToolActivityIcon active={false} />
-      <span className="tool-call-group-label">{t('调用了工具')}</span>
-      {toolCount > 1 ? <span className="tool-call-group-count">{t('{{n}} 个工具调用', { n: toolCount })}</span> : null}
+      {count}
     </>
   );
-  return (
-    <div className="tool-call-group">
+  return <>
+    {heading}
+    {summary && <div className="tool-call-group">
       <AnimatedDetails
         className={`tool-call-group-details${endThinking ? ' is-thinking' : isRunning ? ' is-live' : ''}`}
         summary={summary}
+        open={open}
+        onToggle={setOpen}
       >
         <ToolCallStackList items={items} onFileLink={onFileLink} liveThinkingOnly={liveThinkingOnly} />
       </AnimatedDetails>
-    </div>
-  );
+    </div>}
+  </>;
 }
 
 function ThinkingCard({
   text,
   slot,
+  beforeBadge,
   liveThinkingOnly,
   historyLabel
 }: {
   text: string;
   slot?: ThinkingSlot;
+  beforeBadge?: React.ReactNode;
   liveThinkingOnly: boolean;
   historyLabel?: string;
 }): React.JSX.Element | null {
   const { t } = useTranslation();
-  const indicator = slot ? <ThinkingIndicator key={slot.startedAt} text={text} durationMs={slot.durationMs} /> : null;
+  const indicator = slot ? (
+    <ThinkingIndicator
+      key={slot.startedAt}
+      text={text}
+      durationMs={slot.durationMs}
+      beforeBadge={beforeBadge}
+    />
+  ) : null;
   if (liveThinkingOnly) return indicator ? <div className="thinking-card">{indicator}</div> : null;
 
   return (
@@ -676,7 +716,7 @@ export function ChatHoverbar({
   const copy = async (): Promise<void> => {
     const text =
       message.role === 'user'
-        ? engineInput ?? message.content
+        ? engineInput ?? (message.content || hostReminderText(message))
         : (message.parts ?? [])
             .filter((p) => p.kind === 'text')
             .map((p) => p.text ?? '')
@@ -821,7 +861,7 @@ function TurnFold({
         : t('工作了 {{m}} 分 {{s}} 秒', { m: Math.floor(sec / 60), s: sec % 60 })
     );
   }
-  if (toolCount > 0) bits.push(t('{{n}} 个工具调用', { n: toolCount }));
+  if (toolCount > 0) bits.push(toolCallCountLabel(toolCount));
   if (thinkingCount > 0) bits.push(t('{{n}} 段思考', { n: thinkingCount }));
   const label = bits.join(' · ');
   return (
@@ -996,10 +1036,14 @@ function PartsBody({
   while (i < end) {
     const idx = i;
     const part = parts[i];
-    if (part.kind === 'tool') {
+    // 已观察到的独立思考可作为紧随其后的工具组抬头。正文和此段的 end 都是边界。
+    const slot = part.kind === 'thinking' ? thinkingSlots.get(i) : undefined;
+    const header = slot && part.kind === 'thinking' ? { text: part.text, slot } : undefined;
+    if (part.kind === 'tool' || header) {
+      if (header) i += 1;
       const stack: ToolCallRecord[] = [];
       const items: ToolStackItem[] = [];
-      let thinking: { text: string; slot: ThinkingSlot } | undefined;
+      let thinking: ObservedThought | undefined;
       while (i < end) {
         const current = parts[i];
         if (current.kind === 'tool') {
@@ -1019,20 +1063,21 @@ function PartsBody({
         }
         break;
       }
-      if (stack.length) {
-        const foldable = folded && !thinking && !stack.some((tc) => tc.status === 'running');
+      if (header || stack.length) {
+        const foldable = folded && !header && !thinking && !stack.some((tc) => tc.status === 'running');
         // 执行中的分组不参与回合级折叠，仍随尾部渲染；分组自身继续默认收起。
         const toBody = activityOnly ? foldable : !pastLastText && (!foldMode || foldable);
         const visible = foldVisible(toBody, foldable);
         const letters = stack.flatMap(call => mailByTool.get(call) ?? []);
         addRun(toBody, {
-          key: `p-${idx}`,
+          key: header ? `thinking-${header.slot.key}` : `p-${idx}`,
           el: visible ? (
             <ToolCallStack
               items={items}
               onFileLink={onFileLink}
               streaming={streaming}
               thinking={thinking}
+              header={header}
               liveThinkingOnly={liveThinkingOnly}
             />
           ) : null
@@ -1040,7 +1085,7 @@ function PartsBody({
         const artifacts = artifactsForTools(stack);
         // Keep the current gallery visible when the finished tools auto-fold.
         // Earlier turns still unmount their activity, including all thumbnails.
-        if ((visible || activityOnly) && stack.some(call => call.viewedImagePath)) {
+        if ((visible || activityOnly) && stack.some(hasViewedImage)) {
           addRun(toBody && !activityOnly, {
             key: `images-${idx}`, el: <ViewedImages calls={stack} streaming={streaming} />
           });
@@ -1065,19 +1110,11 @@ function PartsBody({
       continue;
     }
     if (part.kind === 'thinking') {
-      const slot = thinkingSlots.get(idx);
-      if (liveThinkingOnly && !slot) { i += 1; continue; }
-      const toBody = !slot && (!!activityOnly || !pastLastText);
-      const visible = foldVisible(toBody, folded && !slot);
+      if (liveThinkingOnly) { i += 1; continue; }
+      const toBody = !!activityOnly || !pastLastText;
       addRun(toBody, {
-        key: slot ? `thinking-${slot.key}` : `p-${idx}`,
-        el: visible ? (
-          <ThinkingCard
-            text={part.text ?? ''}
-            slot={slot}
-            liveThinkingOnly={liveThinkingOnly}
-          />
-        ) : null
+        key: `p-${idx}`,
+        el: foldVisible(toBody, folded) ? <ThinkingCard text={part.text} liveThinkingOnly={false} /> : null
       });
     } else if (part.kind === 'text' && part.text && (!folded || /\S/.test(part.text))) {
       let text = part.text;
@@ -1165,6 +1202,17 @@ function PartsBody({
   }
   flushFoldGroup();
   return <>{foldHeader}{orderedFoldRuns}</>;
+}
+
+// Only host-authored text is a reminder. Never turn an arbitrary first line into a title.
+function hostReminderText(message: ChatMessage): string {
+  if (!message.host || message.role !== 'user' || message.toolCalls?.length) return '';
+  let text = '';
+  for (const part of message.parts ?? []) {
+    if (part.kind !== 'text') return ''; // Keep mixed activity on the regular parts path.
+    text += part.text;
+  }
+  return text || message.content;
 }
 
 function ChatMessageViewInner({
@@ -1457,6 +1505,18 @@ function ChatMessageViewInner({
       );
     }
   }
+  const reminder = hostReminderText(bodyMessage);
+  const reminderLabel = reminder && (/^【宿主收信提醒】/.test(reminder) ? t('收信提醒')
+    : /^【编排事件(?: · \d+ 条)?】/.test(reminder) ? t('编排事件') : t('提醒'));
+  const avatar = showAvatar && <ChatMessageAvatar
+    sender={sender} face={face} omitted={omitAvatar} label={avatarLabel}
+  />;
+  const inputLabel = visibleEngineInput !== undefined ? (
+    <div className="harness-input-label">
+      {t('发送给 Harness 的完整文本')}
+      {visibleEngineInput !== engineInput ? ` · ${t('已隐藏宿主自动说明')}` : null}
+    </div>
+  ) : null;
   return (
     <div
       ref={revealRootRef}
@@ -1466,13 +1526,9 @@ function ChatMessageViewInner({
         showAvatar && omitAvatar ? ' is-avatar-omitted' : ''
       }${isSchedulerReply ? ' is-scheduler-reply' : ''}`}
       data-sender={sender}
+      data-host-reminder={reminder ? '' : undefined}
     >
-      {showAvatar && <ChatMessageAvatar
-        sender={sender}
-        face={face}
-        omitted={omitAvatar}
-        label={avatarLabel}
-      />}
+      {!reminder && avatar}
       <div className="chat-msg-col">
       {quiet ? null : isHost ? (
         timeLabel ? (
@@ -1493,12 +1549,20 @@ function ChatMessageViewInner({
         </div>
       )}
       <div className="chat-body">
-        {visibleEngineInput !== undefined ? (
+        {reminder ? (
+          <>
+            <ChatDisclosure key={message.id} className="host-reminder" label={`${avatarLabel} ${reminderLabel}`}
+              bodyClassName={message.queued ? 'is-queued' : undefined}
+              summary={<>{avatar}<span className="host-reminder-label">{reminderLabel}</span></>}>
+              {inputLabel}
+              {visibleEngineInput ?? reminder}
+            </ChatDisclosure>
+            {message.retryHint && <div className="retry-hint">{message.retryHint}</div>}
+            {inlineCards.map(({ node }, index) => <React.Fragment key={index}>{node}</React.Fragment>)}
+          </>
+        ) : visibleEngineInput !== undefined ? (
           <div className="harness-input">
-            <div className="harness-input-label">
-              {t('发送给 Harness 的完整文本')}
-              {visibleEngineInput !== engineInput ? ` · ${t('已隐藏宿主自动说明')}` : null}
-            </div>
+            {inputLabel}
             <pre aria-label={t('发送给 Harness 的完整文本')} tabIndex={0}>{visibleEngineInput}</pre>
           </div>
         ) : plainSchedulerReply ? (
@@ -1556,17 +1620,19 @@ function ChatMessageViewInner({
                     大栈由 ToolCallStack 渐进挂载补齐；时间衰减和归档回合恒折叠 */}
                 {collapsedTurn && !streaming && (foldLocked || !foldExpanded) ? null : (
                   <div className="turn-fold-item">
-                    {legacyThinking || legacyThinkingSlot ? (
-                      <ThinkingCard
-                        text={legacyThinking ?? ''}
-                        slot={legacyThinkingSlot}
+                    {legacyThinking && !legacyThinkingSlot ? (
+                      <ThinkingCard text={legacyThinking} liveThinkingOnly={liveThinkingOnly} />
+                    ) : null}
+                    {legacyThinkingSlot || message.toolCalls?.length ? (
+                      <ToolCallStack
+                        header={legacyThinkingSlot && { text: legacyThinking ?? '', slot: legacyThinkingSlot }}
+                        items={message.toolCalls}
+                        onFileLink={onFileLink}
+                        streaming={streaming}
                         liveThinkingOnly={liveThinkingOnly}
                       />
                     ) : null}
-                    {message.toolCalls?.length ? (
-                      <ToolCallStack items={message.toolCalls} onFileLink={onFileLink} streaming={streaming} />
-                    ) : null}
-                    {message.toolCalls?.some(call => call.viewedImagePath) ? (
+                    {message.toolCalls?.some(hasViewedImage) ? (
                       <ViewedImages calls={message.toolCalls} streaming={streaming} />
                     ) : null}
                   </div>

@@ -196,6 +196,10 @@ for (const [file, spec] of [
 const profiles = testProfiles(root, files);
 const daily = changed => dailySelection(root, files, changed,
   (dir, names, paths) => selectAffected(dir, names, paths, graph), profiles);
+for (const doc of ['docs/README.md', 'docs/features/new-feature.md']) {
+  assert.deepEqual(daily([doc]).selected, ['docs-feature-index.mjs']);
+}
+assert.deepEqual(daily(['docs/research/example.md']).selected, []);
 const critical = [
   ['src/shared/boardNext.ts', ['board-next.mjs']],
   ['src/main/tasks/deliveryReturn.ts', ['delivery-board.mjs', 'delivery-checks.mjs']],

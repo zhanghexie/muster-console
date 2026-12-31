@@ -7,7 +7,7 @@ import { startCaptureCleanup, sweepSessionCaptures } from '../desktop/captureCle
 import { decodeDesktopPng } from '../desktop/pngDecoder';
 import { registerBrowserIpc } from '../ipc/browser';
 import { registerScopedIpc } from '../ipc/handle';
-import { WebAccessServer } from '../webAccess/server';
+import type { WebAccessServer } from '../webAccess/server';
 import { startCliRuns } from '../cliRuns/wiring';
 import { cliDiscoveryHome } from '../cliRuns/discovery';
 import { PRODUCT_CLI_HOME_ENV, PRODUCT_NAME } from '../../shared/productIdentity';
@@ -33,7 +33,7 @@ export type HostEntrypointBindings = {
   appVersion: string;
   appInstanceId: string;
   sandbox: boolean;
-  setWebAccess: (server: WebAccessServer) => void;
+  webAccess: WebAccessServer;
   setCliStopAdmission: (stopAdmission: () => void) => void;
 };
 
@@ -53,7 +53,7 @@ export function registerHostEntrypointDomains(bindings: HostEntrypointBindings):
     appVersion,
     appInstanceId,
     sandbox,
-    setWebAccess,
+    webAccess,
     setCliStopAdmission
   } = bindings;
 
@@ -100,9 +100,6 @@ export function registerHostEntrypointDomains(bindings: HostEntrypointBindings):
 
       // Web access starts after IPC registration, so every invoke channel is
       // available before a remote client can connect.
-      const webAccess = new WebAccessServer();
-      setWebAccess(webAccess);
-      ctx.bindWebAccess(webAccess);
       webAccess.bindNotifyBus(notifyBus);
       scope.add(() => webAccess.stop());
       await webAccess.start(ctx);

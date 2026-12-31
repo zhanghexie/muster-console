@@ -24,7 +24,7 @@ import {
 import { CHAT_RUNTIME_CAPABILITIES } from '../../../shared/agentRuntimeCapabilities';
 import { snapshotPiContext } from '../piContext';
 import { collectSchedulerToolResultCandidates } from '../piMicrocompact';
-import { runAsAgentWorkspace } from '../agentScope';
+import { runAsAgentWorkspace, runOutsideAgentScope } from '../agentScope';
 import { compactOrchestratorSession } from '../providers/piProvider';
 import { snapshotTranscriptForCompact } from '../transcriptSnapshot';
 import type { PiCompactResult } from '../../../shared/piEvents';
@@ -51,7 +51,7 @@ import { schedulerIsClosing, trackSchedulerWork } from './lifecycle';
  */
 export function compactSession(...args: Parameters<typeof compactSessionOwned>): Promise<PiCompactResult> {
   if (schedulerIsClosing(args[0])) return Promise.resolve({ ok: false, error: 'Scheduler is shutting down' });
-  return trackSchedulerWork(args[0], () => compactSessionOwned(...args));
+  return runOutsideAgentScope(() => trackSchedulerWork(args[0], () => compactSessionOwned(...args)));
 }
 
 async function compactSessionOwned(

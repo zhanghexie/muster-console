@@ -6,10 +6,10 @@ import { prefersReducedMotionPreference, subscribeInteractionPreferences } from 
 import { ThinkingActivityIcon } from './ActivityIcons';
 import { MOTION, usePresence } from './motion';
 
-export function ThinkingIndicator({ text, durationMs, afterBadge }: {
+export function ThinkingIndicator({ text, durationMs, beforeBadge }: {
   text: string;
   durationMs: number | null;
-  afterBadge?: React.ReactNode;
+  beforeBadge?: React.ReactNode;
 }): React.JSX.Element {
   const { t } = useTranslation();
   const viewportRef = React.useRef<HTMLSpanElement>(null);
@@ -58,8 +58,8 @@ export function ThinkingIndicator({ text, durationMs, afterBadge }: {
       </span>
     </span>}
     <span className="thinking-indicator-result">
+      {showBadge && beforeBadge}
       <span className="thinking-indicator-badge" aria-hidden="true">{badge}</span>
-      {showBadge && afterBadge ? <span className="thinking-indicator-after">{afterBadge}</span> : null}
     </span>
   </span>;
 }

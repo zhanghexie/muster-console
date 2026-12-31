@@ -8,7 +8,7 @@
  * window.api 走 helpers/api-mock（AGENTS.md 测试规约）。
  */
 import React from 'react';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { StoreProvider } from '../../src/renderer/src/store';
 import { AgentFloat } from '../../src/renderer/src/panels/AgentFloat';
 import { currentApiMock } from './helpers/api-mock';
@@ -63,6 +63,21 @@ function stackFaces(): HTMLElement[] {
 }
 
 describe('AgentFloat 工作区头像交互', () => {
+  it('工作区标题不单列 SSH，点加号后才在新建窗口提供连接入口', async () => {
+    seedWorkspaces();
+    renderFloat();
+    await screen.findByTitle(/Alpha/);
+    const header = realStack().querySelector<HTMLElement>('.agent-ws-stack-header')!;
+    expect(header.textContent).not.toContain('SSH');
+    expect(within(header).queryByRole('button', { name: /SSH/ })).toBeNull();
+
+    fireEvent.click(within(header).getByRole('button', { name: '新建工作区' }));
+    const create = within(await screen.findByRole('dialog', { name: '新建工作区' }));
+    expect(create.getByRole('button', { name: '打开远程工作区' })).toBeTruthy();
+    expect(currentApiMock().mockOf('sshWorkspace.list')).not.toHaveBeenCalled();
+    expect(currentApiMock().mockOf('workspaces.open')).not.toHaveBeenCalled();
+  });
+
   it('工作区满额时提示先关闭，腾出名额后恢复创建入口', async () => {
     const workspaces = [...TWO, ...Array.from({ length: 14 }, (_, index) => ws(`ws-extra-${index}`, `Extra ${index}`))];
     const activeWorkspaceId = TWO[0].id;

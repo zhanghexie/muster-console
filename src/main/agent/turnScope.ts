@@ -41,6 +41,11 @@ const turnAls = new AsyncLocalStorage<TurnScopeState>();
 /** 无头（定时任务）回合标记：无头任务不建用户回合作用域，只打本标记（§5 种类门数据源） */
 const headlessAls = new AsyncLocalStorage<true>();
 
+/** A new turn must establish its own user evidence, taint and visibility. */
+export function runOutsideTurnScope<T>(run: () => T): T {
+  return turnAls.exit(() => headlessAls.exit(run));
+}
+
 /**
  * A GUI engine running in a child process cannot carry AsyncLocalStorage over
  * IPC. Keep one host-owned state per turn and re-enter it for each tool or

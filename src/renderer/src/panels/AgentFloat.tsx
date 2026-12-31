@@ -25,7 +25,6 @@ import { AgentPhone } from '../agentApps/AgentPhone';
 import { useAgentPhone } from '../agentApps/useAgentPhone';
 import { useChordLabel, useKeybinding, useOverlayDismiss } from '../keybindings/KeybindingHost';
 import { CreateWorkspaceModal } from '../components/CreateWorkspaceModal';
-import { SshWorkspaceButton } from '../components/SshWorkspaceButton';
 import { WorkspaceSaveError } from '../components/WorkspaceRootDependencies';
 import { openWorkspaceDependency } from '../workspaceDependencyNavigation';
 import { MOTION, prefersReducedMotion, usePresence, usePresenceValue } from '../components/motion';
@@ -66,6 +65,7 @@ import { useSchedulerReplyRead } from './schedulerReplyRead';
 import { SchedulerConversation, SchedulerIdentity, schedulerMessageRole, useSchedulerActionStyle } from './SchedulerConversation';
 import { SchedulerOverview, type SchedulerPhoneTarget } from './SchedulerOverview';
 import { SchedulerMemoryButton, SchedulerPanelHeader, SchedulerPhoneButton, SchedulerResetButton } from './SchedulerPanelHeader';
+import { SshWorkspaceButton } from '../components/SshWorkspaceButton';
 import { SchedulerMemorySheet } from './SchedulerMemorySheet';
 const subscribeEmpty = (): (() => void) => () => undefined;
 
@@ -947,7 +947,6 @@ function AgentFloatInner({
             : ''}
         </span>
         {wsCollapseBtn}
-        <SshWorkspaceButton compact disabled={switching || !!workspaceSort.dragging} />
         {workspaces.length > 0 ? (
           <button
             ref={overviewTriggerRef}
@@ -1171,6 +1170,8 @@ function AgentFloatInner({
                     phone.controller.close();
                   }} />
                 </>} tools={<>
+                  <SshWorkspaceButton key={shownChatId} workspaceId={shownChatId} disabled={!panelReady}
+                    onOpen={() => { closeMemorySheet(); phone.controller.close(); expertView.close(); }} />
                   <SchedulerPhoneButton open={phone.state.open} disabled={!panelReady} triggerRef={phoneTriggerRef} onClick={() => {
                     closeMemorySheet();
                     expertView.close();

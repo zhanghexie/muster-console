@@ -202,6 +202,7 @@ function mapItem(state: CodexStreamState, item: CodexThreadItem, completed: bool
       toolName: item.type,
       ok,
       output,
+      ...(item.type === 'read_image' && ok ? { nativeImageViewPath: item.path } : {}),
       ...(item.type === 'mcp_tool_call' && !item.error && !item.result?.isError
         ? imageReadResult(item.tool, item.result?.content) : {}),
       ...(changes.length ? { reviewChanges: changes } : {})

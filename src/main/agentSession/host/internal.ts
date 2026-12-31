@@ -101,6 +101,8 @@ export interface ActiveUserQuestion {
 }
 
 export interface SessionEntry {
+  /** A placeholder assistant message alone is not a native receipt on the execution device. */
+  acknowledgedDeviceInput?: string;
   nativeConfig?: import('../../../shared/nativeSessionConfig').NativeConfigSnapshot;
   nativeConfigIdentity?: import('../../../shared/nativeSessionConfig').NativeConfigIdentity;
   nativeConfigPending?: boolean;

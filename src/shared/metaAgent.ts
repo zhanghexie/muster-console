@@ -13,7 +13,7 @@ export interface WorkspaceFileConfig {
   defaultRuntime?: AgentRuntimeKey;
   /**
    * 工作区级 GUI/CLI coding worker 并发预算（R7）。
-   * 省略=5；0=不限制。超预算时 sessions.create 入队，空位后自动出队拉起。
+   * 省略=50；0=不限制。设备上限可以进一步收紧。超预算时 sessions.create 入队，空位后自动出队拉起。
    */
   maxConcurrentWorkers?: number;
   sideToolsTab?: string;

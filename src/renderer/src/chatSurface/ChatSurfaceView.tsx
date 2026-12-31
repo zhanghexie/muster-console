@@ -74,6 +74,7 @@ const NOOP_SUBSCRIBE = (): (() => void) => NOOP_UNSUBSCRIBE;
 
 /** ChatSurfaceView 仅消费的冷会话字段切片：屏蔽 liveStatus/lifecycle/lastUsedAt 等高频心跳。 */
 interface ChatSurfaceSessionSlice {
+  executionDevice?: string;
   archived?: boolean;
   hidden?: boolean;
   eventWriteFault?: SessionMeta['eventWriteFault'];
@@ -90,6 +91,7 @@ interface ChatSurfaceSessionSlice {
 function selectChatSurfaceSession(session: SessionMeta | undefined): ChatSurfaceSessionSlice | undefined {
   if (!session) return undefined;
   return {
+    executionDevice: session.deviceExecution?.label,
     archived: session.archived,
     hidden: session.hidden,
     eventWriteFault: session.eventWriteFault,
@@ -112,6 +114,7 @@ function sameChatSurfaceSession(
   if (!a || !b) return false;
   return (
     a.archived === b.archived &&
+    a.executionDevice === b.executionDevice &&
     a.hidden === b.hidden &&
     a.eventWriteFault === b.eventWriteFault &&
     a.runtime === b.runtime &&
@@ -212,6 +215,7 @@ export function ChatSurfaceView(props: {
     selectChatSurfaceSession,
     sameChatSurfaceSession
   );
+  const executionDevice = avatarSession?.executionDevice;
   const writeFault = gui && !replaying && !avatarSession?.archived ? avatarSession?.eventWriteFault : undefined;
   const busy = s.busy && !writeFault;
   const composerDisabled = props.disabled || !!writeFault;
@@ -236,7 +240,7 @@ export function ChatSurfaceView(props: {
       setResumingId(current => current === id ? null : current);
     }
   };
-  const canSwitchHarness = gui && !writeFault && !replaying && !isWebGateway() && props.remindersEnabled !== false &&
+  const canSwitchHarness = gui && !executionDevice && !writeFault && !replaying && !isWebGateway() && props.remindersEnabled !== false &&
     !!avatarWorkspace && !!avatarSession && !avatarSession.archived && !avatarSession.hidden;
   const encodedSkillNames = avatarSession?.extensionSkillNames;
   const extensionSkillNames = useMemo(() => extensionSkillNamesFromMeta(encodedSkillNames), [encodedSkillNames]);
@@ -264,7 +268,7 @@ export function ChatSurfaceView(props: {
   }, []);
   const composerWrapRef = useRef<HTMLDivElement>(null);
   const nativeScheduler = !gui && !!s.status?.harness && s.status.harness.runtimeId !== 'pi';
-  const requestSessionId = replaying || nativeScheduler ? undefined : props.modelRequestSessionId;
+  const requestSessionId = replaying || nativeScheduler || executionDevice ? undefined : props.modelRequestSessionId;
   const recordingActive = props.interactionActive !== false && props.live !== false && !props.disabled;
   const requestViewer = useModelRequestViewer(recordingActive ? requestSessionId : undefined);
   const recordingVisible = requestViewer.recording.enabled === true;
@@ -516,7 +520,7 @@ export function ChatSurfaceView(props: {
     (text: string): string => (expandForSend ? expandForSend(text) : text),
     [expandForSend]
   );
-  const sendNowAction = surface.actions.sendNow;
+  const sendNowAction = executionDevice ? undefined : surface.actions.sendNow;
   const preferSteerOnBusy = props.preferSteerOnBusy ?? true;
   const editQueuedAction = surface.actions.editQueued;
   const onEditQueued = useCallback(
@@ -703,11 +707,12 @@ export function ChatSurfaceView(props: {
     <SessionComposer
       workspaceId={props.workspaceId ?? surface.sessionId}
       sessionId={gui ? surface.sessionId : undefined}
-      workerRoutingScope={resolvedWorkerRoutingScope}
+      executionDevice={executionDevice}
+      workerRoutingScope={executionDevice ? undefined : resolvedWorkerRoutingScope}
       reminders={remindersNode}
       requestRecordingShortcut={requestShortcut}
-      permissionConfiguration={permissionControl}
-      nativeSettings={nativeSettingsNode}
+      permissionConfiguration={executionDevice ? undefined : permissionControl}
+      nativeSettings={executionDevice ? undefined : nativeSettingsNode}
       draftKey={caps.draftKey}
       interactionActive={props.interactionActive !== false && props.live !== false && !props.disabled}
       extensionSkillNames={extensionSkillNames}
@@ -719,8 +724,8 @@ export function ChatSurfaceView(props: {
             : avatarSession.runtime
         : status?.harness?.harnessId}
       skillTarget={caps.surfaceKind === 'dispatch' ? 'pi-dispatcher' : guiSkillTargetForRuntime(avatarContext.runtimeId, runtimes)}
-      allowImages={caps.images !== false && (!nativeScheduler || status?.supportsImages !== false)}
-      plusMenu={caps.plusMenu}
+      allowImages={!executionDevice && caps.images !== false && (!nativeScheduler || status?.supportsImages !== false)}
+      plusMenu={!executionDevice && caps.plusMenu}
       busy={busy}
       schedulerBackground={s.schedulerBackground}
       suggestedReply={suggestedReply}
@@ -731,15 +736,15 @@ export function ChatSurfaceView(props: {
       onCancelQueued={surface.actions.cancelQueued}
       onSendNow={preferSteerOnBusy ? sendNowAction : undefined}
       resolveSendNowText={expandText}
-      onSendNowFallback={gui ? surface.actions.sendNowFallback : undefined}
+      onSendNowFallback={gui && !executionDevice ? surface.actions.sendNowFallback : undefined}
       onEditQueued={editQueuedAction ? onEditQueued : undefined}
       onReorderQueued={reorderQueuedAction ? onReorderQueued : undefined}
       getQueuedImages={surface.actions.getQueuedImages}
-      bgTasks={bgTasks}
-      chatStatus={chatStatus}
-      preset={preset}
-      mode={nativeSettings || nativeScheduler ? undefined : gui && !permissionConfiguration.enabled ? 'auto' : s.mode ?? undefined}
-      onModeChange={!nativeSettings && !nativeScheduler && (!gui || permissionConfiguration.enabled) && setModeAction ? onModeChange : undefined}
+      bgTasks={executionDevice ? undefined : bgTasks}
+      chatStatus={executionDevice ? undefined : chatStatus}
+      preset={executionDevice ? undefined : preset}
+      mode={executionDevice || nativeSettings || nativeScheduler ? undefined : gui && !permissionConfiguration.enabled ? 'auto' : s.mode ?? undefined}
+      onModeChange={!executionDevice && !nativeSettings && !nativeScheduler && (!gui || permissionConfiguration.enabled) && setModeAction ? onModeChange : undefined}
       modeOrder={permissionView.order}
       modeChipLabels={permissionView.labels as Partial<Record<ChatSurfaceMode, string>> | undefined}
       modeDescriptions={permissionView.descriptions}
@@ -750,7 +755,7 @@ export function ChatSurfaceView(props: {
       onSend={onComposerSend}
       onStop={surface.actions.stop}
       onClear={surface.actions.clear}
-      onCompact={!nativeScheduler && caps.manualCompact && compactAction ? onCompact : undefined}
+      onCompact={!executionDevice && !nativeScheduler && caps.manualCompact && compactAction ? onCompact : undefined}
       onRecordRequests={recordingActive && requestSessionId ? requestViewer.open : undefined}
       onLocalCommand={props.onLocalCommand}
       onValueChange={props.notesHost?.onValueChange}

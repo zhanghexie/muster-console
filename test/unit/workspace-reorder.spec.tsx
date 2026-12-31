@@ -144,8 +144,8 @@ it('真实调度列表从折叠态长按展开并排序，不切工作区或打�
   });
   const root = document.querySelector<HTMLElement>('.agent-ws-stack:not(.agent-ws-stack-ghost)')!;
   expect(root.classList.contains('is-collapsed')).toBe(true);
-  const ssh = root.querySelector<HTMLButtonElement>('.agent-ws-ssh-btn')!;
-  expect(ssh.disabled).toBe(false);
+  const add = root.querySelector<HTMLButtonElement>('.agent-ws-add-btn')!;
+  expect(add.disabled).toBe(false);
   expect(mock.mockOf('sshWorkspace.list')).not.toHaveBeenCalled();
   expect(ids(root)).toEqual(['b', 'a', 'c']);
   geometry(root);
@@ -158,13 +158,14 @@ it('真实调度列表从折叠态长按展开并排序，不切工作区或打�
   expect(root.querySelector('.agent-ws-sort-hint')!.textContent).toBe('');
   act(() => vi.advanceTimersByTime(500));
   expect(root.querySelector('.agent-ws-sort-hint')!.textContent).toContain('Esc');
-  expect(ssh.disabled).toBe(true);
-  fireEvent.click(ssh);
+  expect(add.disabled).toBe(true);
+  fireEvent.click(add);
+  expect(screen.queryByRole('dialog', { name: '新建工作区' })).toBeNull();
   expect(mock.mockOf('sshWorkspace.list')).not.toHaveBeenCalled();
   expect(root.classList.contains('is-collapsed')).toBe(false);
   expect(root.querySelector<HTMLElement>('[data-workspace-sort-id="b"]')!.style.transform).toBe('translateY(-40px)');
   up();
-  expect(ssh.disabled).toBe(false);
+  expect(add.disabled).toBe(false);
   expect(ids(root)).toEqual(['a','b','c']);
   const button = root.querySelector('[data-workspace-sort-id="a"] .agent-notify-body')!;
   down(button); fireEvent.mouseDown(button); fireEvent.focus(button);

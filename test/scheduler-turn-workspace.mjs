@@ -32,6 +32,14 @@ const { app } = await import(pathToFileURL(path.join(compiled, 'node_modules/ele
 app.getPath = () => temp;
 boundaryFromReal('main/attachments/service.mjs', 'export const clearAttachments = () => {};');
 const { startTurn, retry, recallAborted } = await import(pathToFileURL(entry).href);
+const scope = await import(pathToFileURL(compile('main/agent/agentScope.ts')));
+const memory = await import(pathToFileURL(compile('main/agent/turnScope.ts')));
+const invocation = await import(pathToFileURL(compile('main/runtimeKernel/toolInvocation.ts')));
+const fromWorker = run => scope.runAsAgentWorkspace('sender-ws', () => scope.runAsAgentSession('sender', () =>
+  memory.runWithTurnUserText('private to sender', () => invocation.runWithToolInvocation({
+    sessionId: 'sender', turnId: 'sender-turn', toolCallId: 'sender-call'
+  }, run))));
+const inherited = () => [scope.currentAgentSessionId(), memory.currentTurnUserText(), invocation.currentToolInvocation()];
 const { ensureBucket } = await import(pathToFileURL(compile('main/agent/orchestrator/buckets.ts')).href);
 const { workspaceRootUsesFor } = await import(pathToFileURL(compile('main/workspaceRootUses.ts')).href);
 const { getActiveSchedulerContext } = await import(pathToFileURL(compile('main/agent/schedulerWorkspaceContext.ts')).href);
@@ -74,12 +82,15 @@ try {
   assert.equal(workspaceRootUsesFor(config).list('ws').length, 0); assert.equal(getActiveSchedulerContext(config, 'ws'), undefined);
 
   let finishRecall; let received;
-  globalThis.__schedulerFixtureRecall = () => new Promise(resolve => { finishRecall = resolve; });
-  globalThis.__schedulerFixtureRun = args => { received = args.workspaceContext; };
-  const turn = startTurn(o, bucket, 'ws', 'original source');
+  let recallCaller, providerCaller;
+  globalThis.__schedulerFixtureRecall = () => new Promise(resolve => { recallCaller = inherited(); finishRecall = resolve; });
+  globalThis.__schedulerFixtureRun = args => { received = args.workspaceContext; providerCaller = inherited(); };
+  const turn = fromWorker(() => startTurn(o, bucket, 'ws', 'original source'));
   await new Promise(resolve => setImmediate(resolve));
   ws.path = b; ws.defaultRootId = 'b'; ws.roots.reverse(); ws.rootsRevision++;
   finishRecall('with recall'); await turn;
+  assert.deepEqual(recallCaller, [undefined, undefined, undefined], 'even the first await belongs to the recipient');
+  assert.deepEqual(providerCaller, [undefined, undefined, undefined], 'a Worker wake cannot become the tool caller');
   assert.equal(received.cwd, a, 'configuration changes during recall do not redirect cwd');
   assert.equal(received.controlRoot, a); assert.equal(received.rootsRevision, 1);
   assert.equal(workspaceRootUsesFor(config).list('ws').length, 0); assert.equal(bucket.busy, false);
@@ -124,6 +135,7 @@ try {
       { workspace: args.workspaceContext, callerId: 'fixture', callId: 'actual-call' })).result;
   };
   const pairing = 'a'.repeat(64);
+  o.ctx.isRemoteDeliveryAuthorized = grant => grant === pairing;
   await startTurn(o, bucket, 'ws', 'remote task', undefined, false, undefined, undefined, 'remote-message',
     { remoteScope: pairing, assistantId: 'remote-assistant', signal: new AbortController().signal, settle() {} });
   assert.deepEqual(remoteInput, [undefined, 'recall remote task']);
@@ -160,9 +172,10 @@ try {
   o.buckets = new Map([['ws', bucket]]);
   let retryInput;
   globalThis.__schedulerFixtureRecall = async (_ctx, _bucket, _ws, text) => text;
-  globalThis.__schedulerFixtureRun = args => { retryInput = args; };
-  assert.equal(retry(o, 'ws').accepted, true);
+  globalThis.__schedulerFixtureRun = args => { retryInput = args; providerCaller = inherited(); };
+  assert.equal((await fromWorker(async () => retry(o, 'ws'))).accepted, true);
   await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(providerCaller, [undefined, undefined, undefined], 'retry uses the same clean boundary as send');
   assert.equal(retryInput.turnKind, 'host');
   assert.equal(retryInput.originalUserText, undefined);
   assert.match(retryInput.text, /继续处理刚才未完成的宿主事件/);

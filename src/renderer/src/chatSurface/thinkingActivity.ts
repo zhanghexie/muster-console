@@ -100,7 +100,11 @@ export function toolsSharingThinkingSlots(parts: readonly ChatDisplayPart[], slo
       firstTool = -1;
       hasSlot = false;
     }
-    if (part?.kind === 'tool' && firstTool < 0) firstTool = i;
+    if (part?.kind === 'tool' && firstTool < 0) {
+      firstTool = i;
+      // An observed thought immediately above this group already carries its count.
+      hasSlot = !cuts.has(i) && slots.has(i - 1);
+    }
     if (part?.kind === 'thinking' && firstTool >= 0 && slots.has(i)) hasSlot = true;
   }
   return retained;

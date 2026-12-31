@@ -12,6 +12,7 @@ import React from 'react';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { HookAccessSection, RemoteAccessSettings } from '../../src/renderer/src/components/settings/RemoteAccessSettings';
+import { DeviceSettings } from '../../src/renderer/src/components/settings/DeviceSettings';
 import { currentApiMock } from './helpers/api-mock';
 import type { WebAccessStatusInfo } from '../../src/shared/webAccess';
 import * as gateway from '../../src/renderer/src/webGatewayEnvironment';
@@ -44,7 +45,9 @@ function install(initial: WebAccessStatusInfo): void {
 it('only reflects a change to the SSH discovery switch once the host accepts it', async () => {
   const mock = currentApiMock();
   install(status());
-  render(<RemoteAccessSettings />);
+  mock.override('sshWorkspace.list', async () => ({ ok: true, profiles: [] }));
+  render(<DeviceSettings />);
+  expect(await screen.findByRole('button', { name: '添加设备' })).toBeTruthy();
   const toggle = screen.getByRole('checkbox', { name: '允许通过 SSH 自动发现本机' }) as HTMLInputElement;
   await waitFor(() => expect(toggle.checked).toBe(true));
   const user = userEvent.setup();
@@ -62,7 +65,10 @@ it('does not fetch the host browser credentials from an SSH workbench', () => {
   const ssh = vi.spyOn(gateway, 'isSshGateway').mockReturnValue(true);
   try {
     install(status());
-    render(<RemoteAccessSettings />);
+    const web = vi.spyOn(gateway, 'isWebGateway').mockReturnValue(true);
+    render(<><DeviceSettings workspaceId="a" /><RemoteAccessSettings /></>);
+    web.mockRestore();
+    expect(currentApiMock().mockOf('sshWorkspace.list')).not.toHaveBeenCalled();
     expect(screen.getByText('请在远端电脑的集序桌面端管理远程访问和连接凭据。')).toBeTruthy();
     expect(currentApiMock().mockOf('webAccess.status')).not.toHaveBeenCalled();
     expect(currentApiMock().mockOf('sshWorkspace.hosting')).not.toHaveBeenCalled();
@@ -83,9 +89,9 @@ it('places the browser connection directly below the phone app and before Channe
   const browser = screen.getByRole('heading', { name: '用网址打开' }).closest('[data-settings-item]');
   expect(app?.nextElementSibling).toBe(browser);
   expect(screen.getAllByRole('heading', { level: 2 }).map(heading => heading.textContent)).toEqual([
-    'Muster 手机 App', '用网址打开', 'SSH 工作区', '远程输入', 'Webhook'
+    'Muster 手机 App', '用网址打开', '远程输入', 'Webhook'
   ]);
-  expect(within(screen.getByRole('region', { name: 'SSH 工作区' })).getByRole('button', { name: '通过 SSH 连接' })).toBeTruthy();
+  expect(mock.mockOf('sshWorkspace.hosting')).not.toHaveBeenCalled();
   await userEvent.setup().click(screen.getByRole('button', { name: '管理 Channels' }));
   expect(openChannels).toHaveBeenCalledOnce();
 });
@@ -180,4 +186,64 @@ describe('HookAccessSection Webhook 触发（T3.2）', () => {
     await user.click(screen.getByRole('button', { name: '重新生成 Hook 地址' }));
     await waitFor(() => expect(mock.mockOf('webAccess.rotateHook')).toHaveBeenCalledTimes(1));
   });
+});
+
+it('requires SSH discovery and independent approval to accept jobs for this workspace', async () => {
+  const user = userEvent.setup();
+  const api = currentApiMock();
+  let receive = 0;
+  api.override('sshWorkspace.list', async () => ({ ok: true, profiles: [] }));
+  api.override('sshWorkspace.hosting', async (enabled = false) => ({ ok: true, status: { available: true, enabled } }));
+  api.override('sshWorkspace.overview', async () => ({ ok: true, overview: {
+    source: 'local', workspace: '当前项目', receive, devices: {}
+  } }));
+  api.override('sshWorkspace.change', async (_, change) => { receive = change.limit; return { ok: true }; });
+  render(<DeviceSettings workspaceId="here" />);
+  const receiveSwitch = () => screen.getByRole('switch', { name: '允许接收任务' }) as HTMLInputElement;
+  await screen.findByText('当前项目');
+  expect(receiveSwitch().disabled).toBe(true);
+  expect(api.mockOf('sshWorkspace.overview')).toHaveBeenCalledExactlyOnceWith('here', true);
+  await user.click(screen.getByRole('checkbox', { name: '允许通过 SSH 自动发现本机' }));
+  await waitFor(() => expect(receiveSwitch().disabled).toBe(false));
+  await user.click(receiveSwitch());
+  expect(api.mockOf('sshWorkspace.change')).not.toHaveBeenCalled();
+  await user.click(screen.getByRole('button', { name: '允许接收' }));
+  await waitFor(() => expect(receiveSwitch().checked).toBe(true));
+  expect(api.mockOf('sshWorkspace.change')).toHaveBeenCalledExactlyOnceWith('here', { action: 'receive', source: 'local', limit: 2 });
+  await user.click(receiveSwitch());
+  await waitFor(() => expect(receiveSwitch().checked).toBe(false));
+  expect(api.mockOf('sshWorkspace.change')).toHaveBeenLastCalledWith('here', { action: 'receive', source: 'local', limit: 0 });
+});
+
+it('limits the current computer independently of repository and discovery permissions', async () => {
+  const user = userEvent.setup();
+  const api = currentApiMock();
+  let limit = 0;
+  api.override('sshWorkspace.list', async () => ({ ok: true, profiles: [] }));
+  api.override('sshWorkspace.hosting', async () => ({ ok: true, status: { available: true, enabled: false } }));
+  api.override('sshWorkspace.overview', async () => ({ ok: true, overview: {
+    workspace: 'Project', receive: 0, workspaceLimit: 3, localLimit: limit, devices: {}, message: '没有仓库'
+  } }));
+  api.override('sshWorkspace.change', async (_, input) => {
+    if (input.limit === 2) return { ok: false, error: '保存上限失败' };
+    limit = input.limit;
+    return { ok: true };
+  });
+  render(<DeviceSettings workspaceId="here" />);
+  const cap = await screen.findByLabelText('本机并发上限');
+  await user.click(cap);
+  expect(screen.queryByRole('option', { name: '4 项' })).toBeNull();
+  await user.click(await screen.findByRole('option', { name: '1 项' }));
+  await waitFor(() => expect(cap.textContent).toContain('1 项'));
+  expect(api.mockOf('sshWorkspace.change')).toHaveBeenCalledExactlyOnceWith('here', { action: 'limit', limit: 1 });
+  await user.click(cap);
+  await user.click(await screen.findByRole('option', { name: '2 项' }));
+  await screen.findByText('保存上限失败');
+  expect(cap.textContent).toContain('1 项');
+  await user.click(cap);
+  await user.click(await screen.findByRole('option', { name: '跟随工作区（3）' }));
+  await waitFor(() => expect(cap.textContent).toContain('跟随工作区'));
+  expect(api.mockOf('sshWorkspace.change')).toHaveBeenLastCalledWith('here', { action: 'limit', limit: 0 });
+  expect(api.mockOf('sshWorkspace.hosting')).toHaveBeenCalledTimes(1);
+  expect(api.mockOf('workspaceFile.patch')).not.toHaveBeenCalled();
 });

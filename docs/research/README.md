@@ -2,6 +2,10 @@
 
 这些文章记录公开项目、工具和方案的对比，以及对 Muster Console 的设计启发。实现现状见[文档总索引](../README.md)。
 
+- [T3 Code、Orca 和集序的桌面架构与多会话性能对照（2026-12-31）](desktop-architecture-session-performance-2026-12-31.md) — 从源码分析 Codex 进程复用、后台正文订阅、终端限流和单机并发上限。
+
+- [同一仓库跨设备调度（2026-12-31）](cross-device-dispatch-2026-12-31.md) — 对照 T3 Code 的负载均衡、Orca 的跨机派活与 Symphony 的并发控制，附两份 Git 克隆之间交接提交的实验。
+
 - [多 Agent 看板与交付状态（2026-12-26）](agent-board-status-2026-12-26.md) — 从人要接手的动作、自动核验和交付证据比较七款产品，另附手机审查参考与[分组建议](../plans/implemented/board-status-redesign.md)。
 
 - [MiniMax Bunny 与 Muster 调度机制对照（2026-12-26）](minimax-bunny-scheduling-2026-12-26.md) — 对照公开源码和技术报告，复现同一 Worker 返工后的回执与告警合并期间重启，给出验收、恢复和通知策略建议。

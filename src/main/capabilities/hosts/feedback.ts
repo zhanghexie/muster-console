@@ -1,12 +1,10 @@
 import type { AppContext } from '../../context';
 import { resolveToolActor, resolveActorWorkspaceId } from './actors';
-import { isSchedulerInvocation } from '../../agent/agentScope';
 
 function caller(ctx: AppContext, args: { __actorSessionId?: string }) {
   if (!ctx.feedback) throw new Error(ctx.feedbackError ? `反馈服务不可用：${ctx.feedbackError}` : '反馈服务不可用');
-  const scheduler = isSchedulerInvocation();
-  const actor = scheduler ? { role: 'host' as const, id: 'host' } : resolveToolActor(args);
-  const workspace = scheduler ? ctx.resolveBubbleWorkspaceId() : resolveActorWorkspaceId(ctx, args);
+  const actor = resolveToolActor();
+  const workspace = resolveActorWorkspaceId(ctx, args);
   const workspaceName = ctx.workspaces.list().find(item => item.id === workspace)?.name || workspace;
   const sessionName = actor.role === 'worker' ? ctx.sessions.get(actor.id)?.name : undefined;
   const source = actor.role === 'worker' ? `${workspaceName} · ${sessionName || '工作会话'}` : `${workspaceName} · 调度`;

@@ -3,10 +3,12 @@ import type { AppContext } from '../context';
 import type { DelegateTaskInput, DelegateTaskResult } from './delegate';
 import { countActiveCodingWorkers, isActiveCodingWorker, resolveMaxConcurrentWorkers, shouldQueueByCount } from '../../shared/sessionQuery';
 import { readWorkspaceFile } from '../metaAgent/workspaceFile';
-import { currentAgentSessionId, isSchedulerInvocation, runAsAgentSession, runAsAgentWorkspace, runAsSchedulerTool, runOutsideAgentScope } from '../agent/agentScope';
+import { assertCurrentMutation, runAsHostTool, runAsWorkerTool, runAsSchedulerTool, runOutsideAgentScope } from '../agent/agentScope';
+import { captureWorkerSession } from '../agent/workerExecution';
+import { authorizedDelegateOrigin, DelegateBindingError } from './delegateProtection';
 import type { DelegateRecovery } from './delegateRecovery';
 import type { DelegateRecord } from './delegateStore';
-import { delegateCreationKey, delegateRequest } from './delegateIdentity';
+import { delegateCreationKey, delegatePrincipal, delegateRequest, type DelegatePrincipal } from './delegateIdentity';
 import { bindDelegateProblems } from './delegateProblems';
 import { measureQueue } from './deliveryDiagnostics';
 import { assertNewDelegation } from './deliveryAdmission';
@@ -18,18 +20,17 @@ import { requireWorkspace, sourcePathKey } from '../workspacePaths';
 import { captureWorktreeSelectionSources } from '../git/worktreeSelectionSources';
 
 export type QueuedDelegateItem = {
+  deviceSlot?: import('../deviceDispatch/coordinator').DeviceSlot;
   queueId: string;
   workspaceId: string;
   enqueuedAt: number;
   name?: string;
-  /** 入队时捕获的派活身份：drain 在游离 promise 链外执行，ALS 传不过去，
-   *  凭此旗标重包 runAsSchedulerTool，让 delegateTask 内的编排打标照常生效 */
-  orchestrated: boolean;
+  /** Persistent entries load the owner from the validated claim. No live grants survive enqueue. */
+  principal?: DelegatePrincipal;
   /** 已尝试次数：drain 失败重试的封顶依据，防止确定性失败项每次槽位释放都重来 */
   attempts: number;
   /** run 已请求取消（r1-W3）：在途（launching）项标记后，创建失败不再回插重试，直接 dropped 结算 */
   cancelRequested?: boolean;
-  callerSessionId?: string;
   recovery?: DelegateRecovery;
   /** Retry the receipt alone when SQLite could not record an already settled launch. */
   settlement?: { name?: string; sessionId?: string; deliveryUncertain?: boolean; queueSafeToRetry?: boolean };
@@ -119,22 +120,33 @@ export function listDelegateSourceUses(workspaceId: string) {
       sourceRoot: structuredClone(item.input.capturedSource), sourceRoots: structuredClone(item.input.capturedIsolationSources), cwd: item.input.cwd }));
 }
 
-export function readMaxConcurrentWorkers(ctx: AppContext, workspaceId: string): number {
+export function readWorkspaceWorkerLimit(ctx: AppContext, workspaceId: string): number {
   const cfg = ctx.config.get();
   const ws = requireWorkspace(cfg, workspaceId);
   const file = readWorkspaceFile(controlRootFor(ws));
   return resolveMaxConcurrentWorkers(file.maxConcurrentWorkers);
 }
 
-export function activeWorkerCount(ctx: AppContext, workspaceId: string): number {
+export function readMaxConcurrentWorkers(ctx: AppContext, workspaceId: string): number {
+  const limit = readWorkspaceWorkerLimit(ctx, workspaceId);
+  try { return ctx.deviceDispatch?.effectiveLimit(workspaceId, limit) ?? limit; }
+  catch { return limit; } // Invalid device settings cannot keep existing local work from running.
+}
+
+export function activeWorkerCount(ctx: AppContext, workspaceId: string, excludeIncoming = false): number {
   const sessions = ctx.sessions.listByWorkspace(workspaceId);
-  let count = countActiveCodingWorkers(sessions);
+  let count = countActiveCodingWorkers(sessions.filter(row => !row.deviceExecution && (!excludeIncoming || !row.deviceWorker)));
+  if (!excludeIncoming && ctx.deviceDispatch) {
+    for (const job of ctx.deviceDispatch.startingJobs(workspaceId)) {
+      if (!sessions.some(row => row.deviceWorker?.job === job && isActiveCodingWorker(row))) count++;
+    }
+  }
   for (const { ctx: target, workspaceId: workspace, key } of direct.values()) {
     if (target === ctx && workspace === workspaceId &&
         !sessions.some(session => session.meta?.creationKey === key && isActiveCodingWorker(session))) count++;
   }
   for (const item of launching.values()) {
-    if (item.ctx !== ctx || item.workspaceId !== workspaceId) continue;
+    if (item.ctx !== ctx || item.workspaceId !== workspaceId || item.deviceSlot) continue;
     const key = item.input.creationKey;
     if (key && sessions.some(session => session.meta?.creationKey === key && isActiveCodingWorker(session))) continue;
     count++;
@@ -229,11 +241,24 @@ export function reserveDelegateSlot(ctx: AppContext, workspaceId: string, input:
   return true;
 }
 
+/** New arrivals respect FIFO. Keep the first Worker local and offload additional independent work. */
+export function canUseDeviceSlot(ctx: AppContext, workspaceId: string): boolean {
+  return !queues.get(workspaceId)?.length && !!ctx.deviceDispatch?.hasConnectedShare(workspaceId) &&
+    activeWorkerCount(ctx, workspaceId) > 0;
+}
+
+/** A task owned by another computer can free a slot without a local session event.
+ * Recheck only after an explicit busy reply, through the existing per-workspace timer. */
+export function recheckBusyDevice(ctx: AppContext, workspaceId: string): void {
+  if (owner?.ctx === ctx) scheduleRetry(owner, workspaceId, 10_000);
+}
+
 export function enqueueDelegate(
   ctx: AppContext,
   workspaceId: string,
   input: DelegateTaskInput
 ): { queueId: string; queueRevision?: number; requestId?: string; position: number; maxConcurrentWorkers: number; activeWorkers: number } {
+  assertCurrentMutation();
   if (typeof input.isolate !== 'boolean') throw new Error('isolate 必须显式为 true 或 false，才能入队。');
   if (input.isolationGroups) {
     const selection = captureWorktreeSelectionSources(ctx.config.get(), { ...input, workspaceId, isolationGroups: input.isolationGroups });
@@ -275,8 +300,7 @@ export function enqueueDelegate(
     workspaceId,
     enqueuedAt: row?.enqueuedAt ?? Date.now(),
     name: input.name,
-    orchestrated: row ? row.owner === 'scheduler' : isSchedulerInvocation(),
-    callerSessionId: row?.callerSessionId ?? currentAgentSessionId(),
+    principal: recovery ? undefined : delegatePrincipal({ ...input, workspaceId }),
     recovery,
     attempts: 0,
     input: capturedInput,
@@ -307,10 +331,10 @@ export function attachDelegateQueue(recovery: DelegateRecovery) {
       const { row, input } = recovery.restore(item);
       measureQueue(row);
       if (!input) continue;
-      const { queueId, workspaceId, enqueuedAt, attempts, callerSessionId } = row;
+      const { queueId, workspaceId, enqueuedAt, attempts } = row;
       const list = queues.get(workspaceId) ?? [];
-      list.push({ queueId, workspaceId, enqueuedAt, attempts, callerSessionId, name: input.name, ctx, recovery,
-        input: { ...input, task: '', select: false }, orchestrated: row.owner === 'scheduler' });
+      list.push({ queueId, workspaceId, enqueuedAt, attempts, name: input.name, ctx, recovery,
+        input: { ...input, task: '', select: false } });
       queues.set(workspaceId, list);
     } catch (error) {
       measureQueue(item, true);
@@ -490,6 +514,24 @@ function emitDrained(queueId: string, workspaceId: string, outcome: DelegateDrai
   }
 }
 
+function runQueuedDelegate<T>(item: QueuedDelegateItem, principal: DelegatePrincipal, run: () => Promise<T>): Promise<T> {
+  const { workspaceId, ctx } = item;
+  const cause = { kind: 'queue' as const, id: item.queueId };
+  if (principal.owner === 'worker') {
+    if (!principal.callerSessionId) throw new DelegateBindingError();
+    const binding = captureWorkerSession(ctx, principal.callerSessionId);
+    if (binding.workspaceId !== workspaceId || !binding.isCurrent()) throw new DelegateBindingError();
+    return runAsWorkerTool({ ...binding, cause }, run);
+  }
+  if (principal.callerSessionId) throw new DelegateBindingError();
+  if (principal.owner === 'scheduler') {
+    return runAsSchedulerTool(run, { workspaceId, cause, origin: principal, assertCurrent() {
+      if (!authorizedDelegateOrigin(ctx, principal)) throw new DelegateBindingError();
+    } });
+  }
+  return runAsHostTool({ workspaceId, cause }, run);
+}
+
 async function drainWorkspace(workspaceId: string): Promise<void> {
   const runner = runDelegate;
   if (!runner) return;
@@ -498,24 +540,47 @@ async function drainWorkspace(workspaceId: string): Promise<void> {
     if (!list?.length) return;
     const head = list[0]!;
     const recovery = head.recovery;
+    let snapshotFailure: unknown;
     if (recovery && (!recovery.started || recovery.closing || !head.ctx.config.get().workspaces.some(w => w.id === workspaceId))) return;
     // Closing a workspace must reach the normal failure/report path, not strand the queue.
-    if (!head.settlement && head.ctx.config.get().workspaces.some((w) => w.id === workspaceId && !w.rootsError) && shouldQueueDelegate(head.ctx, workspaceId)) return;
+    if (!head.settlement && head.ctx.config.get().workspaces.some((w) => w.id === workspaceId && !w.rootsError) && shouldQueueDelegate(head.ctx, workspaceId)) {
+      const row = recovery?.pending.get(head.queueId);
+      if (!recovery || !row || row.owner !== 'scheduler' || row.sessionId ||
+          !head.ctx.deviceDispatch?.hasConnectedShare(workspaceId)) return;
+      // The in-memory occupancy record omits both task text and attachments. Recheck
+      // eligibility on the immutable snapshot before reserving a device or claiming it.
+      let snapshot;
+      try { snapshot = recovery.readForLaunch(row, false); }
+      catch (error) { snapshotFailure = error; } // Use the same blocked / storage retry path as a failed claim.
+      if (snapshot) {
+        if (snapshot.files.length) return;
+        const slot = await head.ctx.deviceDispatch.reserve(snapshot.input, row.reservedId,
+          () => recheckBusyDevice(head.ctx, workspaceId));
+        // Cancellation or another queue mutation can interleave with the SSH handshake.
+        if (queues.get(workspaceId)?.[0] !== head || recovery.closing || recovery.pending.get(head.queueId) !== row) {
+          slot?.finish(false);
+          continue;
+        }
+        if (!slot) return;
+        head.deviceSlot = slot;
+      }
+    }
     list.shift();
     launching.set(head.queueId, head);
     if (!list.length) queues.delete(workspaceId);
     else queues.set(workspaceId, list);
     try {
       if (head.settlement) throw head.settlement;
+      if (snapshotFailure) throw snapshotFailure;
       const claim = recovery?.claim(head.queueId);
       if (recovery && !claim) continue;
-      const run = async () => {
-        if (claim) await recovery!.validate(claim.input, claim.control);
-        return runner(head.ctx, { ...claim?.input ?? head.input, select: head.input.select, skipConcurrencyQueue: true,
-          queueControl: claim?.control, isCancelled: () => head.cancelRequested === true });
-      };
-      const result = await runAsAgentWorkspace(workspaceId, () => head.callerSessionId ? runAsAgentSession(head.callerSessionId, run)
-        : head.orchestrated ? runAsSchedulerTool(run) : run());
+      if (claim) await recovery!.validate(claim.input, claim.control);
+      const principal = claim?.input.queueRequest?.principal ?? head.principal;
+      if (!principal) throw new DelegateBindingError();
+      const run = () => runner(head.ctx, { ...claim?.input ?? head.input, select: head.input.select, skipConcurrencyQueue: true,
+        ...(head.deviceSlot ? { deviceSlot: head.deviceSlot } : {}),
+        queueControl: claim?.control, isCancelled: () => head.cancelRequested === true });
+      const result = await runQueuedDelegate(head, principal, run);
       if (recovery?.pending.has(head.queueId)) throw new Error('Worker returned without a committed delivery receipt.');
       emitDrained(head.queueId, workspaceId, { ok: true, result });
     } catch (err) {
@@ -611,6 +676,8 @@ async function drainWorkspace(workspaceId: string): Promise<void> {
       if (left && !left.length) queues.delete(workspaceId);
       return;
     } finally {
+      head.deviceSlot?.finish(false);
+      delete head.deviceSlot;
       launching.delete(head.queueId);
     }
   }

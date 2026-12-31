@@ -4,7 +4,7 @@ import type { GuiDriverConnectInput, GuiHostTool } from '../types';
 import { decideToolCallPermission, evaluateNativeToolBoundary } from './policy';
 import { describeDenyReason } from '../drivers/pi/approvalExtension';
 import { isPlanToolName } from '../../../shared/planExtract';
-import { runAsGuiExecutionTurn, runOutsideGuiExecutionTurn, runOutsideSchedulerTool } from '../../agent/agentScope';
+import { runInGuiTransport } from '../../agent/agentScope';
 import { withDesktopCaptureImageScope, type DesktopCaptureImage } from '../../desktop/captureImageScope';
 import { isDesktopLookCall } from '../../desktop/lookInvocation';
 
@@ -41,13 +41,18 @@ export function createGuiHostToolGateway(
   const hostToolIds = input.hostTools.map((tool) => tool.id);
   const hostClassOf = (id: string) => input.hostTools.find((tool) => tool.id === id)?.permissionClass ?? 'status';
   const prepare = async (name: string, args: unknown, call: GatewayCall): Promise<GuiPreparedHostTool> => {
-      const turnId = input.getTurnId?.();
-      const deliveryAuthority = options?.getDeliveryAuthority?.();
-      const desktopTurnId = call.desktopTurnSnapshot ? call.desktopTurnSnapshot.id : input.getDesktopTurnId?.();
-      const current = (): boolean => !call.signal?.aborted && (options?.isCurrent?.() ?? true) &&
-        (!input.getTurnId || (!!turnId && input.getTurnId() === turnId));
-      const desktopCurrent = (): boolean => current() && !!desktopTurnId && (call.desktopTurnSnapshot
-        ? call.desktopTurnSnapshot.isCurrent() === true : input.getDesktopTurnId?.() === desktopTurnId);
+    const turnId = input.getTurnId?.();
+    const deliveryAuthority = options?.getDeliveryAuthority?.();
+    const desktopTurnId = call.desktopTurnSnapshot ? call.desktopTurnSnapshot.id : input.getDesktopTurnId?.();
+    const current = (): boolean => !call.signal?.aborted && (options?.isCurrent?.() ?? true) &&
+      (!input.getTurnId || (!!turnId && input.getTurnId() === turnId));
+    const desktopCurrent = (): boolean => current() && !!desktopTurnId && (call.desktopTurnSnapshot
+      ? call.desktopTurnSnapshot.isCurrent() === true : input.getDesktopTurnId?.() === desktopTurnId);
+    const inTransport = <T>(run: () => Promise<T>) => runInGuiTransport(turnId ? {
+      sessionId: input.sessionId, turnId, isCurrent: current, deliveryAuthority,
+      ...(desktopTurnId ? { desktopTurnId, isDesktopCurrent: desktopCurrent } : {})
+    } : undefined, run);
+    return inTransport<GuiPreparedHostTool>(async () => {
       if (!current()) return { ok: false, text: 'The originating connection or request has closed.' };
       const tool = byName.get(name);
       if (!tool) return { ok: false, text: `Unknown host tool: ${name}` };
@@ -106,7 +111,7 @@ export function createGuiHostToolGateway(
         const approvedState = JSON.stringify([first.policy, first.decision, first.updatedInput]);
         const approvedInput = structuredClone(first.updatedInput);
         let used = false;
-        return { ok: true, async execute() {
+        const dispatch = async (): Promise<GuiHostToolResult> => {
           if (used) return { ok: false, text: 'The prepared host tool call has already been used.' };
           used = true;
           if (!current()) return { ok: false, text: 'The originating connection or request has closed.' };
@@ -117,12 +122,9 @@ export function createGuiHostToolGateway(
             }
             assertToolArguments(tool.parameters, approvedInput, tool.id);
             if (needsAuthority) deliveryAuthority?.assertCurrent();
-            const execute = () => runWithToolInvocation({ sessionId: input.sessionId, toolCallId: call.id, turnId }, () => tool.execute(approvedInput, {
+            const invoke = () => runWithToolInvocation({ sessionId: input.sessionId, toolCallId: call.id, turnId }, () => tool.execute(approvedInput, {
               sessionId: input.sessionId, cwd: input.cwd, signal: call.signal
             }));
-            const invoke = () => runOutsideSchedulerTool(() => turnId ? runAsGuiExecutionTurn({ sessionId: input.sessionId, turnId, isCurrent: current, deliveryAuthority,
-              ...(desktopTurnId ? { desktopTurnId, isDesktopCurrent: desktopCurrent } : {}) }, execute)
-              : runOutsideGuiExecutionTurn(execute));
             const captured: { value: string; image?: DesktopCaptureImage; imageCurrent?: () => boolean } = options?.captureImages && isDesktopLookCall(tool.id, approvedInput)
               ? await withDesktopCaptureImageScope(invoke) : { value: await invoke() };
             const text = captured.value;
@@ -149,10 +151,12 @@ export function createGuiHostToolGateway(
           } catch (error) {
             return { ok: false, text: error instanceof Error ? error.message : String(error) };
           }
-        } };
+        };
+        return { ok: true, execute: () => inTransport(dispatch) };
       } catch (error) {
         return { ok: false, text: error instanceof Error ? error.message : String(error) };
       }
+    });
   };
   return { prepare, async invoke(name, args, call) {
     const prepared = await prepare(name, args, call);

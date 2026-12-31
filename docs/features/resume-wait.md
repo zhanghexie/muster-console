@@ -13,13 +13,17 @@ waitFor({ condition: { kind: 'time', at: '2026-11-03T18:00:00+08:00' }, note: '�
 
 `mail` 可按发送者和回复 ID 过滤；已保存且未读的匹配邮件也可命中。`event` 以武装时的事件日志尾游标为起点，按已注册来源、可选类型及精确 scope 匹配，自定义事实沿用事件注册审核；不匹配的位点持续前移。`session` 观察 `needs_you` 或实际空闲，登记时已满足立即返回 `state: "ready"`，实际发送仍按优先级准入。`time` 接受 ISO 本地或带时区的日期时间，在回执用 `scheduledAt` 返回时间戳。`deadlineMs` 是独立的相对超时，回执字段为 `deadlineAt`。续接附带 `firedBy`（条件类型或 `deadline`）及宿主记录触发的 Unix 毫秒 `observedAt`，旧记录的观测时间为 `null`。会话状态触发保留命中快照，并在投递尝试时重新采集当前状态。`note` 最多 2000 个 Unicode 字符并原文交回。事件信封、会话快照和邮件摘要标为不可信数据，邮件正文使用 `host.mail.read` 读取。
 
-版本化交付信和合成完成通知命中调度的邮件等待时，只写入有新信的标记。这样，等待跨越远程授权变更或调度回合时仍能唤醒调度，邮件主题、寄件人、正文和交付归属均不进入续接简报，实际读信经过 [邮箱](session-mailbox.md) 的实时授权检查。
+版本化交付信和合成完成通知命中调度的邮件等待时，只写入有新信的标记。邮件主题、寄件人、正文和交付归属均不进入续接简报。远程调度的等待只匹配同配对的交付信，实际读信经过[邮箱](session-mailbox.md)的实时授权检查。
 
 ## 数据流与可靠性
 
-Worker 的可信工具 actor 优先于调用链残留的调度标记，工作区也从该 Worker 解析。GUI 工具网关与带 `callingSessionId` 的执行器清除继承的调度工具及调度桌面授权作用域，再建立 Worker 自己的调用身份；调度派活时创建的子进程 IPC 因而不能把 Worker 等待登记到调度邮箱。邮件匹配仍同时要求工作区、收件 owner 和可选寄件人一致；同一寄件人发给调度的异常报告不能命中发给 Worker 的等待。
+登记方取自[当前调用身份](agent-execution-context.md)。Worker 等待归属宿主绑定的会话，调度等待归属工作区的调度邮箱。工具参数、寄件人和 GUI 通道不能替换登记方。邮件匹配同时要求工作区、收件方和可选寄件人一致。同一寄件人发给调度的报告不能命中发给 Worker 的等待。
 
-`capabilities/hosts/resumeWait.ts` 校验可信身份、条件和来源 → `resumeWait/store.ts` 将等待及事件游标写进 userData 的 `event-log.sqlite` → `runtime.ts` 接收邮箱落盘、事件发布、会话生命周期/相位和定时扫描 → `service.ts` 原子选定第一项触发并交给 `agentSession/delivery.ts` → 通过既有 GUI send、调度通知或 CLI 邮箱传输发送。GUI 使用关联输入的原生活动回执，CLI 使用传输受理回执；确认后将等待记为 consumed，该状态不表示任务完成。同一会话同时就绪的普通等待合成一轮，每条保留自己的说明和标识。
+来自已配对手机或消息渠道的调度等待，由宿主把配对摘要和调度分支写入 `resume_waits.remote_scope`、`remote_branch`。两列为空的旧记录不能获得远程身份。就绪时检查原分支及授权，失效则取消并记下原因。远程续接等待独立的空闲边界，不能插入另一个来源的活动回合。通过自治回合闸时再次核验，撤权后不能继续执行。手机退出 App 不等于撤权。续接可核验已绑定的交付，不产生新的用户原文或桌面授权。
+
+`capabilities/hosts/resumeWait.ts` 校验可信身份、条件和来源 → `resumeWait/store.ts` 将等待及事件游标写进 userData 的 `event-log.sqlite` → `runtime.ts` 接收邮箱落盘、事件发布、会话生命周期/相位和定时扫描 → `service.ts` 原子选定第一项触发并交给 `agentSession/delivery.ts` → 通过既有 GUI send、调度通知或 CLI 邮箱传输发送。GUI 使用关联输入的原生活动回执，CLI 使用传输受理回执；确认后将等待记为 consumed，该状态不表示任务完成。同一会话同时就绪、配对与分支一致的普通等待合成一轮，每条保留自己的说明和标识。桌面和各远程配对分别投递。
+
+邮箱落盘等回调可能仍在发信 Worker 的工具调用中。`runtime.ts` 在 `runOutsideAgentScope` 内安排共享扫描，避免 `setImmediate` 把触发方的会话和工具身份带入后续投递。调度和 GUI Worker 都在新回合入口独立绑定接收者。调度可以继续使用 `waitFor` 等待 Worker 回信，普通收信唤醒与条件续接沿用相同的跨 Harness 派活和交付核验权限。登记等待时仍在原调用内捕获桌面来源。
 
 调度自身的 `needs_you` 相位允许空闲续接。实际开启调度回合时，宿主把状态处理提示加在原始续接说明前，保留触发内容和 `fireInstanceId`。调度的 `preempt` 可插入正在执行的宿主后台回合。用户或 IM 发起的回合执行期间，续接保留到空闲边界。待答提问和自治并发闸仍参与准入。
 
@@ -45,15 +49,19 @@ GUI 会话事件日志写失败时，源会话的新唤醒和续接等候存储�
 
 ## 当前能力与验证边界
 
+[手机端到端回归](../../test/e2e/native-mobile-access.spec.ts) 覆盖断线后的派单、实际 Worker 回信及续接验收。`test/resume-wait-service.mjs` 验证跨重启的配对与分支约束、按来源分批和撤销，`test/remote-scheduler-wake.mjs` 对照普通收信与条件续接。
+
 | 接入 | 可选抢占能力 | 验证边界 |
 |---|---|---|
-| 调度 Pi | interject | 真实 Pi SDK + 离线模型验证隐藏消息、持久上下文和忙时插话；真实调度事件链待重启验收 |
+| 调度 Pi | interject | 真实 Pi SDK 与离线模型验证隐藏消息、持久上下文和忙时插话。隔离 Electron 验证空闲调度收到 Worker 回信后续接、跨 Harness 派活和核验 |
 | 内置 Pi GUI | interject、snapshot | SDK 离线模型及受管驱动夹具覆盖；完整 GUI Worker 链待真实验收 |
 | Codex GUI | snapshot | 驱动回放验证关联的 `turn.started`；真实 Worker 唤醒待验收 |
 | ACP GUI | 无 | 同一 `session/prompt` 连接空闲续发；忙时等回合边界。离线协议与状态机回归覆盖输入关联回执；各 ACP 引擎的真实唤醒待验收 |
 | Codex CLI 原生 app-server | interject | 按实际启动绑定声明；兼容旧 CLI 无原生通道时复用普通终端输入 |
 | 其他 GUI/CLI Agent | 可不声明 | GUI 沿 send 及通用事件回执，CLI 沿原生消息或 PTY/relaunch；没有原生插话只影响忙时策略 |
 | 普通 shell | 不属于 Agent 会话 | 不把续接文本写成 shell 命令；不属于 waitFor 的受管 Agent 调用方 |
+
+调度收信的两种唤醒路径由 `test/scheduler-wake-identity.mjs` 比对。`test/e2e/scheduler-wake-identity.spec.ts` 用本地模型和 Codex 协议夹具验证从 Worker 发信到调度续接的实际交接，接收方自己的[调用身份](agent-execution-context.md)决定工具权限。
 
 ACP 的空闲续接复用 GUI `send`，与普通邮箱的空闲提醒相同，不需要声明唤醒能力。每次 `session/prompt` 绑定本次宿主输入 ID；匹配活动会话的正文、思考、工具活动或权限请求证明引擎已开始处理时，驱动只发一次 `turn-started`。成功的对应 RPC 响应也能确认没有输出内容的回合。写入 stdin、会话配置通知、错会话/无会话 ID 的通知、拒绝、取消后的迟到内容及断线都不冒充开始回执。回执沿通用 GUI 事件处理器消费原等待，不为 ACP 另建等待队列。
 

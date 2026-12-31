@@ -7,13 +7,15 @@
  * 工具权限由原执行器及宿主可信身份边界判定。
  */
 import type { AppContext } from '../../context';
-import { currentGuiExecutionTurn } from '../../agent/agentScope';
+import { runAsWorkerTool } from '../../agent/agentScope';
+import { captureWorkerSession } from '../../agent/workerExecution';
 import { executeTool, serializeModelToolResult } from '../../capabilities/executor';
 import { getToolDef } from '../../capabilities/catalog';
 import { bindWorkerToolArgs } from '../../capabilities/workerBinding';
 import { expandRunToolCall } from '../../capabilities/runRouter';
 import { runToolDomainOf } from '../../capabilities/catalog/runTools';
 import { t } from '../../../shared/i18n';
+import { errorMessage } from '../../../shared/errors';
 import type { GuiHostTool } from '../types';
 import { hostToolPermissionClass } from '../../../shared/hostTools';
 import { residentHostToolIds } from '../../../shared/toolDiscovery';
@@ -57,14 +59,15 @@ export function catalogHostTool(ctx: AppContext, dotName: string): GuiHostTool {
       const selfParams = { ...bound };
       delete selfParams.__actorSessionId;
       const executorArgs = route && targetName === dotName ? { ...args, params: selfParams } : bound;
-      const turn = currentGuiExecutionTurn();
-      const result = await executeTool(ctx, targetName, JSON.stringify(executorArgs), {
-        signal: exec.signal,
-        deliveryAuthority: turn?.sessionId && turn.sessionId === exec.sessionId ? turn.deliveryAuthority : undefined,
-        // 会话作用域：asSubagent 等宿主自判场景据此取「父是谁」
-        callingSessionId: exec.sessionId
-      });
-      return serializeModelToolResult(result, migrateHostToolName(dotName).name, args);
+      const name = migrateHostToolName(dotName).name;
+      try {
+        const session = captureWorkerSession(ctx, exec.sessionId);
+        const result = await runAsWorkerTool({ ...session, signal: exec.signal, cause: { kind: 'gui' } },
+          execution => executeTool(ctx, targetName, JSON.stringify(executorArgs), { execution }));
+        return serializeModelToolResult(result, name, args);
+      } catch (error) {
+        return serializeModelToolResult({ ok: false, error: errorMessage(error) }, name, args);
+      }
     }
   };
 }

@@ -1,3 +1,4 @@
+import { runAsHuman } from '../agent/agentScope';
 import { desktopTurnGrants } from '../desktop/turnGrant';
 import { sendSessionMail, storeSessionRecoveryBrief } from '../messages/assignment';
 import { prepareComposerObjectReferences } from '../tasks/composerObjectReferences';
@@ -60,7 +61,9 @@ export function registerSessionIpc(ctx: AppContext): void {
     const host = ctx.agentSessions;
     if (!host) return { ok: false, error: t('GUI 会话宿主未就绪') };
     try {
-      if (isChatRuntimeId(ctx.sessions.get(sessionId)?.runtime ?? '')) openForUserAction(host, sessionId);
+      const session = ctx.sessions.get(sessionId);
+      if (session?.deviceExecution) return { ok: false, error: t('请在远程工作区调整此任务的模型和权限。') };
+      if (isChatRuntimeId(session?.runtime ?? '')) openForUserAction(host, sessionId);
     } catch (error) { return { ok: false, error: errorMessage(error) }; }
     return host.setConfigurePermissions(sessionId, enabled);
   });
@@ -296,13 +299,13 @@ export function registerSessionIpc(ctx: AppContext): void {
       return ctx.sessions.markProcessed(id, { source: 'user' });
     }
     if (!ctx.workerDelivery) throw new Error('Delivery service unavailable.');
-    await ctx.workerDelivery.decisions.review(id, { decision: 'processed', deliveryRef }, { initiatedBy: 'human', confirmed, markProcessed: true });
+    await runAsHuman(() => ctx.workerDelivery!.decisions.review(id, { decision: 'processed', deliveryRef }, { initiatedBy: 'human', confirmed, markProcessed: true }));
     return ctx.sessions.get(id);
   });
   handle('sessions:deliveryPreview', async (_e, args: DeliveryPreviewRequest) => {
     try {
       if (!ctx.workerDelivery) throw new Error('Delivery service unavailable.');
-      return await ctx.workerDelivery.decisions.preview(args.sessionId, args.deliveryRef, 'human');
+      return await runAsHuman(() => ctx.workerDelivery!.decisions.preview(args.sessionId, args.deliveryRef, 'human'));
     } catch (error) { return { ok: false as const, error: errorMessage(error) }; }
   });
   handle(
@@ -311,7 +314,7 @@ export function registerSessionIpc(ctx: AppContext): void {
       _e,
       args: SessionReviewRequest
     ) => {
-      return sessionsHost['sessions.review'](ctx, args, { initiatedBy: 'human' });
+      return runAsHuman(() => sessionsHost['sessions.review'](ctx, args, { initiatedBy: 'human' }));
     }
   );
   handle(
@@ -319,7 +322,7 @@ export function registerSessionIpc(ctx: AppContext): void {
     (
       _e,
       args: { sessionIds: string[]; workspaceId?: string; deliveryRefs?: Record<string, string> }
-    ) => sessionsHost['sessions.completeAndArchive'](ctx, args, { initiatedBy: 'human' })
+    ) => runAsHuman(async () => sessionsHost['sessions.completeAndArchive'](ctx, args, { initiatedBy: 'human' }))
   );
   handle('sessions:respawn', (_e, id: string, intent?: TerminalRestartIntent) => {
     if (intent !== undefined && intent !== 'resume' && intent !== 'new') throw new Error(t('无效的终端启动操作'));

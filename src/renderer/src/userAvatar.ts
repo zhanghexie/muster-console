@@ -1,5 +1,5 @@
 /**
- * 用户消息头像（渲染层）：locale / panelGlow 同款三段式。
+ * 用户消息头像（渲染层）。
  * 1. 模块态默认 🙂（与 AppConfig.userAvatar 缺省一致）；
  * 2. main.tsx 启动时 initUserAvatar()：config.get() 校正；
  * 3. 设置页切换走 setUserAvatar()（本地立即生效 + config:update 落盘）。

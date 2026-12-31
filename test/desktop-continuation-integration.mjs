@@ -21,7 +21,7 @@ try {
   const { DesktopResumeStateLedger } = await load('main/desktop/desktopResumeState.ts');
   const { DesktopActivity } = await load('main/desktop/desktopActivity.ts');
   const { DesktopTurns } = await load('main/desktop/desktopTurns.ts');
-  const { runAsGuiExecutionTurn, runAsSchedulerTool, runAsAgentWorkspace, runWithSchedulerDesktopTurnSource, runAsCapturedSchedulerDesktopTurn } = await load('main/agent/agentScope.ts');
+  const { runAsAgentSession, runAsGuiExecutionTurn, runAsSchedulerTool, runAsAgentWorkspace, runWithSchedulerDesktopTurnSource, runAsCapturedSchedulerDesktopTurn } = await load('main/agent/agentScope.ts');
   const { beginSchedulerDesktopTurn } = await load('main/agent/orchestrator/internal.ts');
   const mailStore = await load('main/metaAgent/messageStore.ts');
   const data = path.join(temp, 'data');
@@ -65,7 +65,7 @@ try {
   function close() { detach?.(); detach = undefined; log?.close(); log = undefined; ledger?.close(); ledger = undefined; }
   const condition = { kind: 'time', at: '2099-01-01T00:00:00Z' };
   const hostArm = (note, priority = 'normal') => {
-    const result = resumeWaitHost.waitFor(ctx, { __actorSessionId: 'worker', condition, note, priority });
+    const result = runAsAgentSession('worker', () => resumeWaitHost.waitFor(ctx, { condition, note, priority }));
     return ctx.resumeWait.store.get(result.id);
   };
   const armGui = (turnId, note, opts = {}) => runAsGuiExecutionTurn({ sessionId: 'worker', turnId: 'engine',
@@ -201,7 +201,7 @@ try {
     getDesktopTurnId: () => currentDesktop,
     hostTools: [{ id: 'host.waitFor', label: 'wait', description: 'wait', permissionClass: 'status',
       parameters: { type: 'object', additionalProperties: false, properties: {} },
-      execute: async () => JSON.stringify(resumeWaitHost.waitFor(ctx, { __actorSessionId: 'worker', condition, note: 'slow request' })) }],
+      execute: async () => runAsAgentSession('worker', () => JSON.stringify(resumeWaitHost.waitFor(ctx, { condition, note: 'slow request' }))) }],
     requestApproval: async () => ({ approved: true }), getPolicyState: () => ({ mode: 'auto', planExecuting: false }), log() {} });
   const headers = new Promise(resolve => { sawHeaders = resolve; });
   const body = JSON.stringify({ token: gateway.token, name: 'host_waitFor', arguments: {} });

@@ -159,6 +159,7 @@ export const SETTINGS_TABS = [
   { id: 'notify', group: 'connect', label: '通知', desc: '推送开关 · 免打扰', lead: '会话状态变化时怎么提醒你：桌面气泡、手机。同类提醒 45 秒内只发一次。' },
   { id: 'channels', group: 'connect', label: 'Channels', desc: '消息源 · 连接账号 · 收件与回复', lead: '全局管理 Channel 和消息来源。各工作区在手机 Channel App 中选择绑定。' },
   { id: 'accountSync', group: 'connect', label: '账号与同步', desc: '登录 · 设置 · 模型 Key', lead: '在自己的电脑之间同步设置和模型 API Key。' },
+  { id: 'devices', group: 'connect', label: '设备与连接', desc: '远程工作区 · 任务分担 · SSH', lead: '在另一台电脑上继续工作，或让它分担本机任务。' },
   { id: 'remoteAccess', group: 'connect', label: '远程访问', desc: '远程输入 · 网址 · 二维码', lead: '从授权的消息对话输入，或用浏览器打开工作台。' },
   { id: 'keybindings', group: 'other', label: '快捷键', desc: '查看 · 搜索 · 自定义绑定', lead: '点快捷键格子，然后按下新组合键。' },
   { id: 'localStorage', group: 'other', label: '本机存储', desc: '存储占用 · 查看与清理', lead: '查看和管理工作台本机数据。' },
@@ -241,7 +242,9 @@ const SETTINGS_FIELDS: SettingsCatalogItem[] = [
   { id: 'inbound-mcp', tab: 'capabilityManagement', title: 'CLI 使用工作台工具', detail: 'MCP · 自动配置', keywords: 'stdio MCP claude.json 自动配置 重试 警告' },
   { id: 'account-profile', tab: 'accountSync', title: '从账号恢复', detail: '账号与同步', keywords: '登录 邮箱 账户 换机 同步 恢复码 受信设备 API Key 模型 密钥 云端 account sync' },
   { id: 'webaccess-url', tab: 'remoteAccess', title: '网址连接（网页访问）', detail: '远程访问', keywords: '远程 网址 二维码 token 浏览器 局域网 手机' },
-  { id: 'ssh-workspace', tab: 'remoteAccess', title: 'SSH 工作区', detail: '远程访问', keywords: '远程工作区 自动发现 查找工作区 主机 私钥 连接 端口 ssh sftp remote workspace host discovery', desktopOnly: true },
+  { id: 'ssh-workspace', tab: 'devices', title: '打开远程工作区', detail: '设备与连接', keywords: 'SSH 工作区 自动发现 查找工作区 主机 私钥 连接 端口 执行设备 跨设备调度 分担本机任务 ssh sftp remote workspace host discovery dispatch', desktopOnly: true },
+  { id: 'device-receive', tab: 'devices', title: '允许接收任务', detail: '设备与连接', keywords: '执行设备 任务分担 自动发现 仓库 并发 receive sharing tasks', desktopOnly: true },
+  { id: 'device-local-limit', tab: 'devices', title: '本机并发上限', detail: '设备与连接', keywords: '执行设备 调度 任务数量 并发限制 worker concurrency', desktopOnly: true },
   { id: 'channels-main', tab: 'channels', title: '管理 Channels', detail: 'Channels', keywords: '消息源 连接账号 飞书 微信 邮箱 channel IM 收件 回复' },
   { id: 'remote-messaging', tab: 'remoteAccess', title: '远程输入', detail: '远程访问', keywords: 'Channel 会话 绑定 授权操作人 远程输入 遥控' },
   { id: 'feedback', tab: 'about', title: '反馈', detail: '关于', keywords: '反馈 提交 github issue' },
@@ -255,6 +258,7 @@ export const SETTINGS_ITEMS: SettingsCatalogItem[] = [
     tab: t.id,
     title: t.label,
     detail: t.desc,
+    desktopOnly: t.id === 'devices',
     keywords: '设置'
   })),
   ...SETTINGS_FIELDS

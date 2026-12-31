@@ -22,6 +22,8 @@ Muster Runtime Kernel 管理可替换运行域的注册、权限、事件、持�
 
 ## 注册、权限与退出
 
+主进程在恢复交付、扫描邮箱和续接等待前调用 `WebAccessServer.prepareMobile` 加载既有手机配对。此时不监听端口，也不启动公网信令。网络接入仍在 `host-entrypoints` 域完成 IPC 注册后启动。关闭准入时撤销进程内授权信号。详见[远程访问](web-access.md)与[执行身份](agent-execution-context.md)。
+
 桌面和Web IPC通过共同dispatch构造RunContext，验证连接存活、传输规则与PermissionGate。桌面身份来自Electron sender，Web身份来自已鉴权服务端连接，参数不能自报授权。嵌套调用继承身份和correlationId。scope退出同时撤销handler、registry条目和权限；内存审计仅保留最近200条通道、身份、结果和耗时，不保存参数正文。
 
 扩展command/tool/panel和broker的LLM、UI、文件、数据、宿主工具走typed InternalCapabilities，复用同一权限与scope，不伪造Electron事件。原有审核、指纹、source root和项目绑定仍执行。退出先同时撤销和取消兄弟能力，再等待真实任务，避免命令与其broker互等。实例卸载取消该实例的broker调用，迟到成功被拒绝。
@@ -92,7 +94,7 @@ SemanticOperations通过共享工厂的plugin日志保存dispatching/committed/r
 
 BG digest采用prepare/版本匹配ack，只有成功、非空、未取消的父回合才确认，失败继续保留。mailbox退出先停止受理，再等待已开始的回执IO；原生插话取消移除监听，迟到回调不能复活投递。
 
-GUI网关从可信协议请求ID/宿主turn捕获toolInvocation，调度Pi使用SDK工具ID；参数自报ID无效。合并动作继承原call并单列action，异步并发不串线，runOutsideAgentScope清除来源。语义日志单列invocation与原业务causes，避免污染邮件去重集合。转写工具事件以实际tool ID为cause、assistant为correlation；不伪造引擎原生工具的宿主执行审计。
+GUI 网关从可信协议请求 ID 和宿主回合捕获 `toolInvocation`，调度 Pi 使用 SDK 工具 ID。同会话同回合内的合并动作继承原调用并单列 action，跨回合重新捕获。它只负责关联和去重。[调用身份](agent-execution-context.md)由执行入口单独核验，`runOutsideAgentScope` 同时清除两者。语义日志单列invocation与原业务causes，避免污染邮件去重集合。转写工具事件以实际tool ID为cause、assistant为correlation；不伪造引擎原生工具的宿主执行审计。
 
 ## Renderer与交互边界
 

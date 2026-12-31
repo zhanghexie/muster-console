@@ -11,7 +11,7 @@ const compile = createSharedCompiler(process.cwd(), dir);
 const load = name => import(pathToFileURL(compile(name)).href);
 const { sessionsHost } = await load('main/capabilities/hosts/sessions.ts');
 const { mailboxHost } = await load('main/capabilities/hosts/mailbox.ts');
-const { ACTOR_SESSION_ID_ARG } = await load('main/capabilities/hosts/actors.ts');
+const { runAsAgentSession } = await load('main/agent/agentScope.ts');
 const { attachMailboxWakes, flushMailboxWake } = await load('main/messages/wake.ts');
 const { GUI_COMMUNICATION, harnessCommunication } = await load('shared/harnessCommunication.ts');
 const store = await load('main/metaAgent/messageStore.ts');
@@ -62,8 +62,8 @@ function endpoint(runtime, workspaceId, id) {
     }
   });
   return { id, session,
-    send: args => sessionsHost['sessions.message'](ctx,{...args,[ACTOR_SESSION_ID_ARG]:id}),
-    read: (args={},signal) => mailboxHost['sessions.readMessages'](ctx,{...args,[ACTOR_SESSION_ID_ARG]:id},{signal}),
+    send: args => runAsAgentSession(id, () => sessionsHost['sessions.message'](ctx,{...args})),
+    read: (args={},signal) => runAsAgentSession(id, () => mailboxHost['sessions.readMessages'](ctx,{...args},{signal})),
     flush: () => flushMailboxWake(ctx,id,workspaceId)
   };
 }

@@ -11,7 +11,6 @@ import { dismissTip } from '../../src/renderer/src/tips';
 import { TransformStream } from 'node:stream/web';
 import '../../src/renderer/src/i18n';
 import { installApiMock } from './helpers/api-mock';
-import { resetGlobalPanelGlowForTest } from '../../src/renderer/src/panelGlow';
 import { resetNeedsReadForTest } from '../../src/renderer/src/panels/needsReadStore';
 
 // jsdom 不实现这三个浏览器/流 API，而产品 hook 与 MCP SDK 依赖它们。
@@ -32,7 +31,6 @@ if (typeof (globalThis as { TransformStream?: unknown }).TransformStream === 'un
 
 beforeEach(() => {
   installApiMock();
-  resetGlobalPanelGlowForTest(true);
   resetNeedsReadForTest();
 });
 

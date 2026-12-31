@@ -15,12 +15,17 @@ const src = fs.readFileSync(path.join(root, 'src/main/index.ts'), 'utf8');
 const hostEntrypoints = fs.readFileSync(path.join(root, 'src/main/bootstrap/registerHostEntrypointDomains.ts'), 'utf8');
 const bootSources = `${src}\n${hostEntrypoints}`;
 
+const prepareMobile = src.indexOf('webAccess.prepareMobile(');
+assert.ok(prepareMobile >= 0 && prepareMobile < src.indexOf("workerDelivery.recoverRounds('mail')") &&
+  prepareMobile < src.indexOf('attachResumeWait(ctx,'), 'recovery must see existing pairings before its first scan');
+assert.ok(hostEntrypoints.includes('await webAccess.start(ctx)'), 'the web listener must still start in the host domain');
+
 // ---------- X7-F05：shellApi.start 失败降级提示，不中断启动链 ----------
 const shellStartAt = bootSources.search(/await shellApi!?\.start\(\)/);
 assert.ok(shellStartAt >= 0, 'X7-F05：源码必须保留 shellApi.start() 启动入口');
 const shellStart = bootSources.slice(
   bootSources.lastIndexOf('try {', shellStartAt),
-  bootSources.indexOf('const webAccess = new WebAccessServer()', shellStartAt)
+  bootSources.indexOf('await webAccess.start(ctx)', shellStartAt)
 );
 assert.ok(
   /try\s*\{\s*await shellApi!?\.start\(\);\s*\} catch/.test(shellStart),

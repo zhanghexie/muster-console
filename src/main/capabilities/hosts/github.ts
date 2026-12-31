@@ -4,7 +4,7 @@ import type { PrDiscussionEntry, PrFilter, PrRepoScope, PrSummary, PrVersion, Su
 import { t } from '../../../shared/i18n';
 import { RESULT_MAX_CHARS } from '../../../shared/toolResultBudget';
 import { defaultCwdFor } from '../../../shared/workspaceRoots';
-import { currentAgentSessionId, currentAgentWorkspaceId, currentGuiExecutionTurn, isSchedulerInvocation } from '../../agent/agentScope';
+import { currentPrincipal, currentGuiExecutionTurn } from '../../agent/agentScope';
 import { isHeadlessTurn } from '../../agent/turnScope';
 import type { AppContext } from '../../context';
 import { GitHubPrError } from '../../git/githubHttp';
@@ -60,9 +60,10 @@ function callerSession(ctx: AppContext, sessionId: string) {
 
 async function scoped<T>(ctx: AppContext, args: RepoArgs,
   run: (service: NonNullable<AppContext['githubPr']>, scope: PrRepoScope, assertActor: () => void) => Promise<T>): Promise<T> {
-  const sessionId = currentAgentSessionId();
+  const principal = currentPrincipal();
+  const sessionId = principal.kind === 'worker' ? principal.sessionId : undefined;
   const session = sessionId ? callerSession(ctx, sessionId) : undefined;
-  const workspaceId = sessionId ? session?.workspaceId : isSchedulerInvocation() ? currentAgentWorkspaceId() : undefined;
+  const workspaceId = sessionId ? session?.workspaceId : principal.kind === 'scheduler' ? principal.workspaceId : undefined;
   const workspace = ctx.workspaces.list().find(item => item.id === workspaceId);
   if (!workspace || (sessionId && (!session || session.archived))) throw new Error('GitHub requires a session bound to a workspace.');
   const lease = session ? ctx.sessions.sessionScopeToken(session.id) : undefined;

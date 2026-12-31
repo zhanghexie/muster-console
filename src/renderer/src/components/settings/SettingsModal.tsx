@@ -15,6 +15,7 @@ import { THEME_UI_GROUPS } from '../../../../shared/theme';
 import { CapabilitiesPane } from './CapabilitiesPane';
 import { NotifyPane } from './NotifyPane';
 import { RemoteAccessSettings } from './RemoteAccessSettings';
+import { DeviceSettings } from './DeviceSettings';
 import { ChannelsSettingsPanel } from './ChannelsSettingsPanel';
 import { CapabilityManagementPane } from './CapabilityManagementPane';
 import { ModelProviderPane } from './ModelProviderPane';
@@ -42,6 +43,7 @@ import {
   IconLayers,
   IconPalette,
   IconPhone,
+  IconDevices,
   IconPuzzle,
   IconSearch,
   IconShield,
@@ -87,6 +89,7 @@ const TAB_ICONS: Record<SettingsTabId, (p: { size?: number }) => React.JSX.Eleme
   notify: IconBell,
   accountSync: IconShield,
   remoteAccess: IconPhone,
+  devices: IconDevices,
   channels: IconPhone,
   keybindings: IconKeyboard,
   localStorage: IconLayers,
@@ -523,6 +526,8 @@ export function SettingsModal({
       case 'accountSync':
         return active && stage !== 'out' && tab === id
           ? <AccountSyncPane key={dirty ? 'draft' : 'saved'} dirty={dirty || saving} /> : null;
+      case 'devices':
+        return <DeviceSettings workspaceId={cfg.activeWorkspaceId || undefined} active={active && stage !== 'out' && tab === 'devices'} />;
       case 'remoteAccess':
         return <RemoteAccessSettings active={active && stage !== 'out' && tab === 'remoteAccess'} onOpenChannels={() => setTab('channels')} />;
       case 'channels':
@@ -634,7 +639,7 @@ export function SettingsModal({
           {SETTINGS_GROUPS.map((g) => (
             <div key={g.id} className="settings-nav-group">
               <div className="settings-nav-group-title">{t(g.label)}</div>
-              {SETTINGS_TABS.filter((tb) => tb.group === g.id).map((tb) => {
+              {SETTINGS_TABS.filter((tb) => tb.group === g.id && (tb.id !== 'devices' || !isWebGateway())).map((tb) => {
                 const Icon = TAB_ICONS[tb.id];
                 return (
                   <button

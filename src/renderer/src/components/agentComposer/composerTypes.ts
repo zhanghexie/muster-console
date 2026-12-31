@@ -56,6 +56,8 @@ export interface Props {
   /** 会话待办入口，放在输入框底栏。 */
   reminders?: ReactNode;
   requestRecordingShortcut?: ReactNode;
+  /** The coordinating view of a device task offers text input, not local engine controls. */
+  executionDevice?: string;
   nativeSettings?: ReactNode;
   permissionConfiguration?: PermissionConfigurationControl & {
     triggerLabel?: string;

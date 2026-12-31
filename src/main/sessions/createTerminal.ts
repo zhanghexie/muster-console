@@ -61,6 +61,8 @@ export type SessionServiceAgentSessions = {
 };
 
 export interface CreateTerminalOptions {
+  deviceExecution?: SessionMeta['deviceExecution'];
+  deviceWorker?: SessionMeta['deviceWorker'];
   queueControl?: import('../tasks/delegateProtection').DelegateLaunchControl;
   /** Internal expert creation. Public session creation never supplies this profile. */
   expertFriend?: SessionMeta['expertFriend'];
@@ -458,6 +460,7 @@ export async function createAgentTerminalSession(
       assertWorktreeSelectionSources(ctx.config.get(), target.workspaceId, selections, sources);
       const result = await createTaskWorktreeGroups({ config: ctx.config, git: ctx.git }, {
         target, sessionId, selections, preserveCwd: true,
+        deviceBase: (opts.deviceWorker ?? opts.deviceExecution)?.base,
         provisionCommands: preparation?.worktreeProvisionCommands ?? [],
         groupProvisionCommands: preparationsForSelections(recipes, selections, exclusions)
       });
@@ -530,7 +533,7 @@ export async function createAgentTerminalSession(
     meta: opts.meta,
     hidden: opts.hidden
   });
-  const persistBeforePublish = !opts.hidden && (opts.workerRouting || opts.expertFriend || opts.deliveryOrigin || opts.queueControl) ? ctx.persistStrict : undefined;
+  const persistBeforePublish = !opts.hidden && (opts.deviceWorker || opts.deviceExecution || opts.workerRouting || opts.expertFriend || opts.deliveryOrigin || opts.queueControl) ? ctx.persistStrict : undefined;
   const assertCreationCurrent = (): void => {
     opts.validateDeliverySource?.();
     assertParentCurrent();
@@ -554,6 +557,14 @@ export async function createAgentTerminalSession(
       session.worktreeGroups = borrowed; projectPrimaryWorktree(session);
     }
     normalizeSessionWorktrees(session);
+    if (opts.deviceWorker || opts.deviceExecution) {
+      const groups = session.worktreeGroups?.groups;
+      if (!groups || groups.length !== 1 || groups[0].repos.length ||
+          groups[0].baseCommit !== (opts.deviceWorker ?? opts.deviceExecution)?.base ||
+          (opts.deviceExecution && opts.deviceExecution.job !== sessionId)) throw new Error(t('任务基准已变化，请重新派发。'));
+      if (opts.deviceWorker) session.deviceWorker = opts.deviceWorker;
+      if (opts.deviceExecution) session.deviceExecution = opts.deviceExecution;
+    }
     if (ctx.isChatRuntime(runtime) && opts.inheritMeta) applyInheritMeta(session, opts.inheritMeta);
     if (configurePermissions !== undefined) session.configurePermissions = configurePermissions;
     if (cliLaunchOptions) session.cliLaunchOptions = { ...cliLaunchOptions };

@@ -22,11 +22,11 @@ export default async function ({ page, capture, assert }) {
   await capture('read-mail-collapsed');
 
   await second.locator('summary').click();
-  const scroll = second.locator('.read-mail-scroll');
+  const scroll = second.locator('.chat-disclosure-scroll');
   await scroll.getByText('收信结尾：回归检查通过。').waitFor();
   assert.deepEqual(await page.evaluate(() => window.bodyReads), ['m-2']);
   assert.equal(await page.locator('[data-mail-letter] details[open]').count(), 1);
-  await page.waitForFunction(() => document.querySelector('.read-mail-scroll')?.dataset.fadeBottom === 'true');
+  await page.waitForFunction(() => document.querySelector('.chat-disclosure-scroll')?.dataset.fadeBottom === 'true');
   assert.equal(await scroll.evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollHeight > el.clientHeight), true);
   await page.mouse.move(2, 2);
   await capture('read-mail-one-long');
@@ -36,11 +36,11 @@ export default async function ({ page, capture, assert }) {
   await page.keyboard.press('Tab');
   assert.ok(await scroll.evaluate(el => document.activeElement === el), 'the overflowing letter is keyboard scrollable');
   await page.keyboard.press('End');
-  await page.waitForFunction(() => document.querySelector('.read-mail-scroll')?.dataset.fadeBottom === 'false');
+  await page.waitForFunction(() => document.querySelector('.chat-disclosure-scroll')?.dataset.fadeBottom === 'false');
   assert.equal(await scroll.getAttribute('data-fade-top'), 'true');
   await capture('read-mail-end');
   await page.keyboard.press('Escape');
-  await second.locator('.read-mail-scroll').waitFor({ state: 'detached' });
+  await second.locator('.chat-disclosure-scroll').waitFor({ state: 'detached' });
   assert.ok(await second.locator('summary').evaluate(el => document.activeElement === el));
 
   await first.locator('summary').press('Enter');
@@ -62,7 +62,7 @@ export default async function ({ page, capture, assert }) {
       left: el.querySelector('.read-mail-letter').getBoundingClientRect().left,
       iconLeft: icon.left,
       iconWidth: icon.width,
-      labelLeft: heading.querySelector('span').getBoundingClientRect().left
+      labelLeft: heading.querySelector(':scope > span:not(.chat-msg-avatar)').getBoundingClientRect().left
     };
   };
   const sentGeometry = await outgoing.evaluate(letterGeometry);

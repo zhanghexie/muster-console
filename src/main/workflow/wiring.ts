@@ -9,7 +9,7 @@ import { readWorkflowGraph } from './store';
  */
 import { shell } from 'electron';
 import type { AppContext } from '../context';
-import { runAsAgentWorkspace, runAsSchedulerTool } from '../agent/agentScope';
+import { runAsSchedulerJob } from '../agent/agentScope';
 import { executeTool } from '../capabilities/executor';
 import { delegateTask, type DelegateTaskResult } from '../tasks/delegate';
 import { captureWorkerRoute, decodeWorkerReference, mintWorkerReference, workerReferenceSource } from '../tasks/workerRouting';
@@ -101,54 +101,52 @@ export function createWorkflowRuntime(ctx: AppContext, pump: OrchestratorEventPu
     },
     delegate: async (ws, input, ctl) => {
       const signal = ctl?.signal;
-      const disposition = await runAsAgentWorkspace(ws, () =>
-        runAsSchedulerTool(async () => {
-          signal?.throwIfAborted();
-          let source: SessionTargetInput = { workspaceId: ws };
-          let target: WorkerTargetSelection | undefined;
-          // Recovery continues the saved session, even if its tier or exact selection has since changed.
-          if (input.routing && !ctx.sessions.listByWorkspace(ws).some(session => session.meta?.creationKey === input.creationKey)) {
-            if ('tier' in input.routing) target = { tierId: input.routing.tier };
-            else if ('targetRef' in input.routing) {
-              target = { targetRef: input.routing.targetRef };
-              source = workerReferenceSource(ctx, source, target);
-            } else {
-              const resolved = await resolveSessionTarget(ctx.config.get(), source);
-              const config = 'target' in input.routing ? input.routing.target : {
-                harnessId: 'muster-core', surface: 'gui', runtimeId: 'pi', model: input.routing.model
-              };
-              const { targetRef } = await mintWorkerReference(ctx, resolved, config);
-              target = { targetRef };
-              source = { workspaceId: ws, rootId: resolved.sourceRoot.rootId, cwd: resolved.sourceRoot.cwd,
-                rootsRevision: resolved.rootsRevision, capturedSource: resolved.sourceRoot };
-            }
+      const disposition = await runAsSchedulerJob(ws, { kind: 'workflow', id: input.attemptId }, async () => {
+        signal?.throwIfAborted();
+        let source: SessionTargetInput = { workspaceId: ws };
+        let target: WorkerTargetSelection | undefined;
+        // Recovery continues the saved session, even if its tier or exact selection has since changed.
+        if (input.routing && !ctx.sessions.listByWorkspace(ws).some(session => session.meta?.creationKey === input.creationKey)) {
+          if ('tier' in input.routing) target = { tierId: input.routing.tier };
+          else if ('targetRef' in input.routing) {
+            target = { targetRef: input.routing.targetRef };
+            source = workerReferenceSource(ctx, source, target);
+          } else {
+            const resolved = await resolveSessionTarget(ctx.config.get(), source);
+            const config = 'target' in input.routing ? input.routing.target : {
+              harnessId: 'muster-core', surface: 'gui', runtimeId: 'pi', model: input.routing.model
+            };
+            const { targetRef } = await mintWorkerReference(ctx, resolved, config);
+            target = { targetRef };
+            source = { workspaceId: ws, rootId: resolved.sourceRoot.rootId, cwd: resolved.sourceRoot.cwd,
+              rootsRevision: resolved.rootsRevision, capturedSource: resolved.sourceRoot };
           }
-          signal?.throwIfAborted();
-          if (input.reuseSessionId) {
-            return { reused: await reuseScheduledWorkflowWorker(ctx, ws, input, source, target, signal) } as const;
-          }
-          const launched = await delegateTask(ctx, {
-            ...source,
-            queueOwner: 'workflow',
-            task: input.task,
-            name: input.name,
-            isolate: input.isolate,
-            creationKey: input.creationKey,
-            ...(target ? { target } : {}),
-            ...(signal ? { isCancelled: () => signal.aborted } : {}),
-            extensionMeta: {
-              workflowRunId: input.runId, workflowGraphRunId: input.runId, workflowGraphId: input.graphId,
-              workflowNodeId: input.nodeId, workflowAttemptId: input.attemptId,
-              ...(input.workerOutputProtocol ? { workflowOutputProtocol: input.workerOutputProtocol } : {}),
-              ...(input.reuseScheduledSessions ? { workflowScheduledReuse: '1' } : {}),
-              ...(input.roleId ? { workflowRoleId: input.roleId } : {})
-            },
-            select: false,
-            notifyOrchestrator: false
-          });
-          return { launched } as const;
-        })
-      );
+        }
+        signal?.throwIfAborted();
+        if (input.reuseSessionId) {
+          return { reused: await reuseScheduledWorkflowWorker(ctx, ws, input, source, target, signal) } as const;
+        }
+        const launched = await delegateTask(ctx, {
+          ...source,
+          queueOwner: 'workflow',
+          task: input.task,
+          name: input.name,
+          isolate: input.isolate,
+          creationKey: input.creationKey,
+          ...(target ? { target } : {}),
+          ...(signal ? { isCancelled: () => signal.aborted } : {}),
+          extensionMeta: {
+            workflowRunId: input.runId, workflowGraphRunId: input.runId, workflowGraphId: input.graphId,
+            workflowNodeId: input.nodeId, workflowAttemptId: input.attemptId,
+            ...(input.workerOutputProtocol ? { workflowOutputProtocol: input.workerOutputProtocol } : {}),
+            ...(input.reuseScheduledSessions ? { workflowScheduledReuse: '1' } : {}),
+            ...(input.roleId ? { workflowRoleId: input.roleId } : {})
+          },
+          select: false,
+          notifyOrchestrator: false
+        });
+        return { launched } as const;
+      }, signal);
       if (disposition.reused) return disposition.reused;
       const res = disposition.launched;
       if (!res.queued || !res.queueId) return toDelegateResult(res);
@@ -157,7 +155,7 @@ export function createWorkflowRuntime(ctx: AppContext, pump: OrchestratorEventPu
       return queuedBridge.waitQueued(res.queueId, ctl);
     },
     executeTool: (ws, name, args, signal) =>
-      runAsAgentWorkspace(ws, () => runAsSchedulerTool(() => executeTool(ctx, name, JSON.stringify(args), { signal }))),
+      runAsSchedulerJob(ws, { kind: 'workflow' }, execution => executeTool(ctx, name, JSON.stringify(args), { execution }), signal),
     deleteSessionAsHuman: async (ws, sessionId) => {
       const session = ctx.sessions.get(sessionId);
       if (!session || session.workspaceId !== ws) throw new Error('会话不存在或不属于当前工作区');

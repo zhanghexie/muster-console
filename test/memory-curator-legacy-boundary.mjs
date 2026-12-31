@@ -79,18 +79,6 @@ walk(mainLeaf);
 walk(viewLeaf);
 assert.ok(!seen.has('src/main/memory/service.ts'), 'the service singleton reference must remain type-only');
 
-for (const [legacy, target, names] of [
-  ['src/main/memory/center.ts', mainLeaf, [...liveMainNames]]
-  // X4-F06（2026-10-25）：MemoryCenterTabs/MemoryPanel 死组件树已删除，渲染层不再
-  // 有 legacy 重导出节点；walk() 的 retired-UI 断言保留作复燃绊线。
-]) {
-  const exports = runtimeEdges(legacy).filter(edge => ts.isExportDeclaration(edge.node) && edge.spec.startsWith('.') && resolveRelative(legacy, edge.spec) === target);
-  const exportedNames = exports.flatMap(edge => edge.node.exportClause && ts.isNamedExports(edge.node.exportClause)
-    ? edge.node.exportClause.elements.map(element => element.name.text) : []);
-  for (const name of names) {
-    assert.ok(exportedNames.includes(name), `${legacy} must re-export ${name} for legacy tests`);
-    assert.ok(!new RegExp(`export\\s+function\\s+${name}\\b`).test(source(legacy)), `${name} must have a single implementation in its leaf`);
-  }
-}
+assert.ok(!fs.existsSync(path.join(root, 'src/main/memory/center.ts')), 'obsolete memory entry must stay removed');
 
 console.log(`memory curator legacy boundary passed (${seen.size} runtime source modules inspected; no storage or model access)`);

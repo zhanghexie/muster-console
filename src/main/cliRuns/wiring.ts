@@ -3,7 +3,7 @@ import { userDataStorage } from '../runtimeKernel/storageRootResolver';
 import fs from 'node:fs';
 import type { AppContext } from '../context';
 import { CliError, CLI_TERMINAL_STATES } from '../../shared/cli';
-import { runAsAgentWorkspace, runAsSchedulerTool } from '../agent/agentScope';
+import { runAsSchedulerJob } from '../agent/agentScope';
 import { delegateTask } from '../tasks/delegate';
 import { cancelQueuedDelegate } from '../tasks/delegateQueue';
 import { createCliDelegateBridge } from './delegateBridge';
@@ -61,7 +61,7 @@ export async function startCliRuns(ctx: AppContext, options: { directory: string
     },
     delegate: async (run, taskId, input, onQueued) => {
       const isolation = requireSessionIsolation(input);
-      const result = await runAsAgentWorkspace(run.workspaceId, () => runAsSchedulerTool(() => delegateTask(ctx, {
+      const result = await runAsSchedulerJob(run.workspaceId, { kind: 'cli', id: taskId }, () => delegateTask(ctx, {
         queueOwner: 'cli-run',
         workspaceId: run.workspaceId, creationKey: 'cli:' + taskId, task: String(input.task ?? ''),
         runtime: typeof input.runtime === 'string' ? input.runtime : undefined,
@@ -78,7 +78,7 @@ export async function startCliRuns(ctx: AppContext, options: { directory: string
         acpPresetId: typeof input.acpPresetId === 'string' ? input.acpPresetId : undefined,
         model: input.model as { providerId: string; modelId: string } | undefined,
         select: false, notifyOrchestrator: false
-      })));
+      }));
       if (!result.queued || !result.queueId) {
         return cliWorkerFromDelegate(result, taskId);
       }

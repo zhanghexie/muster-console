@@ -4,6 +4,7 @@ import path from 'node:path';
 import { deliveryFixture } from './helpers/delivery-fixture.mjs';
 
 await using f = deliveryFixture();
+const { runAsHuman } = f.load('main/agent/agentScope.ts');
 const { ctx, create, sessionsHost, ws, begin, finish, service, scheduler, review, messages, ledger, mailbox, load } = f;
 const { saveRequirements } = load('main/tasks/deliveryRequirements.ts');
 const { liveVerificationSince } = load('main/tasks/deliveryVerification.ts');
@@ -62,8 +63,8 @@ assert.equal(sent().length, 2, 'startup repair is idempotent');
 const before = row.workerDelivery;
 assert.equal(receiptKey({ ...before, deliveryRef: 'refreshed' }), receiptKey(before));
 await assert.rejects(review(row, 'verifying', { deliveryRef: original.deliveryRef }), /stale_delivery/);
-await assert.rejects(service.decisions.review(row.id, { decision: 'verifying', deliveryRef: before.deliveryRef },
-  { initiatedBy: 'human' }), /Invalid/);
+await assert.rejects(runAsHuman(() => service.decisions.review(row.id, { decision: 'verifying', deliveryRef: before.deliveryRef },
+  { initiatedBy: 'human' })), /Invalid/);
 await scheduler(async () => {
   await observeHost(ctx, { sessionId: row.id });
   assert.equal(liveVerificationSince(row.workerDelivery), undefined, 'reading the report never claims it');
@@ -114,7 +115,9 @@ await scheduler(async () => {
   assert.equal(detail.deliveryPreview.canPass, false, 'scheduler cannot approve on behalf of the human');
 });
 await assert.rejects(review(row, 'passed'), /human acceptance/);
-await service.decisions.review(row.id, { deliveryRef: row.workerDelivery.deliveryRef, decision: 'passed' }, { initiatedBy: 'human' });
+await assert.rejects(service.decisions.review(row.id, { deliveryRef: row.workerDelivery.deliveryRef, decision: 'passed' },
+  { initiatedBy: 'human' }), /originating scheduler/, 'an unbound host callback cannot impersonate a human');
+await runAsHuman(() => service.decisions.review(row.id, { deliveryRef: row.workerDelivery.deliveryRef, decision: 'passed' }, { initiatedBy: 'human' }));
 assert.equal(row.acceptanceLog.at(-1).actor, 'human');
 assert.equal(row.archived, true);
 assert.equal(state(), 'accepted');

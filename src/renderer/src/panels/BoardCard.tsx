@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import type { LiveStatusKind } from '../../../shared/types';
 import type { BoardStatus } from '../../../shared/boardStatus';
 import { BOARD_STATUS_PRESENTATION } from './boardPresentation';
-import { IconBranch } from '../components/icons';
+import { IconBranch, IconDevices } from '../components/icons';
 import { SessionRowContent } from '../components/SessionRowContent';
 import { SessionRowTools } from '../components/SessionRowTools';
 import { useBoardClock } from './boardClock';
@@ -33,6 +33,7 @@ function capsuleClass(kind?: LiveStatusKind): string {
 /** 卡片入参全部是原始值：broadcast 全量刷会话对象时 memo 才真正挡得住 */
 export interface BoardCardProps {
   sessionId: string;
+  deviceLabel?: string;
   stateLabel?: string;
   workspaceName?: string;
   pending?: number;
@@ -189,6 +190,9 @@ function BoardCardBase(props: BoardCardProps): React.JSX.Element {
         )}
         </SessionRowContent>
       </div>
+      {props.deviceLabel && <div className="board-card-device" title={props.deviceLabel}>
+        <IconDevices size={13} /><bdi>{t('执行设备 · {{host}}', { host: props.deviceLabel })}</bdi>
+      </div>}
       {replyPreview ? <div className="board-card-output" title={replyPreview}><MarkdownPreview text={replyPreview} /></div> : null}
       {gateRedLabel ? <div className="board-card-summary board-card-gate-summary">
           <span

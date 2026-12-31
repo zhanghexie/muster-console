@@ -25,6 +25,7 @@ import { handleExternalFileRequest, handleWorkspaceMediaRequest } from '../works
 import { workspacePreviewsFor } from '../workspacePreview';
 import { workspaceRootUsesFor } from '../workspaceRootUses';
 import type { AppContext } from '../context';
+import { DEVICE_ENDPOINT, receiveDeviceCommand } from '../deviceDispatch/protocol';
 import { notifyTriggerLabel, type NotifyBus } from '../notify/bus';
 import { formatNotifyText } from '../../shared/types';
 import type { SessionStatusPush } from '../../shared/webPush';
@@ -299,8 +300,16 @@ export class WebAccessServer {
     return [...new Set([...local.slice(0, 2), ...publicEndpoints, ...local.slice(2)])].slice(0, 8);
   }
 
+  mobileDeliverySignal(scope: string): AbortSignal | undefined {
+    return this.mobile?.deliverySignal(scope);
+  }
+
+  restoreMobileSchedulerGrant(digest: string, proof: string) {
+    return this.mobile?.restoreSchedulerGrant(digest, proof);
+  }
+
   getMobileStatus(): MobileRemoteStatus {
-    const running = this.mobile !== null && this.work.accepting;
+    const running = this.mobile !== null && this.work.accepting && !!this.httpServer?.address();
     const pairingEndpoints = running ? this.mobileEndpoints() : [];
     const canPair = running && (pairingEndpoints.length > 0 || this.mobileRendezvousSettings.source === 'official');
     return {
@@ -374,7 +383,9 @@ export class WebAccessServer {
     );
   }
 
-  private startMobile(ctx: AppContext, userData: string): void {
+  /** Prepare persisted pairing lifetimes for recovery, without opening the network. */
+  prepareMobile(ctx: AppContext, userData: string): void {
+    if (!this.work.accepting || process.env.MUSTER_WEB === '0' || this.mobile || this.mobileDisabledReason) return;
     const platform = process.platform;
     if (!mobilePlatform(platform)) {
       this.mobileDisabledReason = t('当前系统不支持手机配对。');
@@ -404,7 +415,6 @@ export class WebAccessServer {
       console.error('[mobile-remote] unable to load pairing credentials:', error instanceof Error ? error.name : 'unknown');
       return;
     }
-    this.applyMobileRendezvous(this.rendezvousSettingsStore().resolve(process.env));
   }
 
   private stopMobileRendezvous(): void {
@@ -727,7 +737,8 @@ export class WebAccessServer {
       const bound = await listenPreferred(server, this.port, host);
       if (!this.work.accepting) throw new Error('Web access stopped during startup');
       this.port = bound.port;
-      this.startMobile(ctx, userData);
+      this.prepareMobile(ctx, userData);
+      if (this.mobile) this.applyMobileRendezvous(this.rendezvousSettingsStore().resolve(process.env));
       const instanceId = ensureInstanceId(userData);
       saveInstancePorts(userData, { instanceId, webAccessPort: this.port });
       const address = server.address();
@@ -818,6 +829,11 @@ export class WebAccessServer {
     }
     const pathname = url.pathname;
     try {
+      if (pathname === DEVICE_ENDPOINT) {
+        await receiveDeviceCommand(req, res, () => this.work.accepting && !!this.ssh?.accepts(req),
+          this.ctx?.deviceDispatch?.receive);
+        return;
+      }
       if (pathname === MOBILE_CONNECT_PATH) {
         if (!this.mobile) { sendText(res, 503, 'Mobile pairing unavailable'); return; }
         if (url.search || url.hash) { sendText(res, 400, 'Bad Request'); return; }

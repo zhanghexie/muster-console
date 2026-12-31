@@ -28,7 +28,8 @@ function fixture(sessionId?: string) {
   const listFor = vi.fn((id: string) => id === 'agent' ? [] : [{ id: 'remote-task' }]);
   const killAndWait = vi.fn();
   const ctx = { config: { get: () => ({ workspaces: [workspace] }) }, ui: { confirm, prompt },
-    sessions: { get: (id: string) => rows.get(id), peek: (id: string) => rows.get(id), resolveSessionRef: ({ sessionId }: { sessionId: string }) => ({ id: sessionId }) },
+    sessions: { get: (id: string) => rows.get(id), peek: (id: string) => rows.get(id), sessionScopeToken: (id: string) => rows.get(id),
+      resolveSessionRef: ({ sessionId }: { sessionId: string }) => ({ id: sessionId }) },
     bgTasks: { listFor, killAndWait } } as unknown as AppContext;
   const signal = new AbortController().signal;
   return { ctx, context, confirm, prompt, listFor, killAndWait, rows, signal, invalidate: () => { active = false; },
@@ -38,9 +39,10 @@ function fixture(sessionId?: string) {
 beforeEach(() => {
   execute.mockReset();
   execute.mockImplementation(async (_ctx, name, args, opts) => {
-    opts?.assertCurrent?.();
+    opts.execution.assertCurrent();
+    opts.assertCurrent?.();
     return { ok: true, result: { name, args: JSON.parse(args), workspace: currentAgentWorkspaceId(),
-      sessionId: opts?.callingSessionId, scheduler: isSchedulerInvocation(), userText: currentTurnUserText() } };
+      sessionId: opts.execution.principal.kind === 'worker' ? opts.execution.principal.sessionId : undefined, scheduler: isSchedulerInvocation(), userText: currentTurnUserText() } };
   });
 });
 

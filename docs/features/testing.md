@@ -13,7 +13,11 @@
 | 组件单测 | `npm run test:unit` | Vitest 4 + jsdom + Testing Library | `test/unit/**/*.spec.{ts,tsx}` | 渲染层组件/Hook/store 行为；`window.api` 由 Proxy mock 提供 |
 | Electron E2E | `npm run test:e2e` | Playwright 1.66（`_electron`） | `test/e2e/**/*.spec.ts` | 真 app（out/ 构建产物）+ dev-sandbox 隔离 + mock-llm：启动冒烟、沙箱 fixture、Agent 管线与危险操作确认门 |
 
-开发沙箱通过 `src/main/devSandboxGit.ts` 初始化演示仓库；Git 初始化失败会中止，后续每次写操作前核验本地 `.git` 与实际仓库根目录，避免误操作父仓库。Windows 启动 Git 时从短路径通过 `-C` 指定目标并启用 `core.longpaths`；系统或 Git 仍可能拒绝过长路径，报错时将测试目录或项目路径缩短。`test/dev-sandbox-git.mjs` 覆盖初始化失败、仓库身份及真实 Git 长路径场景。
+应用和 [重置脚本](../../scripts/reset-dev-sandbox.mjs) 共用 [seedSingleRepo](../../src/main/devSandboxGit.ts) 初始化演示仓库。脚本有快照时直接还原，无快照时通过项目的 esbuild 在内存中编译并加载 Git 模块，加载成功后才替换演示仓。无需预先构建 Electron。若加载失败，请确认源码完整，并在根目录运行 `npm install --include=dev`。
+
+初始化失败会中止并返回错误。每次修改 Git 配置、暂存、提交或切换分支前都会核验本地 `.git` 与实际仓库根目录，避免误操作父仓库。Windows 从短路径启动 Git，通过 `-C` 指定目标并启用 `core.longpaths`。系统或 Git 仍可能拒绝过长路径，此时请缩短测试目录或项目路径。
+
+`npm run test:integration -- dev-sandbox` 在临时目录验证两条路径。[共享函数测试](../../test/dev-sandbox-git.mjs)覆盖平台参数、错误仓库、初始化失败和真实 Git 长路径。用例按临时目录的物理路径控制仓库根目录长度，确保 Git for Windows 能先读取 `.git/config`，再验证超过 260 个字符的文件能在两个分支分别提交并在切回主分支后恢复。[脚本测试](../../test/dev-sandbox.mjs)在路径包含中文、空格与 `#` 的临时父仓中暂存文件并执行真实脚本，检查初始化失败、重试、多分支、加载失败和快照恢复，核对父仓的配置、分支与暂存区不变。
 
 `node test/sqlite-long-path.mjs` 验证 SQLite 长路径、共享 WAL、重开和内存库，并启动 Electron 内置 Node 覆盖同一长路径；该用例不替代 macOS/Linux 真机验收。`MUSTER_TEST_LONG_UPLOAD_PATH=1` 可让浏览器上传 E2E 使用长工作区，同时保持沙箱自身路径较短，以隔离 Git 长路径限制。
 
@@ -60,7 +64,7 @@ npm run test:full -- --full       # 显式类型检查 + 全部离线测试 + �
 - i18n 日常守卫核对全仓 `t()` 字面量和重复键，按 TypeScript 语法树检查渲染层裸中文、JSX 文本/属性及已登记的数据驱动文案；只遮盖翻译调用、正则与已验证的数据键。主进程和共享层的原文字面量由显式 `node test/i18n-coverage.mjs --audit` 检查；该扫描同时包含模型协议和持久数据，需要结合实际展示路径判断。日常门禁不会证明所有主进程错误都已翻译，已知用户可见错误通过对应字典与 IPC/组件回归核对。共享模块渲染安全守卫区分类型与运行时导入，也检查 Node 内置模块和真实 `process` 引用。
 - 真实 Git 进程测试与 Chromium 测试仍不进默认抽样（但被直接修改时会跑，见「无论档位」条）；长耗时集成专项可能吃满日常 55s 预算，预算耗尽按既有语义记 failed 而非静默跳过，完整验证用 `test:integration` / `test:visual` / `test:audit` 显式执行。专项数量和入口在输出中可见，`--list` 可查看每档实际清单与并入明细。
 - 组件日常档优先保留直接修改和高风险路径对应的 spec，其余名额依次考虑确认框与 presence 冒烟、直接依赖和文件名匹配。改动主进程时，`impact.mjs` 用 TypeScript 扫描 `test/unit/node-main` 的直接相对导入，单改 `chatHistorySearch.ts` 也可选中分页和 IPC 用例。动态拼接及多层间接依赖仍需定向验证。它是抽样验证，不等同于 Vitest 模块图的完整相关集合。完整组件覆盖通过 `test:unit` 或强制全量执行。
-- 纯文档和手机、信令专属改动只执行渲染层 Effect 边界守卫。混合改动仍按桌面文件选取，手机单测可从 `apps/mobile` 显式运行。`node test/run.mjs --changed-files <清单>` 读取一行一个仓库相对路径，支持斜杠与反斜杠、LF 与 CRLF。追加 `--list` 可查看计划，去掉该参数才会执行。
+- 改动 `docs/README.md` 或 `docs/features/*.md` 时，日常选测会运行 [docs-feature-index.mjs](../../test/docs-feature-index.mjs)，核对每篇功能文档在能力地图和功能表中各登记一次，并检查索引的本地链接目标。其他纯文档和手机、信令专属改动只执行渲染层 Effect 边界守卫。混合改动仍按桌面文件选取，手机单测可从 `apps/mobile` 显式运行。`node test/run.mjs --changed-files <清单>` 读取一行一个仓库相对路径，支持斜杠与反斜杠、LF 与 CRLF。追加 `--list` 可查看计划，去掉该参数才会执行。
 - `test/helpers/runScope.mjs` 让 AI 的 `--all` 和未过滤的 Vitest 请求降级日常档。现已识别 `CODEX_THREAD_ID` / `CODEX_SESSION_ID`，以及 Cursor、Claude、MetaAgent、Gemini、OpenCode 标记。`--full` / `TEST_FULL=1` 能显式执行完整覆盖，并使用全量预算。
 - `test/design-lint.mjs` 用 PostCSS 按完整值检查圆角；当前分屏短标记只允许指定的隐藏态和对应焦点态，工作区短竖线只允许在切区按钮持有 `aria-current="true"` 的行上显示。内置日报检查读取 `resources/extensions/daily-report/ui/panel.html` 发布源码，不读取工作区安装副本。
 
@@ -110,6 +114,7 @@ npm run test:full -- --full       # 显式类型检查 + 全部离线测试 + �
 - 邮箱用 `test/helpers/mailbox-fixture.mjs` 显式接管 `attachMailboxWakes`，退出时取消订阅并等 `drain()`，之后才能调用同一测试模块的 `resetMessageStoreChainsForTest`。事件路由用 `shutdown()`，Git 文件监听用 `shutdown()` 等关闭；调度日志适配器要显式 `close()`。只测落盘的调度桩应按真实协议结束唤醒准入，而不是留下一个没有回执的 Promise。
 - 临时目录删除前验证真实路径；异步有界重试允许 Windows 短暂占用恢复，耗尽重试仍报错，不把 `EPERM` 算成功。断言和清理同时失败时保留两者。`node test/run.mjs temporary-fixture.mjs` 覆盖真实 SQLite/WAL 与 watcher、Windows 持锁释放、持续错误以及目录被链接替换。
 - 真实 PTY 用 `test/helpers/owned-pty-fixture.mjs` 接生产进程 owner，确认退出和输出线程关闭后才删夹具；子进程出口和 `AttachConsole failed` 一并检查。Git 身份验证用临时真实仓库和 linked worktree：夹具只写自己的 Git 配置，避免逐项启动 Git；钩子篡改 ref 的逆例仍执行真实钩子。CLI 参数测试固定测试二进制，分别检查 Windows `cmd.exe` 包装参数与原生 argv，不挑机器上碰巧安装的 CLI。
+- `test/gui-host-lifecycle.mjs` 的模拟驱动在收到事件、中断或关闭时直接唤醒等待中的读取方，避免单独运行用例时 Node 在轮询定时器触发前退出。连接用例通过 `waitForDriverConnect(state, attempt)` 等到指定轮次，再读取输入或完成握手，避免慢启动时误用上一次的回调、占住后续用例的启动名额。设置 `MUSTER_GUI_LIFECYCLE_FILTER` 为 `GUI driver wakes` 或 `模型白名单` 后运行 `node test/gui-host-lifecycle.mjs`，可分别验证读取方唤醒和慢启动时的模型选择。
 - 复用 `test/gui-host-lifecycle.mjs` 前置段的生成式 probe（`turn-changes-host-resilience.mjs`、`gui-desktop-retry-stop.mjs`）一律经 `test/helpers/lifecycle-probe.mjs` 的 `lifecyclePrelude(root)` 拼装：它把 `root` 钉到真实检出，并把前置段**全部** `./helpers/*` 相对导入改写成绝对 file URL。生成物落在 `.tmp/<name>/`，自己手写导入改写只会复刻一部分 helper，运行期报 `ERR_MODULE_NOT_FOUND`。
 - `task-worktree-worker-guard.mjs` 的多仓深层快照单独分片；其余真实子模块、钩子和身份变更场景分布在另外三个分片。夹具禁用无关的自动维护，子模块先提交到源仓再创建 linked worktree，不重复拆建。该文件自 2026-11-29 起改为手动专项（见下文「发布前全量瘦身」）：guard 与 `worktreeTaskWorker` 源码变更时手动 `node test/task-worktree-worker-guard.mjs`，不进 `test:full`。
 
@@ -379,5 +384,5 @@ CI 类型检查步骤用 `NODE_OPTIONS=--max-old-space-size=4096` 为冷缓存�
 - 为谁/什么场景：三层测试地图（离线 run.mjs/Vitest 组件/Playwright E2E）+ 日常有界验证（55s 预算、并发 2、同 checkout 互斥、AI 请求自动降级日常档）。
 - 为什么这样设计：真实 Git/浏览器视觉/静态审计移出默认档（单文件 7 分钟教训）；依赖分析选范围+冒烟兜底、超时非零退出不报完整覆盖；Git 测试钩子默认关闭显式选用；两条硬规则（修 bug 带回归测试/UI 交互改动带 UI 测试，不得静默豁免）为用户设定；test-hygiene 守测试卫生（长定时器 unref/禁固定端口）。
 - 明确不做：不上 CI（本期范围外）；存量 .mjs 不迁移 Vitest（双轨零迁移）；不假定每晚定时兜底。
-- 2026-10-25 更新：依 docs/audits/reliability/testing.md D14 两条 P2，audit 静态守卫按改动闭包有限并回默认档，直接修改的测试文件无论档位必跑（`npm test` 与提交门禁走同一 `--changed-files` 通道）；真实 Git/浏览器视觉仍为专项，不上 CI 与「一分钟日常」目标不变。
+- 2026-10-25 更新：audit 静态守卫按改动闭包有限并回默认档，直接修改的测试文件无论档位必跑（`npm test` 与提交门禁走同一 `--changed-files` 通道）；真实 Git/浏览器视觉仍为专项，不上 CI 与「一分钟日常」目标不变。
 - 歧义点：CI——A=长期不上（单人+AI 工作流下本地互斥+可选钩子+硬规则已够；windows-latest E2E 需预装 Worker CLI，维护成本高）／B=试点 windows-latest 冒烟子集（smoke+纯逻辑，不含 chat-guard）。推荐 A，团队化/多机协作时再升 B。

@@ -227,13 +227,12 @@ test('paired scheduler sees only its delivery mail, receipts, counts and cursor 
   const actor = { id: 'host', hostView: true, workspaceId: 'ws' };
   const scheduler = 'orchestrator:ws';
   const read = args => readMailbox(w.ctx, args, actor);
-  const remote = (scope, args = {}, branch = 'shared', apiOnly = false) => runAsAgentWorkspace('ws', () =>
-    runAsSchedulerTool(() => {
-      const tool = () => runWithToolInvocation({ sessionId: scheduler, schedulerSessionId: branch, toolCallId: 'read',
-        remote: true, remoteScope: scope }, () => read(args));
-      return apiOnly ? tool() : runWithDeliveryOrigin({ schedulerSession: { sessionId: branch } },
-        'ws', 'turn', undefined, true, tool, { remoteScope: scope });
-    }));
+  const remote = (scope, args = {}, branch = 'shared', apiOnly = false) => runAsAgentWorkspace('ws', () => {
+    const tool = () => runAsSchedulerTool(() => runWithToolInvocation({ sessionId: scheduler, schedulerSessionId: branch, toolCallId: 'read',
+      remote: true, remoteScope: scope }, () => read(args)));
+    return apiOnly ? tool() : runWithDeliveryOrigin({ schedulerSession: { sessionId: branch } },
+      'ws', 'turn', undefined, true, tool, { remoteScope: scope });
+  });
   const write = (scope, text, sent = false) => store.appendAgentMessageToStore(w.dir, 'ws', {
     from: sent ? scheduler : 'a', to: sent ? 'a' : scheduler, kind: 'notice', text, ts: Date.now(), receipt: 'stored',
     meta: scope && { deliveryScope: scope, deliveryRound: 2 }
@@ -270,7 +269,9 @@ test('paired scheduler sees only its delivery mail, receipts, counts and cursor 
   const remainder = await remote(groupA, { cursor: partial.nextCursor });
   assert.equal(remainder.messages[0].text, 'ond-A');
   assert.equal(remainder.hasMore, false);
-  const own = await remote(groupA, { messageId: second.id }, 'shared', true);
+  await assert.rejects(remote(groupA, { messageId: second.id }, 'shared', true), /授权已失效/,
+    'correlation metadata alone cannot grant a remote mailbox');
+  const own = await remote(groupA, { messageId: second.id }, 'shared');
   assert.equal(own.meta.deliveryRound, 2);
   assert.equal(own.sequence, undefined);
   assert.ok(!JSON.stringify(own).includes(groupA));

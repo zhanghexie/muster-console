@@ -18,7 +18,7 @@ try {
   // 替身只覆盖本用例用到的邮件注入入口；同模块其余导出照旧（sessions.ts 也用 storeSessionRecoveryBrief）
   fs.writeFileSync(compile('main/messages/assignment.ts'), "export const sendSessionMail = async (ctx,args) => {ctx.injected.push(args);return {stored:true};};\nexport const storeSessionRecoveryBrief = async (ctx, sessionId, brief) => ({ session: { id: sessionId }, brief, idempotencyKey: 'test', stored: true });");
   const { executeTool } = await import(pathToFileURL(entry).href);
-  const { runAsAgentWorkspace, runAsSchedulerTool } = await import(pathToFileURL(compile('main/agent/agentScope.ts')));
+  const { runAsAgentWorkspace, runAsSchedulerTool, runAsWorkerTool, runAsHostTool, runAsHuman, currentAgentWorkspaceId, currentExecution } = await import(pathToFileURL(compile('main/agent/agentScope.ts')));
   const { sessionsHost } = await import(pathToFileURL(compile('main/capabilities/hosts/sessions.ts')));
   const session = { id: 'review', workspaceId: 'ws', name: 'Review', type: 'terminal', phase: {value:'needs_you'}, worktreePath:'tree', worktreeBranch:'ao/review' };
   const confirmations = [], acceptances = [], injected = [], merged = [], processed = [], cleared = [], notices = [];
@@ -38,8 +38,11 @@ try {
       },
       resolveWorkspaceId: () => session.workspaceId }
   };
-  const invoke = (tool, args, options) => executeTool(ctx, tool, JSON.stringify(args), options);
-  const scheduler = (tool, args, workspace = 'ws', options) => runAsAgentWorkspace(workspace, () => runAsSchedulerTool(() => invoke(tool, args, options)));
+  const invoke = (tool, args) => {
+    const call = execution => executeTool(ctx, tool, JSON.stringify(args), { execution });
+    return currentExecution() ? call(currentExecution()) : runAsHostTool({ workspaceId: currentAgentWorkspaceId() }, call);
+  };
+  const scheduler = (tool, args, workspace = 'ws') => runAsAgentWorkspace(workspace, () => runAsSchedulerTool(() => invoke(tool, args)));
   const review = { sessionId: session.id, decision: 'passed', note: 'verified delivery' };
   for (const decision of ['rejected','deferred']) {
     const result = await invoke('sessions.review', { sessionId: session.id, decision, note: 'review evidence' });
@@ -53,7 +56,7 @@ try {
     assert.equal((await runAsAgentWorkspace('ws', () => invoke(tool, args))).ok, false, 'workspace binding alone is insufficient');
     assert.equal((await runAsSchedulerTool(() => invoke(tool, args))).ok, false, 'scheduler flag alone is insufficient');
     assert.equal((await scheduler(tool, args, 'foreign')).ok, false, 'scheduler cannot integrate another workspace');
-    assert.equal((await scheduler(tool, args, 'ws', { callingSessionId: 'worker' })).ok, false, 'Worker execution strips inherited scheduler authority');
+    assert.equal((await runAsSchedulerTool(() => runAsWorkerTool({ sessionId: 'worker', workspaceId: 'ws' }, () => invoke(tool, args)))).ok, false, 'Worker execution strips inherited scheduler authority');
   }
   assert.equal(merged.length, 0, 'failed identity checks have no integration effects');
   assert.equal(notices.length, 0);
@@ -74,7 +77,7 @@ try {
   assert.equal(merged.length, 2, 'scheduler identity does not bypass a red dimension gate');
   assert.equal(cleared.length, beforePassed + 1, 'failed acceptance does not clear red gate evidence');
   delete session.dimensionGates;
-  const board = await sessionsHost['sessions.review'](ctx, review, { initiatedBy: 'human' });
+  const board = await runAsHuman(() => sessionsHost['sessions.review'](ctx, review, { initiatedBy: 'human' }));
   assert.equal(board.ok, true); assert.equal(board.commit, 'merged-sha'); assert.equal(merged.length, 3);
   const forged = await invoke('sessions.review', { ...review, initiatedBy: 'human' });
   assert.equal(forged.ok, false, 'public arguments cannot impersonate trusted board invocation');
@@ -83,7 +86,7 @@ try {
   delete session.worktreePath; delete session.worktreeBranch; delete session.reviewDeferred;
   ctx.sessions.setPhase = (_, phase) => { session.phase = phase; };
   ctx.sessions.setArchived = (_, archived) => { session.archived = archived; };
-  await sessionsHost['sessions.review'](ctx, review, { initiatedBy: 'human' });
+  await runAsHuman(() => sessionsHost['sessions.review'](ctx, review, { initiatedBy: 'human' }));
   assert.equal(acceptances.at(-1).actor, 'human');
   assert.equal(session.archived, true);
   const outcome = () => nextBoardItem({ ...session, acceptanceLog: acceptances }).state;

@@ -118,7 +118,10 @@ try {
     ui: { confirm: async (title, body, opts) => { confirmCalls.push({ title, body, opts }); return { confirmed: false, cancelledBy: 'button' }; } }
   };
   // R5：调度面直调 executeTool('X.run')，executor 内展开真实目标（原 tools.call 路由已退役）
-  const { executeTool } = await read('main/capabilities/executor.ts');
+  const { executeTool: executeBoundTool } = await read('main/capabilities/executor.ts');
+  const { runAsSchedulerTool } = await import(pathToFileURL(compile('main/agent/agentScope.ts')));
+  const executeTool = (context, name, json, options = {}) =>
+    runAsSchedulerTool(execution => executeBoundTool(context, name, json, { execution }), options);
   const callRun = (name, action, params) => executeTool(ctx, name, JSON.stringify({ action, params }));
 
   const cases = [

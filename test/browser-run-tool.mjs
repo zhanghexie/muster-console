@@ -124,9 +124,10 @@ try {
 
   // ---------- 3) GUI 面执行路由（替身 executor；身份绑定按真实目标） ----------
   const usageCalls = [];
-  const sessionOf = id => (id === 'se-1' || id === 'se-acp' ? { workspaceId: 'ws-1', name: 'Worker-1' } : undefined);
+  const sessions = new Map(['se-1', 'se-acp'].map(id => [id, { id, workspaceId: 'ws-1', name: 'Worker-1' }]));
+  const sessionOf = id => sessions.get(id);
   const ctx = {
-    sessions: { get: sessionOf },
+    sessions: { get: sessionOf, peek: sessionOf, sessionScopeToken: sessionOf },
     usage: { recordToolCall: (name, ok) => usageCalls.push([name, ok]) }
   };
   const guiTools = buildCatalogHostTools(ctx);
@@ -141,19 +142,15 @@ try {
   // No execution turn and no caller must not count as matching identities.
   const { runAsGuiExecutionTurn } = await read('main/agent/agentScope.ts');
   const inspect = async exec => JSON.parse(await extensions.execute({ action: 'inspect', params: {} }, exec));
-  const unscoped = await inspect({});
-  assert.equal(unscoped.ok, true);
-  assert.equal(unscoped.result.inputId, undefined);
-  assert.equal(unscoped.result.caller, undefined);
+  assert.match((await inspect({})).error, /Worker session is required/);
   const turn = { sessionId: 'se-1', turnId: 'turn-1', isCurrent: () => true, deliveryAuthority: {
     inputId: 'mail-1', signal: new AbortController().signal, isCurrent: () => true, assertCurrent() {}
   } };
   await runAsGuiExecutionTurn(turn, async () => {
     const own = await inspect({ sessionId: 'se-1' });
     assert.equal(own.result.inputId, 'mail-1', 'the matching Worker keeps the authority of the current turn');
-    const other = await inspect({ sessionId: 'se-acp' });
-    assert.equal(other.result.caller, 'se-acp');
-    assert.equal(other.result.inputId, undefined, 'another Worker cannot inherit the current delivery authority');
+    assert.match((await inspect({ sessionId: 'se-acp' })).error, /transport identity changed/,
+      'a different Worker cannot borrow an authenticated transport');
   });
   // 批 10：内部信封字段（internalEnvelope.ts）在参数校验与执行前统一剥离，再按目标绑定
   // 重注入可信身份。所以伪造不再报 additionalProperties 参数错误——但不能直接删掉校验：
@@ -167,9 +164,8 @@ try {
   // 鉴权未绕过：没有已认证调用方时，伪造值也不会变成身份（注入源只能是可信会话）。
   const forgedAnon = JSON.parse(await extensions.execute(
     { action: 'inspect', params: { __actorSessionId: 'forged' } }, {}));
-  assert.equal(forgedAnon.ok, true);
-  assert.equal(forgedAnon.result.args.__actorSessionId, undefined, '无可信会话时不会凭空注入身份');
-  assert.equal(forgedAnon.result.caller, undefined, '伪造值不进入 agent 作用域');
+  assert.equal(forgedAnon.ok, false);
+  assert.match(forgedAnon.error, /Worker session is required/);
   await assert.rejects(() => extensions.execute({ action: 'run', params: { id: 'demo', command: 'go' } },
     { sessionId: 'se-1' }), /Unknown action "run"/);
 
@@ -257,7 +253,10 @@ try {
   assert.equal(decide('tools_call', { name: 'browser.run', arguments: { action: 'tabs', params: {} } }, { hostToolIds: [], hostClassOf: () => 'dynamic' }).decision, 'prompt');
 
   // ---------- 5) 调度面直调 run 入口（executor 内展开）与 ACP 网关同一路由 ----------
-  const { executeTool } = await read('main/capabilities/executor.ts');
+  const { executeTool: executeBoundTool } = await read('main/capabilities/executor.ts');
+  const { runAsSchedulerTool } = await import(pathToFileURL(compile('main/agent/agentScope.ts')));
+  const executeTool = (context, name, json, options = {}) =>
+    runAsSchedulerTool(execution => executeBoundTool(context, name, json, { execution }), options);
   const schedulerCall = await executeTool(ctx, 'browser.run', JSON.stringify({ action: 'click', params: { tabId: 't9', target: 'e9' } }));
   assert.equal(schedulerCall.ok, true);
   assert.equal(browserCalls.at(-1).tool, 'browser.click');

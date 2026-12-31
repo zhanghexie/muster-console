@@ -14,7 +14,7 @@ import { userDataStorage } from '../runtimeKernel/storageRootResolver';
 import { randomUUID } from 'node:crypto';
 import type { DisplayItemSink } from '../../shared/displayItems';
 import { CHAT_HISTORY_PAGE_SIZE, resolveChatHistoryWindow } from '../../shared/chatHistory';
-import { isSchedulerBackgroundMessage, schedulerForegroundHistoryPage, type SchedulerHistoryScope } from '../../shared/schedulerForeground';
+import { isSchedulerBackgroundMessage, schedulerForegroundHistoryPage, schedulerHistoryMessage, type SchedulerHistoryScope } from '../../shared/schedulerForeground';
 import {
   type AgentContextStatus,
   type AgentMode,
@@ -46,6 +46,7 @@ import type { OrchestratorHost, PendingAsk, SchedulerSendOptions } from './orche
 import { createTurnGateWiring } from './orchestrator/turnGate';
 import { normalizeAgentMode, type WsAgentBucket } from './orchestrator/types';
 import { observeScheduler } from './orchestrator/observation';
+import { runOutsideAgentScope } from './agentScope';
 import { schedulerIsClosing, shutdownScheduler, trackSchedulerWork } from './orchestrator/lifecycle';
 
 /**
@@ -136,7 +137,7 @@ export class Orchestrator implements OrchestratorHost {
 
   async interjectHostNotification(workspaceId: string, delivery: import('../../shared/hostNotification').HostNotificationDelivery): Promise<boolean> {
     const bucket = this.buckets.get(workspaceId);
-    if (!bucket?.busy || !bucket.piSession || !bucket.streamingAssistant?.schedulerBackground) return false;
+    if (!bucket?.busy || !bucket.piSession || bucket.workbenchRemoteAssistantId || !bucket.streamingAssistant?.schedulerBackground) return false;
     const session = bucket.piSession, execution = bucket.desktopExecution;
     return interjectHostNotification(session, delivery,
       () => bucket.busy && bucket.piSession === session && bucket.desktopExecution === execution, (summary, id) => {
@@ -219,7 +220,7 @@ export class Orchestrator implements OrchestratorHost {
 
   getHistory(workspaceId = this.workspaceId): ChatMessage[] {
     eventBus.flushPendingTokens(this, workspaceId, true);
-    return this.ensureBucket(workspaceId).display;
+    return this.ensureBucket(workspaceId).display.map(schedulerHistoryMessage);
   }
 
   openHistorySearch(workspaceId: string): SearchCursor {
@@ -241,7 +242,7 @@ export class Orchestrator implements OrchestratorHost {
     else {
       const messages = bucket.display;
       const {start,end} = resolveChatHistoryWindow(messages,before,limit,targetMessageId);
-      page = {messages:messages.slice(start,end),before:start,total:messages.length,hasEarlier:start>0};
+      page = { messages: messages.slice(start, end).map(schedulerHistoryMessage), before: start, total: messages.length, hasEarlier: start > 0 };
     }
     const eventSeq = eventBus.liveSequenceFor(this,workspaceId);
     return {...page,...(eventSeq !== undefined ? {eventSeq} : {})};
@@ -386,7 +387,7 @@ export class Orchestrator implements OrchestratorHost {
     images?: ChatImageAttachment[],
     opts?: SchedulerSendOptions
   ): Promise<void> {
-    await trackSchedulerWork(this, () => sendPipeline.send(this, text, workspaceId, images, opts));
+    await runOutsideAgentScope(() => trackSchedulerWork(this, () => sendPipeline.send(this, text, workspaceId, images, opts)));
   }
 
   sendWorkbenchRemote(text: string, workspaceId: string, requestId: string, signal: AbortSignal, isCurrent: () => boolean, remoteScope?: string) {

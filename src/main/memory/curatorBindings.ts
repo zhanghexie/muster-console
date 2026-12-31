@@ -10,7 +10,7 @@ import {MemoryCuratorRuntime} from './curator/runtime';
 import {curatorSourceInformation} from './curator/queue';
 import {getMemoryService} from './serviceRef';
 import {setMemoryCandidateSink} from './curatorRef';
-import {currentAgentSessionId,currentAgentWorkspaceId,isSchedulerInvocation,runOutsideAgentScope} from '../agent/agentScope';
+import {currentPrincipal,runOutsideAgentScope} from '../agent/agentScope';
 import {currentTurnUserText,currentMemoryTurn} from '../agent/turnScope';
 import {stripAnsiForDisplay as ansiStrip} from '../detect/stripAnsi';
 import {controlRootFor,defaultCwdFor,sourceRootsFor,requireWorkspace} from '../workspacePaths';
@@ -57,7 +57,8 @@ export function boundCuratorReferences(groups:CuratorReferences[],limit=12,maxCh
 /** Capture only the current turn. A candidate is never its own evidence. */
 export function bindCandidateEvidence(ctx:AppContext,workspaceId:string,candidate:MemoryCuratorCandidate):MemoryCuratorCandidate {
   const rawUser=safe(currentTurnUserText()??candidate.userText??candidate.sourceText);
-  const sessionId=currentAgentSessionId();
+  const principal=currentPrincipal();
+  const sessionId=principal.kind==='worker'?principal.sessionId:undefined;
   const chunks:string[]=[];
   const observations:MemoryCuratorCandidate['evidence']=[];
   const addObservation=(id:string,name:string,status:string,output:string)=>{
@@ -83,7 +84,7 @@ export function bindCandidateEvidence(ctx:AppContext,workspaceId:string,candidat
       if(chunks.length>=8)break;
       addObservation(part.tool.id,part.tool.name,part.tool.status,part.tool.output??'');
     }
-  }else if(isSchedulerInvocation()){
+  }else if(principal.kind==='scheduler'){
     const message=ctx.orchestrator ? findLatestSchedulerMessage(ctx.orchestrator,workspaceId,m=>m.role==='assistant') : undefined;
     for(const call of candidate.correction?[...(message?.toolCalls??[])].reverse():message?.toolCalls??[]){
       if(call.name.startsWith('memory.')||call.name.startsWith('memory_')||call.status==='running'||/memory[._](?:note|remember|correct|correctionStatus)/i.test(call.arguments))continue;
@@ -214,8 +215,8 @@ export function memoryCurator(ctx:AppContext,workspaceId:string):MemoryCuratorRu
 export function bindMemoryCurator(ctx:AppContext):void {
   const svc=getMemoryService();if(!svc)return;
   setMemoryCandidateSink(svc,(root,candidate)=>{
-    const sessionId=currentAgentSessionId();
-    const workspaceId=sessionId?ctx.sessions.get(sessionId)?.workspaceId:currentAgentWorkspaceId();
+    const principal=currentPrincipal();
+    const workspaceId=principal.kind==='worker'?ctx.sessions.get(principal.sessionId)?.workspaceId:principal.workspaceId;
     if(!workspaceId)throw new Error('候选缺少宿主绑定的工作区身份');
     const workspace=requireWorkspace(ctx.config.get(),workspaceId);
     if(pathKey(controlRootFor(workspace))!==pathKey(root))throw new Error('记忆候选越过当前工作区');

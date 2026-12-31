@@ -1,5 +1,5 @@
 import type { AppContext } from '../../context';
-import { currentAgentSessionId, isSchedulerInvocation } from '../../agent/agentScope';
+import { currentAgentSessionId, currentPrincipal } from '../../agent/agentScope';
 import { requestRendererOnce } from '../../ipc/rendererRequest';
 import type { PanelSnapshot, PanelSnapshotResponse } from '../../../shared/panelState';
 import type { PanelAxisFocusResponse, PanelCenterCloseResponse, PanelCenterFocusResponse, PanelCloseResponse, PanelFocusResponse, PanelOpenContent, PanelOpenResponse, PanelRightLayoutResponse, PanelSplitResponse } from '../../../shared/panelState';
@@ -188,9 +188,10 @@ function requestPanelOpen(win: BrowserWindow, workspaceId: string, rootsRevision
 
 /** Internal read-only bridge. Tool projection and mutation actions are not registered yet. */
 export async function readPanelSnapshot(ctx: AppContext, signal?: AbortSignal): Promise<PanelSnapshotResponse> {
-  const actorId = currentAgentSessionId();
+  const principal = currentPrincipal();
+  const actorId = principal.kind === 'worker' ? principal.sessionId : undefined;
   const session = actorId ? ctx.sessions.get(actorId) : undefined;
-  const workspaceId = isSchedulerInvocation() ? ctx.resolveBubbleWorkspaceId() :
+  const workspaceId = principal.kind === 'scheduler' ? principal.workspaceId :
     session && !session.archived ? session.workspaceId : undefined;
   if (!workspaceId) throw new Error('Panel snapshot requires an authenticated workspace');
   const scope = uploadScope(ctx, workspaceId, 'Panel snapshot');

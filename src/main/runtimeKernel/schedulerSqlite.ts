@@ -5,7 +5,10 @@ import { sqliteFilePath } from '../sqliteFilePath';
 import { applySchedulerDisplayEdit, type SchedulerDisplayEdit } from './schedulerDisplayEdit';
 import { userDataStorage } from './storageRootResolver';
 import { resolveChatHistoryBounds } from '../../shared/chatHistory';
-import { isLegacyMailboxReply, isSchedulerBackgroundMessage, projectSchedulerForegroundMessage, schedulerConversationMessage, type SchedulerHistoryScope } from '../../shared/schedulerForeground';
+import {
+  isLegacyMailboxReply, isSchedulerBackgroundMessage, projectSchedulerForegroundMessage,
+  schedulerConversationMessage, schedulerHistoryMessage, schedulerStoredMessage, type SchedulerHistoryScope
+} from '../../shared/schedulerForeground';
 import type { ArchivedToolCallSummary, ChatDisplayPart, ChatMessage, ToolCallRecord } from '../../shared/types';
 
 export interface SchedulerHarnessCheckpoint {
@@ -373,7 +376,7 @@ export class SchedulerSqliteStore {
       }
       const fixed = new Map<string, number>();
       for (const { message, index } of edit.upsert ?? []) {
-        updates.set(message.id, schedulerConversationMessage(message));
+        updates.set(message.id, schedulerStoredMessage(message));
         const row = ordinalOf.get(message.id);
         if (row && !removed.has(message.id)) fixed.set(message.id, Number(row.ordinal));
         else if (index !== undefined) start = Math.min(start, Math.max(0, Math.trunc(index) || 0));
@@ -618,7 +621,7 @@ export class SchedulerSqliteStore {
         return card;
       }
       const message = restoreMessage(row, partStmt.all(row.id) as StoredPart[], toolStmt.all(row.id) as StoredTool[], meta);
-      return foreground ? schedulerConversationMessage(message) : message;
+      return foreground ? schedulerConversationMessage(message) : schedulerHistoryMessage(message);
     });
   }
 

@@ -91,4 +91,21 @@ describe('扩展 caps 压过运行时权限选项', () => {
     await waitFor(() => expect(mock.mockOf('sessions.list')).toHaveBeenCalled());
     await waitFor(() => expect(container.querySelector('.agent-mode-chip')).toBeNull(), { timeout: 1500 });
   });
+
+  it('跨设备任务在发送栏显示执行设备，隐藏本机的模型、权限和附件操作', async () => {
+    const mock = currentApiMock();
+    const label = 'studio.example:2222';
+    mock.override('sessions.list', async () => ({ sessions: [{ id: 'ext-1', name: 'Device task', runtime: 'pi',
+      type: 'terminal', cwd: '/project', createdAt: 0, configurePermissions: true,
+      deviceExecution: { label, job: 'ext-1', profileId: 'device', base: 'a', source: 'a', checkout: 'b' }
+    }], activeId: 'ext-1' }));
+    const surface = makeExtensionSurface();
+    const { container, findByText } = render(<StoreProvider>
+      <ChatSurfaceView surface={{ ...surface, caps: { ...surface.caps, modeOrder: ['default'], images: true } }} workspaceId="ws-ext" />
+    </StoreProvider>);
+    expect(await findByText('执行设备 · ' + label)).toBeTruthy();
+    expect(container.querySelector('[aria-placeholder="向执行设备发送文字…"]')).toBeTruthy();
+    expect(container.querySelector('.agent-composer-model-trigger, .agent-mode-chip, .composer-plus-wrap')).toBeNull();
+    expect(container.querySelector('.composer-send-actions')).toBeTruthy();
+  });
 });

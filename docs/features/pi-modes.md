@@ -2,7 +2,7 @@
 
 ## 功能职责
 
-内置 MetaAgent Core（内部兼容 ID `pi`）的**自定义模式**体系——Pi SDK 侧模式能力，**全量覆盖 pi 的可定制挂载点**（persona/工具面/思考档/模型/守卫/回合注入/输入变换/上下文瘦身/自定义扩展/主题/模型循环/pi settings 透传等 22 个维度；背景与取舍见 docs/research/dsh-replace-pi-research.md 与 pi-hooks-inventory.md）：
+内置 MetaAgent Core（内部兼容 ID `pi`）的**自定义模式**体系——Pi SDK 侧模式能力，**全量覆盖 pi 的可定制挂载点**（persona/工具面/思考档/模型/守卫/回合注入/输入变换/上下文瘦身/自定义扩展/主题/模型循环/pi settings 透传等 22 个维度）：
 
 - 发起对话**之前**可为 Pi 会话选一个模式；产生内容后锁定（与 DSH preset 同款空白期语义）。
 - 内置 **创造模式**（id `creator`）：选中后会话带创作引导 persona 与 `modes.*` 宿主工具，agent 在对话里帮用户创作新模式；**落盘即可选**（模式菜单下次打开即见）。

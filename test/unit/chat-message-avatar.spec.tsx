@@ -55,7 +55,7 @@ const workerCtx: ChatAvatarContext = {
 };
 
 describe('各类型头像渲染', () => {
-  it('邮箱提醒经过 GUI 历史映射仍为宿主身份，正文用普通字号且无用户头像', () => {
+  it('邮箱提醒经过 GUI 历史映射仍为宿主身份，点头像图标展开原文且不解析为标题', () => {
     const stored = JSON.parse(JSON.stringify(createGuiUserMessage({ id: 'mail-wake', ts: 1,
       host: true, text: '【宿主收信提醒】邮箱收到 12 封新信。请主动收信。' })));
     const display = toDisplayMessage(stored);
@@ -64,8 +64,10 @@ describe('各类型头像渲染', () => {
     expect(container.querySelector('.chat-msg')?.classList.contains('is-host')).toBe(true);
     expect(container.querySelector('.chat-msg-avatar')?.getAttribute('data-avatar-sender')).toBe('host');
     expect(container.querySelector('.chat-msg')?.classList.contains('user')).toBe(false);
+    expect(container.querySelector('.chat-text')).toBeNull();
+    fireEvent.click(screen.getByRole('img', { name: '宿主' }).querySelector('svg')!);
+    expect(container.querySelector('.chat-text')?.textContent).toBe(display.content);
     expect(container.querySelectorAll('h1,h2,h3,h4,h5,h6')).toHaveLength(0);
-    expect(container.textContent).toContain('宿主');
   });
   it('普通跨会话留言及异常包装不能把整段正文渲染成 Setext 标题', () => {
     const identity = { fromSessionId: 'child', fromSessionName: '像素 · 验证', text: '最小验证完成：17×23=391。' };
@@ -124,14 +126,17 @@ describe('各类型头像渲染', () => {
     expect(av?.getAttribute('title')).toBe('我');
   });
 
-  it('宿主 → 方印「宿主」', () => {
+  it('宿主用带名称的图标头像，头像内不挤入文字或用户图片', () => {
     const { container } = render(
       <ChatMessageView message={msg({ role: 'user', host: true, content: '【编排】' })} />
     );
-    const av = container.querySelector('.chat-msg-avatar');
-    expect(av?.getAttribute('data-avatar-sender')).toBe('host');
-    expect(av?.classList.contains('is-squircle')).toBe(true);
-    expect(screen.getByText('宿主')).toBeTruthy();
+    const av = screen.getByRole('img', { name: '宿主' });
+    expect(av.getAttribute('data-avatar-sender')).toBe('host');
+    expect(av.getAttribute('data-avatar-face')).toBe('icon');
+    expect(av.classList.contains('is-squircle')).toBe(true);
+    expect(av.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
+    expect(av.querySelector('img, .chat-msg-avatar-glyph')).toBeNull();
+    expect(av.textContent).toBe('');
     expect(container.querySelector('.chat-msg')?.classList.contains('is-host')).toBe(true);
     expect(container.querySelector('.chat-msg')?.classList.contains('is-left-aligned')).toBe(true);
     expect(container.querySelector('.chat-msg')?.classList.contains('user')).toBe(false);
@@ -141,7 +146,7 @@ describe('各类型头像渲染', () => {
     ['用户', {}],
     ['宿主', { host: true }],
     ['调度注入', { source: 'scheduler' as const }]
-  ])('%s 的时间仅放在气泡下方的共用悬浮栏', (_sender, identity) => {
+  ])('%s 的时间仅放在共用悬浮栏', (_sender, identity) => {
     const { container } = render(
       <ChatMessageView
         message={msg({ role: 'user', content: '通知', ...identity })}
@@ -409,7 +414,7 @@ describe('头像悬浮名字气泡', () => {
       </>
     );
     const av = container.querySelector('.chat-msg-avatar')!;
-    fireEvent.mouseOver(av);
+    fireEvent.mouseOver(av.querySelector('svg')!);
     expect(document.querySelector('.app-tooltip')).toBeNull();
     act(() => {
       vi.advanceTimersByTime(350);
@@ -417,6 +422,7 @@ describe('头像悬浮名字气泡', () => {
     const tip = document.querySelector('.app-tooltip');
     expect(tip?.classList.contains('mp-pop')).toBe(true);
     expect(tip?.textContent).toBe('宿主');
+    expect(screen.getByRole('img', { name: '宿主' })).toBe(av);
   });
 });
 
@@ -460,7 +466,8 @@ describe('连续消息头像省略', () => {
         msg({ id: 'a', role: 'assistant', content: '回复', createdAt: 10_000 }),
         msg({ id: 'next', role: 'assistant', content: '补充', createdAt: 11_000 }),
         msg({ id: 's', role: 'user', source: 'scheduler', content: '派发', createdAt: 12_000 }),
-        msg({ id: 'h', role: 'user', host: true, content: '通知', createdAt: 13_000 })
+        msg({ id: 'h', role: 'user', host: true, content: '通知', createdAt: 13_000 }),
+        msg({ id: 'h2', role: 'user', host: true, content: '补充通知', createdAt: 14_000 })
       ]}/>);
     expect(container.querySelector('[data-mid="a"] .chat-msg-avatar')?.textContent).toBe('🚀');
     expect(container.querySelector('[data-mid="next"] .chat-msg-avatar')?.getAttribute('data-avatar-omitted')).toBe('1');
@@ -470,7 +477,11 @@ describe('连续消息头像省略', () => {
     expect(scheduler?.textContent).toBe('🚀');
     expect(container.querySelector('[data-mid="s"] .chat-msg')?.classList.contains('is-left-aligned')).toBe(true);
     expect(container.querySelector('[data-mid="h"] .chat-msg')?.classList.contains('is-left-aligned')).toBe(true);
-    expect(container.querySelector('[data-mid="h"] .chat-msg-avatar')?.textContent).toBe('宿主');
+    expect(container.querySelector('[data-mid="h"] .chat-msg-avatar svg')).not.toBeNull();
+    const omitted = container.querySelector('[data-mid="h2"] .chat-msg-avatar')!;
+    expect(omitted.getAttribute('aria-hidden')).toBe('true');
+    expect(omitted.matches('[title], [aria-label], [role]')).toBe(false);
+    expect(omitted.childElementCount).toBe(0);
   });
 });
 

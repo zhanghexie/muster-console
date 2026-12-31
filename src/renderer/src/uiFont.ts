@@ -1,8 +1,8 @@
 /**
- * 界面字体设置（渲染层）：locale / panelGlow / userAvatar 同款三段式。
+ * 界面字体设置（渲染层）。
  * 1. 模块态默认 OPPO Sans + 标准档（与 AppConfig 缺省、base.css 默认值一致）；
  * 2. main.tsx 启动时 initUiFont()：config.get() 校正；
- * 3. 设置「外观 → 字体」切换走 setUiFont()（本地立即生效 + config:update 落盘）。
+ * 3. 设置「通用 → 字体」切换走 setUiFont()（本地立即生效 + config:update 落盘）。
  * 生效机制：:root 内联 CSS 变量覆盖（--font-sans / --font-mono / 七个 --font-* 字阶），
  * 与 applyTheme 同通道；标准档/默认字体 = removeProperty 回落 CSS 默认（单源在 base.css）。
  */
@@ -109,12 +109,12 @@ function apply(next: UiFontState): void {
   if (changed) for (const fn of listeners) fn();
 }
 
-/** 设置「外观」页切换：本地立即生效 + 落盘（不随设置表单草稿回写） */
+/** 在「通用」页切换字体时立即应用并保存，独立于表单草稿。 */
 export function setUiFont(next: UiFontState): void {
   apply(next);
   try {
     void window.api.config.update({ uiFont: next.font, uiFontScale: next.scale }).catch(() => {
-      /* 落盘失败保持本地态（与 panelGlow 同口径） */
+      /* 保存失败时保留本次本地选择 */
     });
   } catch {
     /* 单测 / 主进程不可达 */

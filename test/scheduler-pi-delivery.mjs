@@ -42,7 +42,10 @@ const validation = path.join(compiled, 'main/capabilities/validateArguments.mjs'
 if (fs.existsSync(validation)) fs.writeFileSync(validation, fs.readFileSync(validation, 'utf8').replace(
   '@earendil-works/pi-ai/utils/validation', pathToFileURL(path.join(root, 'node_modules/@earendil-works/pi-ai/dist/utils/validation.js')).href));
 
-const { executeTool, serializeModelToolResult, serializeResult } = await import(pathToFileURL(executorOut));
+const { executeTool: executeBoundTool, serializeModelToolResult, serializeResult } = await import(pathToFileURL(executorOut));
+const { runAsSchedulerTool } = await import(pathToFileURL(compile('main/agent/agentScope.ts')));
+const executeTool = (context, name, json, options = {}) =>
+  runAsSchedulerTool(execution => executeBoundTool(context, name, json, { execution }), options);
 const { executeProjectedScheduler } = await import(pathToFileURL(compile('main/capabilities/projectedScheduler.ts')));
 const { schedulerProjectedCatalog } = await import(pathToFileURL(compile('main/capabilities/catalog/projectedCatalog.ts')));
 const { resolveToolCallArgs } = await import(pathToFileURL(compile('main/capabilities/catalog.ts')));
@@ -377,7 +380,8 @@ try {
   assert.deepEqual(JSON.parse(serializeModelToolResult({ ok: false, error: errorText }, 'host.sessions.update', updateArgs)),
     { ok: false, cancelled: false, error: errorText }, 'untrusted JSON-shaped error strings are never parsed');
   globalThis.__browserShot = { ok: true, path: file, previewPath: file, note: 'keep warning' };
-  const ctx = { sessions: { get: () => ({ name: 'Worker', workspaceId: 'w' }) } };
+  const worker = { name: 'Worker', workspaceId: 'w' };
+  const ctx = { sessions: { get: () => worker, peek: () => worker, sessionScopeToken: () => worker } };
   const shot = { action: 'screenshot', params: { tabId: 'tab' } };
   const expectedShot = { ok: true, path: file, note: 'keep warning' };
   const output = await executeSchedulerPiTool({

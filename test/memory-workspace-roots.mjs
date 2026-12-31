@@ -32,7 +32,7 @@ try {
   stub('main/memory/knowledgeTools.ts', 'export function correctKnowledge(){throw Error("unused")} export function noteKnowledge(svc,root,text,scope,keys) { globalThis.memoryRootFixture.calls.push(["note",root,scope,keys]); return {queued:false}; } export function rememberKnowledge(svc,root,text,call,scope,keys) { globalThis.memoryRootFixture.calls.push(["remember",root,scope,keys]); return {results:[]}; }');
   stub('main/git/identity.ts', 'export async function readGitIdentity(root) { return {root,branch:"main"}; }');
   stub('main/memory/intentTool.ts', 'export function runIntentTool(db, args) { globalThis.memoryRootFixture.calls.push(["intent", db.root, args]); }');
-  stub('main/agent/agentScope.ts', 'export function currentAgentSessionId(){return undefined;} export function isSchedulerInvocation() { return true; } export function currentAgentWorkspaceId(){return globalThis.memoryRootFixture.workspaceId;}');
+  stub('main/agent/agentScope.ts', 'export function currentAgentSessionId(){return undefined;} export function currentPrincipal(){return {kind:"scheduler",workspaceId:globalThis.memoryRootFixture.workspaceId};}');
   const calls = [];
   globalThis.memoryRootFixture = { calls, workspaceId:'ws', service: { queryKnowledge: async (root,query) => { calls.push(['search', root,query]); return []; },knowledge:root=>({integrityIssues:()=>[],policyAllows:()=>true,list:()=>{calls.push(['list',root]);return {records:[]};}}),
     init: root => ({ root }) } };

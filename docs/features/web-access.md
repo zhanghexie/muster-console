@@ -11,7 +11,7 @@ HTTP+WebSocket 网关：浏览器打开网页后拿到与桌面壳等价的 `win
 
 设置、Git、文件面板等使用相同的业务通道，桌面专用操作由主进程权限策略限制。另一台桌面端可通过 [SSH 工作区](ssh-workspaces.md) 连接远端回环上的本网关。SSH 窗口的临时标记带 `ssh.` 前缀，只重试当前端口，忽略保存的开发网关地址和 7950 回退。网页端隐藏 SSH 管理入口，主进程拒绝来自网页的 `sshWorkspace:*` 调用，事件中继也不会转发本机连接状态。
 
-网关允许 IPv4 回环连接且启用 SSH 自动发现时，`SshRegistration` 在系统账号主目录发布独立的实例授权。只有来自回环、没有 Origin 且提供匹配 Bearer 头的 `/ws`、`/media/ws/` 和 `/media/ext/` 请求可用它认证。该授权不能加载网页入口，不能用查询参数或 Cookie 传递。自动连接沿用 Web 工作台权限，额外拒绝 `webAccess:*` 以免返回长期网址和 Hook 凭据。手动网址兼容路径仍按网页 Token 鉴权。所有 SSH 窗口都隐藏远程访问凭据设置。
+网关允许 IPv4 回环连接且启用 SSH 自动发现时，`SshRegistration` 在系统账号主目录发布独立的实例授权。只有来自回环、没有 Origin 且提供匹配 Bearer 头的 `/ws`、`/media/ws/`、`/media/ext/` 和 `POST /ssh-dispatch/v1` 请求可用它认证。最后一个端点经 SSH 转发处理[跨设备调度](device-dispatch.md)的固定命令，拒绝普通网页 Token，接单还需工作区授权。该授权不能加载网页入口，不能用查询参数或 Cookie 传递。自动连接沿用 Web 工作台权限，额外拒绝 `webAccess:*` 以免返回长期网址和 Hook 凭据。手动网址兼容路径仍按网页 Token 鉴权。所有 SSH 窗口都隐藏远程访问凭据设置。
 
 桌面 `sshWorkspace:hosting` 控制本机被发现，偏好 `sshDiscovery` 随 `web-access.json` 其他字段原子保存。关闭成功立即撤销登记，只断开通过发现授权建立的连接。网页 Token 成功轮换时同步替换登记并撤销所有旧连接，轮换写盘失败则维持旧状态。停止接入时撤销登记，应用异常退出后残留的旧文件无法在下一次运行时认证。
 
@@ -47,7 +47,6 @@ HTTP+WebSocket 网关：浏览器打开网页后拿到与桌面壳等价的 `win
 | `test/e2e/web-extension-panel.spec.ts` | 独立 Electron 沙箱与 Chromium 验证工作日报资源、待办交互、跨面板事件、重载、重连与关闭 |
 | `test/ws-protocol.mjs` | 纯函数：心跳/caps/outbox/token/候选地址 |
 | `test/web-api-packing.mjs` | 纯函数：ARG_PACKERS 字段矩阵 |
-| `docs/plans/implemented/web-access-plan.md` | 实施设计（架构决策与理由） |
 
 ## 数据流 / 通道
 
@@ -81,6 +80,8 @@ HTTP+WebSocket 网关：浏览器打开网页后拿到与桌面壳等价的 `win
 R1，审计 2026-10-02），解码后的类型化分支才执行带鉴权/owner 语义的分派；message 回调带局部
 失败收尾（意外异常记日志并释放该连接，不透传全局）。已被吊销（token 轮换后 close 在途）或已断开
 的连接不再受理任何帧。
+
+主进程在交付恢复前通过 `WebAccessServer.prepareMobile` 读取手机配对。该步骤按 `MUSTER_WEB=0` 和平台支持情况跳过，不启动网络服务。HTTP 监听成功后才启动配对信令。手机断开连接取消尚未受理的请求，已受理的调度派单沿用原配对的有效期。撤销操作在凭据写入成功后关闭该配对的调度授权。
 
 原生 App 的局域网信令使用同一个 HTTP 监听器。安装版在首次生成二维码或已有手机配对时自动启用官方公网信令。配对短码包含一条信令地址、配对标识和一次性令牌。信令传输 HMAC 证明，桌面确认后经已认证的 WebRTC DataChannel 下发长期授权。`mobileRemote:` 的配对管理和公网信令配置 IPC 只接收桌面工作台主框架请求，网页 Token、Cookie 和 WS 都不能授权这些操作。配对凭据文件无法读取时，桌面显示原生 App 的错误原因，浏览器网关仍可使用。 [手机 App 扫码配对](muster-mobile-app.md#扫码配对)
 

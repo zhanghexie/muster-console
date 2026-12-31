@@ -1,6 +1,6 @@
 import { normalizeMailboxOffsets } from '../../shared/sessionToolArgs';
 import type { AppContext } from '../context';
-import { currentAgentWorkspaceId, isSchedulerInvocation } from '../agent/agentScope';
+import { currentExecution, currentPrincipal, schedulerOrigin } from '../agent/agentScope';
 import { currentDeliveryTurn, deliveryDigest } from '../agent/orchestrator/deliveryOrigin';
 import { versionedDelivery } from '../../shared/workerDelivery';
 import { isBoundDeliveryReader } from '../tasks/deliveryRequirements';
@@ -35,17 +35,20 @@ export async function readMailbox(ctx: AppContext, args: ReadMailboxArgs,
   if ('watchSessionIds' in args) throw new Error('watchSessionIds is removed: waiting moved to host.waitFor({condition, note, priority?}).');
   args = normalizeMailboxOffsets(args);
   if (signal?.aborted) throw new Error('收信已取消');
-  const scheduler = actor.hostView && isSchedulerInvocation();
+  const principal = currentPrincipal();
+  const scheduler = actor.hostView && principal.kind === 'scheduler';
   const id = scheduler ? `orchestrator:${actor.workspaceId}` : actor.id;
   const hostView = actor.hostView && !scheduler;
-  const workspace = currentAgentWorkspaceId() ?? actor.workspaceId;
+  const workspace = principal.workspaceId ?? actor.workspaceId;
+  const origin = scheduler ? schedulerOrigin(workspace) : undefined;
   const turn = actor.hostView ? currentDeliveryTurn(workspace) : undefined;
   const call = actor.hostView ? currentToolInvocation() : undefined;
-  const remote = turn?.remote || call?.remote;
-  const deliveryScope = remote ? (turn ?? call)?.remoteScope : undefined;
+  const remote = origin?.remote || call?.remote;
+  const deliveryScope = remote ? origin?.remoteScope : undefined;
   const worker = !actor.hostView ? ctx.sessions?.peek?.(id) : undefined;
   const delegation = versionedDelivery(worker);
   const authorize = () => {
+    currentExecution();
     if (signal?.aborted) throw new Error('收信已取消');
     // A different /bind chat with the same Worker must not gain the original conversation's mailbox.
     if (worker && delegation?.origin.remote && (!isBoundDeliveryReader(ctx, worker) ||
@@ -60,7 +63,7 @@ export async function readMailbox(ctx: AppContext, args: ReadMailboxArgs,
   };
   authorize();
   const cursorOwner = remote ? deliveryDigest(['remote-mail-v1', id, deliveryScope,
-    (turn ?? call)?.schedulerSessionId]) : delegation?.origin.remote ?
+    origin?.schedulerSessionId]) : delegation?.origin.remote ?
     deliveryDigest(['remote-worker-mail-v1', id, delegation.origin.remoteScope, delegation.origin.inputId]) : undefined;
   const snapshot = (positions?: Record<string, number>) => mailboxStores(ctx, hostView ? actor.workspaceId : args.mailboxWorkspaceId)
     .filter(w => (!args.mailboxWorkspaceId || w.workspaceId === args.mailboxWorkspaceId) &&

@@ -76,7 +76,7 @@ export class SshRegistration {
 
   get active(): boolean { return this.ticket !== undefined; }
 
-  /** Invoked only for /ws and protected media. No query/cookie authentication. */
+  /** Only the SSH workbench, protected media and scoped device requests. No query/cookie authentication. */
   accepts(req: IncomingMessage): boolean {
     if (!this.ticket || req.headers.origin !== undefined) return false;
     const peer = req.socket.remoteAddress;

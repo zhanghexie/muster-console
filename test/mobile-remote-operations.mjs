@@ -11,6 +11,7 @@ const Module = require('node:module');
 const originalLoad = Module._load;
 const previousExtension = require.extensions['.ts'];
 let createMobileOperations;
+let MobileSchedulerGrants;
 let persistGuiEntry;
 let mobileSignalEndpoints;
 let isWebIpcAllowed;
@@ -60,6 +61,7 @@ try {
     return originalLoad.call(this, request, parent, isMain);
   };
   ({ createMobileOperations } = require('../src/main/mobileRemote/operations.ts'));
+  ({ MobileSchedulerGrants } = require('../src/main/mobileRemote/schedulerGrants.ts'));
   ({ persistEntry: persistGuiEntry } = require('../src/main/agentSession/host/base.ts'));
   ({ mobileSignalEndpoints } = require('../src/main/mobileRemote/endpoints.ts'));
   ({ isWebIpcAllowed } = require('../src/main/ipc/accessPolicy.ts'));
@@ -146,7 +148,8 @@ function fixtures() {
   };
   const selectedSchedulerModels = new Map();
   const scheduler = {
-    buckets: new Map(Object.entries(schedulerMessages).map(([id, display]) => [id, { display }])),
+    buckets: new Map(Object.entries(schedulerMessages).map(([id, display]) => [id, { display, schedulerSession: { sessionId: id } }])),
+    ensureBucket(id) { return this.buckets.get(id); },
     files: new Map([['a', 'session-a'], ['b', 'session-b']]),
     getHistoryRange: (id, before, n, exact) => page(schedulerMessages[id], before, n, exact),
     getHumanWait: id => id === 'b' && question.status === 'pending' ? { questionId: question.questionId, since: 140 } : null,
@@ -208,7 +211,13 @@ function fixtures() {
     pty: { getBufferTail: () => '\u001b[32mBuild completed\u001b[0m' },
     deliverMail: async args => { calls.push(['mail', args]); return { stored: true }; }
   };
-  return { ctx, scheduler, schedulerMessages, guiMessages, workspaces, approval, calls, dispatch: createMobileOperations(ctx).dispatch };
+  const grants = new MobileSchedulerGrants('host');
+  grants.register({ id: 'phone', secret: '1'.repeat(64) });
+  const reconnect = () => {
+    const operations = createMobileOperations(ctx);
+    return (request, signal, files) => operations.dispatch(request, signal, files, grants.forDevice('phone'));
+  };
+  return { ctx, scheduler, schedulerMessages, guiMessages, workspaces, approval, calls, grants, reconnect, dispatch: reconnect() };
 }
 
 test('snapshots combine actual scheduler contacts with visible top-level board sessions', async () => {
@@ -976,8 +985,40 @@ test('pairing advertises the bound network and is unavailable through web IPC', 
   }
 });
 
+test('only the native pairing can authorize scheduler tools after receipt, regardless of connection lifetime', async () => {
+  const { ctx, grants, dispatch, calls, scheduler } = fixtures();
+  const input = { id: 'one', type: 'send', target: agent, text: 'delegate' };
+  const grant = grants.forDevice('phone');
+  failed(await createMobileOperations(ctx).dispatch({ ...input, remoteScope: grant.remoteScope, grant }), 'denied');
+  const disconnected = new AbortController();
+  disconnected.abort();
+  failed(await dispatch(input, disconnected.signal), 'denied');
+  assert.equal(calls.length, 0);
+
+  const transport = new AbortController();
+  success(await dispatch(input, transport.signal), 'receipt');
+  const turn = calls[0][3].workbenchRemote;
+  assert.equal(turn.remoteScope, grant.remoteScope);
+  assert.equal(turn.signal, grant.signal);
+  assert.notEqual(turn.signal, transport.signal);
+  transport.abort();
+  assert.equal(turn.signal.aborted, false);
+  assert.equal(!!grants.signalFor(turn.remoteScope), true);
+
+  scheduler.send = async (_text, id, _images, options) => {
+    scheduler.buckets.get(id).schedulerSession = { sessionId: 'another-branch' };
+    assert.equal(options.beforeStart(), false);
+    options.onSkipped();
+  };
+  failed(await dispatch({ ...input, id: 'two' }), 'not_found');
+  grants.revoke('phone');
+  assert.equal(turn.signal.aborted, true);
+  assert.equal(!!grants.signalFor(turn.remoteScope), false);
+  failed(await createMobileOperations(ctx).dispatch(input, undefined, [], grant), 'denied');
+});
+
 test('scheduler sends route by supplied workspace, queue status is explicit and a duplicate admits at most one turn', async () => {
-  const { dispatch, scheduler, calls, ctx, schedulerMessages } = fixtures();
+  const { dispatch, scheduler, calls, reconnect, schedulerMessages } = fixtures();
   const send = { id: 'phone-a-send', type: 'send', target: agent, text: '/clear' };
   const [first, duplicate] = await Promise.all([dispatch(send), dispatch(send)]);
   assert.deepEqual(first, duplicate);
@@ -988,19 +1029,19 @@ test('scheduler sends route by supplied workspace, queue status is explicit and 
   assert.ok(calls[0][3].workbenchRemote.assistantId);
   failed(await dispatch({ ...send, text: 'Changed content' }), 'bad_request');
   // A recreated operation registry simulates a reconnect or restart with durable scheduler history.
-  success(await createMobileOperations(ctx).dispatch(send), 'receipt');
+  success(await reconnect()(send), 'receipt');
   assert.equal(calls.length, 1);
   scheduler.isBusy = () => true;
   const queued = { ...send, id: 'second-message' };
   assert.equal(success(await dispatch(queued), 'receipt').queued, true);
-  assert.equal(success(await createMobileOperations(ctx).dispatch(queued), 'receipt').queued, true);
+  assert.equal(success(await reconnect()(queued), 'receipt').queued, true);
   assert.equal(calls.length, 2);
   const read = { id: 'read-queue', type: 'thread', target: agent };
   const latest = success(await dispatch(read), 'thread');
   assert.equal(latest.queuedCount, 1);
   assert.equal((await dispatch({ ...read, before: 2 })).data.queuedCount, undefined);
   schedulerMessages.b.at(-1).queued = false;
-  assert.equal(success(await createMobileOperations(ctx).dispatch(queued), 'receipt').queued, undefined);
+  assert.equal(success(await reconnect()(queued), 'receipt').queued, undefined);
   assert.equal(success(await dispatch({ ...read, revision: latest.revision }), 'thread').queuedCount, 0);
   scheduler.isBusy = () => false;
   scheduler.send = async (_text, id, _images, options) => {
@@ -1060,7 +1101,7 @@ test('mobile models use only the selected target’s visible catalog and the hos
 });
 
 test('attachment-only turns use scheduler and GUI scope, hide host paths and do not resnapshot on retry', async () => {
-  const { ctx, dispatch, calls } = fixtures();
+  const { ctx, dispatch, calls, reconnect } = fixtures();
   const files = [
     { id: 'photo', name: 'photo.png', mimeType: 'image/png', bytes: samplePng },
     { id: 'note', name: '电话确认.txt', mimeType: 'text/plain', bytes: Buffer.from('Sent from the phone.'), sourcePath: '/must/not/be/read' }
@@ -1076,12 +1117,12 @@ test('attachment-only turns use scheduler and GUI scope, hide host paths and do 
   const namesIn = scope => fs.readdirSync(attachmentDir(attachmentHost, scope)).sort();
   const schedulerAssets = namesIn('scheduler:b');
   assert.equal(schedulerAssets.length, 2);
-  const repeated = createMobileOperations(ctx).dispatch;
+  const repeated = reconnect();
   success(await repeated(send, undefined, files), 'receipt');
   const changed = Buffer.from(files[1].bytes);
   changed[0] ^= 1;
   const changedBytes = [files[0], { ...files[1], bytes: changed }];
-  failed(await createMobileOperations(ctx).dispatch(send, undefined, changedBytes), 'bad_request');
+  failed(await reconnect()(send, undefined, changedBytes), 'bad_request');
   assert.equal(calls.length, 1);
   assert.deepEqual(namesIn('scheduler:b'), schedulerAssets);
   const data = success(await dispatch({ id: 'attachment-history', type: 'thread', target: agent }), 'thread');

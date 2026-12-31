@@ -26,7 +26,7 @@ import {
 } from '../turnRetry';
 import { locateAbortedTurn } from '../../../shared/chatTurnRail';
 import { getModeController } from '../providers/modeExtension';
-import { runAsAgentWorkspace, runWithSchedulerDesktopTurnSource } from '../agentScope';
+import { runAsAgentWorkspace, runOutsideAgentScope, runWithSchedulerDesktopTurnSource } from '../agentScope';
 import { composeReadPathTurnText } from './memoryInjection';
 import { DeliveryDeltaTurn } from './deliveryDelta';
 import { clearRecall, finishRecall, piRecallSnapshot } from '../../memory/recallDedup';
@@ -42,7 +42,8 @@ import { schedulerIsClosing, trackSchedulerWork } from './lifecycle';
 import { hasWorkerModelMentions } from '../../../shared/workerModelMention';
 import { prepareWorkerModelMentions } from '../../tasks/workerRouting';
 import type { SchedulerWorkbenchRemoteTurn } from './internal';
-import { messagingAssistantIdForUserMessage } from '../../messaging/sessionAuthority';
+import { isMessagingAssistantMessageId, messagingAssistantIdForUserMessage } from '../../messaging/sessionAuthority';
+import { queuedInputDigest } from './workbenchRemote';
 
 /** 建 assistant 占位并执行回合（send / 排队续发共用） */
 export async function startTurn(
@@ -64,7 +65,8 @@ export async function startTurn(
     role: 'assistant',
     content: '',
     toolCalls: [],
-    ...((host || notification) && !workbenchRemote ? { schedulerBackground: true as const } : {}),
+    ...(host || notification ? { schedulerBackground: true as const } : {}),
+    ...(workbenchRemote?.source === 'wake' ? { schedulerRemoteWake: true as const } : {}),
     ...(host && !workbenchRemote && !notification && causationId ? { schedulerInputId: causationId } : {}),
     ...(notification ? { hostEvent: 'pending' as const } : {}),
     createdAt: Date.now()
@@ -104,6 +106,9 @@ export function retry(o: OrchestratorHost, wsId: string): { accepted: boolean; e
   if (failedIdx < 0) {
     return { accepted: false, error: t('没有可重试的失败回合') };
   }
+  if (display[failedIdx].schedulerRemoteWake || isMessagingAssistantMessageId(display[failedIdx].id)) {
+    return { accepted: false, error: t('远程请求无法从聊天记录恢复授权，请从原设备重新发送。') };
+  }
   if (display[failedIdx].hostEvent === 'pending') return { accepted: false, error: t('宿主事件尚未进入上下文，已保留在待投递队列') };
   const hostEvent = display[failedIdx].hostEvent === 'consumed';
   const background = !!display[failedIdx].schedulerBackground || hostEvent;
@@ -114,6 +119,9 @@ export function retry(o: OrchestratorHost, wsId: string): { accepted: boolean; e
     (m) => m.role === 'user' && !m.queued && (!inputId || m.id === inputId) && !!(m.host || m.schedulerBackground) === background
   );
   const text = hostEvent ? `${HOST_NOTIFICATION_TRIGGER}\n继续处理刚才未完成的宿主事件；使用已有事件上下文，先核对已完成的操作，避免重复副作用。只有有用结论或需要人介入才汇报。` : source?.content ?? '';
+  if (source && messagingAssistantIdForUserMessage(source.id)) {
+    return { accepted: false, error: t('远程请求无法从聊天记录恢复授权，请从原设备重新发送。') };
+  }
   const images = source?.images;
   if (!text && (!images || images.length === 0)) {
     return { accepted: false, error: t('找不到失败回合对应的用户消息') };
@@ -200,7 +208,7 @@ export function recallAborted(
 /** 执行一个回合（send / retry 共用）：占位 assistant 已入列。host=true 时为
  *  自治回合：不建用户消息证据面（B3 直写门 MAJOR-1，经 runPiProvider turnKind='host'）。 */
 function runTurn(...args: Parameters<typeof runTurnOwned>): Promise<void> {
-  return trackSchedulerWork(args[0], () => runTurnOwned(...args));
+  return runOutsideAgentScope(() => trackSchedulerWork(args[0], () => runTurnOwned(...args)));
 }
 
 async function runTurnOwned(
@@ -253,6 +261,15 @@ async function runTurnOwned(
   let deliveryDelta: DeliveryDeltaTurn | undefined;
   let finalSnapshot: ReturnType<typeof piRecallSnapshot>;
   let turnConfirmed = false;
+  // IM owns cancellation in sendWorkbenchRemote. A phone turn can start long
+  // after its transport disconnected, so the running turn owns this listener.
+  const pairing = workbenchRemote?.source !== 'channel' ? workbenchRemote?.signal : undefined;
+  const onRevoked = () => {
+    if (bucket.desktopExecution !== desktopExecution || bucket.streamingAssistant !== assistant) return;
+    assistant.aborted = true;
+    stop(o, wsId);
+  };
+  pairing?.addEventListener('abort', onRevoked, { once: true });
   try {
     if (workbenchRemote?.signal.aborted) { assistant.aborted = true; return; }
     if (bucket.harnessCleanupFailed) throw new Error(bucket.harnessCleanupFailed);
@@ -272,8 +289,8 @@ async function runTurnOwned(
     if (assistant.aborted || schedulerIsClosing(o)) return;
     const turnText = await composeReadPathTurnText(o.ctx, bucket, wsId, checkedText, host, assistant.id);
     if (assistant.aborted || schedulerIsClosing(o)) return;
-    // An external CLI run or a paired IM turn has no grant to a local branch's
-    // status digest. A restored IM input keeps its host-generated ID on retry.
+    // External CLI runs and remote turns (including paired phones and wakes)
+    // cannot consume a local branch's status digest.
     const local = !workbenchRemote && !messagingAssistantIdForUserMessage(cause) &&
       (!host || !!notification || cause.startsWith('mailbox-wake-'));
     const mailIds = local && host && cause.startsWith('mailbox-wake-')
@@ -357,6 +374,9 @@ async function runTurnOwned(
           return external ? runExternalHarness(o, bucket, external, { ...args, workspaceContext, inputId: causationId })
             : runPiProvider(args);
         }, { text: workbenchRemote ? text : args.originalUserText,
+              cause: { kind: host || notification ? 'wake' : workbenchRemote ? 'remote' : 'user', id: cause },
+              isCurrent: () => bucket.busy && bucket.desktopExecution === desktopExecution && !assistant.aborted &&
+                !bucket.streamingAssistant?.aborted && !schedulerIsClosing(o),
               remoteScope: workbenchRemote?.remoteScope, remoteSignal: workbenchRemote?.signal });
     }));
     if (returningToCore && !assistant.error && !assistant.aborted) {
@@ -393,6 +413,7 @@ async function runTurnOwned(
       toast: !assistant.schedulerBackground
     });
   } finally {
+    pairing?.removeEventListener('abort', onRevoked);
     deliveryDelta?.finish(turnConfirmed, finalSnapshot);
     if (bucket.desktopExecution === desktopExecution) {
       bucket.desktopExecution = undefined;
@@ -424,6 +445,7 @@ async function runTurnOwned(
       toolCallCount: finalAssistant.toolCalls?.length ?? 0
     });
     if (workbenchRemote || external) plan.retryDelayMs = null;
+    if (pairing?.aborted && bucket.queue.length) plan.drainQueue = true;
     if (finalAssistant.hostEvent === 'pending') plan.retryDelayMs = null; // Durable queue owns pre-consumption retry/backoff.
     if (assistant.schedulerBackground && bucket.queue.some(item => !item.host)) {
       plan.drainQueue = true;
@@ -537,13 +559,38 @@ export async function drainQueue(o: OrchestratorHost, bucket: WsAgentBucket, wsI
     return;
   }
   const qm = bucket.display.find((m) => m.id === next.id);
+  const assistantId = messagingAssistantIdForUserMessage(next.id);
+  let remoteTurn: SchedulerWorkbenchRemoteTurn | undefined;
+  if (assistantId || qm?.schedulerMobileProof !== undefined) {
+    const branch = bucket.schedulerSession?.sessionId;
+    const grant = assistantId && branch && qm?.queued && qm.schedulerMobileProof && !next.host && qm.content === next.text
+      ? o.ctx.webAccess?.restoreMobileSchedulerGrant(queuedInputDigest(wsId, branch, next.id, next.text, next.images), qm.schedulerMobileProof)
+      : undefined;
+    if (!grant || grant.signal.aborted || !assistantId) {
+      // Revoked, edited or legacy unbound input must never run as the desktop
+      // scheduler. Settle this row without a model call and let other senders run.
+      const now = Date.now();
+      const cancelled: ChatMessage = { id: assistantId ?? randomUUID(), role: 'assistant', content: '',
+        createdAt: now, finishedAt: now, aborted: true,
+        error: t('无法核对这条排队消息的手机配对或原文，未执行。请确认配对后重新发送。') };
+      const upsert = [{ message: cancelled }];
+      if (qm) {
+        const { queued: _queued, schedulerMobileProof: _proof, ...settled } = qm;
+        upsert.unshift({ message: settled });
+      }
+      commitDisplayEdit(o, wsId, { upsert });
+      if (bucket.queue.length) return drainQueue(o, bucket, wsId);
+      releaseTurnGate(o, bucket);
+      o.ctx.onOrchestratorIdle?.(wsId);
+      return;
+    }
+    remoteTurn = { source: 'mobile', assistantId, ...grant, settle() {} };
+  }
   if (qm) {
     delete qm.queued;
+    delete qm.schedulerMobileProof;
     o.emit('agent:message', { ...qm, workspaceId: wsId });
   }
-  // The host-generated ID survives queue restoration and keeps remote input literal at dispatch.
-  const assistantId = messagingAssistantIdForUserMessage(next.id);
-  const remoteTurn = assistantId ? { assistantId, signal: new AbortController().signal, settle() {} } : undefined;
   await startTurn(o, bucket, wsId, next.text, next.images, next.host, undefined, next.host ? undefined : next.desktopInstructionId, next.id, remoteTurn);
 }
 

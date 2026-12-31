@@ -232,12 +232,15 @@ test('signed signal connects a real direct DataChannel, persists a scoped grant 
   const dir = await mkdtemp(path.join(os.tmpdir(), 'muster-mobile-channel-'));
   const file = path.join(dir, 'grants.json');
   const authorized = [];
+  const schedulerGrants = [];
   const inputs = [];
   const longPreview = '跨设备流式会话。'.repeat(2_500);
   let conversations = [{ title: '验证 DataChannel', preview: longPreview }];
   const operations = {
-    async dispatch(request, _signal, files) {
+    async dispatch(request, connection, files, grant) {
       authorized.push(request);
+      if (request.type === 'send' && request.target.kind === 'agent') schedulerGrants.push({ connection, grant });
+      else assert.equal(grant, undefined);
       if (files) inputs.push(files);
       if (request.type === 'snapshot') return {
         ok: true,
@@ -395,10 +398,26 @@ test('signed signal connects a real direct DataChannel, persists a scoped grant 
     const same = await call('large-unchanged', { type: 'snapshotPage', revision: firstPage.data.revision });
     assert.deepEqual(same.data, { type: 'snapshotPage', revision: firstPage.data.revision, unchanged: true });
 
+    assert.equal(schedulerGrants.length, 2);
+    const { connection, grant } = schedulerGrants[0];
+    assert.ok(grant && schedulerGrants[1].grant === grant);
+    assert.equal(host.deliverySignal(grant.remoteScope), grant.signal);
+    const digest = 'e'.repeat(64);
+    const queuedProof = grant.signQueuedInput(digest);
+    channel.close();
+    await waitFor(() => connection.aborted, 'closing the channel should end its transport lifetime');
+    assert.equal(grant.signal.aborted, false);
+
     const reloaded = new MobileRemoteService(file, { platform: 'darwin', name: '重启宿主' }, operations);
     try {
       assert.equal(reloaded.list()[0].connected, false);
       assert.equal(reloaded.host.id, invite.host.id);
+      const restored = reloaded.restoreSchedulerGrant(digest, queuedProof);
+      assert.equal(restored?.remoteScope, grant.remoteScope);
+      assert.equal(restored.signal, reloaded.deliverySignal(grant.remoteScope));
+      assert.equal(restored.signal.aborted, false);
+      assert.equal(restored.signQueuedInput, undefined);
+      assert.equal(reloaded.restoreSchedulerGrant('b'.repeat(64), queuedProof), undefined);
       assert.equal((await reloaded.exchangeSignal(makeOffer(invite, offer.sdp))).status, 401);
       const proof = makeOffer(paired, offer.sdp);
       const reconnect = await reloaded.exchangeSignal(proof);
@@ -406,6 +425,9 @@ test('signed signal connects a real direct DataChannel, persists a scoped grant 
       assert.equal(reconnect.body.proof, hmac(paired.secret, protocol.answerProofInput(proof, reconnect.body)));
     } finally { await reloaded.stop(); }
     host.revoke(invite.credentialId);
+    assert.equal(grant.signal.aborted, true);
+    assert.equal(host.deliverySignal(grant.remoteScope), undefined);
+    assert.equal(host.restoreSchedulerGrant(digest, queuedProof), undefined);
     assert.deepEqual(host.list(), []);
     assert.equal((await post(signaling.url, makeOffer(paired, offer.sdp))).status, 401, 'the old v1 App still receives its expected denial');
     const revokedStore = JSON.parse(await readFile(file, 'utf8'));
@@ -417,6 +439,7 @@ test('signed signal connects a real direct DataChannel, persists a scoped grant 
     const afterRestart = new MobileRemoteService(file, { platform: 'darwin', name: '重新启动的宿主' }, operations);
     const nextListener = await listener(afterRestart);
     try {
+      assert.equal(afterRestart.restoreSchedulerGrant(digest, queuedProof), undefined);
       const challenge = makeOffer(paired, offer.sdp, true);
       assert.deepEqual(await post(nextListener.url, { ...challenge, deviceName: '另一台手机' }), { status: 401, body: { error: 'pairing' } });
       const refusal = await post(nextListener.url, challenge);

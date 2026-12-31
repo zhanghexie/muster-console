@@ -14,6 +14,10 @@ GUI 清空会话并开始新对话时，宿主 ID 不变，但会清理旧对话
 
 Core 的每次模型调用在 `harness.calls` 中保留 SDK 的 `stopReason`。最后一次调用以 `length` 结束时，回合收口后在气泡提示已达输出上限；早先工具步骤的正文仍保留。旧记录缺少停止原因时，仅在已结束、末段为推理且最后一次调用的输出 token 全为推理时说明未生成答复正文。
 
+### 远端执行的 GUI Worker
+
+[跨设备调度](device-dispatch.md)的发起端会话带 `deviceExecution`，连接到远端任务而不在本机启动同一模型。会话仍由原事件泵收取状态和回复。执行端会话带 `deviceWorker`，使用本地的 Harness、模型和工具，并在固定工作树内开发。工具审批和完整工具轨迹在执行端处理。
+
 ### 会话事件写入故障
 
 `host/base.ts` 遇到背压时调用 `HostCore.deferForEventWriteFlush`。`host/eventWriteFault.ts` 管理等待、故障和补写。`SessionEntry.eventWriteFlush` 记录同一会话实例上在途写入的等待和消费方取消信号，阻止重复补写和提前推送。它通过 `HostCore.finishStorageFaultTurn` 同步收口忙碌回合，补写成功后按需调用 `resumeAfterEventWrite`。两个入口由 `AgentSessionHost` 装配，队列推进前复核当前登记的 entry 身份，具体派发仍由 `turn.ts` 处理。旧 entry 的迟到恢复不能推进新会话。回归见 `gui-host-lifecycle.mjs` 和 `test/unit/node-main/gui-cold-browse.spec.ts`。
@@ -228,6 +232,8 @@ GUI 每次开始回合同步捕获 `WorkspaceExecutionContext`：工作区 ID/�
 绑定后的工作台浏览、手动审批、归档和分叉沿用原有入口。分叉生成自己的会话 ID，聊天绑定继续指向原会话，直到发送者主动换绑。命令、调度和终端回传见 [多渠道消息接入](multi-channel-messaging.md)。
 
 ## 数据流 / IPC
+
+新回合、排队派发和失败重试在 `host/turn.ts` 清除触发方的[调用身份](agent-execution-context.md)。`host/connection.ts` 在异步准备前固定会话对象、工作区和会话代际。归档后即使原 ID 恢复，旧连接也不能继续调用工具、提问或申请审批。`tools/gateway.ts` 在预检和执行时分别核对原连接和回合。GUI 通道同时服务外部调度，具体角色由接收端的工具适配器绑定。
 
 宿主内部的反向调用通过 `HostCore` 交给 `AgentSessionHost` 装配。连接就绪时 `startEventPump` 按连接对象去重并立即交给 `events.consumeEvents`。回合收口时 `turn.ts` 在原来的空闲检查点请求 `maybeAutoCompact`，压缩仍由 `messaging.ts` 执行。Worker 路由失败时由 `finishWorkerTurnHoldingQueue` 同步结束当前回合并保留排队消息，首投重试和切换成功通过 `startWorkerTurn` 发起下一回合。审批和生命周期共用 `internal.isOpen`，只打开、尚未物化的会话仍能读取审批策略。
 
@@ -591,12 +597,17 @@ app-server 档暂不支持 MCP elicitation 或密文原生问卷，这类请求�
 
 GUI Worker 共用读图判断。只有工具成功完成且具备下列证据之一，聊天才尝试显示图片。这里的「已查看」表示工具成功提供图片或报告查看完成，无法证明模型对内容的理解。
 
-- 原生查看工具（如 `read_image`、`view_image`）报告完成。Codex app-server 的 `imageView` 项由 `appServerEvents.ts` 和 `streamMap.ts` 转成 `read_image` 工具事件。
+- 原生查看工具（如 `read_image`、`view_image`）报告完成。Codex app-server 的 `imageView` 项由 `appServerEvents.ts` 和 `streamMap.ts` 转成 `read_image` 工具事件。成功的完成事件另带 `nativeImageViewPath`，以完成时的路径为准。这项证据只来自原生事件，工具入参、MCP 返回值和工具名不能代替它。
 - 文件读取工具实际返回图片内容块。`drivers/toolImages.ts` 识别协议的 read 分类、常用读文件工具名及结构化图片数据。Pi、外部 Pi、Claude、ACP 和带图片块的 Codex MCP 在结果转成文本前提取 `tool-result.readImage`，仅传布尔标记。ACP 支持先到内容、后到终态。内置 Pi 跳过模型不支持图片的情况。
 
-`host/events.ts` 在对应调用收口时使用 `host/viewedImage.ts`。从结构化路径参数取文件名，相对路径按本轮 cwd 解析，校验真实文件及 `turnWorkspaceContext.readableDirectories`（含本会话获准读取的附件目录）。通过后仅向展示记录写入规范化 `GuiToolCallView.viewedImagePath`，随原有工具片段推送和保存。渲染层 `guiToolDisplay.ts` 透传至 [聊天读图记录](chat-transcript.md)，再次检查路径后走只读媒体通道。没有新增图片副本、工具权限或模型上下文。
+`host/events.ts` 在工具完成时调用 `host/viewedImage.ts` 的 `viewedImageReference`。它优先取原生完成路径，其余读取从结构化参数取路径，按本轮 cwd 解析相对路径，校验图片扩展名、真实路径和常规文件。Windows 本地盘符的 `\\?\D:\…` 形式先去掉扩展前缀，UNC、设备路径、备用数据流及归一化会改变含义的尾点或空格不放行。
 
-未提交成功的工具、仅路径或文字摘要的通用读取、目录外文件、URL、无本地来源的图片块、单纯生成或保存截图均不计数。旧会话没有此字段时保持原展示。前台调度的纯正文投影和 CLI 不变。回归见 `test/viewed-images.mjs`、`test/codex-image-event-mapper.mjs`、`test/gui-tool-display.mjs` 和 `test/e2e/acp-tool-display.spec.ts`。
+Codex 自己能查看工作区外的临时截图。原先只有通过 `turnWorkspaceContext.readableDirectories` 校验的文件才会计数，所以工具行显示「读取」，组下方却没有读图记录。宿主现在区分两类展示路径，沿用原来的工具片段推送和保存。
+
+- 本轮可读目录（含本会话获准读取的附件目录）内的图片写入 `GuiToolCallView.viewedImagePath`，可自动预览。
+- Codex 原生查看成功、明确位于目录外的本地绝对路径写入 `externalViewedImagePath`，只在用户主动加载该组时请求图片。禁止把工作区内链接逃逸、根目录改指或相对路径越界转成外部引用。
+
+`guiToolDisplay.ts` 透传两类引用至[聊天读图记录](chat-transcript.md)，渲染层再次检查路径后使用既有只读媒体通道。未增加图片副本、工具权限或模型上下文。失败调用、仅有路径或文字摘要的通用读取、没有原生查看证据的目录外文件、URL、无本地来源的图片块、单纯生成或保存截图均不计数。旧会话没有核验记录时保持原展示。前台调度的纯正文投影和 CLI 不变。回归见 `test/viewed-images.mjs`、`test/codex-image-event-mapper.mjs`、`test/gui-tool-display.mjs`、`test/e2e/codex-viewed-images.spec.ts` 和 `test/e2e/acp-tool-display.spec.ts`。
 
 ### 输出帧限额与图片投影
 

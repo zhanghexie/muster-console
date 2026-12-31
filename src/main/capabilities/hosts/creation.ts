@@ -3,9 +3,7 @@ import type { AppContext } from '../../context';
 import { delegateTask } from '../../tasks/delegate';
 import { delegateCreationKey } from '../../tasks/delegateIdentity';
 import { saveRequirements, type RequirementInput } from '../../tasks/deliveryRequirements';
-import { currentDeliveryTurn } from '../../agent/orchestrator/deliveryOrigin';
-import { currentToolInvocation } from '../../runtimeKernel/toolInvocation';
-import { currentAgentSessionId, isSchedulerInvocation, runOutsideSchedulerTool } from '../../agent/agentScope';
+import { currentPrincipal, schedulerOrigin } from '../../agent/agentScope';
 import { requireSessionIsolation, type SessionIsolation } from '../../../shared/sessionIsolation';
 import type { CliLaunchOptions } from '../../../shared/cliLaunchOptions';
 import type { GuiWorkerMode } from '../../../shared/types';
@@ -67,14 +65,12 @@ export const createSessionWithTask = (
     if (args.inherit !== undefined && typeof args.inherit !== 'boolean') throw new Error('inherit must be a boolean.');
     if (args.inherit === true && (target || args.asSubagent !== true)) throw new Error('inherit=true requires asSubagent=true and cannot be combined with target.');
     if (target && !args.task?.trim()) throw new Error('Worker target requires task text.');
-    // 父 = 调用链上的会话（executeTool 用 callingSessionId 包的 ALS）。
-    // actor 绑定供其他工具统一授权；父身份取受信任的调用上下文，不能回落到
-    // 可由模型构造的参数。GUI 与 CLI 都须给 executeTool 传 callingSessionId。
-    const actorSessionId = currentAgentSessionId() ?? '';
+    const principal = currentPrincipal();
+    const actorSessionId = principal.kind === 'worker' ? principal.sessionId : '';
     if (args.asSubagent === true && !actorSessionId) {
       throw new Error('asSubagent 需要会话身份：请从 Worker 会话内调用（宿主从调用链注入父会话）');
     }
-    const schedulerAssignment = isSchedulerInvocation() && !actorSessionId && !!args.task?.trim();
+    const schedulerAssignment = principal.kind === 'scheduler' && !!args.task?.trim();
     const deliveryGoal = parseDeliveryGoal(args.deliveryGoal, isolation === 'isolated');
     if (deliveryGoal && !schedulerAssignment) throw new Error('Only a scheduler assignment accepts deliveryGoal.');
     if (args.requirements !== undefined && !schedulerAssignment) throw new Error('Only a scheduler assignment accepts requirements.');
@@ -85,53 +81,53 @@ export const createSessionWithTask = (
     if (args.notifyOnCompletion !== undefined && (typeof args.notifyOnCompletion !== 'boolean' || !schedulerAssignment)) {
       throw new Error('notifyOnCompletion requires a task delegated by the scheduler and a boolean value.');
     }
-    const launch = () => {
-      const source: SessionTargetInput = target ? workerReferenceSource(ctx, args, target) : args.inherit || useParentSource ? workerToolSource(ctx, args) : args;
-      const ws = source.workspaceId?.trim() || ctx.resolveBubbleWorkspaceId();
-      const turn = currentDeliveryTurn(ws) ?? currentToolInvocation();
-      if (schedulerAssignment && turn?.remote && !turn.remoteScope)
-        throw new Error('A current, authorized conversation is required to delegate remotely.');
-      const key = schedulerAssignment ? delegateCreationKey(ws) : undefined;
-      const requirements = args.requirements !== undefined ? saveRequirements(ctx, ws, key!, args.requirements) : undefined;
-      return delegateTask(ctx, {
-        task: args?.task ?? '',
-        ...(args.previousQueueId !== undefined ? { previousQueueId: args.previousQueueId } : {}),
-        ...(schedulerAssignment ? { creationKey: key, extensionMeta: {
-          workerCompletionNotice: args.notifyOnCompletion === false ? 'silent' : 'enabled',
-          ...(turn?.schedulerSessionId ? { deliveryBranch: turn.schedulerSessionId } : {}),
-          ...(turn?.remote ? { deliveryRemote: '1', deliveryRemoteScope: turn.remoteScope } : {}),
-          ...(deliveryGoal ? { deliveryGoal } : {}),
-          ...(requirements ? { deliveryRequirements: requirements.ref } : {})
-        } } : {}),
-        force: args.force,
-        modelParameters: args.modelParameters,
-        runtime: args?.runtime,
-        // 派子代理：父 = 调用链 ALS 中的会话，模型无法指定或伪造。顶层派活不带此字段。
-        ...(args?.asSubagent === true && actorSessionId ? { parentSessionId: actorSessionId } : {}),
-        ...(target && actorSessionId ? { routingCallerSessionId: actorSessionId } : {}),
-        workspaceId: source.workspaceId,
-        rootId: source.rootId,
-        cwd: source.cwd,
-        rootsRevision: source.rootsRevision,
-        ...(source.capturedSource ? { capturedSource: source.capturedSource } : {}),
-        isolationGroups: args?.isolationGroups,
-        defaultIsolationGroup: isolation === 'isolated' && args.isolationGroups === undefined,
-        isolate: isolation === 'isolated',
-        name: args?.name,
-        configurePermissions: args?.configurePermissions,
-        guiMode: args?.guiMode,
-        nativeConfig: args?.nativeConfig,
-        piModeId: args?.piModeId,
-        acpPresetId: args.acpPresetId,
-        cliLaunchOptions: args.cliLaunchOptions,
-        target,
-        inherit: args.inherit,
-        model: args?.model,
-        thinking: args?.thinking,
-        select: args?.select === false || args?.select === 'false' ? false : undefined,
-        // 调度 Agent 自己发起：工具结果已含全部信息，不再自言自语式通知
-        notifyOrchestrator: false
-      });
-    };
-    return actorSessionId ? runOutsideSchedulerTool(launch) : launch();
+    const source: SessionTargetInput = target ? workerReferenceSource(ctx, args, target) : args.inherit || useParentSource ? workerToolSource(ctx, args) : args;
+    const ws = source.workspaceId?.trim() || principal.workspaceId || ctx.resolveBubbleWorkspaceId();
+    if (principal.kind === 'scheduler' && principal.workspaceId && ws !== principal.workspaceId) {
+      throw new Error('Scheduler assignment must belong to the originating workspace.');
+    }
+    const turn = schedulerOrigin(ws);
+    if (schedulerAssignment && turn?.remote && !turn.remoteScope)
+      throw new Error('A current, authorized conversation is required to delegate remotely.');
+    const key = schedulerAssignment ? delegateCreationKey(ws) : undefined;
+    const requirements = args.requirements !== undefined ? saveRequirements(ctx, ws, key!, args.requirements) : undefined;
+    return delegateTask(ctx, {
+      task: args?.task ?? '',
+      ...(args.previousQueueId !== undefined ? { previousQueueId: args.previousQueueId } : {}),
+      ...(schedulerAssignment ? { creationKey: key, extensionMeta: {
+        workerCompletionNotice: args.notifyOnCompletion === false ? 'silent' : 'enabled',
+        ...(turn?.schedulerSessionId ? { deliveryBranch: turn.schedulerSessionId } : {}),
+        ...(turn?.remote ? { deliveryRemote: '1', deliveryRemoteScope: turn.remoteScope } : {}),
+        ...(deliveryGoal ? { deliveryGoal } : {}),
+        ...(requirements ? { deliveryRequirements: requirements.ref } : {})
+      } } : {}),
+      force: args.force,
+      modelParameters: args.modelParameters,
+      runtime: args?.runtime,
+      // 派子代理：父 = 调用链 ALS 中的会话，模型无法指定或伪造。顶层派活不带此字段。
+      ...(args?.asSubagent === true && actorSessionId ? { parentSessionId: actorSessionId } : {}),
+      ...(target && actorSessionId ? { routingCallerSessionId: actorSessionId } : {}),
+      workspaceId: source.workspaceId ?? principal.workspaceId,
+      rootId: source.rootId,
+      cwd: source.cwd,
+      rootsRevision: source.rootsRevision,
+      ...(source.capturedSource ? { capturedSource: source.capturedSource } : {}),
+      isolationGroups: args?.isolationGroups,
+      defaultIsolationGroup: isolation === 'isolated' && args.isolationGroups === undefined,
+      isolate: isolation === 'isolated',
+      name: args?.name,
+      configurePermissions: args?.configurePermissions,
+      guiMode: args?.guiMode,
+      nativeConfig: args?.nativeConfig,
+      piModeId: args?.piModeId,
+      acpPresetId: args.acpPresetId,
+      cliLaunchOptions: args.cliLaunchOptions,
+      target,
+      inherit: args.inherit,
+      model: args?.model,
+      thinking: args?.thinking,
+      select: args?.select === false || args?.select === 'false' ? false : undefined,
+      // 调度 Agent 自己发起：工具结果已含全部信息，不再自言自语式通知
+      notifyOrchestrator: false
+    });
   };

@@ -13,7 +13,7 @@ import type {
 import type { PiCompactResult } from '../../../shared/piEvents';
 import type { CompactBreakerTripReason } from '../../../shared/compactBreaker';
 import type { OrchestratorAskOutcome, OrchestratorHumanWait } from '../../../shared/orchestratorAskQuestion';
-import type { TurnGate, TurnGateQueue } from '../../../shared/turnGate';
+import type { TurnGate, TurnGateQueue, TurnGateQueueItem } from '../../../shared/turnGate';
 import type { HostNotificationDelivery } from '../../../shared/hostNotification';
 import type { AgentModelSelection } from '../agentModelSelection';
 import type { WsAgentBucket } from './types';
@@ -24,7 +24,7 @@ export interface SchedulerSendOptions {
   host?: boolean;
   gateToken?: string;
   requireIdle?: boolean;
-  schedulerWake?: true;
+  schedulerWake?: TurnGateQueueItem['schedulerWake'];
   beforeStart?: () => boolean;
   onAccepted?: (queued?: boolean) => void;
   messageId?: string;
@@ -36,9 +36,12 @@ export interface SchedulerSendOptions {
 
 /** Trusted in-process remote submission. No transport identities enter the scheduler. */
 export interface SchedulerWorkbenchRemoteTurn {
+  source: 'channel' | 'mobile' | 'wake';
   assistantId: string;
   signal: AbortSignal;
   remoteScope?: string;
+  /** Native phone only. IM submissions require idle admission and cannot be queued. */
+  signQueuedInput?(digest: string): string;
   settle(message: ChatMessage | undefined): void;
 }
 

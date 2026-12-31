@@ -1,7 +1,9 @@
 import { _electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import fs from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
+import { runDeviceTasks } from './fixtures/device-dispatch';
 import { sshWorkspaceServer } from '../helpers/ssh-workspace-server';
 import { PRODUCT_SSH_HOME_DIR } from '../../src/shared/productIdentity';
 
@@ -45,6 +47,26 @@ async function state(page: Page) {
   });
 }
 
+async function openCreateWorkspace(page: Page) {
+  const header = page.locator('.agent-ws-stack:not(.agent-ws-stack-ghost) .agent-ws-stack-header').first();
+  await expect(header).toBeVisible();
+  await expect(header).not.toContainText('SSH');
+  // A second Electron instance can reclaim the pointer during native window startup.
+  // Use the header's keyboard focus path to keep the revealed controls available.
+  await header.locator('.agent-ws-stack-label').hover();
+  await header.locator('.agent-ws-overview-btn').focus();
+  await expect(header.getByRole('button', { name: /SSH/ })).toHaveCount(0);
+  await header.getByRole('button', { name: '新建工作区', exact: true }).click();
+  const create = page.getByRole('dialog', { name: '新建工作区', exact: true });
+  await expect(create).toBeVisible();
+  return create;
+}
+
+async function openSshWorkspace(page: Page) {
+  const create = await openCreateWorkspace(page);
+  await create.getByRole('button', { name: '打开远程工作区', exact: true }).click();
+}
+
 test.use({ trace: 'off' });
 test('SSH opens a running host, preserves a draft across reconnect and leaves host sessions and tasks intact', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'muster-ssh-e2e-'));
@@ -72,8 +94,7 @@ test('SSH opens a running host, preserves a draft across reconnect and leaves ho
     local = client.app;
     const win = await local.firstWindow();
     await expect(win.locator('.app-shell')).toBeVisible({ timeout: 30_000 });
-    const entry = win.locator('.agent-ws-ssh-btn').first();
-    await entry.click();
+    await openSshWorkspace(win);
     const dialog = win.locator('dialog.ssh-ws-dialog[open]');
     const button = (name: string) => dialog.getByRole('button', { name, exact: true });
     const credentials = async (link = gateway.urls[0]) => {
@@ -98,8 +119,12 @@ test('SSH opens a running host, preserves a draft across reconnect and leaves ho
       return error.length ? error : state(win);
     }, { timeout: 46_000 }).toEqual(['connected']);
     await expect(dialog).toHaveCount(0);
+    await expect(win.getByRole('dialog', { name: '新建工作区' })).toHaveCount(0);
     await expect(remote.locator('.app-shell')).toBeVisible({ timeout: 20_000 });
-    await expect(remote.locator('.agent-ws-ssh-btn')).toHaveCount(0);
+    const remoteCreate = await openCreateWorkspace(remote);
+    await expect(remoteCreate.getByRole('button', { name: /SSH|打开远程工作区/ })).toHaveCount(0);
+    await remoteCreate.getByRole('button', { name: '取消', exact: true }).click();
+    await expect(remoteCreate).toHaveCount(0);
     const activeWorkspace = '.agent-ws-stack:not(.agent-ws-stack-ghost) .agent-ws-stack-item.is-active';
     await expect(remote.locator(activeWorkspace).first()).toContainText('SSH 远端项目');
     await expect(host.locator(activeWorkspace).first()).toContainText('SSH 远端项目');
@@ -134,7 +159,7 @@ test('SSH opens a running host, preserves a draft across reconnect and leaves ho
 
     server.drop();
     await expect.poll(() => state(win)).toEqual(['interrupted']);
-    await entry.click();
+    await openSshWorkspace(win);
     await button('重新连接').click();
     await credentials();
     await button('重新连接').click();
@@ -146,7 +171,7 @@ test('SSH opens a running host, preserves a draft across reconnect and leaves ho
     const rotated = await host.evaluate(() => window.api.webAccess.rotate());
     if (!rotated.ok || !rotated.status) throw new Error('Could not rotate the fixture gateway credential');
     await expect.poll(() => state(win)).toEqual(['interrupted']);
-    await entry.click();
+    await openSshWorkspace(win);
     await button('重新连接').click();
     await credentials();
     await button('重新连接').click();
@@ -158,7 +183,7 @@ test('SSH opens a running host, preserves a draft across reconnect and leaves ho
     expect([...new Set(handshakePorts)]).toEqual([new URL(remote.url()).port]);
     await expect(dialog).toHaveCount(0);
     await expect(editor).toContainText('未发送的本地草稿');
-    await entry.click();
+    await openSshWorkspace(win);
     await button('断开').click();
     await button('断开连接').click();
     await expect.poll(() => state(win)).toEqual(['offline']);
@@ -209,7 +234,7 @@ test('SSH discovers live workspaces without a URL, switches only on choice and r
     }, project);
     await host.getByRole('button', { name: '设置', exact: true }).click();
     const settings = host.getByRole('dialog', { name: '设置', exact: true });
-    await settings.getByRole('button', { name: '远程访问', exact: true }).click();
+    await settings.getByRole('button', { name: '设备与连接', exact: true }).click();
     const toggle = settings.getByRole('checkbox', { name: '允许通过 SSH 自动发现本机' });
     await expect(toggle).toBeEnabled();
     await expect(toggle).not.toBeChecked();
@@ -231,8 +256,7 @@ test('SSH discovers live workspaces without a URL, switches only on choice and r
     await expect(win.locator('.app-shell')).toBeVisible({ timeout: 30_000 });
     const localWorkspace = () => win.evaluate(async () => (await window.api.workspaces.list()).activeWorkspaceId);
     const initial = await localWorkspace();
-    const entry = win.locator('.agent-ws-ssh-btn').first();
-    await entry.click();
+    await openSshWorkspace(win);
     const dialog = win.locator('dialog.ssh-ws-dialog[open]');
     const button = (name: string) => dialog.getByRole('button', { name, exact: true });
     const password = () => dialog.getByLabel('SSH 登录密码').fill(server!.facts.password);
@@ -280,7 +304,7 @@ test('SSH discovers live workspaces without a URL, switches only on choice and r
     expect(await hosting(false)).toBe(false);
     expect(files().size).toBe(0);
     await expect.poll(() => state(win)).toEqual(['interrupted']);
-    await entry.click();
+    await openSshWorkspace(win);
     await button('重新连接').click();
     await password();
     await button('重新连接').click();
@@ -294,6 +318,161 @@ test('SSH discovers live workspaces without a URL, switches only on choice and r
     await expect(editor).toContainText('切换工作区后草稿仍在');
     expect(await localWorkspace()).toBe(initial);
     expect(await hosting(false)).toBe(false);
+  } finally {
+    await stop(local);
+    await server?.close();
+    await stop(peer);
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
+  }
+});
+
+function matchingProjects(root: string) {
+  const a = path.join(root, 'project A');
+  const b = path.join(root, '项目 B');
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', args, {
+    cwd, windowsHide: true, env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_ALLOW_PROTOCOL: 'file',
+      GIT_CONFIG_GLOBAL: path.join(root, 'empty'), GIT_TERMINAL_PROMPT: '0' }
+  });
+  git(root, 'init', '-q', '-b', 'main', a);
+  fs.writeFileSync(path.join(a, 'fixture.txt'), 'base\n');
+  git(a, 'add', 'fixture.txt');
+  git(a, '-c', 'user.name=Fixture', '-c', 'user.email=dev@example.org', 'commit', '-qm', 'init');
+  git(root, 'clone', '-q', '--no-local', a, b);
+  git(a, 'remote', 'add', 'origin', 'git@example.org:team/app.git');
+  git(b, 'remote', 'set-url', 'origin', 'https://example.org/team/app.git');
+  return { a, b };
+}
+
+async function openProject(page: Page, project: string, name: string) {
+  await expect(page.locator('.app-shell')).toBeVisible({ timeout: 30_000 });
+  const ids = await page.evaluate(async ({ path, name }) => {
+    const previous = (await window.api.workspaces.list()).activeWorkspaceId;
+    const opened = await window.api.workspaces.open({ path, name });
+    if (!opened.ok || !opened.activeWorkspaceId || opened.activeWorkspaceId === previous) throw new Error('Opening project failed');
+    return { previous, current: opened.activeWorkspaceId };
+  }, { path: project, name });
+  await expect(page.locator('.agent-ws-stack:not(.agent-ws-stack-ghost) .agent-ws-stack-item.is-active').first()).toContainText(name);
+  return ids;
+}
+async function connections(page: Page) {
+  await page.getByRole('button', { name: '设置', exact: true }).click();
+  const settings = page.getByRole('dialog', { name: '设置', exact: true });
+  await settings.getByRole('button', { name: '设备与连接', exact: true }).click();
+  return settings;
+}
+test('one SSH login supports separate workspace selection and per-repository dispatch grants', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'muster-device-grants-'));
+  let server: Awaited<ReturnType<typeof sshWorkspaceServer>> | undefined;
+  let peer: ElectronApplication | undefined;
+  let local: ElectronApplication | undefined;
+  try {
+    const { a, b } = matchingProjects(root);
+    const publishing = await desktop(root, 'host');
+    peer = publishing.app;
+    const host = await peer.firstWindow();
+    const target = await openProject(host, b, '执行设备的项目');
+    const settings = await connections(host);
+    const discover = settings.getByRole('checkbox', { name: '允许通过 SSH 自动发现本机' });
+    await expect(discover).toBeEnabled();
+    await discover.click();
+    await expect(discover).toBeChecked();
+    const receive = settings.getByRole('switch', { name: '允许接收任务' });
+    await expect(receive).toBeEnabled();
+    await expect(receive).not.toBeChecked();
+    await receive.click();
+    await settings.getByRole('button', { name: '允许接收', exact: true }).click();
+    await expect(receive).toBeChecked();
+    await settings.locator('.settings-back').click();
+    await expect(settings).toHaveCount(0);
+    expect(await host.evaluate(async id => (await window.api.workspaces.switch(id!)).ok, target.previous)).toBe(true);
+    const dir = path.join(publishing.home, PRODUCT_SSH_HOME_DIR);
+    const registrations = () => new Map(fs.readdirSync(dir).filter(name => /^[a-f0-9]{32}\.json$/.test(name))
+      .map(name => [name, fs.readFileSync(path.join(dir, name))] as const));
+    const registration = JSON.parse([...registrations().values()][0].toString('utf8'));
+    server = await sshWorkspaceServer(registration.port, undefined, registrations);
+    const client = await desktop(root, 'client');
+    local = client.app;
+    const win = await local.firstWindow();
+    const source = await openProject(win, a, '调度端项目');
+    const limits = await connections(win);
+    const cap = limits.getByRole('combobox', { name: '本机并发上限' });
+    await cap.click();
+    await limits.getByRole('option', { name: '1 项', exact: true }).click();
+    await expect(cap).toHaveValue('1');
+    await limits.locator('.settings-back').click();
+    await expect(limits).toHaveCount(0);
+    const active = (page: Page) => page.evaluate(async () => (await window.api.workspaces.list()).activeWorkspaceId);
+    await win.locator('.agent-ws-stack:not(.agent-ws-stack-ghost) .agent-ws-stack-item.is-active .agent-notify-chat').first().click();
+    await win.getByRole('button', { name: '执行设备', exact: true }).first().click();
+    const dialog = win.getByRole('dialog', { name: '执行设备', exact: true });
+    await dialog.getByLabel('SSH 主机', { exact: true }).fill('127.0.0.1');
+    await dialog.getByLabel('SSH 端口').fill(String(server.port));
+    await dialog.getByLabel('SSH 用户名').fill('demo');
+    await dialog.getByLabel('SSH 登录密码').fill(server.facts.password);
+    await dialog.getByRole('button', { name: '连接设备', exact: true }).click();
+    await expect(dialog.locator('.ssh-ws-check code')).toHaveText(server.fingerprint);
+    await dialog.getByRole('button', { name: '已核对，信任并连接' }).click();
+    const sharing = dialog.getByRole('switch', { name: '让 127.0.0.1:' + server!.port + ' 分担本机任务' });
+    await expect(sharing).toBeEnabled({ timeout: 15_000 });
+    await expect(sharing).not.toBeChecked();
+    expect(await active(host)).toBe(target.previous);
+    expect(local.windows()).toHaveLength(1);
+    await sharing.click();
+    await expect(dialog.locator('.device-path')).toContainText('项目 B');
+    await dialog.getByRole('button', { name: '减少并发数' }).click();
+    await dialog.getByRole('button', { name: '开启分担', exact: true }).click();
+    await expect(sharing).toBeChecked();
+    await expect(dialog.getByText('最多同时执行 1 项')).toBeVisible();
+    expect(await active(host)).toBe(target.previous);
+    expect(local.windows()).toHaveLength(1);
+    const saved = win.getByRole('dialog', { name: '设置', exact: true });
+    const job = await runDeviceTasks(win, host, source.current, { a, b }, async finishRemote => {
+      expect(await active(host)).toBe(target.previous);
+      await dialog.getByRole('button', { name: '选择工作区…' }).click();
+      const next = local!.waitForEvent('window', { timeout: 20_000 });
+      await dialog.locator('.ssh-ws-choice').filter({ hasText: '执行设备的项目' }).click();
+      const remote = await next;
+      await expect(remote.locator('.app-shell')).toBeVisible({ timeout: 30_000 });
+      await expect.poll(() => active(host)).toBe(target.current);
+      await expect(dialog).toHaveCount(0);
+      await remote.close();
+      await expect.poll(() => state(win)).toEqual(['connected']);
+      expect(await active(win)).toBe(source.current);
+      await connections(win);
+      const toggle = saved.getByRole('switch', { name: '让 127.0.0.1:' + server!.port + ' 分担本机任务' });
+      await expect(toggle).toBeChecked();
+      await toggle.click();
+      await expect(toggle).not.toBeChecked();
+      expect(await state(win)).toEqual(['connected']);
+      expect(server!.facts.authenticated).toBe(1);
+      // Lose SSH while the third model request is live. Its original response is
+      // ready before reauthentication. A must read that turn, never launch it again.
+      server!.drop();
+      await expect.poll(() => state(win)).toEqual(['offline']);
+      finishRemote();
+      await saved.getByRole('button', { name: '连接', exact: true }).click();
+      await saved.getByLabel('SSH 登录密码').fill(server!.facts.password);
+      await saved.getByRole('button', { name: '连接设备', exact: true }).click();
+      await expect.poll(() => state(win)).toEqual(['connected']);
+      await expect(toggle).not.toBeChecked();
+      expect(server!.facts.authenticated).toBe(2);
+    });
+    await saved.getByRole('button', { name: '断开', exact: true }).click();
+    await saved.getByRole('button', { name: '断开连接', exact: true }).click();
+    await expect.poll(() => state(win)).toEqual(['offline']);
+    await saved.locator('.settings-back').click();
+    await expect(saved).toHaveCount(0);
+    const scheduler = win.locator('.agent-float-anchor > .agent-float-panel');
+    if (await scheduler.isVisible()) await scheduler.getByRole('button', { name: '收起', exact: true }).click();
+    await expect(scheduler).not.toBeVisible();
+    await win.evaluate(id => window.api.sessions.select(id), job);
+    const composer = win.locator('.agent-chat-view[data-session-id="' + job + '"] .agent-composer');
+    await expect(composer.locator('.composer-execution-device')).toContainText('127.0.0.1:' + server.port);
+    await expect(composer.locator('.agent-composer-model-trigger, .agent-mode-chip')).toHaveCount(0);
+    await expect(composer.locator('.composer-send-actions')).toBeVisible();
+    await composer.locator('[contenteditable="true"]').first().click();
+    await composer.screenshot({ path: test.info().outputPath('device-task-composer.png'), animations: 'disabled' });
+    expect(await active(host)).toBe(target.current);
   } finally {
     await stop(local);
     await server?.close();

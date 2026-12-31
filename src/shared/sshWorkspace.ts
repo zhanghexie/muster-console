@@ -10,6 +10,11 @@ export function sshAddress({ username, host, port }: SshEndpoint): string {
   return username + '@' + (host.includes(':') && !host.startsWith('[') ? '[' + host + ']' : host) + ':' + port;
 }
 
+/** Port mappings often share a single loopback address. Keep the port in their short label. */
+export function deviceLabel(endpoint: SshEndpoint): string {
+  return endpoint.port === 22 ? endpoint.host : sshAddress(endpoint).slice(endpoint.username.length + 1);
+}
+
 export interface SshWorkspaceTarget extends SshEndpoint {
   webPort: number;
 }
@@ -22,6 +27,8 @@ export interface SshWorkspaceProfile extends SshWorkspaceTarget {
   hasSavedLink: boolean;
   automatic?: boolean;
   state: 'offline' | 'connected' | 'interrupted';
+  /** A live device can provide capacity even with no remote window. */
+  windowOpen?: boolean;
   error?: string;
 }
 
@@ -62,3 +69,42 @@ export interface SshWorkspaceChoice {
 }
 export type SshDiscoverReply = SshConnectReply | { ok: true; choices: SshWorkspaceChoice[]; warning?: string };
 export type SshHostingStatus = { enabled: boolean; available: boolean; message?: string };
+
+/** Opaque checkout handles bind an opened workspace, source root, physical path and origin. */
+export interface DeviceCheckout {
+  id: string;
+  name: string;
+  path: string;
+  limit: number;
+  hasBase: boolean;
+}
+export interface DeviceShare {
+  enabled: boolean;
+  limit: number;
+  checkout?: string;
+  candidates: DeviceCheckout[];
+  message?: string;
+}
+export interface DeviceOverview {
+  workspace: string;
+  localLimit?: number;
+  workspaceLimit?: number;
+  source?: string;
+  receive: number;
+  message?: string;
+  devices: Record<string, DeviceShare>;
+}
+export type DeviceChange =
+  | { action: 'limit'; limit: number }
+  | { action: 'receive'; source: string; limit: number }
+  | { action: 'share'; profileId: string; source: string; checkout: string; limit: number };
+
+/** Saved on the coordinator's own session. Contains no remote paths or credentials. */
+export interface DeviceExecution {
+  profileId: string;
+  label: string;
+  job: string;
+  source: string;
+  checkout: string;
+  base: string;
+}

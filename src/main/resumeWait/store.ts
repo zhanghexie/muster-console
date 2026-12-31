@@ -4,6 +4,7 @@ import { mkdirSync } from 'node:fs';
 
 import { DatabaseSync } from 'node:sqlite';
 import { sqliteFilePath } from '../sqliteFilePath';
+import type { RemoteSchedulerBinding } from '../../shared/turnGate';
 import type { DeliveryPriority } from '../agentSession/delivery';
 
 export type WaitCondition =
@@ -16,6 +17,8 @@ export interface ResumeWait {
   id: string;
   owner: string;
   workspaceId: string;
+  /** Only the registering scheduler supplies this constraint. Triggers cannot change it. */
+  schedulerBinding?: RemoteSchedulerBinding;
   /** Host-owned epoch captured when this wait was armed, not model input. */
   desktopEpoch: string | null;
   desktopEpochGeneration: number | null;
@@ -42,6 +45,12 @@ export interface ResumeWait {
   snapshot: string | null;
 }
 
+function remoteBinding(owner: unknown, workspace: unknown, scope: unknown, branch: unknown): RemoteSchedulerBinding {
+  if (owner !== 'orchestrator:' + workspace || typeof scope !== 'string' || !/^[a-f0-9]{64}$/.test(scope) ||
+      typeof branch !== 'string' || !branch.trim() || branch.length > 512) throw new Error('Invalid remote scheduler wait binding');
+  return { remoteScope: scope, schedulerSessionId: branch };
+}
+
 /** The wait record and event cursor share the durable event database. */
 export class ResumeWaitStore {
   private readonly db: DatabaseSync;
@@ -56,7 +65,7 @@ export class ResumeWaitStore {
         created_at INTEGER NOT NULL, deadline_at INTEGER, event_cursor INTEGER NOT NULL,
         state TEXT NOT NULL, trigger TEXT, trigger_id TEXT, observed_at INTEGER, fire_instance_id TEXT, delivery_id TEXT, attempts INTEGER NOT NULL DEFAULT 0, failures INTEGER NOT NULL DEFAULT 0,
         last_attempt_at INTEGER, uncertain_at INTEGER, waiting_boundary INTEGER NOT NULL DEFAULT 0, error TEXT, consumed_at INTEGER, snapshot TEXT, desktop_epoch TEXT,
-        desktop_epoch_unknown INTEGER NOT NULL DEFAULT 0, desktop_epoch_generation INTEGER
+        desktop_epoch_unknown INTEGER NOT NULL DEFAULT 0, desktop_epoch_generation INTEGER, remote_scope TEXT, remote_branch TEXT
       );
       CREATE INDEX IF NOT EXISTS resume_waits_state ON resume_waits(state, owner);
       CREATE TABLE IF NOT EXISTS resume_wait_delivery_history (
@@ -75,6 +84,8 @@ export class ResumeWaitStore {
     if (!columns.some(column => column.name === 'desktop_epoch')) this.db.exec('ALTER TABLE resume_waits ADD COLUMN desktop_epoch TEXT');
     if (!columns.some(column => column.name === 'desktop_epoch_unknown')) this.db.exec('ALTER TABLE resume_waits ADD COLUMN desktop_epoch_unknown INTEGER NOT NULL DEFAULT 0');
     if (!columns.some(column => column.name === 'desktop_epoch_generation')) this.db.exec('ALTER TABLE resume_waits ADD COLUMN desktop_epoch_generation INTEGER');
+    if (!columns.some(column => column.name === 'remote_scope')) this.db.exec('ALTER TABLE resume_waits ADD COLUMN remote_scope TEXT');
+    if (!columns.some(column => column.name === 'remote_branch')) this.db.exec('ALTER TABLE resume_waits ADD COLUMN remote_branch TEXT');
     if (!columns.some(column => column.name === 'observed_at')) this.db.exec('ALTER TABLE resume_waits ADD COLUMN observed_at INTEGER');
     this.db.exec("UPDATE resume_waits SET fire_instance_id = 'fire-' || id WHERE state <> 'armed' AND fire_instance_id IS NULL");
     this.db.exec("UPDATE resume_waits SET delivery_id = id WHERE state = 'uncertain' AND delivery_id IS NULL");
@@ -96,19 +107,22 @@ export class ResumeWaitStore {
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }
   }
 
-  arm(input: Pick<ResumeWait, 'owner' | 'workspaceId' | 'condition' | 'note' | 'priority' | 'deadlineAt'> & { desktopEpoch?: string | null; desktopEpochGeneration?: number | null; desktopEpochUnknown?: boolean }, now = Date.now()): ResumeWait {
+  arm(input: Pick<ResumeWait, 'owner' | 'workspaceId' | 'condition' | 'note' | 'priority' | 'deadlineAt' | 'schedulerBinding'> & { desktopEpoch?: string | null; desktopEpochGeneration?: number | null; desktopEpochUnknown?: boolean }, now = Date.now()): ResumeWait {
     if (input.desktopEpoch != null && (typeof input.desktopEpoch !== 'string' || !input.desktopEpoch.trim() || input.desktopEpoch.length > 256)) throw new Error('Invalid wait desktop epoch');
     if (input.desktopEpochUnknown !== undefined && typeof input.desktopEpochUnknown !== 'boolean' || input.desktopEpochUnknown && input.desktopEpoch != null) throw new Error('Invalid wait desktop epoch status');
     if (input.desktopEpoch == null ? input.desktopEpochGeneration != null : !Number.isSafeInteger(input.desktopEpochGeneration) || input.desktopEpochGeneration! < 0) throw new Error('Invalid wait desktop epoch generation');
+    if (input.schedulerBinding) remoteBinding(input.owner, input.workspaceId,
+      input.schedulerBinding.remoteScope, input.schedulerBinding.schedulerSessionId);
     const id = `wait-${randomUUID()}`;
     this.db.exec('BEGIN IMMEDIATE');
     try {
       const hasEvents = !!this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'events'").get();
       const cursor = hasEvents ? Number((this.db.prepare('SELECT COALESCE(MAX(sequence), 0) AS n FROM events').get() as { n: number }).n) : 0;
       this.db.prepare(`INSERT INTO resume_waits
-        (id, owner, workspace_id, condition_json, note, priority, created_at, deadline_at, event_cursor, state, desktop_epoch, desktop_epoch_unknown, desktop_epoch_generation)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'armed', ?, ?, ?)`)
-        .run(id, input.owner, input.workspaceId, JSON.stringify(input.condition), input.note, input.priority, now, input.deadlineAt, cursor, input.desktopEpoch ?? null, input.desktopEpochUnknown ? 1 : 0, input.desktopEpochGeneration ?? null);
+        (id, owner, workspace_id, condition_json, note, priority, created_at, deadline_at, event_cursor, state, desktop_epoch, desktop_epoch_unknown, desktop_epoch_generation, remote_scope, remote_branch)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'armed', ?, ?, ?, ?, ?)`)
+        .run(id, input.owner, input.workspaceId, JSON.stringify(input.condition), input.note, input.priority, now, input.deadlineAt, cursor, input.desktopEpoch ?? null, input.desktopEpochUnknown ? 1 : 0, input.desktopEpochGeneration ?? null,
+          input.schedulerBinding?.remoteScope ?? null, input.schedulerBinding?.schedulerSessionId ?? null);
       this.db.exec('COMMIT');
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }
     return this.get(id)!;
@@ -262,6 +276,9 @@ export class ResumeWaitStore {
     if (row.desktop_epoch === null && row.desktop_epoch_generation !== null || row.desktop_epoch_generation !== null &&
         (typeof row.desktop_epoch_generation !== 'number' || !Number.isSafeInteger(row.desktop_epoch_generation) || row.desktop_epoch_generation < 0)) throw new Error('Invalid wait desktop epoch generation');
     return { id: String(row.id), owner: String(row.owner), workspaceId: String(row.workspace_id), desktopEpoch: legacyUnboundGeneration || row.desktop_epoch === null ? null : String(row.desktop_epoch),
+      ...(row.remote_scope !== null || row.remote_branch !== null ? {
+        schedulerBinding: remoteBinding(row.owner, row.workspace_id, row.remote_scope, row.remote_branch)
+      } : {}),
       desktopEpochGeneration: legacyUnboundGeneration || row.desktop_epoch_generation === null ? null : Number(row.desktop_epoch_generation),
       desktopEpochUnknown: Number(row.desktop_epoch_unknown) === 1 || legacyUnboundGeneration,
       condition: JSON.parse(String(row.condition_json)) as WaitCondition, note: String(row.note),

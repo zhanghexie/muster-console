@@ -1,7 +1,7 @@
 import type { AppContext } from '../context';
 import { t } from '../../shared/i18n';
-import { currentAgentSessionId, currentAgentWorkspaceId, currentGuiExecutionTurn, currentPtyDesktopTurn,
-  currentSchedulerDesktopExecutionTurn, isSchedulerInvocation } from '../agent/agentScope';
+import { currentPrincipal, currentGuiExecutionTurn, currentPtyDesktopTurn,
+  currentSchedulerDesktopExecutionTurn } from '../agent/agentScope';
 import { PreDispatchFailure } from './preDispatchFailure';
 import type { DesktopDeliveryLease } from './desktopTurns';
 import { isRecordedDesktopOutcome } from './recordedDesktopOutcome';
@@ -10,16 +10,17 @@ import { isRecordedDesktopOutcome } from './recordedDesktopOutcome';
 export async function withDesktopActivity<T>(ctx: AppContext, mutation: boolean, signal: AbortSignal | undefined,
   execute: (signal?: AbortSignal, delivery?: DesktopDeliveryLease) => Promise<T>): Promise<T> {
   if (!ctx.desktopTurns) return execute(signal);
-  const gui = currentGuiExecutionTurn(), caller = currentAgentSessionId();
+  const gui = currentGuiExecutionTurn(), principal = currentPrincipal();
+  const caller = principal.kind === 'worker' ? principal.sessionId : undefined;
   const pty = currentPtyDesktopTurn(), scheduler = currentSchedulerDesktopExecutionTurn();
   const turn = gui ?? pty ?? scheduler;
   if (!turn?.desktopTurnId || !turn.isDesktopCurrent?.() ||
-      (gui ? !!caller && caller !== gui.sessionId : pty ? caller !== pty.sessionId : !!caller || !isSchedulerInvocation() ||
-        scheduler?.sessionId !== `orchestrator:${currentAgentWorkspaceId()}`)) {
+      (gui ? !!caller && caller !== gui.sessionId : pty ? caller !== pty.sessionId : principal.kind !== 'scheduler' ||
+        scheduler?.sessionId !== `orchestrator:${principal.workspaceId}`)) {
     throw new Error('Desktop activity is not available for this execution context');
   }
   const schedulerWorkspace = turn === scheduler
-    ? ctx.workspaces?.list().find(workspace => workspace.id === currentAgentWorkspaceId())?.name.trim()
+    ? ctx.workspaces?.list().find(workspace => workspace.id === principal.workspaceId)?.name.trim()
     : undefined;
   const target = turn === scheduler
     ? [t('调度'), schedulerWorkspace].filter(Boolean).join(' · ')

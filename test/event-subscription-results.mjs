@@ -14,6 +14,7 @@ try {
   const { EventRouter } = await load('main/awareness/eventRouter.ts');
   const { RuntimeAwarenessStore } = await load('main/awareness/store.ts');
   const { awarenessHost } = await load('main/capabilities/hosts/awareness.ts');
+  const { runAsAgentSession } = await load('main/agent/agentScope.ts');
   const { projectResourceToolResult: project } = await load('shared/resourceToolResult.ts');
   log = new EventLog(path.join(tmp, 'db'));
   const router = new EventRouter(log, async () => {});
@@ -22,7 +23,7 @@ try {
     sessions: { get: id => sessions.find(s => s.id === id) },
     workspaces: { list: () => [{ id: 'w', path: tmp }] }, resolveBubbleWorkspaceId: () => 'w',
     ui: { confirm: async () => ({ confirmed: true }) } };
-  const call = (name, args = {}) => awarenessHost[name](ctx, { __actorSessionId: 'a', ...args });
+  const call = (name, args = {}) => runAsAgentSession('a', () => awarenessHost[name](ctx, args));
 
   // Both subscription stores return the new record, but do not repeat it or unrelated records.
   const factsRaw = call('events.subscribe', { kinds: ['session.phase'] });

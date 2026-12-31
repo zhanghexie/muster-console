@@ -89,6 +89,32 @@ describe('逐封查看来信', () => {
     expect(api.mockOf('sessions.readMailBody')).toHaveBeenCalledTimes(2);
   });
 
+  it('宿主来信用宿主图标，同名代理保留职业头像，点击图标只打开对应信件', () => {
+    const pages = readMailPresentations([call({ messages: [
+      { id: 'mail-host', from: 'host', read: true, text: '任务状态已更新。' },
+      { ...letter, sourceAgent: { ...letter.sourceAgent, name: 'host' } },
+    ] })]);
+    const { container } = render(<ReadMailCards pages={pages} />);
+    const [host, agent] = rows(container);
+    expect(host.textContent).toBe('宿主 来信');
+    const avatar = host.querySelector('[data-avatar-sender="host"]')!;
+    expect(avatar.getAttribute('aria-hidden')).toBe('true');
+    expect(avatar.querySelector('img')).toBeNull();
+    expect(agent.textContent).toBe('host 来信');
+    expect(agent.querySelector('[data-avatar-sender="agent"] img')).not.toBeNull();
+    expect(container.textContent).not.toContain('任务状态已更新。');
+    fireEvent.click(avatar.querySelector('svg')!);
+    expect(screen.getByText('任务状态已更新。')).toBeTruthy();
+    expect(container.querySelectorAll('details[open]')).toHaveLength(1);
+    try {
+      act(() => { applyLocaleSetting('en'); });
+      expect(host.textContent).toBe('Mail from Host');
+      expect(avatar.getAttribute('title')).toBe('Host');
+      expect(agent.textContent).toBe('Mail from host');
+      expect(screen.getByText('任务状态已更新。')).toBeTruthy();
+    } finally { act(() => { applyLocaleSetting('zh-CN'); }); }
+  });
+
   it('切换语言时只翻译调度身份和匹配角色的任务名冠名', async () => {
     const pages = readMailPresentations([call({ messages: [
       { ...letter, id: 'dispatcher', from: 'orchestrator:ws', fromName: '调度', sourceAgent: undefined },

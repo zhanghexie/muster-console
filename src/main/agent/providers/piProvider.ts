@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { runWithDeliveryOrigin } from '../orchestrator/deliveryOrigin';
 import { executeSchedulerCatalogTool } from './schedulerCatalogTool';
 import { desktopTurnGrants } from '../../desktop/turnGrant';
 import { desktopEngineDeliveryFromContext } from '../../desktop/globalEngineDelivery';
@@ -65,7 +67,7 @@ import { assertWorkspaceExecutionContextCurrent } from '../../workspaceExecution
 import type { WorkspaceExecutionContext } from '../../../shared/workspaceExecutionContext';
 import type { SessionMeta } from '../../../shared/types';
 import { executeSchedulerPiTool, SchedulerPiDelivery } from '../schedulerPiDelivery';
-import { runOutsideSchedulerDesktopTurn } from '../agentScope';
+import { runOutsideAgentScope } from '../agentScope';
 import { runAsHeadlessTurn, runAsNonUserTurn, runWithTurnUserText } from '../turnScope';
 import { isStickySessionError } from '../turnRetry';
 import {
@@ -278,6 +280,8 @@ function registerToolsFactory(
       ) {
         // A7 双形态：真实 schema 注册后模型直传命名参数（首选）；arguments_json 字符串
         // 形态永久兼容（老会话历史/旧习惯不破）。判定与合并在 resolveToolCallArgs 纯函数。
+        const turnSignal = activeTurnAborts.get(abortKey)?.signal;
+        const toolSignal = turnSignal && signal ? AbortSignal.any([turnSignal, signal]) : turnSignal ?? signal;
         return executeSchedulerPiTool({ delivery: opts.delivery, id: _id, name: apiName, signal, params, supportsCaptureImages: opts.supportsCaptureImages,
           resolve: resolveToolCallArgs,
           serialize: (result: ExecuteResult, args) => serializeModelToolResult(result, def.name, (args ?? {}) as Record<string, unknown>),
@@ -286,7 +290,7 @@ function registerToolsFactory(
           },
           execute: resolvedArgs => executeSchedulerCatalogTool(ctx, projected, def.name, resolvedArgs, {
             workspace: opts.workspaceContext, callerId: opts.callerId, callId: _id,
-            signal: activeTurnAborts.get(abortKey)?.signal ?? signal, hidden
+            signal: toolSignal, hidden
           })
         });
       }
@@ -966,10 +970,12 @@ export async function runHeadlessPiTask(
   ctx: AppContext,
   opts: HeadlessPiTaskOptions
 ): Promise<HeadlessPiTaskResult> {
-  const context = captureSchedulerWorkspaceContext(ctx.config.get(), opts.wsId, null, undefined, true, opts.sourceRoot);
-  const release = beginSchedulerWorkspaceContext(ctx.config, context, { publish: false, id: opts.abortKey });
-  try { return await runOutsideSchedulerDesktopTurn(() => runScopedHeadlessPiTask(ctx, opts, context)); }
-  finally { release(); }
+  return runOutsideAgentScope(async () => {
+    const context = captureSchedulerWorkspaceContext(ctx.config.get(), opts.wsId, null, undefined, true, opts.sourceRoot);
+    const release = beginSchedulerWorkspaceContext(ctx.config, context, { publish: false, id: opts.abortKey });
+    try { return await runScopedHeadlessPiTask(ctx, opts, context); }
+    finally { release(); }
+  });
 }
 
 async function runScopedHeadlessPiTask(ctx: AppContext, opts: HeadlessPiTaskOptions,
@@ -1042,11 +1048,7 @@ async function runScopedHeadlessPiTask(ctx: AppContext, opts: HeadlessPiTaskOpti
   let timedOut = false;
   const timeout = setTimeout(() => {
     timedOut = true;
-    try {
-      session.abort?.();
-    } catch {
-      /* ignore */
-    }
+    abortPiTurn(opts.abortKey, session);
   }, opts.timeoutMs);
   timeout.unref?.();
 
@@ -1071,7 +1073,9 @@ async function runScopedHeadlessPiTask(ctx: AppContext, opts: HeadlessPiTaskOpti
   try {
     assertWorkspaceExecutionContextCurrent(ctx.config.get(), workspaceContext);
     assertLlmConnectionCurrent(ctx, targetModel, llmIdentity);
-    await runPiTurn(session, opts.prompt, opts.abortKey, undefined, undefined, 'headless');
+    await runWithDeliveryOrigin({}, opts.wsId, randomUUID(), undefined, false,
+      () => runPiTurn(session, opts.prompt, opts.abortKey, undefined, undefined, 'headless'),
+      { cause: { kind: 'headless', id: opts.abortKey }, isCurrent: () => !timedOut });
     if (timedOut) {
       return finalize(false, t('执行超时（{{n}} 分钟），已中止', { n: Math.round(opts.timeoutMs / 60000) }));
     }

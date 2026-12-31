@@ -100,13 +100,13 @@ try {
   const executeSource = findNode(path.resolve('src/main/capabilities/executor.ts'), node => ts.isFunctionDeclaration(node) && node.name?.text === 'executeTool').replace(/^export /, '');
   // runUsageRecordName 是 executor 的模块内辅助（run 入口展开为真实目标名）；本用例
   // 只锁 recordToolCall 转发合同，注入恒等 stub（fs.read 非 run 入口本就原样返回）
-  const execute = new Function('executeToolInner', 'getToolDef', 'isNetworkSourceTool', 'markTurnNetworkTaint', 'runUsageRecordName',
+  const execute = new Function('assertExecutionContext', 'executeToolInner', 'getToolDef', 'isNetworkSourceTool', 'markTurnNetworkTaint', 'runUsageRecordName',
     ts.transpileModule(`return (${executeSource});`, {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText)(
-    async () => ({ok:false,error:'实际工具错误',cancelled:true}), name => name === 'fs.read', () => false, () => {}, (n) => n);
+    () => {}, async () => ({ok:false,error:'实际工具错误',cancelled:true}), name => name === 'fs.read', () => false, () => {}, (n) => n);
   const calls = [];
   const ctx = {usage:{recordToolCall:(...args)=>calls.push(args)}};
-  await execute(ctx, 'fs.read', '{"neverPersist":"call arguments"}');
+  await execute(ctx, 'fs.read', '{"neverPersist":"call arguments"}', { execution: {} });
   assert.deepEqual(calls, [['fs.read', false, {error:'实际工具错误',cancelled:true}]], '真实执行器传递错误和取消，不传参数');
-  await execute(ctx, 'unknown.tool', '{}'); assert.equal(calls.length, 1, '未知工具不污染统计');
+  await execute(ctx, 'unknown.tool', '{}', { execution: {} }); assert.equal(calls.length, 1, '未知工具不污染统计');
   console.log('ok usage activity, failures, persistence, retention, IPC, PTY filtering and executor forwarding');
 } finally { fs.rmSync(tmp, { recursive: true, force: true }); }

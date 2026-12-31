@@ -1,13 +1,14 @@
 import type { AppContext } from '../context';
-import { currentAgentSessionId, currentAgentWorkspaceId, isSchedulerInvocation } from '../agent/agentScope';
+import { currentPrincipal } from '../agent/agentScope';
 import { assertWorkspaceExecutionContextCurrent } from '../workspaceExecutionContext';
 import { defaultCwdFor, requireWorkspace, sourcePathKey, sourceRootsFor } from '../workspacePaths';
 import type { ExecutionDirectory } from '../../shared/workspaceExecutionContext';
 
 /** Capture the authenticated caller's read scope; never trust workspaceId as authority. */
 export function uploadScope(ctx: AppContext, workspaceId?: string, operation = 'Upload'): { workspaceId: string; cwd: string; dirs: readonly ExecutionDirectory[]; assertCurrent: () => void } {
-  const sessionId = currentAgentSessionId();
-  if (sessionId) {
+  const principal = currentPrincipal();
+  if (principal.kind === 'worker') {
+    const { sessionId } = principal;
     const session = ctx.sessions.peek(sessionId);
     const token = ctx.sessions.sessionScopeToken(sessionId);
     const runtime = session?.runtime;
@@ -31,8 +32,8 @@ export function uploadScope(ctx: AppContext, workspaceId?: string, operation = '
     assertCurrent();
     return { workspaceId: scope.workspaceId, cwd: scope.cwd, dirs: scope.readableDirectories, assertCurrent };
   }
-  const boundWorkspace = currentAgentWorkspaceId();
-  if (!isSchedulerInvocation() || !boundWorkspace || (workspaceId && workspaceId !== boundWorkspace)) {
+  const boundWorkspace = principal.workspaceId;
+  if (principal.kind !== 'scheduler' || !boundWorkspace || (workspaceId && workspaceId !== boundWorkspace)) {
     throw new Error(`${operation} requires an authenticated workspace or session`);
   }
   const workspace = requireWorkspace(ctx.config.get(), boundWorkspace);

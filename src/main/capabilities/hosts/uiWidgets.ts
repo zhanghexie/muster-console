@@ -7,7 +7,7 @@ import { userDataStorage } from '../../runtimeKernel/storageRootResolver';
  * 调度身份从可信调用作用域解析；逻辑身份与安全目录名分离。
  */
 import { app } from 'electron';
-import { currentAgentSessionId, currentAgentWorkspaceId, isSchedulerInvocation } from '../../agent/agentScope';
+import { currentPrincipal } from '../../agent/agentScope';
 import { uiWidgetSessionDirectory } from '../../../shared/uiWidgetSession';
 import path from 'node:path';
 import type { AppContext } from '../../context';
@@ -22,9 +22,9 @@ import { uiWidgetPresentationPending } from '../../../shared/uiWidgetProtocol';
 import { uiHtmlDiagnostics } from '../../uiHtmlDiagnostics';
 
 function callerSessionId(args: { sessionId?: string }): string {
-  const worker = currentAgentSessionId();
-  const sessionId = worker ?? (isSchedulerInvocation()
-    ? `orchestrator:${currentAgentWorkspaceId() ?? ''}` : args.sessionId);
+  const principal = currentPrincipal();
+  const sessionId = principal.kind === 'worker' ? principal.sessionId : principal.kind === 'scheduler'
+    ? `orchestrator:${principal.workspaceId ?? ''}` : args.sessionId;
   try { uiWidgetSessionDirectory(sessionId); }
   catch { throw new Error(t('交互内容的宿主会话身份缺失或无效')); }
   return sessionId!;

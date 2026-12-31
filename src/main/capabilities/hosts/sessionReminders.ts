@@ -1,18 +1,19 @@
 import type { AppContext } from '../../context';
-import { currentAgentSessionId, currentAgentWorkspaceId, isSchedulerInvocation } from '../../agent/agentScope';
+import { currentPrincipal } from '../../agent/agentScope';
 import { isHeadlessTurn } from '../../agent/turnScope';
 import type { SessionReminderTarget } from '../../../shared/sessionReminders';
 import { addSessionReminder, completeSessionReminder, listSessionReminders } from '../../sessionReminders/service';
 
 /** Actor identity comes from the host, not arguments or the currently focused UI. */
 function currentTarget(ctx: AppContext): { target: SessionReminderTarget; sourceMessageId: string | null } {
-  const sessionId = currentAgentSessionId();
-  if (sessionId) {
+  const principal = currentPrincipal();
+  if (principal.kind === 'worker') {
+    const { sessionId } = principal;
     if (!ctx.sessions.get(sessionId)) throw new Error('The calling session no longer exists.');
     return { target: { kind: 'session', sessionId }, sourceMessageId: ctx.agentSessions?.currentAssistantMessageId(sessionId) ?? null };
   }
-  const workspaceId = currentAgentWorkspaceId();
-  if (!isSchedulerInvocation() || !workspaceId || isHeadlessTurn() || !ctx.orchestrator) throw new Error('No interactive conversation is available.');
+  const workspaceId = principal.workspaceId;
+  if (principal.kind !== 'scheduler' || !workspaceId || isHeadlessTurn() || !ctx.orchestrator) throw new Error('No interactive conversation is available.');
   return { target: { kind: 'scheduler', workspaceId }, sourceMessageId: ctx.orchestrator.currentAssistantMessageId(workspaceId) };
 }
 

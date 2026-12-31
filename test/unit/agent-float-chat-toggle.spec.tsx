@@ -140,6 +140,25 @@ describe('AgentFloat 气泡开合钮', () => {
     expect(alpha.querySelector('svg')).toBeNull();
   });
 
+  it('面板打开时后台提问已结算，收起后只清除对应工作区的等待标记', async () => {
+    seedWorkspaces();
+    const user = userEvent.setup();
+    render(<DockedFloat />);
+    await screen.findByTitle(/Alpha/);
+    const [alpha, beta] = chatButtons();
+    emitAlphaBubble('confirm', '等你回答');
+    act(() => currentApiMock().emit('ui:bubble', { workspaceId: 'ws-b', status: 'confirm', text: '等你回答' }));
+    expect(alpha.textContent).toBe('等你回答');
+    await user.click(alpha);
+    emitAlphaBubble('idle', '待命');
+    expect(alpha.textContent).toBe('收起');
+    await user.click(alpha);
+    await user.unhover(alpha);
+    expect(alpha.textContent).toBe('对话');
+    expect(alpha.querySelector('.st-needsyou')).toBeNull();
+    expect(beta.textContent).toBe('等你回答');
+  });
+
   it('③ 鼠标悬停按钮切到「对话」，移出恢复最新状态', async () => {
     seedWorkspaces();
     const user = userEvent.setup();

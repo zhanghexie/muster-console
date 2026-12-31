@@ -22,6 +22,21 @@ const ctx = {
 };
 
 dq.resetDelegateQueueForTests();
+{
+  const inFlight = [];
+  const admissions = {
+    ...ctx, sessions: { listByWorkspace: () => inFlight },
+    deviceDispatch: { startingJobs: () => ['device-job'], effectiveLimit: () => 1 }
+  };
+  assert.equal(dq.shouldQueueDelegate(admissions, 'ws'), true, 'starting an incoming worktree holds a real local slot');
+  inFlight.push({ type: 'terminal', lifecycle: 'running', deviceWorker: { job: 'device-job' } });
+  assert.equal(dq.activeWorkerCount(admissions, 'ws'), 1, 'registering the incoming worker must not double count');
+  assert.equal(dq.activeWorkerCount(admissions, 'ws', true), 0, 'the receiver accounts for its own reservations separately');
+  admissions.deviceDispatch.startingJobs = () => [];
+  inFlight[0].lifecycle = 'idle';
+  inFlight.push({ type: 'terminal', lifecycle: 'running', deviceExecution: { job: 'remote-job' } });
+  assert.equal(dq.shouldQueueDelegate(admissions, 'ws'), false, 'an outgoing proxy does not consume a local slot');
+}
 const submission = { isolate: false, task: '', name: 'n1', characterId: 'quantum', creationKey: 'desktop-test',
   desktopUserInstruction: true, attachments: [{ id: 'one', name: 'note.txt', mimeType: 'text/plain', data: 'eA==' }] };
 const queued = dq.enqueueDelegate(ctx, 'ws', submission);

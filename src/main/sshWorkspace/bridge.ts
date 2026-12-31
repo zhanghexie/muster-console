@@ -111,6 +111,10 @@ export class WorkspaceBridge {
     });
   }
 
+  invalidate(ticket: string): void {
+    if (this.link?.token === ticket) this.link.fail(accessError(ticket));
+  }
+
   close(): void {
     if (this.disposed) return;
     this.disposed = true;

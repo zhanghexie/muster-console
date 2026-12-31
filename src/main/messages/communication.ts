@@ -1,4 +1,5 @@
 /** Shared intent routing. No vendor IDs and no implicit fallback after uncertain delivery. */
+import type { RemoteSchedulerBinding } from '../../shared/turnGate';
 import type { AppContext } from '../context';
 import { parseRuntimeDeliveryResult, type RuntimeDeliveryResult } from '../../shared/runtimeCommunication';
 import { assertWorkspaceExecutionContextCurrent } from '../workspaceExecutionContext';
@@ -8,16 +9,24 @@ import type { HostNotificationDelivery } from '../../shared/hostNotification';
 const deferred = (reason: string): RuntimeDeliveryResult => ({ status: 'deferred', reason });
 const unsupported = (): RuntimeDeliveryResult => ({ status: 'unsupported', reason: '当前接入未提供原生消息通道' });
 
+interface NoticeOptions {
+  intent?: 'normal' | 'interrupt';
+  nativeOnly?: boolean;
+  signal?: AbortSignal;
+  notification?: HostNotificationDelivery;
+  schedulerBinding?: RemoteSchedulerBinding;
+}
+
 export async function deliverMailboxNotice(ctx: AppContext, recipient: string, workspaceId: string,
   text: string, messageId: string, stillNeeded: () => boolean,
-  options: { intent?: 'normal' | 'interrupt'; nativeOnly?: boolean; signal?: AbortSignal; notification?: HostNotificationDelivery } = {}): Promise<RuntimeDeliveryResult> {
+  options: NoticeOptions = {}): Promise<RuntimeDeliveryResult> {
   // 防回声窗（noticeScope）已废除：邮箱提醒与事件系统解耦，提醒投递不再进入任何事件抑制作用域。
   return deliver(ctx, recipient, workspaceId, text, messageId, stillNeeded, options);
 }
 
 async function deliver(ctx: AppContext, recipient: string, workspaceId: string,
   text: string, messageId: string, stillNeeded: () => boolean,
-  options: { intent?: 'normal' | 'interrupt'; nativeOnly?: boolean; signal?: AbortSignal; notification?: HostNotificationDelivery }): Promise<RuntimeDeliveryResult> {
+  options: NoticeOptions): Promise<RuntimeDeliveryResult> {
   if (options.signal?.aborted) throw new Error('已取消通信');
   if (!stillNeeded()) return deferred('邮件已读取或目标不可用');
   const message = { intent: options.intent ?? 'normal' as const, text, messageId,
@@ -96,7 +105,7 @@ async function deliver(ctx: AppContext, recipient: string, workspaceId: string,
   }
   if (options.nativeOnly) return unsupported();
   if (recipient.startsWith('orchestrator:')) {
-    return sendSchedulerMailboxWake(ctx, workspaceId, text, messageId, stillNeeded, options.notification);
+    return sendSchedulerMailboxWake(ctx, workspaceId, text, messageId, stillNeeded, options.notification, options.schedulerBinding);
   }
   const accepted = await sendMailboxWake(ctx, recipient, workspaceId, text, messageId, stillNeeded, undefined, options.signal);
   return accepted ? { status: 'accepted', method: ctx.sessions.isChatRuntime(ctx.sessions.get(recipient)?.runtime) ? 'sent' : 'written' }

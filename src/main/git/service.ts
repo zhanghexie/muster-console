@@ -6,6 +6,7 @@ import type { GitOperationScope } from '../../shared/gitOperations';
 import type { IntegrationRepositoryRefs } from './approvedIntegration';
 import { type SimpleGit, type StatusResult, type PushResult } from 'simple-git';
 import type { ConfigManager } from '../config';
+import { mapLimit } from '../mapLimit';
 import { assertWorktreeDiskSpace, WorktreeDiskSpaceError } from './worktreeDiskSpace';
 import type { WorktreeReclaimCandidate } from '../../shared/worktreeStoragePolicy';
 import type {
@@ -136,25 +137,6 @@ const DIRTY_TTL_MS = 2000;
 
 /** status() 结果 TTL */
 const STATUS_TTL_MS = 1500;
-
-/** 小型并发限制器：最多 limit 个任务同时在途，结果保持输入顺序 */
-async function mapLimit<T, R>(
-  items: readonly T[],
-  limit: number,
-  fn: (item: T) => Promise<R>
-): Promise<R[]> {
-  const out: R[] = new Array(items.length);
-  let cursor = 0;
-  await Promise.all(
-    Array.from({ length: Math.min(limit, items.length) }, async () => {
-      while (cursor < items.length) {
-        const i = cursor++;
-        out[i] = await fn(items[i]);
-      }
-    })
-  );
-  return out;
-}
 
 interface SummaryCacheEntry {
   /** probe 文件 mtime 摘要（max）；用于判断缓存是否仍新鲜 */
@@ -2005,7 +1987,7 @@ export class GitService {
   }
 
   /** Capture an entire group without creating a branch, directory or exclude entry. */
-  async prepareSessionWorktreeGroup(mainRepo: string, sessionId: string, repoSet: string[] | undefined, workspaceId: string): Promise<{ plan: PreparedWorktreeGroup; skipped: import('../../shared/types').NestedRepoSkipInfo[] }> {
+  async prepareSessionWorktreeGroup(mainRepo: string, sessionId: string, repoSet: string[] | undefined, workspaceId: string, deviceBase?: string): Promise<{ plan: PreparedWorktreeGroup; skipped: import('../../shared/types').NestedRepoSkipInfo[] }> {
     requireWorkspace(this.config.get(), workspaceId);
     const root = await this.assertAllowed(mainRepo);
     const normalized = normalizeRepoSetInput(repoSet);
@@ -2017,7 +1999,7 @@ export class GitService {
     const identity = await this.repoIdentity(root);
     if (!identity) throw new Error(`cannot resolve source repository: ${root}`);
     const destination = compactWorktreePath(workspaceId, sessionId, sourcePathKey(identity.commonDir), identity.mainRepo, this.config.get().worktreeStorageRoot);
-    const plan = await prepareWorktreeGroup(root, sessionId, selected.targets, path.dirname(destination), path.basename(destination));
+    const plan = await prepareWorktreeGroup(root, sessionId, selected.targets, path.dirname(destination), path.basename(destination), deviceBase);
     this.preparedWorktreeGroups.set(plan, JSON.stringify(plan));
     return { plan, skipped: selected.skipped };
   }

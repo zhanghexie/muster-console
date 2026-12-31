@@ -18,7 +18,7 @@ interface ThinkingFixture {
   push(delta: string): void;
   finish(): void;
   narrow(): void;
-  startToolGroup(): void;
+  startToolGroup(afterThought?: boolean): void;
   startThinkingInGroup(): void;
   startNextTool(): void;
   keepHistory(keep: boolean): void;
@@ -34,6 +34,7 @@ function Fixture(): React.JSX.Element {
   const [complete, setComplete] = React.useState(false);
   const [narrow, setNarrow] = React.useState(false);
   const [toolStage, setToolStage] = React.useState(0);
+  const [afterThought, setAfterThought] = React.useState(false);
   const [run, setRun] = React.useState(0);
   const [keepHistory, setKeepHistory] = React.useState(false);
   React.useLayoutEffect(() => {
@@ -41,7 +42,13 @@ function Fixture(): React.JSX.Element {
       push: delta => setThought(text => text + delta),
       finish: () => setComplete(true),
       narrow: () => setNarrow(value => !value),
-      startToolGroup: () => { setRun(value => value + 1); setThought(''); setComplete(false); setToolStage(1); },
+      startToolGroup: (afterThought = false) => {
+        if (!afterThought) setRun(value => value + 1);
+        setAfterThought(afterThought);
+        setThought('');
+        setComplete(false);
+        setToolStage(1);
+      },
       startThinkingInGroup: () => setToolStage(2),
       startNextTool: () => setToolStage(3),
       keepHistory: keep => { setLiveThinkingOnly(!keep); setKeepHistory(keep); },
@@ -50,6 +57,7 @@ function Fixture(): React.JSX.Element {
   }, []);
 
   const parts: ChatDisplayPart[] = [];
+  if (afterThought && toolStage > 0) parts.push({ kind: 'thinking', text: '' });
   if (toolStage >= 1) parts.push(tool('first', 'git status', 'ok'));
   if (toolStage !== 1 && (!complete || keepHistory)) parts.push({ kind: 'thinking', text: thought });
   if (toolStage >= 3) parts.push(tool('second', 'npm test', 'running'));

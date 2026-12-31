@@ -43,6 +43,7 @@ export function normalizeWorktreeGroupSelections(input: unknown): WorkspaceWorkt
 /** All groups are prepared before materialization; provisioning starts after all succeed. */
 export async function createTaskWorktreeGroups(ctx: { config: Config; git: GitService }, input: {
   target: SessionTarget; sessionId: string; selections: WorkspaceWorktreeGroupSelection[];
+  deviceBase?: string;
   provisionCommands: string[];
   preserveCwd?: boolean;
   /** Host-owned append lock: includes members inferred from selected ancestor groups. */
@@ -133,7 +134,8 @@ export async function createTaskWorktreeGroups(ctx: { config: Config; git: GitSe
             : discovery.healthy.filter(member => member.startsWith(`${relative}/`))));
         }
       }
-      const value = await ctx.git.prepareSessionWorktreeGroup(item.sourceCwd, sessionId, repoSet, workspaceId);
+      if (input.deviceBase && (selections.length !== 1 || repoSet?.length !== 0)) throw new Error('Device tasks require a single repository.');
+      const value = await ctx.git.prepareSessionWorktreeGroup(item.sourceCwd, sessionId, repoSet, workspaceId, input.deviceBase);
       for (const repo of [value.plan.main, ...value.plan.nested]) {
         input.holdRepository?.(repo.commonKey);
         if (repositoryIds.has(repo.commonKey)) throw new Error(`source repository appears in multiple groups: ${repo.mainRepo}`);

@@ -4,7 +4,7 @@
  * 代为弹问题卡，用户答案直接回写节点（调度不改写、不代答）；workflow.reply 拒答问人的问题。
  */
 import type { AppContext } from '../../context';
-import { currentAgentSessionId, currentAgentWorkspaceId, isSchedulerInvocation } from '../../agent/agentScope';
+import { currentAgentWorkspaceId, isSchedulerInvocation } from '../../agent/agentScope';
 import { getWorkflowRuntime } from '../../workflow/runtimeRef';
 import type { WorkflowRuntime, WorkflowWorkerOutputOwner } from '../../workflow/runtime';
 import { buildHumanAskMapped, describeWorkflowRun, humanAnswerFromOutcome } from '../../../shared/workflow';
@@ -24,9 +24,9 @@ function requireScheduler(): WorkflowRuntime {
   return requireWorkflowRuntime();
 }
 
-export function workflowOutputOwner(ctx: AppContext, args: Record<string, unknown>): WorkflowWorkerOutputOwner {
-  const actor = resolveToolActor(args);
-  if (actor.role !== 'worker' || currentAgentSessionId() !== actor.id) {
+export function workflowOutputOwner(ctx: AppContext): WorkflowWorkerOutputOwner {
+  const actor = resolveToolActor();
+  if (actor.role !== 'worker') {
     throw new Error('Workflow output tools require an authenticated workflow Worker.');
   }
   const session = ctx.sessions.get(actor.id);
@@ -56,13 +56,13 @@ function str(v: unknown): string {
 
 export const workflowHost = {
   'workflow.submitOutput': (ctx: AppContext, args: Record<string, unknown> & { output: unknown; summary?: string }) => {
-    const owner = workflowOutputOwner(ctx, args);
+    const owner = workflowOutputOwner(ctx);
     const assistantMessageId = ctx.agentSessions?.currentAssistantMessageId?.(owner.sessionId) ?? undefined;
     return requireWorkflowRuntime().submitWorkerOutput({ ...owner, assistantMessageId }, { output: args.output, summary: args.summary });
   },
 
   'workflow.readOutput': (ctx: AppContext, args: Record<string, unknown> & { list?: boolean; nodeId?: string; offset?: number; maxChars?: number }) => {
-    const owner = workflowOutputOwner(ctx, args);
+    const owner = workflowOutputOwner(ctx);
     const { list, nodeId, offset, maxChars } = args;
     return requireWorkflowRuntime().readWorkerOutput(owner, { list, nodeId, offset, maxChars });
   },

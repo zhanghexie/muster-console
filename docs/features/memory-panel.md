@@ -84,7 +84,7 @@
 
 中心：`components/{KnowledgeCenter,KnowledgePanel,KnowledgeHistory,MemoryOverview,MemoryProcessingView,MemoryIntentTab}.tsx`、`memoryCenterRoute.ts`。对话：`panels/AgentFloat.tsx`、`components/MemoryCuratorView.tsx`、`components/AgentComposer.tsx`、`chatSurface/{ChatSurfaceView,memoryCuratorSurface}.ts`。IPC：`memory/{knowledgeIpc,curatorIpc}.ts`；提醒：`memory/ipc.ts` → `memory/centerState.ts`。桥接：`preload/index.ts`、`shared/{memoryCurator,knowledge}.ts`。
 
-正式中心直接导入 `MemoryIntentTab`；正式提醒 IPC 直接导入 `centerState`，设置页不再依赖向量状态界面。旧 `center.ts` 仅重导出这些仍在使用的函数以兼容旧测试，正式入口不经旧模块加载审批/巩固实现；渲染层旧重导出节点 `MemoryCenterTabs` 已随死树删除（X4-F06）。离线导入边界守卫见 `test/memory-curator-legacy-boundary.mjs`，按转译后运行时依赖检查，类型引用不算装载服务。
+正式中心直接导入 `MemoryIntentTab`。提醒的查询、取消和重新启用由 [centerState.ts](../../src/main/memory/centerState.ts) 实现，[ipc.ts](../../src/main/memory/ipc.ts) 注册通道。旧审批入口 `center.ts` 已移除。[依赖检查](../../test/memory-curator-legacy-boundary.mjs) 验证了这两处直接导入，防止旧审批和巩固模块重新进入提醒路径。
 
 组件用例位于 `memory-curator-{surface,panel}.spec.tsx`、`knowledge-{center,panel,settings}.spec.tsx`、`memory-processing-view.spec.tsx`、`memory-settings.spec.tsx`、`memory-overview-layout.spec.tsx`；画布通用交互仍由 `memory-center.spec.tsx` 保留覆盖。生产组件截图入口为 `test/fixtures/memory-overview{.tsx,-scenario.mjs}`，真实 Chromium 采样轮廓内含、脑外会话、路径穿卡、标签/计数互遮与文字裁切，并覆盖深浅主题、窄/矮容器及真实拖拽。它使用确定性IPC夹具，不等于全应用、真实模型判断质量或 macOS/Linux 真机验收。
 

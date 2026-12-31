@@ -197,7 +197,7 @@ const { validateToolArguments } = await import(piAiHref);
   const schedulerToolSrc = fs.readFileSync(path.join(root, 'src/main/agent/providers/schedulerCatalogTool.ts'), 'utf8');
   assert.ok(
     piSrc.includes('execute: resolvedArgs => executeSchedulerCatalogTool(ctx, projected, def.name, resolvedArgs, {') &&
-      schedulerToolSrc.includes('executeTool(ctx, target, JSON.stringify(params), { signal })'),
+      schedulerToolSrc.includes('executeTool(ctx, target, JSON.stringify(params), { execution })'),
     '双形态结果必须落到 executor 参数'
   );
 

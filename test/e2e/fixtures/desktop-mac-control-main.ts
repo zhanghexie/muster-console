@@ -6,7 +6,7 @@ import { createInterface } from 'node:readline';
 import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { app, BrowserWindow, desktopCapturer, nativeImage, powerMonitor, screen } from 'electron';
-import { runAsAgentSession, runAsGuiExecutionTurn } from '../../../src/main/agent/agentScope';
+import { runAsWorkerTool, runAsGuiExecutionTurn } from '../../../src/main/agent/agentScope';
 import { executeTool } from '../../../src/main/capabilities/executor';
 import type { AppContext } from '../../../src/main/context';
 import { resolveCuaDriverPath } from '../../../src/main/desktop/cuaDriverPath';
@@ -82,8 +82,8 @@ async function main(userData: string) {
     png => nativeImage.createFromBuffer(png), host.visibilityEpoch);
   const toolContext = { ...ctx, desktopScreen: () => screenRuntime } as unknown as AppContext;
   const turn = { sessionId, turnId: 'fixture-turn', desktopTurnId, isCurrent: () => current, isDesktopCurrent: () => current };
-  const call = (action: string, params: object) => runAsGuiExecutionTurn(turn, () => runAsAgentSession(sessionId,
-    () => executeTool(toolContext, 'desktop.run', JSON.stringify({ action, params }))));
+  const call = (action: string, params: object) => runAsGuiExecutionTurn(turn, () => runAsWorkerTool({ sessionId },
+    execution => executeTool(toolContext, 'desktop.run', JSON.stringify({ action, params }), { execution })));
   const success = async (action: string, params: { action?: string; requestId?: string; [key: string]: unknown }) => {
     const frame = await call(action, params);
     assert.equal(frame.ok, true, `${action} ${params.requestId ?? ''}: ${frame.error ?? frame.code}`);

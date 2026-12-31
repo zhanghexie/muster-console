@@ -2,9 +2,7 @@ import type { AppContext } from '../context';
 import type { DelegateTaskInput } from './delegate';
 import { workerTaskMessageId } from '../../shared/workerDelivery';
 import type { SessionMeta } from '../../shared/types';
-import { currentAgentSessionId, currentAgentWorkspaceId, isSchedulerInvocation } from '../agent/agentScope';
-import { currentToolInvocation } from '../runtimeKernel/toolInvocation';
-import { currentDeliveryTurn } from '../agent/orchestrator/deliveryOrigin';
+import { currentPrincipal, schedulerOrigin } from '../agent/agentScope';
 import { semanticOperationsFor } from '../runtimeKernel/semanticOperations';
 import { DelegateStore, canReplaceDelegation, type DelegateRecord } from './delegateStore';
 import type { DelegateIssue, DelegationReceipt } from '../../shared/delegation';
@@ -153,13 +151,16 @@ export class DelegateRecovery {
     return { row: queued, input };
   }
 
+  /** Apply the same snapshot checks before probing a receiver and before local launch. */
+  readForLaunch(row: DelegateRecord, withFiles: boolean) {
+    try { return this.store.restore(row, withFiles); }
+    catch { this.block(row, 'snapshot_unavailable', row.sessionId); throw new DelegateBindingError(); }
+  }
+
   claim(queueId: string): { input: DelegateTaskInput; control: DelegateLaunchControl; callerSessionId?: string } | undefined {
     const before = this.pending.get(queueId);
     if (!before || before.state !== 'queued' || this.closing || !this.started) return;
-    const { input, binding } = (() => {
-      try { return this.store.restore(before, true); }
-      catch { this.block(before, 'snapshot_unavailable', before.sessionId); throw new DelegateBindingError(); }
-    })();
+    const { input, binding } = this.readForLaunch(before, true);
     let current = this.update(before, { state: 'launching', step: before.sessionId ? 'registered' : 'claimed' });
     if (before.sessionId) {
       const registered = this.matchingSession(current);
@@ -257,8 +258,9 @@ export class DelegateRecovery {
     if (workspaceId && workspaceId !== row.workspaceId) return false;
     if (!this.ctx.config.get().workspaces.some(w => w.id === row.workspaceId)) return false;
     if (desktop) return true;
-    const actor = currentAgentSessionId();
-    const call = (!actor && isSchedulerInvocation() ? currentDeliveryTurn(row.workspaceId) : undefined) ?? currentToolInvocation();
+    const principal = currentPrincipal();
+    const actor = principal.kind === 'worker' ? principal.sessionId : undefined;
+    const call = schedulerOrigin(row.workspaceId);
     if (!!call?.remote !== !!row.remote || (row.remote && (row.remoteScope !== call?.remoteScope ||
         !authorizedDelegateOrigin(this.ctx, row)))) return false;
     if (actor) {
@@ -266,7 +268,7 @@ export class DelegateRecovery {
       return actor === row.callerSessionId && !!session && !session.archived && session.workspaceId === row.workspaceId &&
         (!session.expertFriend || session.expertFriend.state === 'active');
     }
-    if (!isSchedulerInvocation() || currentAgentWorkspaceId() !== row.workspaceId) return false;
+    if (principal.kind !== 'scheduler' || principal.workspaceId !== row.workspaceId) return false;
     return !row.schedulerSessionId || row.schedulerSessionId === call?.schedulerSessionId;
   }
 

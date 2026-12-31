@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {isSchedulerInvocation,currentAgentSessionId,currentAgentWorkspaceId} from '../agent/agentScope';
+import {currentPrincipal} from '../agent/agentScope';
 import {currentMemoryTurn,currentTurnUserText,isCurrentTurnNetworkTainted,isHeadlessTurn} from '../agent/turnScope';
 import {hasExplicitRememberInstruction,looksLikeUserProfileDirective} from './provenance';
 import type {MemoryService} from './service';
@@ -31,15 +31,17 @@ function submitCandidate(svc:MemoryService,root:string,text:string,scope:{repoKe
   if(source.length>24000)throw new Error('用户原始输入超过记忆候选上限');
   const eventId=`${explicit?'remember':'note'}:${turn.eventId}`;
   const id=`${eventId}:${createHash('sha256').update(JSON.stringify([safe,keys,environment])).digest('hex').slice(0,20)}`;
-  const namespace=explicit&&looksLikeUserProfileDirective(source)?'profile':isSchedulerInvocation()?'scheduler':'worker';
-  const schedulerWorkspaceId=isSchedulerInvocation()?currentAgentWorkspaceId():undefined;
-  const requesterSessionId=explicit?undefined:schedulerWorkspaceId?`scheduler:${schedulerWorkspaceId}`:currentAgentSessionId()??turn.sessionId;
+  const principal=currentPrincipal();
+  const actor=principal.kind==='worker'?principal.sessionId:undefined;
+  const namespace=explicit&&looksLikeUserProfileDirective(source)?'profile':principal.kind==='scheduler'?'scheduler':'worker';
+  const schedulerWorkspaceId=principal.kind==='scheduler'?principal.workspaceId:undefined;
+  const requesterSessionId=explicit?undefined:schedulerWorkspaceId?`scheduler:${schedulerWorkspaceId}`:actor??turn.sessionId;
   const candidate:MemoryCuratorCandidate={id,eventId,namespace,
-    origin:isCurrentTurnNetworkTainted()?'untrusted':explicit?'user':isSchedulerInvocation()?'scheduler':'worker',
+    origin:isCurrentTurnNetworkTainted()?'untrusted':explicit?'user':principal.kind==='scheduler'?'scheduler':'worker',
     text:safe,searchKeys:keys,environment,sourceText:source,explicit,createdAt:turn.startedAt,requesterSessionId,
     repoKey:namespace==='profile'?undefined:scope?.repoKey??root,branch:namespace==='profile'?undefined:scope?.branch,
     evidence:[{id:eventId,source:explicit?'user-explicit':'memory.note',eventTime:turn.startedAt,
-      sessionId:turn.sessionId??currentAgentSessionId(),verification:explicit?'user_confirmed':'unverified'}]};
+      sessionId:turn.sessionId??actor,verification:explicit?'user_confirmed':'unverified'}]};
   return {...enqueueMemoryCandidate(svc,root,candidate),eventId,...(environment?{environment}:{})};
 }
 /** Optional, low-frequency producer. Only the dedicated Pi session decides what is retained. */
@@ -55,8 +57,9 @@ export async function rememberKnowledge(svc:MemoryService,root:string,text:strin
 export function correctKnowledge(svc:MemoryService,root:string,input:MemoryCorrectionInput,target:KnowledgeRecord,requesterSessionId:string):MemoryCuratorReceipt & {requestId:string;eventId:string} {
   const turn=currentMemoryTurn();
   if(!turn||isHeadlessTurn()||isCurrentTurnNetworkTainted()!==false)throw new Error('纠错需要可追溯、可信的宿主轮次');
-  const actor=currentAgentSessionId();
-  if(!requesterSessionId||(!isSchedulerInvocation()&&actor!==requesterSessionId)||turn.sessionId&&turn.sessionId!==requesterSessionId)throw new Error('纠错来源会话不匹配');
+  const principal=currentPrincipal();
+  const actor=principal.kind==='worker'?principal.sessionId:undefined;
+  if(!requesterSessionId||(principal.kind!=='scheduler'&&actor!==requesterSessionId)||turn.sessionId&&turn.sessionId!==requesterSessionId)throw new Error('纠错来源会话不匹配');
   if(input.memoryId!==target.id||input.revision!==target.revision)throw new Error('目标知识版本已变化，请重新检索');
   const field=(value:unknown,name:string,max:number,optional=false)=>{
     if(optional&&value===undefined)return undefined;
@@ -70,7 +73,7 @@ export function correctKnowledge(svc:MemoryService,root:string,input:MemoryCorre
   const text=JSON.stringify(correction),eventId=`correct:${turn.eventId}`;
   const id=`${eventId}:${createHash('sha256').update(text).digest('hex').slice(0,20)}`;
   const candidate:MemoryCuratorCandidate={id,eventId,namespace:target.namespace,
-    origin:isSchedulerInvocation()?'scheduler':'worker',text,sourceText:original,explicit:false,createdAt:turn.startedAt,
+    origin:principal.kind==='scheduler'?'scheduler':'worker',text,sourceText:original,explicit:false,createdAt:turn.startedAt,
     repoKey:target.repoKey,branch:target.branch,correction,requesterSessionId,
     evidence:[{id:eventId,source:'memory.correct',eventTime:turn.startedAt,sessionId:requesterSessionId,verification:'unverified'}]};
   const receipt=enqueueMemoryCandidate(svc,root,candidate);

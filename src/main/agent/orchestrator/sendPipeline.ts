@@ -15,6 +15,7 @@ import { parseCompactCommand } from '../../../shared/compactCommand';
 import type { OrchestratorHost, SchedulerSendOptions } from './internal';
 import { bindTurnGateToken, releaseGateTokenOnly } from './turnGate';
 import { MAX_AGENT_QUEUE } from './types';
+import { queuedInputDigest } from './workbenchRemote';
 import {getMemoryService,resolveMemoryWorkspaceRoot} from '../../memory/runtime';
 
 const NEEDS_YOU_WAKE_GUIDANCE = '仍需用户行动时，用 `host_ui_reminders({"action":"add","text":"待办事项"})` 记下具体事项。继续执行下面的唤醒指令。';
@@ -186,6 +187,16 @@ async function sendInner(
       });
       return;
     }
+    const remote = opts?.workbenchRemote;
+    let schedulerMobileProof: string | undefined;
+    if (remote) {
+      const branch = bucket.schedulerSession?.sessionId;
+      if (remote.source !== 'mobile' || !branch || !remote.signQueuedInput || !remote.remoteScope || remote.signal.aborted) {
+        opts?.onSkipped?.(new Error(t('手机配对或调度会话已变化，请核对后重新发送。')));
+        return;
+      }
+      schedulerMobileProof = remote.signQueuedInput(queuedInputDigest(wsId, branch, messageId, text, images));
+    }
     const queuedMsg: ChatMessage = {
       id: messageId,
       role: 'user',
@@ -193,6 +204,7 @@ async function sendInner(
       images: images && images.length > 0 ? images : undefined,
       createdAt: Date.now(),
       queued: true,
+      ...(schedulerMobileProof ? { schedulerMobileProof } : {}),
       host: opts?.host,
       ...((opts?.host || opts?.notification) && !opts?.workbenchRemote ? { schedulerBackground: true as const } : {})
     };
@@ -224,6 +236,20 @@ async function sendInner(
     releaseGateTokenOnly(o, opts.gateToken);
     opts.onSkipped?.();
     return;
+  }
+  // A remote background turn can wait behind the autonomous gate. Resolve
+  // authority only here, after admission checks, against the actual receiver.
+  let remoteTurn = opts?.workbenchRemote;
+  if (typeof opts?.schedulerWake === 'object') {
+    const { schedulerSessionId, remoteScope } = opts.schedulerWake;
+    const signal = o.ctx.remoteDeliverySignal?.(remoteScope);
+    if (!opts.host || !opts.requireIdle || !schedulerSessionId || bucket.schedulerSession?.sessionId !== schedulerSessionId ||
+        !signal || signal.aborted) {
+      releaseGateTokenOnly(o, opts.gateToken);
+      opts.onSkipped?.();
+      return;
+    }
+    remoteTurn = { source: 'wake', assistantId: randomUUID(), remoteScope, signal, settle() {} };
   }
   if (opts?.gateToken) bindTurnGateToken(o, bucket, opts.gateToken);
 
@@ -267,7 +293,7 @@ async function sendInner(
     } };
   }
   const turnText = wakeGuidance && !notification ? `${wakeGuidance}\n\n${text}` : text;
-  const running = o.startTurn(bucket, wsId, turnText, images, opts?.host, notification, humanInstruction ? messageId : undefined, messageId, opts?.workbenchRemote);
+  const running = o.startTurn(bucket, wsId, turnText, images, opts?.host, notification, humanInstruction ? messageId : undefined, messageId, remoteTurn);
   // startTurn sets busy synchronously before its first asynchronous preparation.
   // This is host admission, not a claim that the model executed the request.
   if (bucket.busy) {

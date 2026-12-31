@@ -17,7 +17,7 @@
 
 旧独立桥的全局 `muster` profile 不再自动启动；CLI 接入、收发和监听必须明确指定有效 profile，缺少身份时在启动进程前拒绝并提示在 Channels 重新接入，纯二维码生成不加载该旧 profile。原全局绑定不转为 Channel 操作权限。曾只配置该桥的用户需要在 Channels 中接入账号并重新验证操作人。升级不扫描或删除 CLI 凭据目录，也不直接操作用户私有历史。配置规范化忽略旧 `feishu` 与 `notify.feishuBoundOnly` 字段。
 
-远程页现行 id 为 `remoteAccess`；旧 `feishu` 页面深链仅映射到该页，不恢复旧桥。历史实施记录保留在 `docs/plans/implemented/feishu-*.md`，不能作为当前 Channel 富媒体、互动卡片或远程审批的验收证据。
+远程页现行 id 为 `remoteAccess`；旧 `feishu` 页面深链仅映射到该页，不恢复旧桥。当前 Channel 的能力与验收范围见[多渠道消息接入](multi-channel-messaging.md)。
 
 ## 退役验收（2026-11-17）
 

@@ -82,7 +82,7 @@ export default async function ({ page, capture, assert }) {
   assert.equal(await page.locator('.waiting-tip, .thinking-indicator-live:not([data-mp-stage="out"]) .thinking-orbit.is-active').count(), 0);
   await page.locator('.thinking-orbit.is-active').first().waitFor({ state: 'detached' });
   assert.equal(await page.locator('.terminal-activity.is-active, .wrench-activity.tool-activity-icon, .write-activity.is-active').count(), 0);
-  const groups = await page.locator('.tool-call-group-details').filter({ hasText: '调用了工具' }).all();
+  const groups = await page.locator('.tool-call-group-details').filter({ hasText: /\d+ 次工具调用/ }).all();
   assert.ok(groups.length >= 3, 'completed tools are grouped in the transcript');
   for (const group of groups) await group.locator(':scope > summary').click();
   const completed = await page.locator('.tool-card :is(.terminal-activity-glyph path, .wrench-activity, .write-activity-pencil)')

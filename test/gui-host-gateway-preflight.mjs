@@ -9,8 +9,11 @@ const temp = fs.mkdtempSync(path.resolve('.tmp', 'gui-host-preflight-'));
 try {
   const compile = createSharedCompiler(process.cwd(), path.join(temp, 'compiled'));
   const { createGuiHostToolGateway } = await import(pathToFileURL(compile('main/agentSession/tools/gateway.ts')));
-  const { currentGuiExecutionTurn, runOutsideAgentScope, runAsGuiExecutionTurn } = await import(pathToFileURL(compile('main/agent/agentScope.ts')));
-  const { currentToolInvocation } = await import(pathToFileURL(compile('main/runtimeKernel/toolInvocation.ts')));
+  const { currentGuiExecutionTurn, currentExecution, runOutsideAgentScope, runAsGuiExecutionTurn, runAsAgentSession } =
+    await import(pathToFileURL(compile('main/agent/agentScope.ts')));
+  const { currentTurnUserText, runWithTurnUserText } = await import(pathToFileURL(compile('main/agent/turnScope.ts')));
+  const { runWithDeliveryOrigin } = await import(pathToFileURL(compile('main/agent/orchestrator/deliveryOrigin.ts')));
+  const { currentToolInvocation, runWithToolInvocation } = await import(pathToFileURL(compile('main/runtimeKernel/toolInvocation.ts')));
   let capturedInvocation;
   let turn = 'one', desktopTurn = 'desktop-one', mode = 'auto', executions = 0;
   let capturedTurn;
@@ -59,6 +62,33 @@ try {
   assert.equal(executions, 1); mode = 'auto';
   assert.equal((await gateway.invoke('example_read', { value: 'three' }, { id: 'call-3' })).ok, true);
   assert.equal(executions, 2);
+  const observed = [];
+  const record = stage => observed.push([stage, currentExecution()?.principal, currentTurnUserText(), currentToolInvocation()?.toolCallId]);
+  const recipient = createGuiHostToolGateway({ sessionId: 'receiver', cwd: temp,
+    hostTools: [{ id: 'example.read', label: 'read', description: 'read', permissionClass: 'read',
+      parameters: { type: 'object' }, async execute() { record('execute'); return 'ok'; } }],
+    getPolicyState: () => { record('policy'); return { mode: 'auto', planExecuting: false }; },
+    getTurnId: () => 'next', requestApproval: async () => ({ approved: true }) });
+  await runAsAgentSession('sender', () => runWithTurnUserText('sender prompt', () =>
+    runWithToolInvocation({ sessionId: 'sender', toolCallId: 'old' }, async () => {
+      const prepared = await recipient.prepare('example.read', {}, { id: 'received' });
+      assert.equal(prepared.ok, true);
+      assert.equal((await prepared.execute()).ok, true);
+      assert.equal(currentExecution().principal.sessionId, 'sender');
+    })));
+  assert.deepEqual(observed, [
+    ['policy', undefined, undefined, undefined], ['policy', undefined, undefined, undefined],
+    ['execute', undefined, undefined, 'received']
+  ], 'both policy evaluations and dispatch start at the recipient boundary');
+  observed.length = 0;
+  // A scheduler may hand work off outside its own tool callback, e.g. in a turn listener.
+  await runWithDeliveryOrigin({}, 'ws', 'scheduler-turn', 'user', false, () =>
+    runWithTurnUserText('scheduler prompt', async () => {
+      assert.equal((await recipient.invoke('example.read', {}, { id: 'from-turn' })).ok, true);
+      assert.equal(currentTurnUserText(), 'scheduler prompt');
+    }));
+  assert.deepEqual(observed.map(item => item[2]), [undefined, undefined, undefined],
+    'scheduler evidence must not reach the Worker policy or tool, even between scheduler calls');
   const unbound = createGuiHostToolGateway({ sessionId: 'other', cwd: temp,
     hostTools: [{ id: 'example.read', label: 'read', description: 'read', permissionClass: 'read',
       parameters: { type: 'object' }, async execute() { assert.equal(currentGuiExecutionTurn(), undefined); return 'ok'; } }],

@@ -87,31 +87,95 @@ describe('thinking display preference', () => {
     expect(screen.getByText('answer')).toBeTruthy();
   });
 
+  it('puts the call count before the preceding duration and leaves the live thought at full width', async () => {
+    const view = render(<ChatMessageView message={message} streaming />);
+    const header = view.container.querySelector('.thinking-card .thinking-indicator')!;
+    const parts = [thinking, tool('first'), thinking, tool('second'), thinking];
+    view.rerender(<ChatMessageView message={{ ...message, parts }} streaming />);
+    const group = view.container.querySelector<HTMLDetailsElement>('.tool-call-group-details')!;
+    const summary = group.querySelector('summary')!;
+    const result = header.querySelector('.thinking-indicator-result')!;
+    await waitFor(() => expect(result.textContent).toMatch(/^2 次工具调用 · 已思考 · \d+\.\ds$/));
+    expect(group.open).toBe(false);
+    expect(summary.querySelector('.thinking-indicator-live')).toBeTruthy();
+    expect(summary.querySelector('.tool-call-group-count')).toBeNull();
+
+    const count = screen.getByRole('button', { name: '2 次工具调用' });
+    fireEvent.click(count);
+    expect(count.getAttribute('aria-expanded')).toBe('true');
+    expect(group.querySelectorAll('.tool-call-block')).toHaveLength(2);
+    view.rerender(<ChatMessageView message={{ ...message, parts: [...parts, tool('third', 'running')] }} streaming />);
+    expect(result.textContent).toMatch(/^3 次工具调用 · 已思考/);
+    expect(summary.querySelector('.tool-lite-detail')?.textContent).toBe('third');
+    expect(summary.querySelector('.tool-call-group-count')).toBeNull();
+
+    const more = [...parts, tool('third'), thinking];
+    view.rerender(<ChatMessageView message={{ ...message, parts: more }} streaming />);
+    expect(group.open).toBe(true);
+    expect(result.textContent).toMatch(/^3 次工具调用 · 已思考/);
+    expect(summary.querySelector('.tool-call-group-count')).toBeNull();
+
+    view.rerender(<ChatMessageView message={{ ...message, parts: more.filter(part => part.kind === 'tool') }} activityOnly />);
+    await waitFor(() => expect(summary.querySelector('.thinking-indicator[data-complete]')).toBeTruthy());
+    expect(view.container.querySelectorAll('.tool-call-group-count')).toHaveLength(1);
+    expect(result.textContent).toMatch(/^3 次工具调用 · 已思考/);
+    fireEvent.click(summary);
+    expect(count.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('keeps the count and the saved thought independently expandable when the last item is a tool', async () => {
+    setLiveThinkingOnly(false);
+    const view = render(<ChatMessageView message={message} streaming />);
+    const parts = [thinking, tool('first')];
+    view.rerender(<ChatMessageView message={{ ...message, parts }} streaming />);
+    const count = await screen.findByRole('button', { name: '1 次工具调用' });
+    fireEvent.click(count);
+    expect(view.container.querySelectorAll('.tool-call-block')).toHaveLength(1);
+    expect(view.container.querySelector('.thinking-body')).toBeNull();
+    fireEvent.click(view.container.querySelector('.thinking-card > summary')!);
+    expect(view.container.querySelector('.thinking-card .thinking-body')?.textContent).toBe(thinking.text);
+    view.rerender(<ChatMessageView message={{ ...message, parts }} activityOnly />);
+    expect(view.container.querySelector('.turn-fold')).toBeNull();
+    expect(view.container.querySelector('.tool-call-group-details')?.hasAttribute('open')).toBe(true);
+    expect(count.isConnected).toBe(true);
+    expect(count.getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('does not move counts across a text part or an inline card', async () => {
+    const view = render(<ChatMessageView message={message} streaming />);
+    const parts = [thinking, tool('first'), tool('second'), tool('third'), text, tool('fourth')];
+    view.rerender(<ChatMessageView message={{ ...message, parts }} streaming
+      inlineApproval={<div>待审批</div>} approvalAnchor={2} />);
+    await waitFor(() => expect(view.container.querySelector('.thinking-card .thinking-indicator-result')?.textContent)
+      .toMatch(/^1 次工具调用 · 已思考/));
+    expect([...view.container.querySelectorAll('.tool-call-group-count')].map(el => el.textContent))
+      .toEqual(['1 次工具调用', '2 次工具调用', '1 次工具调用']);
+  });
+
   it('folds the activity row to the last segment: a following tool covers the thinking badge, a trailing thought keeps the tool count', async () => {
     const first = tool('first');
     const second = tool('second');
-    // 思考收尾：先目瞎思考为末 part，再追加正文使其结束 → 时长徽章 + 工具数，工具信息不被整行掩盖。
+    // 思考收尾：追加正文后仍显示工具次数和思考时长。
     const view = render(<ChatMessageView message={{ ...message, parts: [first, second, thinking] }} streaming />);
     view.rerender(<ChatMessageView message={{ ...message, parts: [first, second, thinking, text] }} streaming />);
     const trailing = view.container.querySelector('.tool-call-group-details > summary')!;
     expect(trailing.querySelector('.thinking-indicator-badge')?.textContent).toMatch(/^已思考/);
-    await waitFor(() => expect(trailing.querySelector('.thinking-indicator-after')?.textContent).toContain('2 个工具'));
-    expect(trailing.querySelector('.tool-call-group-label')).toBeNull();
+    await waitFor(() => expect(trailing.querySelector('.thinking-indicator[data-complete]')).toBeTruthy());
+    expect(trailing.querySelector('.tool-call-group-count')?.textContent).toBe('2 次工具调用');
 
     // 思考后紧接运行中工具：工具摘要覆盖徽章，而非追加在徽章后。
     view.rerender(<ChatMessageView message={{ ...message, parts: [first, thinking] }} streaming />);
     view.rerender(<ChatMessageView message={{ ...message, parts: [first, thinking, tool('third', 'running')] }} streaming />);
     const running = view.container.querySelector('.tool-call-group-details > summary')!;
     expect(running.querySelector('.thinking-indicator-badge')).toBeNull();
-    expect(running.querySelector('.thinking-indicator-after')).toBeNull();
-    expect(running.textContent).toContain('工具调用');
+    expect(running.querySelector('.tool-call-group-count')?.textContent).toBe('2 次工具调用');
+    expect(running.querySelector('.tool-lite-detail')?.textContent).toBe('third');
 
-    // 思考后紧接已完成工具：显示「调用了工具 N」，徽章让位。
+    // 工具完成后保留次数，不重复显示工具标签。
     view.rerender(<ChatMessageView message={{ ...message, parts: [first, thinking, tool('third'), text] }} streaming />);
     const done = view.container.querySelector('.tool-call-group-details > summary')!;
     expect(done.querySelector('.thinking-indicator-badge')).toBeNull();
-    expect(done.querySelector('.tool-call-group-label')?.textContent).toBe('调用了工具');
-    expect(done.textContent).toContain('2 个工具调用');
+    expect(done.textContent).toBe('2 次工具调用');
   });
 
   it('keeps historical thinking accessible inside the group when enabled and respects inline card boundaries', () => {

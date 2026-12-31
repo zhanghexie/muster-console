@@ -242,7 +242,7 @@ export function handleWorkerRouteFailure(host: HostCore, entry: SessionEntry, me
   };
   if (entry.assistant) entry.assistant.error = message;
   const rejectedRequest = reason === 'invalid-choice' && providerError?.status === 400;
-  if (uncertain || !failure || rejectedRequest || !('tierId' in route.plan.requested) || entry.forkDeliveryState || entry.forkResumeGuard) {
+  if (state.session?.deviceExecution || uncertain || !failure || rejectedRequest || !('tierId' in route.plan.requested) || entry.forkDeliveryState || entry.forkResumeGuard) {
     if (!uncertain && failure) void resolveSessionTarget(host.ctx.config.get(), route.plan.scope).then(target => {
       assertWorkerRouteCurrent(host.ctx, target, route.plan);
       recordWorkerCooldown(host.ctx, target, attempt.config, failure);

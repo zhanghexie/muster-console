@@ -26,6 +26,16 @@ function worker() {
   return { assistant, entry, host };
 }
 
+function scheduler(background: boolean) {
+  const assistant: ChatMessage = { id: 'assistant', role: 'assistant', content: '', createdAt: 1,
+    schedulerBackground: background || undefined };
+  const bucket = { busy: true, display: [assistant], streamingAssistant: assistant };
+  const setBubble = vi.fn();
+  const host = { ctx: { ui: { setBubble } }, pendingAsks: new Map(), buckets: new Map([['ws', bucket]]),
+    ensureBucket: () => bucket, emit: vi.fn(), persistBucket: vi.fn() } as unknown as OrchestratorHost;
+  return { assistant, host, setBubble };
+}
+
 afterEach(() => vi.useRealTimers());
 
 describe('human response deadlines', () => {
@@ -79,17 +89,41 @@ describe('human response deadlines', () => {
     expect(host.subagentApprovals.size).toBe(0);
   });
 
+  it.each([
+    { background: true, expected: 'idle' },
+    { background: false, expected: 'thinking' }
+  ])('clears the question bubble immediately on answer (background=$background)', async ({ background, expected }) => {
+    const { assistant, host, setBubble } = scheduler(background);
+    const promise = requestUserQuestion(host, { questions: [question] }, 'ws');
+    expect(setBubble).toHaveBeenLastCalledWith(expect.any(String), 'confirm', 'ws');
+    expect(respondScheduler(host, 'ws', assistant.userQuestion!.questionId, 'answer', reply)).toBe(true);
+    expect(setBubble).toHaveBeenLastCalledWith(expect.any(String), expected, 'ws');
+    expect(await promise).toEqual({ kind: 'answered', answers: reply });
+  });
+
+  it('keeps a newer background question pending until it is cancelled', async () => {
+    const { assistant, host, setBubble } = scheduler(true);
+    const first = requestUserQuestion(host, { questions: [question] }, 'ws');
+    const oldId = assistant.userQuestion!.questionId;
+    const next = requestUserQuestion(host, { questions: [question] }, 'ws');
+    expect(await first).toEqual({ kind: 'aborted' });
+    expect(respondScheduler(host, 'ws', oldId, 'answer', reply)).toBe(false);
+    expect(setBubble).toHaveBeenLastCalledWith(expect.any(String), 'confirm', 'ws');
+    expect(respondScheduler(host, 'ws', assistant.userQuestion!.questionId, 'abort')).toBe(true);
+    expect(await next).toEqual({ kind: 'aborted' });
+    expect(setBubble).toHaveBeenLastCalledWith(expect.any(String), 'idle', 'ws');
+  });
+
   it('expires a scheduler request and protects local approval from a remote answer', async () => {
     vi.useFakeTimers();
-    const assistant: ChatMessage = { id: 'assistant', role: 'assistant', content: '', createdAt: 1 };
-    const bucket = { busy: true, display: [assistant] };
-    const host = { ctx: { ui: { setBubble: vi.fn() } }, pendingAsks: new Map(), buckets: new Map([['ws', bucket]]),
-      ensureBucket: () => bucket, emit: vi.fn(), persistBucket: vi.fn() } as unknown as OrchestratorHost;
+    const { assistant, host, setBubble } = scheduler(true);
     const promise = requestUserQuestion(host, { questions: [question], timeoutMs: 100, approval: true, localOnly: true }, 'ws');
     const id = assistant.userQuestion!.questionId;
     expect(respondScheduler(host, 'ws', id, 'answer', reply)).toBe(false);
+    expect(setBubble).toHaveBeenLastCalledWith(expect.any(String), 'confirm', 'ws');
     await vi.advanceTimersByTimeAsync(100);
     expect(await promise).toEqual({ kind: 'timedOut' });
+    expect(setBubble).toHaveBeenLastCalledWith(expect.any(String), 'idle', 'ws');
     expect(assistant.userQuestion).toMatchObject({ status: 'timedOut', questions: [question] });
     expect(respondScheduler(host, 'ws', id, 'answer', reply, true)).toBe(false);
     expect(host.pendingAsks.size).toBe(0);

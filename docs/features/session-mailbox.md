@@ -8,6 +8,8 @@ GUI 的宿主收信提醒开启执行回合，并保留当前看板 `phase` 及�
 
 调度应用与订阅事实使用宿主事件通道：复用此处的持久队列、去重和空闲准入，按 hostNotification 元数据区分普通信件；实际材料直接写入 Pi 隐藏 custom message，计数留在后台记录。digest 顺带下一实际回合，事件进入上下文后才记消费。普通 `host.mail.read` 不再返回这类事件，历史信纸也不自动展开；跨 harness 普通信件及 Worker 事件仍保留原邮箱行为。事件信正文损坏时按失效退役（标读+日志），应用通知服务缺失时跳过该信留待后续重试，两者均不阻断同批投递。实现和信息预算见 [AI 应用通知](agent-apps.md#ai-上下文与人的活动提示)。
 
+[跨设备调度](device-dispatch.md)的任务邮箱属于调度端。执行端无法使用自己的邮箱读取调度端的信件，因此 `wake.ts` 对带 `deviceExecution` 的收件人逐封传送直接寄给该任务的本地正文和主题，包括本轮返工指令。接收端没有调度端的邮箱查询权限。发出时复核任务与交付轮次，只在执行端原生输入得到确认后更新已读。助手占位、等待和投递未知均不作为已读证据。超过 120000 字符的正文、宿主通知、订阅事件和非本地授权信件不会转发。
+
 ## 交互合同
 
 | 动作 | 实际含义 |
@@ -23,11 +25,11 @@ GUI 的宿主收信提醒开启执行回合，并保留当前看板 `phase` 及�
 
 ### 远程调度的任务信
 
-版本化 Worker 的任务往来与合成通知由宿主写入 `meta.deliveryScope`。桌面任务记录本地标记，远程任务记录[当前配对摘要](multi-channel-messaging.md)。该字段仅用于宿主过滤，单封正文、列表、批量页都不返回它。
+版本化 Worker 的任务往来与合成通知由宿主写入 `meta.deliveryScope`。桌面任务记录本地标记，远程任务记录[消息渠道](multi-channel-messaging.md)或 [Muster 手机 App](muster-mobile-app.md) 的配对摘要。该字段仅用于宿主过滤，单封正文、列表、批量页都不返回它。
 
-`messages/read.ts` 沿用原有收件人和发件人权限。IM 回合还须匹配真实工具调用的工作区、仍有效的配对身份和该信的来源。无来源、其他会话或已撤销配对的信不会出现在结果、数量、续收位置或已读回执中。列表、按 ID 打开、发件箱和批量续收使用同一规则。`messages/receive.ts` 的远程游标使用按配对和调度分支区分的身份，序号只在可见邮件中计算，异步写回执后再次检查授权。桌面和宿主继续按原权限查看，界面查看仍不代读。
+`messages/read.ts` 沿用原有收件人和发件人权限。远程调度回合还须匹配真实工具调用的工作区、仍有效的配对身份和该信的来源。无来源、其他会话或已撤销配对的信不会出现在结果、数量、续收位置或已读回执中。列表、按 ID 打开、发件箱和批量续收使用同一规则。`messages/receive.ts` 的远程游标使用按配对和调度分支区分的身份，序号只在可见邮件中计算，异步写回执后再次检查授权。桌面和宿主继续按原权限查看，界面查看仍不代读。
 
-普通邮件只在调度空闲时通过宿主提醒查收，不把正文作为 IM 前台回合的插话。任务信的读取不会自动向联系人转发。相关回归见 `test/mailbox-receive.mjs`、`test/mailbox-scheduler.mjs`。
+普通邮件只在调度空闲时通过宿主提醒查收，不会把正文插入远程前台回合。任务信的读取不会自动向联系人转发。相关回归见 `test/mailbox-receive.mjs`、`test/mailbox-scheduler.mjs`。
 
 ### GUI 旧版首封任务
 
@@ -87,9 +89,11 @@ host.waitFor({ condition: { kind: 'mail', from: childId }, note: '收到回信�
 
 ### 前台收发信展示
 
-调度调用 `host.mail.read` 时，正文仅随工具结果进入调度的模型上下文，聊天区省略本次读信的来信卡片。已读回执按实际返回的正文页记账。此前已写入调度历史的来信记录随旧消息回放。
+GUI 会话里的宿主收信提醒独立于来信。提醒抬头显示[宿主图标头像](chat-message-avatar.md)和「收信提醒」，展开时只展示已有的提醒原文，不读取信件正文，不触发信封动画，也不改变已读状态。提醒与信件均通过 `ChatDisclosure.tsx` 逐条展开，互不影响。见[聊天转写](chat-transcript.md)。
 
-收发信共用 `ReadMailCards.tsx`，按原会话顺序逐封显示。来信行显示寄件人头像、名称和「来信」，发信行显示信封、「已发给」和收件人。初次显示或重载历史时只挂载抬头，隐藏主题、正文和节选。长名字单行省略，保留方向和开合箭头。身份和收发标识随界面语言切换。寄件人带有角色 ID 且名称以对应的「角色名 · 」开头时，只翻译该前缀。单独的姓名、任务名、用户主题和正文保留原文。
+调度调用 `host.mail.read` 时，正文随工具结果进入模型上下文，不另写一条用户消息。后台回合的读信记录随工具活动折叠，展开活动后再点来信抬头可查看主题和正文。已读回执按工具实际返回的正文页记账，前台展开或收起卡片不改变已读状态。
+
+收发信共用 `ReadMailCards.tsx`，按原会话顺序逐封显示。来信行显示寄件人头像、名称和「来信」，发信行显示信封、「已发给」和收件人。寄件人 `sessionId` 为 `host` 时，来信行复用 16px 宿主图标，默认寄件人名随语言显示「宿主」或「Host」。同名代理仍使用自己的头像和名字。初次显示或重载历史时只挂载抬头，隐藏主题、正文和节选。长名字单行省略，保留方向和开合箭头。身份和收发标识随界面语言切换。寄件人带有角色 ID 且名称以对应的「角色名 · 」开头时，只翻译该前缀。单独的姓名、任务名、用户主题和正文保留原文。
 
 点击抬头或按 Enter、空格，通过 `AnimatedDetails` 原位开合当前信件。可以同时展开多封，选取正文不触发收起。焦点在信件内按 Esc 回到抬头，专家对话会先收起这封信。主题和只读 Markdown 在同一张信纸里，正文较长时信纸内部滚动，上下渐隐提示还有内容。quiet 样式排除 `[data-mail-letter]` 内的信纸，保留背景、内边距和 `--radius-chat-card` 圆角。交互对照见[逐封展开原型](../prototypes/mail-disclosure/README.md)。
 
@@ -118,6 +122,8 @@ GUI Worker、专家朋友和前台调度在助手消息的寄信位置显示发�
 邮箱文件由 `StorageManifest` 和 `safeScopedKey` 解析为 `userData/agent-messages/<key>.sqlite`，完整正文保存在同一 purpose 下的 `<key>-bodies/<sha256(messageId)>.txt` 不可变文件。消息状态、回执、已读信息和发送状态按消息 ID 在 SQLite 行表中增量更新，行内只保存正文预览和正文文件名；WAL、`synchronous=FULL`、事务和进程级写链覆盖写入与恢复。进程内复用每个 mailbox 的 SQLite 连接，追加只读取 sequence、重复 ID 和 replyTo 索引，不重建完整 ledger。`test/unit/node-main/mailbox-storage.spec.ts` 覆盖正文文件、10,000 条消息追加与恢复。旧 `.muster/messages.json` 只由发布前 reset 清理，运行时不读取、不迁移、不双写。索引损坏或数据库无法打开时保留原文件并返回明确错误，旧的内嵌正文列式 schema 直接 fail-closed。
 
 ## 唤醒规则
+
+普通邮箱提醒与 [waitFor 条件续接](resume-wait.md) 均按收件方建立新回合。寄件人只参与投递、匹配和展示。调度收到 Worker 来信后仍在自己的工作区和分支执行，Worker 收到派活也只持有本会话权限。已配对的远程调度按宿主保存的 Worker 派单归属、工作区、实际调度分支和有效配对核对交付信，只有一致的信可以合并唤醒。代表 Worker 报告完成的宿主通知还需匹配当前交付轮次和执行记录。桌面和各配对分批唤醒。状态不符的来信保留在邮箱，不会凭信件文字或单独的作用域字段取得权限。详见[回合与工具调用身份](agent-execution-context.md)。
 
 ### 持久受理与退出边界
 
@@ -216,7 +222,7 @@ Claude Channels 为厂商研究预览：仅在启动参数明确提供 `--danger
 - `main/messages/{departure,presentation}.ts`、`shared/mailActivity.ts`：寄件视图资格、等待上飞的待写入请求、超时和前后台回退、存信后的展示投影。`MailEnvelopeViewport.tsx`、`components/envelope/*`、`styles/mail-envelope.css`：前台注册、有界合并、阅读停留、原型共用纸封网格与双向轨道。
 - `main/capabilities/executor.ts`：静态工具与动态工具均接收可信执行 AbortSignal。GUI/调度进程内桥直接传递；Shell API 和 ACP/Codex 共用 HTTP 网关将未完成响应断线转成取消；stdio MCP 按 requestId 处理普通 notifications/cancelled 并取消 HTTP。正常请求正文结束不视为取消，不依赖 API 原生 async 或 MCP Tasks 扩展。
 - `main/agentSession/host/messaging.ts`：内部 host/messageId/requireIdle 选项，稳定通知 ID 防止重复回合；这些可信字段不从 renderer send 入参透传。
-- `shared/guiWorker.ts`、`renderer/src/chatSurface/guiMessageView.tsx`：host 身份持久化和恢复，使用既有宿主方印及普通提醒字号；不使用用户头像。
+- `shared/guiWorker.ts`、`renderer/src/chatSurface/guiMessageView.tsx`：host 身份持久化和恢复，展示宿主图标头像与普通字号的提醒。
 - `main/agent/injection-registry.ts`：`worker.turn-prefix.initial-assignment`、`both.event-wake.mailbox`、`both.tool-result.mailbox`；工具目录与 GUI 提示说明保存、投递、已读和处理的区别。
 
 新提醒在 GUI/调度历史带固定 ID，同时邮件头保存 notifiedAt，重绑监听或重启不会因同批未读再次提醒。旧 inline 正文、delivered/session_ended 回执保留原义，不自动重放旧通知。旧数据迁移先保存新位置再清理旧副本；坏索引或迁移失败明确报错，保留原文件，不能伪造空邮箱覆盖。
@@ -240,7 +246,7 @@ Claude Channels 为厂商研究预览：仅在启动参数明确提供 `--danger
 - `test/host-tool-cancellation.mjs`：真实 stdio 入口 + 官方 MCP 客户端 + HTTP 网关取消；请求 ID 隔离与清理、网关关闭中止、正常请求结束不误取消。`test/e2e/subagent-role-avatar.spec.ts`：隔离 Electron 经工具创建、寄信、读信与父对子打断；等待/取消边界另由离线真实网关测试覆盖。
 - `test/sessions-message.mjs`：统一寄信、父子/调度问答路由、长问题、答复后待答收口、真实持久存储及旧格式迁移；`host-tools-simplification.mjs` 验证旧工具和处理器实际删除。
 - `test/gui-host-lifecycle.mjs`：忙时不排队或插话、通知 ID 重复投递和历史恢复、不把 host 提醒当用户原话。
-- `test/unit/chat-message-avatar.spec.tsx`、`chat-host-message.spec.tsx`：GUI 映射宿主方印，无用户头像或 Setext 大标题。
+- `test/unit/chat-message-avatar.spec.tsx`、`chat-host-message.spec.tsx`：验证 GUI 历史中的宿主图标、点击展开原文和普通字号。
 - `test/e2e/subagent-role-avatar.spec.ts`：隔离 Electron + 本地受控模型，经真实工具创建子代理、寄完整长报告、主动分页读信、保存读回执、去重、兼容汇报和 host 历史。受控模型证明宿主链路，不证明外部模型能正确组织复杂任务。
 - `test/fixtures/mailbox-notice*.{tsx,mjs}`：生产组件/CSS，深浅主题与 780/390px 字号、换行、身份验收。
 - `test/mailbox-presentation.mjs`、`test/unit/mail-envelope.spec.tsx`：待寄阶段无账本条目、上飞起点提交、提交失败时取消飞行、后台绕过同一账本的待寄邮件、幂等重试、合并上限、反向时钟、减少动态效果与清理。`test/fixtures/mail-envelope*.{tsx,mjs}` 在真实浏览器校验待提交时垂直轨道停在原位、双向飞行和收发全程只显示封面与通信双方。`test/e2e/mail-envelope-departure.spec.ts` 覆盖实际工具在分屏的收发顺序、隐藏窗口立即存信和切回前台不重放。

@@ -1,13 +1,12 @@
 import type { AppContext } from '../../context';
 import { readMailbox, type ReadMailboxArgs } from '../../messages/read';
 import { resolveToolActor, resolveActorWorkspaceId } from './actors';
-import { currentAgentSessionId, isSchedulerInvocation } from '../../agent/agentScope';
 import { readMailPresentations } from '../../../shared/mailReadPresentation';
 export const mailboxHost = {
   'sessions.readMessages': async (ctx: AppContext, args: ReadMailboxArgs & Record<string, unknown>, options?: { signal?: AbortSignal }) => {
-    const actor = resolveToolActor(args);
+    const actor = resolveToolActor();
     const workspaceId = resolveActorWorkspaceId(ctx, args);
-    const sink = !isSchedulerInvocation() && actor.role === 'worker' && currentAgentSessionId() === actor.id
+    const sink = actor.role === 'worker'
       ? ctx.agentSessions?.captureDisplayItemSink?.(actor.id) : undefined;
     const result = await readMailbox(ctx, args, { id: actor.id, hostView: actor.role === 'host', workspaceId }, options?.signal);
     if (sink && !options?.signal?.aborted) {

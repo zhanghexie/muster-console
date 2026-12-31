@@ -4,7 +4,7 @@ import { boardNeedsReason, canCompleteAndArchiveSession } from '../../shared/boa
 import { hasRedGate } from '../../shared/dimensionGates';
 import { currentWorkerDelivery, workerDeliveryAssignmentId, versionedDelivery, type VersionedDelivery, type DeliveryJudgment } from '../../shared/workerDelivery';
 import type { AppContext } from '../context';
-import { currentAgentSessionId, currentAgentWorkspaceId, isSchedulerInvocation } from '../agent/agentScope';
+import { currentPrincipal } from '../agent/agentScope';
 import { currentDeliveryTurn, deliveryDigest } from '../agent/orchestrator/deliveryOrigin';
 import { taskWorktreeOwnership } from '../git/worktreeTaskOperation';
 import { currentToolInvocation } from '../runtimeKernel/toolInvocation';
@@ -17,7 +17,8 @@ export function closed(d: VersionedDelivery): boolean { return d.review === 'pas
  * request may start R1. This comparison value is never published as a prior round. */
 export function legacyDeliveryBase(ctx: AppContext, row: SessionMeta): VersionedDelivery | undefined {
   const ws = row.workspaceId;
-  if (!ws || currentAgentSessionId() || !isSchedulerInvocation() || currentAgentWorkspaceId() !== ws ||
+  const principal = currentPrincipal();
+  if (!ws || principal.kind !== 'scheduler' || principal.workspaceId !== ws ||
       row.hidden || row.archived || row.parentSessionId || row.expertFriend || row.retainedWorktreeOnly ||
       row.launchKind === 'shell' || row.meta?.workflowRunId || row.meta?.workflowGraphRunId ||
       row.meta?.deliveryRemote || row.meta?.deliveryRemoteScope || row.eventWriteFault ||
@@ -40,17 +41,17 @@ export function sourceAuthorized(ctx: AppContext, d: VersionedDelivery): boolean
 }
 
 export function ownsDelivery(row: SessionMeta, ctx: AppContext): boolean {
-  if (!row.workspaceId || currentAgentSessionId() || !isSchedulerInvocation() || currentAgentWorkspaceId() !== row.workspaceId) return false;
+  const principal = currentPrincipal();
+  if (principal.kind !== 'scheduler' || !row.workspaceId || principal.workspaceId !== row.workspaceId) return false;
   const d = versionedDelivery(row);
   if (!d || !sourceAuthorized(ctx, d)) return false;
   const origin = d.origin;
-  const turn = currentDeliveryTurn(row.workspaceId) ?? currentToolInvocation();
-  return !!origin && (!origin.schedulerSessionId || turn?.schedulerSessionId === origin.schedulerSessionId) &&
-    !!origin.remote === !!turn?.remote && (!origin.remote || !!origin.remoteScope && origin.remoteScope === turn?.remoteScope);
+  return !!origin && (!origin.schedulerSessionId || principal.schedulerSessionId === origin.schedulerSessionId) &&
+    !!origin.remote === !!principal.remote && (!origin.remote || !!origin.remoteScope && origin.remoteScope === principal.remoteScope);
 }
 
 export function authorizeDelivery(row: SessionMeta, actor: DeliveryActor, ctx: AppContext): void {
-  if (actor === 'scheduler' ? !ownsDelivery(row, ctx) : !!currentAgentSessionId() || isSchedulerInvocation())
+  if (actor === 'scheduler' ? !ownsDelivery(row, ctx) : currentPrincipal().kind !== 'human')
     throw new Error('Delivery requires the originating scheduler or a human review.');
 }
 

@@ -7,20 +7,9 @@ import { closeTopOverlay } from '../../src/renderer/src/keybindings/overlayStack
 import * as gateway from '../../src/renderer/src/webGatewayEnvironment';
 import type { SshConnectInput, SshDiscoverInput, SshWorkspaceProfile } from '../../src/shared/sshWorkspace';
 import { currentApiMock } from './helpers/api-mock';
+import { installNativeDialogMock } from './helpers/native-dialog';
 
-// jsdom lacks the top layer. The native focus and Escape behavior is also exercised in Chromium.
-const prototype = HTMLDialogElement.prototype;
-const originals = Object.getOwnPropertyDescriptors(prototype);
-beforeAll(() => Object.defineProperties(prototype, {
-  showModal: { configurable: true, value(this: HTMLDialogElement) { this.open = true; } },
-  close: { configurable: true, value(this: HTMLDialogElement) { this.open = false; } }
-}));
-afterAll(() => {
-  for (const key of ['showModal', 'close'] as const) {
-    if (originals[key]) Object.defineProperty(prototype, key, originals[key]);
-    else Reflect.deleteProperty(prototype, key);
-  }
-});
+installNativeDialogMock();
 afterEach(() => vi.restoreAllMocks());
 
 const fingerprint = 'SHA256:' + 'F'.repeat(43);
@@ -35,10 +24,10 @@ function enter(name: string, value: string) { fireEvent.change(field(name), { ta
 async function open(profiles: SshWorkspaceProfile[] = []) {
   currentApiMock().override('sshWorkspace.list', async () => ({ ok: true, profiles }));
   const onConnected = vi.fn();
-  const view = render(<SshWorkspaceButton compact onConnected={onConnected} />);
+  const view = render(<SshWorkspaceButton onConnected={onConnected} />);
   expect(currentApiMock().mockOf('sshWorkspace.list')).not.toHaveBeenCalled();
-  await userEvent.setup().click(button('通过 SSH 连接'));
-  const dialog = await screen.findByRole('dialog', { name: 'SSH 工作区' });
+  await userEvent.setup().click(button('打开远程工作区'));
+  const dialog = await screen.findByRole('dialog', { name: '打开远程工作区' });
   if (profiles.length) await screen.findByRole('list');
   else await screen.findByLabelText('SSH 主机');
   return { dialog, onConnected, ...view };
@@ -308,19 +297,132 @@ it('opens from Create without submitting or dismissing the underlying workspace 
   const close = vi.fn(), save = vi.fn();
   currentApiMock().override('sshWorkspace.list', async () => ({ ok: true, profiles: [] }));
   render(<CreateWorkspaceModal onClose={close} onSave={save} />);
-  fireEvent.click(button('通过 SSH 连接'));
-  const dialog = within(await screen.findByRole('dialog', { name: 'SSH 工作区' }));
+  fireEvent.change(screen.getByPlaceholderText('名称'), { target: { value: '本地项目草稿' } });
+  fireEvent.click(button('打开远程工作区'));
+  const dialog = within(await screen.findByRole('dialog', { name: '打开远程工作区' }));
   await dialog.findByLabelText('SSH 主机');
   fireEvent.click(dialog.getByRole('button', { name: '取消' }));
-  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'SSH 工作区' })).toBeNull());
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: '打开远程工作区' })).toBeNull());
   expect(close).not.toHaveBeenCalled();
   expect(save).not.toHaveBeenCalled();
-  expect(screen.getByRole('dialog', { name: '新建工作区' })).toBeTruthy();
+  const create = within(screen.getByRole('dialog', { name: '新建工作区' }));
+  expect(create.getByDisplayValue('本地项目草稿')).toBeTruthy();
 });
 
 it('never exposes desktop SSH controls in gateway clients', () => {
   vi.spyOn(gateway, 'isWebGateway').mockReturnValue(true);
   render(<SshWorkspaceButton />);
-  expect(screen.queryByRole('button', { name: '通过 SSH 连接' })).toBeNull();
+  expect(screen.queryByRole('button', { name: '打开远程工作区' })).toBeNull();
   expect(currentApiMock().mockOf('sshWorkspace.list')).not.toHaveBeenCalled();
+});
+
+const connected: SshWorkspaceProfile = {
+  ...profile, hasSavedLink: false, automatic: true, state: 'connected', windowOpen: false
+};
+const checkout = { id: 'remote-root', name: '控制台', path: '/home/demo/project', limit: 3, hasBase: true };
+async function devices(options: { empty?: boolean; multiple?: boolean; unavailable?: boolean } = {}) {
+  const api = currentApiMock();
+  const list = options.empty ? [] : [connected];
+  const candidates = options.unavailable ? [] : [checkout];
+  if (options.multiple) candidates.push({ ...checkout, name: '控制台 2', id: 'other-root', limit: 1, path: 'D:\\code\\project' });
+  let share = { enabled: false, limit: 2, checkout: '', candidates, message: options.unavailable ? '未找到同一仓库' : '' };
+  api.override('sshWorkspace.list', async () => ({ ok: true, profiles: [...list] }));
+  api.override('sshWorkspace.overview', async () => ({
+    ok: true, overview: { workspace: '本机项目', source: 'local-root', receive: 0, devices: { saved: share } }
+  }));
+  api.override('sshWorkspace.change', async (_, change) => {
+    share = { ...share, enabled: !!change.limit, limit: change.limit, checkout: change.checkout };
+    return { ok: true };
+  });
+  api.override('sshWorkspace.attach', async () => {
+    list.push(connected);
+    return { ok: true, id: connected.id };
+  });
+  const onConnected = vi.fn();
+  const user = userEvent.setup();
+  render(<SshWorkspaceButton workspaceId="current" onConnected={onConnected} />);
+  await user.click(button('执行设备'));
+  const dialog = await screen.findByRole('dialog', { name: '执行设备' });
+  await screen.findByLabelText(options.empty ? 'SSH 主机' : '让 workstation.example 分担本机任务');
+  return { user, api, dialog, onConnected };
+}
+const switchName = '让 workstation.example 分担本机任务';
+const sharing = () => screen.getByRole('switch', { name: switchName }) as HTMLInputElement;
+
+it('connects the device once without selecting a project, switching the host or granting permission', async () => {
+  const { user, api, dialog, onConnected } = await devices({ empty: true });
+  api.override('sshWorkspace.discover', async () => ({ ok: true, choices: found.choices.map(item => ({ ...item, webPort: 7950 })) }));
+  fillSsh();
+  await user.click(button('连接设备'));
+  await screen.findByText('已匹配同一仓库');
+  expect(api.mockOf('sshWorkspace.attach')).toHaveBeenCalledExactlyOnceWith(
+    api.mockOf('sshWorkspace.discover').mock.calls[0][0].requestId, 'opaque-a');
+  expect(api.mockOf('sshWorkspace.select')).not.toHaveBeenCalled();
+  expect(api.mockOf('sshWorkspace.change')).not.toHaveBeenCalled();
+  expect(sharing().checked).toBe(false);
+  expect(dialog.hasAttribute('open')).toBe(true);
+  expect(onConnected).not.toHaveBeenCalled();
+});
+
+it('opens another workspace on a connected device even if there is no matching repository', async () => {
+  const { user, api, onConnected } = await devices({ unavailable: true });
+  api.override('sshWorkspace.browse', async () => found);
+  api.override('sshWorkspace.select', async () => ({ ok: true, id: connected.id }));
+  await screen.findByText('未找到同一仓库');
+  expect(sharing().disabled).toBe(true);
+  await user.click(button('选择工作区…'));
+  const request = api.mockOf('sshWorkspace.browse').mock.calls[0];
+  expect(request[0]).toBe(connected.id);
+  await user.click(await screen.findByText('/work/two'));
+  expect(api.mockOf('sshWorkspace.select')).toHaveBeenCalledExactlyOnceWith(request[1], 'opaque-b');
+  expect(api.mockOf('sshWorkspace.discover')).not.toHaveBeenCalled();
+  expect(api.mockOf('sshWorkspace.change')).not.toHaveBeenCalled();
+  expect(onConnected).toHaveBeenCalledOnce();
+});
+
+it('requires explicit consent to share, enforces capacity, supports adjustments and pauses future jobs', async () => {
+  const { user, api } = await devices();
+  await screen.findByText('已匹配同一仓库');
+  const save = api.mockOf('sshWorkspace.change');
+  sharing().focus();
+  await user.keyboard(' ');
+  expect(sharing().checked).toBe(false);
+  await user.click(button('取消'));
+  expect(save).not.toHaveBeenCalled();
+  await user.click(sharing());
+  expect(screen.getByText(checkout.path)).toBeTruthy();
+  await user.click(button('增加并发数'));
+  expect((button('增加并发数') as HTMLButtonElement).disabled).toBe(true);
+  await user.click(button('开启分担'));
+  await screen.findByText('最多同时执行 3 项');
+  const change = { action: 'share', source: 'local-root', profileId: connected.id, checkout: checkout.id };
+  expect(save).toHaveBeenCalledExactlyOnceWith('current', { ...change, limit: 3 });
+  expect(sharing().checked).toBe(true);
+  await user.click(button('调整'));
+  await user.click(button('减少并发数'));
+  await user.click(button('保存'));
+  await screen.findByText('最多同时执行 2 项');
+  expect(save).toHaveBeenLastCalledWith('current', { ...change, limit: 2 });
+  await user.click(sharing());
+  await waitFor(() => expect(sharing().checked).toBe(false));
+  expect(save).toHaveBeenLastCalledWith('current', { ...change, limit: 0 });
+  expect(api.mockOf('sshWorkspace.disconnect')).not.toHaveBeenCalled();
+  expect(api.mockOf('sshWorkspace.select')).not.toHaveBeenCalled();
+});
+
+it('binds approval to the selected checkout, clamps its limit and never displays a failed grant as enabled', async () => {
+  const { user, api } = await devices({ multiple: true });
+  await screen.findByText('已匹配同一仓库');
+  api.override('sshWorkspace.change', async () => ({ ok: false, error: '目标已变更' }));
+  await user.click(sharing());
+  fireEvent.click(field('远端项目目录'));
+  fireEvent.click(await screen.findByRole('option', { name: /控制台 2/ }));
+  expect((button('减少并发数') as HTMLButtonElement).disabled).toBe(true);
+  expect((button('增加并发数') as HTMLButtonElement).disabled).toBe(true);
+  await user.click(button('开启分担'));
+  await screen.findByText('目标已变更');
+  expect(api.mockOf('sshWorkspace.change')).toHaveBeenCalledExactlyOnceWith('current', {
+    action: 'share', source: 'local-root', profileId: 'saved', checkout: 'other-root', limit: 1
+  });
+  expect(sharing().checked).toBe(false);
 });

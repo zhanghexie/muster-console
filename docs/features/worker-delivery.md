@@ -4,6 +4,8 @@
 
 ## 入口和所有权
 
+[调用身份](agent-execution-context.md)在工具开始时固定。调度审核核对原工作区、调度分支和远程配对。人工审核由下列会话 IPC 建立身份。Worker 发信触发续接时，调度保留自己的审核权限，Worker 本身仍无权自审。已受理的[手机派单](muster-mobile-app.md)按原配对核验，手机断开连接后仍可在普通收信或等待续接时读取同一任务的已存验收条件。后台回合不能以新信件替代用户原话，新增或修订用户条件需要新的有效用户输入。单独传递 `initiatedBy`、`deliveryRef` 或工具调用 ID 都不能授予判定权限。
+
 | 入口 | 负责的事实 |
 | --- | --- |
 | [创建](../../src/main/capabilities/hosts/creation.ts)、[委派](../../src/main/tasks/delegate.ts)、[注册](../../src/main/sessions/createTerminal.ts) | 固定调度分支、请求和来源授权。带任务的普通顶层调度 Worker 在持久注册时建立 R1。`notifyOnCompletion:false` 只关闭合成回执 |
@@ -13,6 +15,8 @@
 | [观察](../../src/main/sessions/observe.ts)、[能力入口](../../src/main/capabilities/hosts/sessions.ts)、[会话 IPC](../../src/main/ipc/sessions.ts) | 目录、详情、短期预览、单项与批量操作。`sessions:deliveryPreview`、`sessions:review`、`sessions:markProcessed`、`sessions:completeAndArchive` 走相同判定 |
 
 交接前的工作由[持久委派队列](worker-routing.md#已接受的排队委派)保存。`creationKey` 复用同一工具调用，`queueId` 和 `queueRevision` 标识可撤销的排队项。入队还没有可审 Worker。工作流及独立 CLI run 继续使用原恢复者。
+
+[跨设备调度](device-dispatch.md)仍由发起端持有交付记录。执行端只返回对应回合的回复、提交增量和有证据的模型声明。发起端校验任务分支与回合身份后再提交声明，未提交修改、断线或普通对话结束都不能直接作为交付成功。看板退回时，返工信与最新交付要求通过[会话邮箱](session-mailbox.md)交给原执行会话，继续在上一次确认的任务提交上修改。
 
 ## 一次交付的生命周期
 

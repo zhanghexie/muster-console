@@ -1455,7 +1455,14 @@ app.whenReady().then(async () => {
         dispatch: input => messagingWorkbench.handle(input),
         releaseAuthorization: id => messagingWorkbench.releaseAuthorization(id)
       });
-      ctx.isRemoteDeliveryAuthorized = scope => messagingBindings.isRemoteDeliveryAuthorized(scope);
+      // Load existing pairings before delivery recovery and wait scans. No
+      // listener or signaling connection starts until host-entrypoints runs.
+      const webAccess = new WebAccessServer();
+      webAccessRef = webAccess;
+      ctx.bindWebAccess(webAccess);
+      webAccess.prepareMobile(ctx, app.getPath('userData'));
+      ctx.remoteDeliverySignal = scope => webAccess.mobileDeliverySignal(scope) ?? messagingBindings.deliverySignal(scope);
+      ctx.isRemoteDeliveryAuthorized = scope => ctx.remoteDeliverySignal?.(scope)?.aborted === false;
       // 轻量动态工作流（W1）：waitFor 挂泵旁听点，进度以 workflow 事件进泵；
       // 未结束的 run 稍后续跑（等派活/会话等装配完成）
       const delegateQueue = attachDelegateQueue(new DelegateRecovery(ctx, app.getPath('userData'), hasStoredInitialAssignment));
@@ -1647,7 +1654,7 @@ app.whenReady().then(async () => {
           appVersion: app.getVersion(),
           appInstanceId: appInstance.id,
           sandbox: process.env.MUSTER_SANDBOX === '1' || !!process.env.MUSTER_INSTANCE_ID,
-          setWebAccess: server => { webAccessRef = server; },
+          webAccess,
           setCliStopAdmission: stopAdmission => { cliStopAdmission = stopAdmission; }
         });
       };

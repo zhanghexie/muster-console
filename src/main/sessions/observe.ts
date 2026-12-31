@@ -4,7 +4,7 @@ import { listDelegationReceipts, observeQueuedDelegate } from '../tasks/delegate
 import { queryRuntimeState } from '../capabilities/hosts/awareness';
 import { readSessionHistory } from './history';
 import type { AppContext } from '../context';
-import { currentAgentSessionId, currentAgentWorkspaceId, isSchedulerInvocation } from '../agent/agentScope';
+import { currentPrincipal, schedulerOrigin } from '../agent/agentScope';
 import { findSessions, matchFlexibleSessionId, sessionUsedAt } from '../../shared/sessionQuery';
 import { activeTurnMetrics, normalizePipelineSlowTurnMs } from '../../shared/pipelineStatus';
 import { clipObservationText, OBSERVE_TERMINAL_CHARS, sessionObservation } from '../../shared/sessionObservation';
@@ -15,8 +15,6 @@ import { getWorkflowRuntime } from '../workflow/runtimeRef';
 import { currentWorkerDelivery, unresolvedRequiredChecks, versionedDelivery, type VersionedDelivery } from '../../shared/workerDelivery';
 import { availableDeliverySources, isBoundDeliveryReader, readRequirements } from '../tasks/deliveryRequirements';
 import { legacyDeliveryBase, ownsDelivery } from '../tasks/deliveryPolicy';
-import { currentToolInvocation } from '../runtimeKernel/toolInvocation';
-import { currentDeliveryTurn } from '../agent/orchestrator/deliveryOrigin';
 import { RESULT_MAX_CHARS } from '../../shared/toolResultBudget';
 import { deliveryPage } from './deliveryPages';
 import { liveVerificationSince } from '../tasks/deliveryVerification';
@@ -66,9 +64,10 @@ export function observeSessions(ctx: AppContext, args: ObserveSessionsArgs = {})
   const sessionId = args.sessionId?.trim() || args.externalSessionId?.trim();
   const scheduler = sessionId === 'scheduler' || sessionId?.startsWith('orchestrator:');
   const schedulerWorkspaceId = sessionId?.startsWith('orchestrator:') ? sessionId.slice('orchestrator:'.length) : undefined;
-  const actor = currentAgentSessionId();
-  const expertWorkspaceId = !actor && isSchedulerInvocation() ? currentAgentWorkspaceId() : undefined;
-  const remote = expertWorkspaceId && (currentDeliveryTurn(expertWorkspaceId) ?? currentToolInvocation())?.remote;
+  const principal = currentPrincipal();
+  const actor = principal.kind === 'worker' ? principal.sessionId : undefined;
+  const expertWorkspaceId = principal.kind === 'scheduler' ? principal.workspaceId : undefined;
+  const remote = expertWorkspaceId && schedulerOrigin(expertWorkspaceId)?.remote;
   const visible = (s: SessionMeta) => !remote || !versionedDelivery(s) || ownsDelivery(s, ctx);
   const roster = () => [
     ...ctx.sessions.list().filter(visible),

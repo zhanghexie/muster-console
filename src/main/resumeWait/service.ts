@@ -10,6 +10,7 @@ export interface ResumeWaitEnvironment {
   alert(wait: ResumeWait, reason: string, kind?: 'queued'): void | Promise<void>;
   now(): number;
   currentSessionState?(sessionId: string): WatchedSession;
+  schedulerBindingCurrent?(wait: ResumeWait): boolean;
   activeTurnId?(owner: string): string | number | undefined;
   /** Host-derived current desktop authorization; never read from waitFor arguments. */
   desktopEpoch?(owner: string): { epoch: string; generation: number } | null;
@@ -82,7 +83,8 @@ export class ResumeWaitService {
     return this.store.confirm(deliveryId, this.env.now(), owner);
   }
 
-  arm(owner: string, workspaceId: string, args: { condition: unknown; note: unknown; priority?: unknown; deadlineMs?: unknown }): ResumeWait {
+  arm(owner: string, workspaceId: string, args: { condition: unknown; note: unknown; priority?: unknown; deadlineMs?: unknown },
+    schedulerBinding?: ResumeWait['schedulerBinding']): ResumeWait {
     if (!owner || !workspaceId) throw new Error('waitFor requires a bound session identity');
     if (typeof args.note !== 'string' || Array.from(args.note).length > 2000) throw new Error('note must be a string of at most 2000 characters');
     const priority = args.priority ?? 'normal';
@@ -103,7 +105,7 @@ export class ResumeWaitService {
     }
     const wait = this.store.arm({ owner, workspaceId, condition: normalizeWaitCondition(args.condition), note: args.note,
       priority: priority as DeliveryPriority, deadlineAt: args.deadlineMs === undefined ? null : this.env.now() + (args.deadlineMs as number),
-      desktopEpoch, desktopEpochGeneration, desktopEpochUnknown }, this.env.now());
+      desktopEpoch, desktopEpochGeneration, desktopEpochUnknown, schedulerBinding }, this.env.now());
     const turnId = priority === 'preempt' ? this.env.activeTurnId?.(owner) : undefined;
     if (turnId !== undefined) this.preemptionTurns.set(wait.id, turnId);
     try {
@@ -129,9 +131,10 @@ export class ResumeWaitService {
       const c = wait.condition;
       const to = message.to === 'scheduler' ? `orchestrator:${workspaceId}` : message.to;
       if (wait.state !== 'armed' || c.kind !== 'mail' || wait.workspaceId !== workspaceId || to !== wait.owner ||
+        (wait.schedulerBinding && wait.schedulerBinding.remoteScope !== message.meta?.deliveryScope) ||
         (c.from && c.from !== message.from) || (c.replyTo && c.replyTo !== message.replyTo && c.replyTo !== message.meta?.replyAskId)) continue;
-      // A scheduler continuation can outlive the originating IM binding. Keep
-      // the wake, but let mail.read check the current actor before any preview.
+      // The original pairing may be revoked before admission. Keep remote mail
+      // out of stored previews and recheck the current actor in mail.read.
       const trigger = to === `orchestrator:${workspaceId}` && message.meta?.deliveryScope !== undefined
         ? { mail: true, untrusted: true }
         : { id: message.id, from: message.from, subject: message.subject, preview: message.text.slice(0, 1000),
@@ -202,7 +205,11 @@ export class ResumeWaitService {
         else if (wait.deadlineAt !== null && now >= wait.deadlineAt) this.store.fire(wait.id, 'deadline', '等待超时', now);
       }
     }
-    const pending = this.store.pending();
+    const pending = this.store.pending().filter(wait => {
+      if (!wait.schedulerBinding || wait.state !== 'ready' || this.env.schedulerBindingCurrent?.(wait) === true) return true;
+      this.store.cancel(wait.id, '原远程授权或调度分支已变化，未执行续接', now);
+      return false;
+    });
     if (this.preemptionTurns.size) {
       const pendingIds = new Set(pending.map(wait => wait.id));
       for (const id of this.preemptionTurns.keys()) if (!pendingIds.has(id)) this.preemptionTurns.delete(id);
@@ -229,7 +236,9 @@ export class ResumeWaitService {
       }
       if (!eligible(wait)) continue;
       const batch = wait.priority === 'normal'
-        ? pending.filter(item => item.owner === wait.owner && item.workspaceId === wait.workspaceId && item.priority === 'normal' && eligible(item))
+        ? pending.filter(item => item.owner === wait.owner && item.workspaceId === wait.workspaceId && item.priority === 'normal' &&
+          item.schedulerBinding?.remoteScope === wait.schedulerBinding?.remoteScope &&
+          item.schedulerBinding?.schedulerSessionId === wait.schedulerBinding?.schedulerSessionId && eligible(item))
         : [wait];
       for (const item of batch) processed.add(item.id);
       const deliveryId = this.store.attemptBatch(batch.map(item => item.id), now);

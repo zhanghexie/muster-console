@@ -136,6 +136,12 @@ export class TurnGate {
  */
 export const TURN_GATE_RETRY_MS = 15_000;
 
+/** Constraint on a host wake, never itself a grant. Recheck the live pairing and branch at dispatch. */
+export interface RemoteSchedulerBinding {
+  remoteScope: string;
+  schedulerSessionId: string;
+}
+
 export interface TurnGateQueueItem {
   text: string;
   workspaceId: string;
@@ -144,7 +150,7 @@ export interface TurnGateQueueItem {
   messageId?: string;
   requireIdle?: boolean;
   /** Identifies a host wake across deferred admission. */
-  schedulerWake?: true;
+  schedulerWake?: true | RemoteSchedulerBinding;
   beforeStart?: () => boolean;
   /** Called only after the request entered the durable transcript/queue. */
   onAccepted?: () => void;

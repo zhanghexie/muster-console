@@ -56,10 +56,11 @@ describe('宿主展示记录的读信来源', () => {
 
   it('没有可信 Worker 会话时不发布展示记录', async () => {
     const publish = vi.fn(() => true);
-    const ctx = { sessions: { get: () => ({ workspaceId: 'ws' }) },
+    const ctx = { resolveBubbleWorkspaceId: () => 'ws', sessions: { get: () => ({ workspaceId: 'other' }) },
       agentSessions: { captureDisplayItemSink: () => publish } } as unknown as AppContext;
     mocks.read.mockResolvedValue(result);
     await mailboxHost['sessions.readMessages'](ctx, { __actorSessionId: 'session' });
+    expect(mocks.read).toHaveBeenCalledWith(ctx, expect.anything(), { id: 'host', hostView: true, workspaceId: 'ws' }, undefined);
     expect(publish).not.toHaveBeenCalled();
   });
 

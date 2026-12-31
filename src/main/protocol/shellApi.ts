@@ -35,7 +35,8 @@ import { requestAbort } from './requestAbort';
 import { AcceptedWork } from '../net/acceptedWork';
 import { userDataStorage } from '../runtimeKernel/storageRootResolver';
 import { capturePtyDesktopRequest } from '../desktop/ptyDesktopRequest';
-import { runAsPtyDesktopTurn } from '../agent/agentScope';
+import { runAsHostTool, runAsPtyDesktopTurn, runAsWorkerTool, runOutsideAgentScope } from '../agent/agentScope';
+import { captureWorkerSession } from '../agent/workerExecution';
 import { hasWorkflowOutputProtocol, isWorkflowOutputTool } from '../../shared/workflowOutputTools';
 
 class UnauthenticatedHostCall extends Error {}
@@ -125,7 +126,7 @@ export class ShellApiServer {
 
     this.server = http.createServer((req, res) => {
       if (!this.work.accepting) { res.writeHead(503); res.end(); return; }
-      void this.work.run(() => this.handle(req, res)).catch(error => {
+      void this.work.run(() => runOutsideAgentScope(() => this.handle(req, res))).catch(error => {
         console.error('[shellApi] request failed', error);
         res.destroy();
       });
@@ -359,6 +360,7 @@ export class ShellApiServer {
         const headerToken = bearerToken(req);
         // A slow request must not acquire the new requirements while reading its body.
         const headerCaller = headerToken ? this.ctx.sessions.resolveSessionRef({ statusToken: headerToken }) : undefined;
+        const headerSession = headerCaller && captureWorkerSession(this.ctx, headerCaller.id);
         const headerAuthority = headerCaller ? workerRequestAuthority(this.ctx, this.ctx.sessions.peek(headerCaller.id)) : undefined;
         let ptyDesktopTurn: ReturnType<typeof capturePtyDesktopRequest> | undefined;
         let ptyDesktopError: string | undefined;
@@ -395,8 +397,8 @@ export class ShellApiServer {
         const token = headerToken || (typeof argsObj.statusToken === 'string' ? argsObj.statusToken.trim() : '');
         const caller = token ? this.ctx.sessions.resolveSessionRef({ statusToken: token }) : undefined;
         const session = caller ? this.ctx.sessions.peek(caller.id) : undefined;
-        const scopeToken = caller ? this.ctx.sessions.sessionScopeToken(caller.id) : undefined;
-        if (caller && (!session || session.archived || !scopeToken || headerCaller && headerCaller.id !== caller.id)) {
+        const binding = headerSession ?? (caller && captureWorkerSession(this.ctx, caller.id));
+        if (caller && (!session || !binding?.isCurrent() || binding.sessionId !== caller.id)) {
           sendJson(res, 401, { ok: false, error: 'Worker session is no longer available.' });
           return;
         }
@@ -408,8 +410,7 @@ export class ShellApiServer {
         const deliveryAuthority = headerCaller ? headerAuthority : workerRequestAuthority(this.ctx, session);
         const detach = this.work.attach(request.controller);
         const desktopRequest = publicName.startsWith('host.desktop.');
-        const current = () => !request.signal.aborted && (!caller ||
-          (this.ctx.sessions.peek(caller.id) === session && !session?.archived && this.ctx.sessions.sessionScopeToken(caller.id) === scopeToken)) &&
+        const current = () => !request.signal.aborted && (!binding || binding.isCurrent()) &&
           (!desktopRequest || !this.ctx.desktopTurns || (!!ptyDesktopTurn && ptyDesktopTurn.sessionId === caller?.id && ptyDesktopTurn.isDesktopCurrent()));
         const invokeSource = async (target: string, sourceArgs: Record<string, unknown>) => {
           let execName = target, bound = sourceArgs, selfAction: string | undefined;
@@ -422,10 +423,13 @@ export class ShellApiServer {
           if (!caller && workerToolRequiresToken(execName)) throw new UnauthenticatedHostCall(`Tool ${publicName} requires an authenticated Worker session.`);
           const selfParams = { ...bound }; delete selfParams[ACTOR_SESSION_ID_ARG];
           const executorArgs = selfAction ? { action: selfAction, params: selfParams } : bound;
-          return executeTool(this.ctx, execName, JSON.stringify(executorArgs), {
-            deliveryAuthority,
-            assertCurrent() { if (!current()) throw new Error('The originating Worker request has closed.'); },
-            signal: request.signal, ...(caller ? { callingSessionId: caller.id } : {}) });
+          const options = { signal: request.signal, cause: { kind: 'pty' as const },
+            assertCurrent() { if (!current()) throw new Error('The originating Worker request has closed.'); } };
+          const json = JSON.stringify(executorArgs);
+          return binding
+            ? runAsWorkerTool({ ...binding, ...options, deliveryAuthority },
+              execution => executeTool(this.ctx, execName, json, { execution }))
+            : runAsHostTool(options, execution => executeTool(this.ctx, execName, json, { execution }));
         };
         try {
           let value: unknown;

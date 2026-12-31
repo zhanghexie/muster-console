@@ -18,6 +18,8 @@ try {
   const { ResumeWaitStore } = await load('main/resumeWait/store.ts');
   const { attachResumeWait, refreshResumeWait } = await load('main/resumeWait/runtime.ts');
   const { resumeWaitHost } = await load('main/capabilities/hosts/resumeWait.ts');
+  const { runAsAgentSession, runAsAgentWorkspace, runAsSchedulerTool, currentAgentSessionId } = await load('main/agent/agentScope.ts');
+  const { runWithToolInvocation, currentToolInvocation } = await load('main/runtimeKernel/toolInvocation.ts');
   const { bindWorkflowRuntime } = await load('main/workflow/runtimeRef.ts');
   const workflowAdmissions = [];
   bindWorkflowRuntime({ resumeWorkerWait: (...args) => workflowAdmissions.push(args) });
@@ -140,7 +142,7 @@ try {
     assert.equal(options.schedulerWake, true);
     if (!options.notification) return options.onAccepted();
     const batch = await options.notification.prepare();
-    schedulerWakes.push(batch.content);
+    schedulerWakes.push({ content: batch.content, sessionId: currentAgentSessionId(), invocation: currentToolInvocation() });
     await options.notification.accepted(batch);
     options.notification.started(batch);
     options.notification.settled();
@@ -152,9 +154,25 @@ try {
   for (const fn of phases) fn(worker, 'needs_you');
   await spin(() => ctx.resumeWait.store.get(workerPhaseWait.id).state === 'consumed');
   assert.equal(schedulerWakes.length, 1);
-  assert.match(schedulerWakes[0], /Read the worker report and continue\./);
+  assert.match(schedulerWakes[0].content, /Read the worker report and continue\./);
   delete worker.phase;
   delete ctx.schedulerStatus;
+
+  const mailWait = await runAsAgentWorkspace('ws', () => runAsSchedulerTool(async () =>
+    resumeWaitHost.waitFor(ctx, { condition: { kind: 'mail', from: worker.id }, note: 'Review the reply.' })));
+  // Drain the arm-time scan so the Worker's append schedules the next one.
+  await new Promise(resolve => setImmediate(resolve));
+  const reply = await runAsAgentSession(worker.id, () => runWithToolInvocation(
+    { sessionId: worker.id, toolCallId: 'send-reply' }, () =>
+      mailStore.appendAgentMessageToStore(dir, 'ws', {
+        from: worker.id, to: 'orchestrator:ws', text: 'Ready for review', kind: 'notice', ts: now, receipt: 'stored'
+      })));
+  await spin(() => ctx.resumeWait.store.get(mailWait.id).state === 'consumed');
+  assert.equal(ctx.resumeWait.store.get(mailWait.id).triggerId, 'mail:' + reply.id);
+  const wake = schedulerWakes.at(-1);
+  assert.match(wake.content, /Review the reply\./);
+  assert.equal(wake.sessionId, undefined, 'the resumed scheduler must not inherit the sending Worker for creation or review');
+  assert.equal(wake.invocation, undefined, 'the continuation must start outside the mail tool call');
 
   busy = true; worker.lifecycle = 'working'; guiCapabilities = { interject: false, snapshot: true };
   ctx.agentSessions.entries.set('worker', { busy: true, activeExecutionTurnId: 'turn-1', lastTurnInput: { text: 'old work' },
@@ -291,8 +309,8 @@ try {
   worker.lifecycle = 'working';
   currentTurn.busy = true;
   currentTurn.activeExecutionTurnId = 'arming-turn';
-  const satisfied = resumeWaitHost.waitFor(ctx, { __actorSessionId: worker.id,
-    condition: { kind: 'session', sessionId: peer.id, phase: 'idle' }, note: 'inspect the peer' });
+  const satisfied = runAsAgentSession(worker.id, () => resumeWaitHost.waitFor(ctx, {
+    condition: { kind: 'session', sessionId: peer.id, phase: 'idle' }, note: 'inspect the peer' }));
   assert.equal(satisfied.state, 'ready', 'the session condition is evaluated before returning the arm receipt');
   assert.equal(satisfied.firedBy, 'session');
   assert.equal(satisfied.observedAt, now);
@@ -303,8 +321,8 @@ try {
   let wrongTurnInterjections = 0;
   ctx.agentSessions.getDriver = () => ({ deliveryCapabilities: { interject: true, snapshot: true } });
   currentTurn.connection = { async receiveMessage() { wrongTurnInterjections++; return { status: 'accepted', method: 'steered' }; } };
-  const delayed = resumeWaitHost.waitFor(ctx, { __actorSessionId: worker.id, condition: { kind: 'time', at: new Date(now + 100).toISOString() },
-    priority: 'preempt', note: 'defer to a new turn' });
+  const delayed = runAsAgentSession(worker.id, () => resumeWaitHost.waitFor(ctx, { condition: { kind: 'time', at: new Date(now + 100).toISOString() },
+    priority: 'preempt', note: 'defer to a new turn' }));
   assert.equal(delayed.scheduledAt, now + 100);
   currentTurn.activeExecutionTurnId = 'successor-turn';
   now += 100;

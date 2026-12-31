@@ -7,10 +7,15 @@ import { prepareAttachments } from './service';
 import { resolveLlmConfig } from '../config';
 import { getChatCapabilities } from '../../shared/agentRuntimeCapabilities';
 import { readPiMode } from '../agentSession/drivers/pi/modes';
+import { deviceTextError, isDeviceTaskText } from '../deviceDispatch/input';
 
 export async function prepareGuiInput(ctx: AppContext, session: SessionMeta, text: string,
   attachments: Parameters<typeof prepareAttachments>[0]['attachments'],
   options: { registerDiscard?: (discard: () => void) => void; maxTextChars?: number } = {}) {
+  if (session.deviceExecution) {
+    if (attachments?.length || !isDeviceTaskText(text)) throw deviceTextError();
+    return { text, images: undefined };
+  }
   const isPi = session.runtime === 'pi';
   const resolveModel = () => resolveLlmConfig(ctx.config.get(), ctx.sessions.get(session.id)?.modelOverride ??
     (session.piModeId ? readPiMode(app.getPath('userData'), session.piModeId)?.model : undefined));

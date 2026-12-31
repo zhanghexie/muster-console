@@ -99,9 +99,7 @@ const {
 const { sessionsHost } = await import(
   pathToFileURL(compile('main/capabilities/hosts/sessions.ts')).href
 );
-const { ACTOR_SESSION_ID_ARG: actorKey } = await import(
-  pathToFileURL(compile('main/capabilities/hosts/actors.ts')).href
-);
+const { runAsAgentSession } = await import(pathToFileURL(compile('main/agent/agentScope.ts')).href);
 // 通信单通道：未答提问从消息账本派生（挂账层已退役）
 const { setAgentMessagesUserDataDir, readAgentMessageLedger, resetMessageStoreChainsForTest } = await import(
   pathToFileURL(compile('main/metaAgent/messageStore.ts')).href
@@ -214,11 +212,9 @@ async function reset() {
     assert.equal(r.dirtyWorktree, undefined);
   }
   // 用尽用户注意通知预算仍可正常发问。
-  const asked = await sessionsHost['sessions.message'](ctx,{to:"scheduler",kind:"ask",
-    text: '被卡，以哪侧为准？',
-
-    [actorKey]: 'eb-w'
-  });
+  const asked = await runAsAgentSession('eb-w', () => sessionsHost['sessions.message'](ctx,{to:"scheduler",kind:"ask",
+    text: '被卡，以哪侧为准？'
+  }));
   assert.equal(asked.ok, true);
   assert.ok(!asked.refused);
   assert.ok(asked.messageId);
@@ -240,11 +236,9 @@ async function reset() {
 
   // 继续通信不被用户注意通知预算拒绝。
   const sentBefore = sent.length;
-  const r4ask = await sessionsHost['sessions.message'](ctx,{to:"scheduler",kind:"ask",
-    text: '再问一次',
-
-    [actorKey]: 'eb-w'
-  });
+  const r4ask = await runAsAgentSession('eb-w', () => sessionsHost['sessions.message'](ctx,{to:"scheduler",kind:"ask",
+    text: '再问一次'
+  }));
   assert.equal(r4ask.ok, true); assert.equal(r4ask.refused, undefined);
   assert.equal(sent.length, sentBefore);
   assert.equal(questionsNow().length, 2);
@@ -258,12 +252,12 @@ async function reset() {
   const ctx = await reset(); worker.orchestrated = true;
   worker.escalateBudget['session:eb-w'] = 3;
   for (let i = 0; i < 22; i++) {
-    const r = await sessionsHost['sessions.message'](ctx,{to:"scheduler",kind:"ask", text: `Question ${i}`, [actorKey]: worker.id });
+    const r = await runAsAgentSession(worker.id, () => sessionsHost['sessions.message'](ctx,{to:"scheduler",kind:"ask", text: `Question ${i}` }));
     assert.ok(r.messageId, `dispatched review ${i} must be delivered after task budget exhaustion`);
     assert.equal(r.kind, 'ask', '统一寄信入口使用 ask 类别');
   }
   const count = sent.length;
-  const continued = await sessionsHost['sessions.message'](ctx,{to:"scheduler",kind:"ask", text: 'Continue',  [actorKey]: worker.id });
+  const continued = await runAsAgentSession(worker.id, () => sessionsHost['sessions.message'](ctx,{to:"scheduler",kind:"ask", text: 'Continue' }));
   assert.equal(continued.refused, undefined); assert.equal(sent.length, count);
   assert.equal(worker.escalateBudget['session:eb-w'], 3, 'review rate limit is independent of needs_you');
   assert.equal(questionsNow().length, 23, '不再为通信另设20条待答或小时次数限制');

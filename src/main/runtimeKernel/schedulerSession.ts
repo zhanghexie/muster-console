@@ -4,7 +4,7 @@ import { writeTextAtomicSync } from '../atomicJson';
 import type { ChatMessage } from '../../shared/types';
 import { sanitizeRestoredAskQuestions } from '../../shared/orchestratorAskQuestion';
 import { cloneOrchestratorForkMessage } from '../../shared/orchestratorFork';
-import { schedulerConversationMessage } from '../../shared/schedulerForeground';
+import { schedulerStoredMessage } from '../../shared/schedulerForeground';
 import { STALE_TURN_MS } from '../../shared/chatStaleTurn';
 import { safeScopedKey, userDataStorage } from './storageRootResolver';
 import { SchedulerSqliteStore, schedulerSqlitePath, type SchedulerSqliteSnapshot, type SchedulerHarnessCheckpoint } from './schedulerSqlite';
@@ -90,7 +90,7 @@ export class SchedulerSessionAdapter {
     try {
       this.loadedFromStore = this.store.hasData;
       if (!this.loadedFromStore && (initial.display.length || initial.api.length || initial.piSessionFile)) {
-        this.store.writeMessages(initial.display.map(schedulerConversationMessage), initial.api, initial.piSessionFile, initial.fork);
+        this.store.writeMessages(initial.display.map(schedulerStoredMessage), initial.api, initial.piSessionFile, initial.fork);
       }
       this.store.archiveExpired(Date.now() - STALE_TURN_MS);
       this.restored = this.store.snapshot();
@@ -168,7 +168,7 @@ export class SchedulerSessionAdapter {
   }
 
   persist(next: SchedulerSessionSnapshot): void {
-    const display = next.display.map(schedulerConversationMessage);
+    const display = next.display.map(schedulerStoredMessage);
     const apiKey = JSON.stringify(next.api);
     this.forkSourceRevisionValue = this.store.writeMessages(display, next.api, next.piSessionFile, next.fork);
     this.restored = this.lastMessage = undefined;
@@ -199,7 +199,7 @@ export class SchedulerSessionAdapter {
   }
 
   recordMessage(message: ChatMessage, index?: number): void {
-    const normalized = structuredClone(schedulerConversationMessage(message));
+    const normalized = structuredClone(schedulerStoredMessage(message));
     const previous = this.readMessage(normalized.id);
     if (!previous) {
       this.forkSourceRevisionValue = this.store.writeMessage(normalized, index);

@@ -19,7 +19,10 @@ try {
   fs.writeFileSync(path.join(tmp, 'main/capabilities/hosts/sessions.mjs'), `export const sessionsHost = {'sessions.integrate': (ctx,args) => {ctx.effects.push(args); return 'done';}};`);
   fs.writeFileSync(path.join(tmp, 'main/capabilities/hosts/runtimes.mjs'), `export const runtimesHost = {'runtimes.update': (ctx,args) => {ctx.effects.push(args); return 'done';}};`);
   fs.writeFileSync(path.join(tmp, 'main/capabilities/hosts/services.mjs'), `export const servicesHost = {'automations.update': (ctx,args) => {ctx.effects.push(args); return 'done';}};`);
-  const { executeTool } = await import(pathToFileURL(entry).href);
+  const { executeTool: executeBoundTool } = await import(pathToFileURL(entry).href);
+  const { runAsSchedulerTool } = await import(pathToFileURL(compile('main/agent/agentScope.ts')));
+  const executeTool = (context, name, json, options = {}) =>
+    runAsSchedulerTool(execution => executeBoundTool(context, name, json, { execution }), options);
   const catalog = await import(pathToFileURL(compile('main/capabilities/catalog.ts')).href);
   const effects = [];
   let confirms = 0;
