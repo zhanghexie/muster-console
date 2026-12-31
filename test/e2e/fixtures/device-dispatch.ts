@@ -168,7 +168,7 @@ export async function runDeviceTasks(win: Page, host: Page, workspaceId: string,
     for (const reply of changes) expect(reply).toMatchObject({ ok: false, error: expect.stringContaining('远程工作区') });
     const reference = encodeComposerObjectReference({ kind: 'session', workspaceId, sessionId: first, title: 'Local worker' });
     const [file, draft, mail] = await win.evaluate(async ({ id, reference }) => [
-      await window.api.agentSession.send(id, 'private attachment', [{ data: 'aGVsbG8=', mimeType: 'text/plain', name: 'local.txt' }]),
+      await window.api.agentSession.send(id, 'private attachment', [{ id: 'local-attachment', data: 'aGVsbG8=', mimeType: 'text/plain', name: 'local.txt' }]),
       await window.api.agentSession.send(id, reference),
       await window.api.sessions.sendMessage({ sessionId: id, text: reference })
     ], { id: job, reference });

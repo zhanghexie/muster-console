@@ -32,6 +32,8 @@ const BASE: Required<SessionMeta> = {
   workerRouting: { plan: { requested: { tierId: 'tier' }, scope: { workspaceId: 'w1', rootId: 'root', rootsRevision: 0 }, sourceKey: 'root', controlKey: 'root', candidates: [] }, attempts: [], phase: 'idle' },
   workerDelivery: { assignmentId: 'worker:s1', mail: { messageId: 'mail-delivery', mailboxWorkspaceId: 'w1', storedAt: 1234 },
     turn: { status: 'timed-out', finishedAt: 2345 } },
+  deviceExecution: { label: 'studio.local', profileId: 'studio', job: 's1', source: 'root-a', checkout: 'root-b', base: 'a'.repeat(40) },
+  deviceWorker: { job: 's1', checkout: 'root-b', base: 'a'.repeat(40) },
   id: 's1',
   type: 'terminal',
   name: '会话一',
