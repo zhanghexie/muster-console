@@ -192,12 +192,19 @@ async function waitUntil(label, predicate, timeoutMs = 1200) {
     await sleep(10);
   }
 }
-/** 事件泵轮询用：unref 定时器——泵是常驻后台循环，不能阻止测试进程退出 */
-const tick = (ms) =>
-  new Promise((r) => {
-    const t = setTimeout(r, ms);
-    if (typeof t.unref === 'function') t.unref();
-  });
+
+async function testDriverEventWake() {
+  for (const method of ['abort', 'close']) {
+    const { driver, state } = makeFakeDriver();
+    const connecting = driver.connect({});
+    state.resolveConnect();
+    const connection = await connecting;
+    const events = connection.events[Symbol.asyncIterator]();
+    const waiting = events.next();
+    await connection[method]();
+    assert.equal((await waiting).done, true, `${method} must wake the pending reader even without other active handles`);
+  }
+}
 
 /** 事件流受控的 fake driver：冒充 pi（isChatRuntimeId 只认注册表 runtime），
  *  connect 可挂起（测 connecting 竞态），事件手工 push */
@@ -228,11 +235,20 @@ function makeFakeDriver(runtimeId = 'pi') {
       state.inputs.push(input);
       return new Promise((resolve) => {
         state.resolveConnect = () => {
+          // The host has one event reader. Wake it directly on data or disconnect,
+          // even if Node has no other work keeping the event loop alive.
+          let wake;
           const q = {
             items: [],
             closed: false,
             push(ev) {
-              if (!this.closed) this.items.push(ev);
+              if (this.closed) return;
+              this.items.push(ev);
+              wake?.();
+            },
+            close() {
+              this.closed = true;
+              wake?.();
             },
             async *[Symbol.asyncIterator]() {
               while (true) {
@@ -241,7 +257,8 @@ function makeFakeDriver(runtimeId = 'pi') {
                 } else if (this.closed) {
                   return;
                 } else {
-                  await tick(5);
+                  await new Promise(resolve => { wake = resolve; });
+                  wake = undefined;
                 }
               }
             }
@@ -266,11 +283,11 @@ function makeFakeDriver(runtimeId = 'pi') {
             },
             async abort() {
               state.aborts += 1;
-              q.closed = true;
+              q.close();
             },
             async close() {
               state.closes += 1;
-              q.closed = true;
+              q.close();
             }
           };
           state.conn = conn;
@@ -3431,7 +3448,7 @@ async function testHostIntroOnlyOnFirstNativeTurn() {
     if (event.type === 'turn-complete') state.queue.push({ type: 'text-delta', delta: 'received' });
     state.queue.push(event);
     await waitUntil('host turn settled', () => !host.isBusy(row.id));
-    state.queue.closed = true;
+    state.queue.close();
     await waitUntil('host connection retired', () => !host.entries.get(row.id).connection);
   };
   try {
@@ -4317,7 +4334,7 @@ async function testWorkerRouteNativeHandoff(scenario) {
         replacement.state.queue.push({ type: 'turn-complete' });
         await waitUntil('authorized replacement settles', () => row.workerRouting.phase === 'idle');
         row.runtimeResumeToken = 'new-codex-token';
-        replacement.state.queue.closed = true;
+        replacement.state.queue.close();
         await waitUntil('authorized connection is retired before reconnect', () => !host.entries.get(row.id).connection);
         await host.send(row.id, 'Continue the existing verification.');
         await waitUntil('authorized Codex reconnects', () => replacement.state.connects === 2);
@@ -4436,7 +4453,7 @@ async function testWorkerRouteNativeHandoff(scenario) {
       assert.equal(replacement.state.connects, 0);
       // The engine is closed, but its event iterator drains later. Its finally
       // block must leave the replacement turn in preflight alone.
-      old.state.queue.closed = true;
+      old.state.queue.close();
       await sleep(25);
       assert.equal(host.isBusy(row.id), true, 'late old pump must not finish the replacement turn');
       releaseParameters();
@@ -4513,7 +4530,7 @@ async function testWorkerRouteNativeHandoff(scenario) {
     codexModels.listCodexModels = originalCodexModels;
     releaseClose?.();
     releaseParameters?.();
-    if (old.state.queue) old.state.queue.closed = true;
+    old.state.queue?.close();
     detach();
     releaseWake();
     await host.closeAll();
@@ -4946,7 +4963,7 @@ async function testGuiResumeWaitReceipts() {
 
     await begin('disconnect');
     const beforeDisconnect = acknowledgements.length;
-    state.queue.closed = true;
+    state.queue.close();
     await waitUntil('disconnected turn settles', () => !host.isBusy(row.id));
     assert.equal(acknowledgements.length, beforeDisconnect, 'event stream end is not successful completion');
   } finally {
@@ -4987,7 +5004,7 @@ async function testGuiResumeWaitOldConnectionReceipt() {
     await waitUntil('replacement success receipt', () => acknowledgements.length === 1);
     assert.deepEqual(acknowledgements, [[row.id, 'resume-new-input']]);
   } finally {
-    old.state.queue && (old.state.queue.closed = true);
+    old.state.queue?.close();
     await host.close(row.id); host.flushPersist(); removeDesktopFixture(tmp, 'gui-resume-old-');
   }
 }
@@ -5025,6 +5042,7 @@ async function testBackgroundSessionCloseBarrier() {
 }
 
 const tests = [
+  ['GUI driver wakes a pending event reader on abort or close', testDriverEventWake],
   ...['cold', 'remote', 'unknown', 'read-during-start'].map(mode => [`GUI mailbox receipt: ${mode}`, () => testMailboxDeliveryReceipt(mode)]),
   ['ordinary interrupt recovery keeps its brief after a lost receipt', () => testSessionEventWriteFault('ordinary-recovery')],
   ...['status', 'scheduler', 'stall', 'recover', 'full-volume', 'continuation-storage', 'brief-mail', 'backlog', 'slow', 'interrupt', 'overflow', 'progress'].map(check =>

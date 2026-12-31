@@ -15,12 +15,12 @@ const output = path.join(fixture.path, 'git.mjs');
 buildSync({
   stdin: { resolveDir: process.cwd(), contents: [
     ...['repository','coordinator','receiver','connection','preferences','protocol'].map(name => 'src/main/deviceDispatch/' + name),
-    'src/main/git/worktreeCreatePlan', 'src/main/git/gitEnvironment', 'src/main/sessions/targets'
+    'src/main/git/worktreeCreatePlan', 'src/main/git/gitEnvironment', 'src/main/sessions/targets', 'src/main/sshWorkspace/profiles'
   ].map(file => "export * from './" + file + "'").join(';\n') },
   bundle: true, platform: 'node', format: 'esm', packages: 'external', outfile: output
 });
 const { originId, hasCommit, exportResult, importResult, checkout, prepareWorktreeGroup,
-  assertPreparedWorktreeGroupCurrent, gitCommandEnvironment, gitCommandArgs } = await import(pathToFileURL(output));
+  assertPreparedWorktreeGroupCurrent, gitCommandEnvironment, gitCommandArgs, resolveSessionTarget, SshNotice } = await import(pathToFileURL(output));
 const origin = originId('git@example.org:team/muster.git');
 assert.ok(origin);
 assert.equal(origin, originId('https://user:fake@example.org/team/muster/'));
@@ -44,9 +44,15 @@ git(b, 'remote', 'set-url', 'origin', 'https://example.org/team/muster.git');
 git(b, 'checkout', '-b', 'another');
 git(b, 'commit', '--allow-empty', '-m', 'private unrelated work');
 const sourceHead = git(b, 'rev-parse', 'HEAD');
-const ref = dir => ({ sourceRoot: { path: dir, rootId: 'root' }, workspaceId: 'w', sourceKey: dir });
-assert.equal((await checkout(ref(a))).origin, (await checkout(ref(b))).origin);
-assert.notEqual((await checkout(ref(a))).id, (await checkout(ref(b))).id);
+const config = dir => ({ defaultRuntime: 'pi', workspaces: [{ id: 'ws', name: 'Repo', path: dir,
+  roots: [{ id: 'root', path: dir }], defaultCwd: { rootId: 'root', relativePath: '' } }], activeWorkspaceId: 'ws' });
+const cfgA = config(a), cfgB = config(b);
+const targetA = await resolveSessionTarget(cfgA, { workspaceId: 'ws' });
+const targetB = await resolveSessionTarget(cfgB, { workspaceId: 'ws' });
+const checkoutA = await checkout(targetA), checkoutB = await checkout(targetB);
+assert.equal(checkoutA.origin, checkoutB.origin);
+assert.notEqual(checkoutA.id, checkoutB.id);
+await assert.rejects(checkout({ ...targetA, sourceKey: targetB.sourceKey }), SshNotice);
 assert.equal(await hasCommit(b, base), true);
 assert.equal(await hasCommit(a, sourceHead), false);
 const plan = await prepareWorktreeGroup(b, 'device45678', [], cwd, 'pinned', base);
@@ -99,12 +105,9 @@ git(client.worktreePath, 'switch', '-c', 'other');
 await assert.rejects(apply(result));
 console.log('ok  pinned device trees, origin identity, bounded commit handoff, independent checkouts and conflict safety');
 const { DeviceDispatch, DeviceReceiver, DevicePreferences, DeviceOffline, deviceCaller, receiveDeviceCommand, DEVICE_ENDPOINT,
-  deviceConnection, resolveSessionTarget } = await import(pathToFileURL(output));
+  deviceConnection } = await import(pathToFileURL(output));
 const prefsA = new DevicePreferences(path.join(cwd, 'coordinator.json'));
 const prefsB = new DevicePreferences(path.join(cwd, 'receiver.json'));
-const config = dir => ({ defaultRuntime: 'pi', workspaces: [{ id: 'ws', name: 'Repo', path: dir,
-  roots: [{ id: 'root', path: dir }], defaultCwd: { rootId: 'root', relativePath: '' } }], activeWorkspaceId: 'ws' });
-const cfgA = config(a), cfgB = config(b);
 const workers = [], tasks = [], transcript = [], alerts = [];
 let sends = 0, historyBusy = false, cancels = 0;
 const host = {
@@ -214,7 +217,6 @@ await dispatch.change('ws', grant);
 assert.equal((await dispatch.overview('ws')).devices[profileId].enabled, true);
 assert.equal(dispatch.hasConnectedShare('ws'), true);
 assert.equal(dispatch.hasConnectedShare('different'), false);
-const targetA = await resolveSessionTarget(cfgA, { workspaceId: 'ws' });
 const task = { workspaceId: 'ws', task: 'A delegated assignment', capturedSource: targetA.sourceRoot, extensionMeta: { workerCompletionNotice: 'enabled' },
   capturedRoute: { candidates: [{ config: { runtimeId: 'pi', harnessId: 'pi', surface: 'gui' } }] }, isolate: true,
   isolationGroups: [{ rootId: 'root', relativePath: '', repoSet: [] }] };

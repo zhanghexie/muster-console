@@ -17,7 +17,7 @@
 
 初始化失败会中止并返回错误。每次修改 Git 配置、暂存、提交或切换分支前都会核验本地 `.git` 与实际仓库根目录，避免误操作父仓库。Windows 从短路径启动 Git，通过 `-C` 指定目标并启用 `core.longpaths`。系统或 Git 仍可能拒绝过长路径，此时请缩短测试目录或项目路径。
 
-`npm run test:integration -- dev-sandbox` 在临时目录验证两条路径。[共享函数测试](../../test/dev-sandbox-git.mjs)覆盖平台参数、错误仓库、初始化失败和真实 Git 长路径。[脚本测试](../../test/dev-sandbox.mjs)在路径包含中文、空格与 `#` 的临时父仓中暂存文件并执行真实脚本，检查初始化失败、重试、多分支、加载失败和快照恢复，核对父仓的配置、分支与暂存区不变。
+`npm run test:integration -- dev-sandbox` 在临时目录验证两条路径。[共享函数测试](../../test/dev-sandbox-git.mjs)覆盖平台参数、错误仓库、初始化失败和真实 Git 长路径。用例按临时目录的物理路径控制仓库根目录长度，确保 Git for Windows 能先读取 `.git/config`，再验证超过 260 个字符的文件能在两个分支分别提交并在切回主分支后恢复。[脚本测试](../../test/dev-sandbox.mjs)在路径包含中文、空格与 `#` 的临时父仓中暂存文件并执行真实脚本，检查初始化失败、重试、多分支、加载失败和快照恢复，核对父仓的配置、分支与暂存区不变。
 
 `node test/sqlite-long-path.mjs` 验证 SQLite 长路径、共享 WAL、重开和内存库，并启动 Electron 内置 Node 覆盖同一长路径；该用例不替代 macOS/Linux 真机验收。`MUSTER_TEST_LONG_UPLOAD_PATH=1` 可让浏览器上传 E2E 使用长工作区，同时保持沙箱自身路径较短，以隔离 Git 长路径限制。
 
@@ -114,6 +114,7 @@ npm run test:full -- --full       # 显式类型检查 + 全部离线测试 + �
 - 邮箱用 `test/helpers/mailbox-fixture.mjs` 显式接管 `attachMailboxWakes`，退出时取消订阅并等 `drain()`，之后才能调用同一测试模块的 `resetMessageStoreChainsForTest`。事件路由用 `shutdown()`，Git 文件监听用 `shutdown()` 等关闭；调度日志适配器要显式 `close()`。只测落盘的调度桩应按真实协议结束唤醒准入，而不是留下一个没有回执的 Promise。
 - 临时目录删除前验证真实路径；异步有界重试允许 Windows 短暂占用恢复，耗尽重试仍报错，不把 `EPERM` 算成功。断言和清理同时失败时保留两者。`node test/run.mjs temporary-fixture.mjs` 覆盖真实 SQLite/WAL 与 watcher、Windows 持锁释放、持续错误以及目录被链接替换。
 - 真实 PTY 用 `test/helpers/owned-pty-fixture.mjs` 接生产进程 owner，确认退出和输出线程关闭后才删夹具；子进程出口和 `AttachConsole failed` 一并检查。Git 身份验证用临时真实仓库和 linked worktree：夹具只写自己的 Git 配置，避免逐项启动 Git；钩子篡改 ref 的逆例仍执行真实钩子。CLI 参数测试固定测试二进制，分别检查 Windows `cmd.exe` 包装参数与原生 argv，不挑机器上碰巧安装的 CLI。
+- `test/gui-host-lifecycle.mjs` 的模拟驱动在收到事件、中断或关闭时直接唤醒等待中的读取方，避免单独运行用例时 Node 在轮询定时器触发前退出。可用 `MUSTER_GUI_LIFECYCLE_FILTER="GUI driver wakes" node test/gui-host-lifecycle.mjs` 单独验证中断和关闭。
 - 复用 `test/gui-host-lifecycle.mjs` 前置段的生成式 probe（`turn-changes-host-resilience.mjs`、`gui-desktop-retry-stop.mjs`）一律经 `test/helpers/lifecycle-probe.mjs` 的 `lifecyclePrelude(root)` 拼装：它把 `root` 钉到真实检出，并把前置段**全部** `./helpers/*` 相对导入改写成绝对 file URL。生成物落在 `.tmp/<name>/`，自己手写导入改写只会复刻一部分 helper，运行期报 `ERR_MODULE_NOT_FOUND`。
 - `task-worktree-worker-guard.mjs` 的多仓深层快照单独分片；其余真实子模块、钩子和身份变更场景分布在另外三个分片。夹具禁用无关的自动维护，子模块先提交到源仓再创建 linked worktree，不重复拆建。该文件自 2026-11-29 起改为手动专项（见下文「发布前全量瘦身」）：guard 与 `worktreeTaskWorker` 源码变更时手动 `node test/task-worktree-worker-guard.mjs`，不进 `test:full`。
 

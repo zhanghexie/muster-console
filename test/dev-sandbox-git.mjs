@@ -60,16 +60,22 @@ try {
   assert.equal(fs.readFileSync(path.join(parent, '.git', 'HEAD'), 'utf8'), beforeHead);
   assert.equal(run(parent, ['for-each-ref', '--format=%(refname):%(objectname)']), beforeRefs);
 
-  const nested = path.join(parent, 'long'.repeat(22), 'path'.repeat(22), 'demo');
-  const extension = '.muster/extensions/hello-action/action.js';
+  // Git for Windows must be able to read .git/config before core.longpaths takes effect.
+  // Keep Git metadata short even when the runner expands a Windows 8.3 temp directory.
+  const physicalParent = fs.realpathSync.native(parent);
+  const segmentLength = Math.max(1, Math.floor((200 - physicalParent.length - 7) / 2));
+  const nested = path.join(physicalParent, 'l'.repeat(segmentLength), 'p'.repeat(segmentLength), 'demo');
+  const extension = `.muster/extensions/hello-action/${'nested'.repeat(12)}/action.js`;
+  assert.ok(path.join(nested, extension).length > 260);
   seedSingleRepo(nested, { 'a.txt': 'main', [extension]: 'hello' }, 'initial', {
-    branchName: 'feature/test', files: { 'a.txt': 'branch' }, commitMsg: 'branch'
+    branchName: 'feature/test', files: { 'a.txt': 'branch', [extension]: 'branch action' }, commitMsg: 'branch'
   });
   assert.equal(fs.readFileSync(path.join(nested, extension), 'utf8'), 'hello');
   assert.equal(needsSeedRepo(nested), false);
   const runLong = args => execFileSync('git', ['-c', 'core.longpaths=true', '-C', nested, ...args], { cwd: path.parse(nested).root, env: gitCommandEnvironment(), encoding: 'utf8' }).trim();
   assert.equal(fs.realpathSync.native(runLong(['rev-parse', '--show-toplevel'])), fs.realpathSync.native(nested));
-  assert.match(runLong(['branch', '--list']), /feature\/test/);
+  assert.equal(runLong(['show', 'main:' + extension]), 'hello');
+  assert.equal(runLong(['show', 'feature/test:' + extension]), 'branch action');
   assert.equal(fs.readFileSync(path.join(parent, '.git', 'config'), 'utf8'), before);
   assert.equal(fs.readFileSync(path.join(parent, '.git', 'HEAD'), 'utf8'), beforeHead);
   assert.equal(run(parent, ['for-each-ref', '--format=%(refname):%(objectname)']), beforeRefs);
