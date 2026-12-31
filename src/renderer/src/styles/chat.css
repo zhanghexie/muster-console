@@ -1181,6 +1181,10 @@
   transform: rotate(-90deg);
 }
 
+.viewed-images-load {
+  margin: 5px 0 2px 22px;
+}
+
 .viewed-images-strip {
   display: flex;
   gap: 4px;

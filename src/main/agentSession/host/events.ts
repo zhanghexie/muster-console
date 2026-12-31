@@ -31,7 +31,7 @@ import { acknowledgeHostIntro, handleInjectionUpdate } from './injection';
 import { capturePlanSubmission } from './plan';
 import { finishTurn, handleTurnFailure, splitSteeredTurn, stopBeforeDispatch } from './turn';
 import { noteReadStateToolResult, noteReadStateToolStart } from './readStateTrack';
-import { viewedImagePath } from './viewedImage';
+import { viewedImageReference } from './viewedImage';
 import { noteFileChangeStart, noteFileChangeEnd, noteFileChangeWarning } from './fileChanges';
 import { detachedConnectionOwnsTurn, retireConnection, retirementBarrier } from './retirement';
 import { noteForkResumeToken } from './forkDelivery';
@@ -585,8 +585,8 @@ export function handleEvent(host: HostCore, entry: SessionEntry, ev: GuiDriverSt
           const p = parts[i];
           if (p.kind === 'tool' && p.tool.id === ev.toolCallId) {
             p.tool.status = ev.ok ? 'ok' : 'error';
-            const image = viewedImagePath(p.tool, ev, entry.turnWorkspaceContext);
-            if (image) p.tool.viewedImagePath = image;
+            const image = viewedImageReference(p.tool, ev, entry.turnWorkspaceContext);
+            if (image) Object.assign(p.tool, image);
             const capState = toolOutputCaps.get(p.tool);
             if (capState) disposeToolCapState(entry, capState);
             // 空结果不要冲掉子代理已经流进卡里的正文

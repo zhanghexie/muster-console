@@ -37,13 +37,24 @@ assert.deepEqual(viewed.events.map(event => event.type), ['tool-start', 'tool-re
 assert.equal(viewed.events[0].toolName, 'read_image');
 assert.deepEqual(viewed.events[0].input, { path: realImage });
 assert.equal(viewed.events[1].ok, true);
+assert.equal(viewed.events[1].nativeImageViewPath, realImage);
 for (const status of ['failed', 'cancelled', 'declined']) {
-  assert.equal(delivered({ id: 'view-2', type: 'imageView', path: realImage, status }).events[1].ok, false);
+  const failed = delivered({ id: 'view-2', type: 'imageView', path: realImage, status }).events[1];
+  assert.equal(failed.ok, false);
+  assert.equal(failed.nativeImageViewPath, undefined);
 }
+// A completion is authoritative even if the opening event used a different path.
+const updatedView = mapper(), viewState = createCodexStreamState();
+const viewEvents = [
+  ...updatedView.map('item/started', { item: { id: 'view', type: 'imageView', path: 'far.jpg' } }),
+  ...updatedView.map('item/completed', { item: { id: 'view', type: 'imageView', path: realImage } })
+].flatMap(event => mapCodexEvent(viewState, event));
+assert.equal(viewEvents.at(-1).nativeImageViewPath, realImage);
 assert.deepEqual(delivered({ id: 'view-3', type: 'imageView' }).events, []);
 const mcpImage = { id: 'view-4', type: 'mcpToolCall', server: 'files', tool: 'view_image', arguments: { path: realImage },
   status: 'completed', result: { content: [{ type: 'image', data: 'pixel-bytes', mimeType: 'image/png' }] } };
 assert.equal(delivered(mcpImage).events[1].readImage, true);
+assert.equal(delivered(mcpImage).events[1].nativeImageViewPath, undefined);
 assert.equal(delivered({ ...mcpImage, result: { ...mcpImage.result, isError: true } }).events[1].readImage, undefined);
 
 const generated = delivered({ id: 'gen-1', type: 'imageGeneration', status: 'completed', result: summary,

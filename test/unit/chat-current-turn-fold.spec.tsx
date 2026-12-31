@@ -81,12 +81,13 @@ describe('当前轮次正文折叠', () => {
     expect(screen.getByText('超期回复 结尾')).toBeTruthy();
   });
 
-  it('读信后的当前回复结束时折叠已完成工具，保留正文和信件；展开可查看工具', () => {
+  it('当前回复结束时折叠工具，读信与外部图片仍可独立展开，查看工具不重复加载', () => {
     const mail = { id: 'mail-read', name: 'sessions.readMessages', arguments: '{}', status: 'ok' as const,
       result: JSON.stringify({ messages: [{ id: 'letter', from: 'host', fromName: 'host', text: '通知正文', read: true }] }) };
     const message: ChatMessage = { id: 'mail-reply', role: 'assistant', content: '', createdAt: Date.now(), parts: [
       { kind: 'text', text: '阅读之前' }, { kind: 'tool', toolCall: mail },
       { kind: 'text', text: '阅读之后' }, { kind: 'tool', toolCall: { ...mail, id: 'suggest', name: 'ui.suggestReplies' } },
+      { kind: 'tool', toolCall: { id: 'view', name: 'read_image', arguments: '{}', status: 'ok', externalViewedImagePath: '/tmp/far.jpg' } },
       { kind: 'text', text: '最终答复' }
     ] };
     const props = { sessionId: 'mail-current', model, messages: [user('问题'), { ...user('宿主提醒'), host: true }, message] };
@@ -98,7 +99,12 @@ describe('当前轮次正文折叠', () => {
     expect(within(row).getByText('阅读之前')).toBeTruthy();
     expect(within(row).getByText('阅读之后')).toBeTruthy();
     expect(within(row).getByText('最终答复')).toBeTruthy();
+    expect(within(row).queryByText('通知正文')).toBeNull();
+    fireEvent.click(row.querySelector('.read-mail-disclosure > summary')!);
     expect(within(row).getByText('通知正文')).toBeTruthy();
+    expect(within(row).queryByAltText('far.jpg')).toBeNull();
+    fireEvent.click(within(row).getByRole('button', { name: '加载工作区外的 1 张图片' }));
+    const image = within(row).getByAltText('far.jpg');
     expect(row.querySelectorAll('.tool-card')).toHaveLength(0);
     const fold = row.querySelector('.turn-fold') as HTMLElement;
     expect(fold).toBeTruthy();
@@ -106,7 +112,8 @@ describe('当前轮次正文折叠', () => {
     const summaries = row.querySelectorAll('.tool-call-group-details > summary');
     expect(summaries).toHaveLength(2);
     summaries.forEach(summary => fireEvent.click(summary));
-    expect(row.querySelectorAll('.tool-card')).toHaveLength(2);
+    expect(row.querySelectorAll('.tool-card')).toHaveLength(3);
+    expect(within(row).getByAltText('far.jpg')).toBe(image);
     expect(within(row).getAllByText('通知正文')).toHaveLength(1);
     const [first, second] = row.querySelectorAll('.tool-card');
     expect(first.compareDocumentPosition(within(row).getByText('通知正文')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();

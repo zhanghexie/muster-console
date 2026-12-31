@@ -12,6 +12,9 @@ afterEach(resetOverlayStackForTest);
 function read(id: string, path: string, status: GuiToolCallView['status'] = 'ok') {
   return { kind: 'tool' as const, tool: { id, name: 'read', input: { path }, status, viewedImagePath: path } };
 }
+function external(id: string, path: string, status: GuiToolCallView['status'] = 'ok') {
+  return { kind: 'tool' as const, tool: { id, name: 'read_image', input: { path }, status, externalViewedImagePath: path } };
+}
 const first = read('first', '/work/screen 50% #1.png');
 const second = read('second', 'C:\\工作区\\screen2.jpg');
 const text = { kind: 'text' as const, text: '对比结果' };
@@ -21,6 +24,28 @@ function row(parts: GuiChatMessage['parts'], flags: Partial<React.ComponentProps
 }
 
 describe('聊天读图记录', () => {
+  it('Codex 区外截图按组计数，点击才加载当前这批，保留混合顺序，后到的图单独确认', () => {
+    const far = external('far', 'C:\\Temp\\far.jpg');
+    const near = external('near', '/tmp/near.jpg');
+    const initial = [far, first, near, text, external('other', '/tmp/other.png')];
+    const view = render(row(initial, { streaming: true }));
+    expect(screen.getByText('已查看 3 张图片')).toBeTruthy();
+    expect(screen.getByText('已查看 1 张图片')).toBeTruthy();
+    expect(view.container.querySelectorAll('img')).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: '加载工作区外的 2 张图片' }));
+    expect(screen.getAllByRole('img').map(img => img.getAttribute('alt'))).toEqual(['far.jpg', 'screen 50% #1.png', 'near.jpg']);
+    expect(screen.queryByAltText('other.png')).toBeNull();
+    const next = [far, first, near, external('later', '/tmp/later.png')];
+    view.rerender(row(next, { streaming: true }));
+    expect(screen.getByText('已查看 4 张图片')).toBeTruthy();
+    expect(screen.queryByAltText('later.png')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '加载工作区外的 1 张图片' }));
+    expect(screen.getByAltText('later.png')).toBeTruthy();
+    view.rerender(row([far, first, near, external('later', '/tmp/replaced.png')]));
+    expect(screen.queryByAltText('replaced.png')).toBeNull();
+    expect(screen.getByRole('button', { name: '加载工作区外的 1 张图片' })).toBeTruthy();
+  });
+
   it('按工具组显示成功读取的图片，保留重复读取，正文切断分组，展开工具详情不复制图片', () => {
     const view = render(row([first, { kind: 'thinking', text: '考虑' }, second, read('again', first.tool.input.path), text, read('last', '/work/c.webp')]));
     expect(view.container.querySelectorAll('.viewed-images')).toHaveLength(2);
@@ -90,6 +115,8 @@ describe('聊天读图记录', () => {
   it('忽略未核验入参、远程或无效引用、失败和未完成调用', () => {
     const view = render(row([
       { kind: 'tool', tool: { ...first.tool, viewedImagePath: undefined, output: '/work/fake.png' } },
+      { kind: 'tool', tool: { name: 'read_image', id: 'old', status: 'ok', input: { path: '/tmp/far.jpg' } } },
+      external('unc', '//server/shot.png'), external('url', 'https://example.org/s.png'), external('error', '/tmp/a.jpg', 'error'),
       read('bad', 'https://example.invalid/image.png'), read('bad2', 'data:image/png;base64,AA'),
       read('bad3', '../a.png'), read('bad4', '/a/file.txt'), read('bad5', '//host/a.png'),
       read('failed', '/a.png', 'error'), read('stopped', '/b.png', 'cancelled'), read('pending', '/a.png', 'running')

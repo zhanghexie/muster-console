@@ -125,6 +125,8 @@ export type GuiDriverStreamEvent =
       output: string;
       /** A file read returned an image block. No bytes or unverified image URL. */
       readImage?: true;
+      /** Path reported by the native image viewer on completion, never a tool argument or MCP response. */
+      nativeImageViewPath?: string;
       /** 编辑类工具的 unified patch（渲染层 git-diff 展示；engine 没有就缺省） */
       patch?: string;
       /** Provider-supplied per-file diff; review-only unless independently verified. */

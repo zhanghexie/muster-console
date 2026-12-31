@@ -55,7 +55,7 @@ GUI 任务首条消息由宿主标记来源，`guiMessageView` 映射气泡时�
 
 GUI 原生会话重显可用已完整加载的消息版本做条件历史读取：主进程确认 live entry 代际及 revision 相同才省略 messages，其余元数据仍逐次返回并按原字段时钟应用。隐藏仍 dispose/退订；不保留额外后台 event hub。消息本地时钟改变、清空、显式 desync、版本/标记异常、LRU 真正卸载及 Web 网关均保守使用完整历史。版本归属、采集期边界与回归见 [GUI Worker 会话](gui-worker-session.md)。
 
-Gui 消息工具映射在 `guiToolDisplay.ts` 按不可变源工具弱引用复用，正文 delta 不再串行化旧工具参数；id/name/input/status/output/patch 变化仍失效。工具卡保留 React.memo 边界。对应成本与更新契约由 snapshot-stability、shell-subscription、avatar-context-stability、gui-tool-display 与 chat-tool-card-memo 回归覆盖；真实性能见 [performance.md](performance.md)。
+GUI 消息工具映射在 `guiToolDisplay.ts` 按不可变源工具弱引用复用，正文 delta 不再串行化旧工具参数。id/name/input/status/output/patch 或[读图记录](chat-transcript.md)的任一路径（`viewedImagePath`、`externalViewedImagePath`）变化时重新映射。工具卡保留 React.memo 边界。对应成本与更新契约由 snapshot-stability、shell-subscription、avatar-context-stability、gui-tool-display 与 chat-tool-card-memo 回归覆盖。真实性能见 [performance.md](performance.md)。
 
 GUI 转写保持可读、可选和可复制。宿主通过会话元数据发布写入故障时，`ChatSurfaceView` 显示可读屏的错误提示，暂停输入，保留手动中断或续作入口。故障提示的「中断」与输入框的停止动作共用 `agentSessionSurface` 的中断入口，故障视图负责提示中断请求失败。详见 [GUI Worker](gui-worker-session.md#会话事件写入故障)。
 

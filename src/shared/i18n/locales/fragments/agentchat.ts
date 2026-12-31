@@ -134,6 +134,8 @@ export const frag: Record<string, string> = {
   '调用了工具': 'Used tools',
   '已查看 1 张图片': 'Viewed 1 image',
   '已查看 {{n}} 张图片': 'Viewed {{n}} images',
+  '加载工作区外的 1 张图片': 'Load 1 image outside the workspace',
+  '加载工作区外的 {{n}} 张图片': 'Load {{n}} images outside the workspace',
   '放大第 {{n}} 张图片（{{name}}）': 'Enlarge image {{n}} ({{name}})',
   '正在思考中': 'Thinking',
   '允许': 'Allow',

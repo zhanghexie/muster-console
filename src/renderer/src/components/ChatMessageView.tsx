@@ -53,7 +53,7 @@ import { makeNoteToken } from '../../../shared/noteAnnotations';
 import { hasWorkerModelMentions, summarizeWorkerModelMentions } from '../../../shared/workerModelMention';
 import { ImageLightbox } from './ImageLightbox';
 import { ToolImagePreview } from './ToolImagePreview';
-import { ViewedImages } from './ViewedImages';
+import { hasViewedImage, ViewedImages } from './ViewedImages';
 import { generatedImageSource } from '../chatSurface/generatedImageSource';
 import { TerminalActivityIcon, ThinkingActivityIcon, ToolActivityIcon, WaitingActivityIcon, WriteActivityIcon } from './ActivityIcons';
 import { WaitingTip } from './WaitingTip';
@@ -1040,7 +1040,7 @@ function PartsBody({
         const artifacts = artifactsForTools(stack);
         // Keep the current gallery visible when the finished tools auto-fold.
         // Earlier turns still unmount their activity, including all thumbnails.
-        if ((visible || activityOnly) && stack.some(call => call.viewedImagePath)) {
+        if ((visible || activityOnly) && stack.some(hasViewedImage)) {
           addRun(toBody && !activityOnly, {
             key: `images-${idx}`, el: <ViewedImages calls={stack} streaming={streaming} />
           });
@@ -1566,7 +1566,7 @@ function ChatMessageViewInner({
                     {message.toolCalls?.length ? (
                       <ToolCallStack items={message.toolCalls} onFileLink={onFileLink} streaming={streaming} />
                     ) : null}
-                    {message.toolCalls?.some(call => call.viewedImagePath) ? (
+                    {message.toolCalls?.some(hasViewedImage) ? (
                       <ViewedImages calls={message.toolCalls} streaming={streaming} />
                     ) : null}
                   </div>

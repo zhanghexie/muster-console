@@ -83,6 +83,11 @@ rl.on('line', async line => {
       text: params.input?.find(item => item.type === 'text')?.text }) + '\n');
     const turnId = 'fixture-turn';
     reply({ result: { turn: { id: turnId } } });
+    for (const item of JSON.parse(process.env.TEST_CODEX_TURN_ITEMS ?? '[]')) {
+      for (const method of ['item/started', 'item/completed']) {
+        console.log(JSON.stringify({ method, params: { threadId, turnId, item } }));
+      }
+    }
     let answer = 'model:' + model;
     if (params.input?.some(item => item.text?.includes('Delegate to the Flash fixture.'))) {
       try {
