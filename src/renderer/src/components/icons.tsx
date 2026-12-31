@@ -338,6 +338,16 @@ export function IconThinking(props: IconProps): React.JSX.Element {
   );
 }
 
+/** 宿主头像 */
+export function IconHost(props: IconProps): React.JSX.Element {
+  return (
+    <svg {...base(props)}>
+      <rect x="1.5" y="2" width="13" height="9.5" rx="2.5" />
+      <path d="M5.5 6v1.5M10.5 6v1.5M8 11.5V14M5 14h6" />
+    </svg>
+  );
+}
+
 /** 终端提示符（会话空闲待命） */
 export function IconTerminal(props: IconProps): React.JSX.Element {
   return (

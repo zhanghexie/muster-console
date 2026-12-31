@@ -6,7 +6,7 @@ export default async function ({ page, capture, assert }) {
   assert.ok(await headers.last().evaluate(el => {
     const peer = el.querySelector('.read-mail-peer');
     return peer.scrollWidth > peer.clientWidth && getComputedStyle(peer).textOverflow === 'ellipsis'
-      && el.querySelector('.read-mail-chevron').getBoundingClientRect().right <= innerWidth;
+      && el.querySelector('.chat-disclosure-chevron').getBoundingClientRect().right <= innerWidth;
   }), 'the long name truncates without pushing the indicator off screen');
   await page.getByRole('button', { name: '展示信封' }).click();
   await page.waitForFunction(() => document.querySelector('.mail-envelope-scene')?.dataset.phase === 'preview');
@@ -22,6 +22,6 @@ export default async function ({ page, capture, assert }) {
   const code = page.locator('.read-mail-letter-body pre').first();
   await code.scrollIntoViewIfNeeded();
   assert.ok(await code.evaluate(el => el.scrollWidth > el.clientWidth && getComputedStyle(el).overflowX === 'auto'), 'long code scrolls within the bubble');
-  assert.ok(await page.locator('.read-mail-scroll').first().evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollHeight > el.clientHeight));
+  assert.ok(await page.locator('.chat-disclosure-scroll').first().evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollHeight > el.clientHeight));
   await capture('markdown-expanded');
 }

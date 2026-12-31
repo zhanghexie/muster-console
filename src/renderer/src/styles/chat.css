@@ -466,12 +466,6 @@
   line-height: 1;
 }
 
-.chat-msg-avatar.is-squircle .chat-msg-avatar-glyph {
-  font-size: var(--font-micro);
-  font-weight: 500;
-  color: var(--fg-secondary);
-}
-
 /* 连续同发送者：压紧间距（列 gap 20 − 16 = 4） */
 .chat-turn-anchor.is-continued {
   margin-top: -16px;
@@ -510,7 +504,7 @@
   font-size: var(--font-ui);
 }
 
-/* 宿主注入保留「宿主」方印与等宽文字。 */
+/* 宿主注入使用图标头像与等宽文字。 */
 .chat-msg.is-host .chat-host-tag {
   display: flex;
   align-items: center;
@@ -696,8 +690,12 @@
   position: relative;
 }
 
-/* Keep the peer and direction in the transcript. Only opened mail owns a paper surface. */
-.read-mail-disclosure > summary {
+/* Mail and host reminders share a single-line trigger and a bounded reading area. */
+.chat-disclosure {
+  min-inline-size: 0;
+  inline-size: 100%;
+}
+.chat-disclosure > details > summary {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -705,44 +703,50 @@
   inline-size: fit-content;
   max-inline-size: 100%;
   min-block-size: 30px;
-  margin-inline-start: -8px;
-  padding: 4px 8px;
+  /* Transcript rows use paint containment. Keep hover and focus inside the row. */
+  padding: 4px 8px 4px 4px;
   border-radius: var(--radius-control);
+  outline-offset: -1px;
   list-style: none;
   cursor: pointer;
   user-select: none;
   color: var(--fg-secondary);
   font: 400 var(--font-ui)/1.5 var(--font-sans);
 }
-.read-mail-disclosure > summary::-webkit-details-marker { display: none; }
-.read-mail-disclosure > summary:is(:hover, :focus-visible) {
+.chat-disclosure > details > summary::-webkit-details-marker { display: none; }
+.chat-disclosure > details > summary:is(:hover, :focus-visible) {
   color: var(--fg-primary);
   background: var(--interaction-hover);
 }
-.read-mail-disclosure > summary > :not(.read-mail-peer) { flex: none; }
+.chat-disclosure > details > summary > :not(.read-mail-peer, .host-reminder-label) { flex: none; }
 .read-mail-disclosure > summary .chat-msg-avatar {
   inline-size: 16px;
   block-size: 16px;
   margin: 0;
 }
-.read-mail-peer {
-  color: var(--fg-primary);
+.read-mail-disclosure > summary .chat-msg-avatar[data-avatar-face='icon'] {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+}
+.read-mail-peer { color: var(--fg-primary); }
+.read-mail-peer, .host-reminder-label {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.read-mail-chevron { transform: rotate(-90deg); }
-.read-mail-disclosure[open]:not(:has(> [data-mp-stage="out"])) .read-mail-chevron { transform: rotate(0deg); }
+.chat-disclosure-chevron { transform: rotate(-90deg); }
+.chat-disclosure > details[open]:not(:has(> [data-mp-stage="out"])) .chat-disclosure-chevron { transform: rotate(0deg); }
 @media (prefers-reduced-motion: no-preference) {
-  :root:not([data-ui-motion="reduced"]) .read-mail-chevron {
+  :root:not([data-ui-motion="reduced"]) .chat-disclosure-chevron {
     transition: transform var(--dur-micro) var(--ease-standard);
   }
 }
 @media (pointer: coarse) {
-  .read-mail-disclosure > summary { min-block-size: 44px; }
+  .chat-disclosure > details > summary { min-block-size: 44px; }
 }
 
-.chat-msg[data-mail-letter] .chat-text.read-mail-letter {
+.chat-msg .chat-text.chat-disclosure-body {
   box-sizing: border-box;
   min-inline-size: 0;
   max-inline-size: 100%;
@@ -751,11 +755,11 @@
   border-radius: var(--radius-chat-card);
   background: var(--surface-raised);
   color: var(--raised-fg-primary);
-  white-space: normal;
   overflow-wrap: anywhere;
   user-select: text;
 }
-.read-mail-scroll {
+.chat-msg[data-mail-letter] .chat-text.read-mail-letter { white-space: normal; }
+.chat-disclosure-scroll {
   --fade-start: 0px;
   --fade-end: 0px;
   max-block-size: 168px;
@@ -766,12 +770,12 @@
   mask-image: linear-gradient(transparent, currentColor var(--fade-start),
     currentColor calc(100% - var(--fade-end)), transparent);
 }
-.read-mail-scroll:has(> .read-mail-subject) { max-block-size: calc(168px + 1.5 * var(--font-control) + 8px); }
-.read-mail-scroll[data-fade-top="true"] { --fade-start: 18px; }
-.read-mail-scroll[data-fade-bottom="true"] { --fade-end: 36px; }
+.chat-disclosure-scroll:has(> .read-mail-subject) { max-block-size: calc(168px + 1.5 * var(--font-control) + 8px); }
+.chat-disclosure-scroll[data-fade-top="true"] { --fade-start: 18px; }
+.chat-disclosure-scroll[data-fade-bottom="true"] { --fade-end: 36px; }
 /* Keep keyboard focus outside the scroll mask. */
-.chat-msg[data-mail-letter] .read-mail-letter:has(.read-mail-scroll:focus-visible) { outline-color: var(--border-focus); }
-.read-mail-scroll:focus-visible { outline: none; }
+.chat-msg .chat-text.chat-disclosure-body:has(.chat-disclosure-scroll:focus-visible) { outline-color: var(--border-focus); }
+.chat-disclosure-scroll:focus-visible { outline: none; }
 .read-mail-subject {
   margin: 0 0 8px;
   font: 500 var(--font-control)/1.5 var(--font-sans);
@@ -799,6 +803,22 @@
 }
 
 .chat-msg.chat-quiet.is-right-aligned .chat-hoverbar { justify-content: flex-end; }
+
+/* Host reminders keep the avatar in the trigger. Let the actions wrap in narrow splits. */
+.host-reminder > summary .chat-msg-avatar { margin: 0; }
+.chat-msg.chat-quiet[data-host-reminder] > .chat-msg-col {
+  flex-flow: row wrap;
+  align-items: flex-start;
+  column-gap: 8px;
+}
+.chat-msg.chat-quiet[data-host-reminder] > .chat-msg-col > .chat-body {
+  flex: 1 1 13em;
+  min-inline-size: 0;
+  padding-inline-end: 0;
+}
+.chat-msg.chat-quiet[data-host-reminder] > .chat-msg-col > .chat-hoverbar {
+  margin-block-start: 7px;
+}
 
 .chat-msg.chat-quiet:hover .chat-hoverbar,
 .chat-turn-anchor:focus > .chat-msg.chat-quiet .chat-hoverbar,

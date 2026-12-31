@@ -2,7 +2,7 @@
 import React from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ChatHoverbar } from '../../src/renderer/src/components/ChatMessageView';
+import { ChatHoverbar, ChatMessageView } from '../../src/renderer/src/components/ChatMessageView';
 import { MarkdownBody } from '../../src/renderer/src/components/MarkdownBody';
 import type { ChatMessage } from '../../src/shared/types';
 
@@ -43,6 +43,15 @@ afterEach(() => {
 async function click(button: HTMLElement): Promise<void> {
   await act(async () => { fireEvent.click(button); });
 }
+
+it('copies the full text of a collapsed parts-only host reminder without opening it', async () => {
+  const message: ChatMessage = { id: 'host', role: 'user', host: true, createdAt: 1, content: '',
+    parts: [{ kind: 'text', text: '第一行\n' }, { kind: 'text', text: '  第二行' }] };
+  const { container } = render(<ChatMessageView quiet message={message} />);
+  await click(screen.getByRole('button', { name: '复制内容' }));
+  expect(writeText).toHaveBeenCalledExactlyOnceWith('第一行\n  第二行');
+  expect(container.querySelector('details[open], .chat-text')).toBeNull();
+});
 
 describe.each(cases)('$name copy feedback', ({ mount, label, expected }) => {
   it('copies the unchanged payload and keeps one stable icon slot through success/reset', async () => {

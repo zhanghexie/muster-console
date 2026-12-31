@@ -7,6 +7,7 @@ import { useLiveThinkingOnly } from '../thinkingDisplayPreference';
 import React, { useSyncExternalStore } from 'react';
 import { distinctReadMail, readMailPresentations, type ReadMailPresentation } from '../../../shared/mailReadPresentation';
 import { ReadMailCards, SentMailCard } from './ReadMailCards';
+import { ChatDisclosure } from './ChatDisclosure';
 import { useTranslation } from 'react-i18next';
 import { localizeGuiHostError } from '../../../shared/guiHostError';
 import { displayGuiEngineInput } from '../../../shared/guiHostContext';
@@ -676,7 +677,7 @@ export function ChatHoverbar({
   const copy = async (): Promise<void> => {
     const text =
       message.role === 'user'
-        ? engineInput ?? message.content
+        ? engineInput ?? (message.content || hostReminderText(message))
         : (message.parts ?? [])
             .filter((p) => p.kind === 'text')
             .map((p) => p.text ?? '')
@@ -1167,6 +1168,17 @@ function PartsBody({
   return <>{foldHeader}{orderedFoldRuns}</>;
 }
 
+// Only host-authored text is a reminder. Never turn an arbitrary first line into a title.
+function hostReminderText(message: ChatMessage): string {
+  if (!message.host || message.role !== 'user' || message.toolCalls?.length) return '';
+  let text = '';
+  for (const part of message.parts ?? []) {
+    if (part.kind !== 'text') return ''; // Keep mixed activity on the regular parts path.
+    text += part.text;
+  }
+  return text || message.content;
+}
+
 function ChatMessageViewInner({
   message: sourceMessage,
   streaming = false,
@@ -1457,6 +1469,18 @@ function ChatMessageViewInner({
       );
     }
   }
+  const reminder = hostReminderText(bodyMessage);
+  const reminderLabel = reminder && (/^【宿主收信提醒】/.test(reminder) ? t('收信提醒')
+    : /^【编排事件(?: · \d+ 条)?】/.test(reminder) ? t('编排事件') : t('提醒'));
+  const avatar = showAvatar && <ChatMessageAvatar
+    sender={sender} face={face} omitted={omitAvatar} label={avatarLabel}
+  />;
+  const inputLabel = visibleEngineInput !== undefined ? (
+    <div className="harness-input-label">
+      {t('发送给 Harness 的完整文本')}
+      {visibleEngineInput !== engineInput ? ` · ${t('已隐藏宿主自动说明')}` : null}
+    </div>
+  ) : null;
   return (
     <div
       ref={revealRootRef}
@@ -1466,13 +1490,9 @@ function ChatMessageViewInner({
         showAvatar && omitAvatar ? ' is-avatar-omitted' : ''
       }${isSchedulerReply ? ' is-scheduler-reply' : ''}`}
       data-sender={sender}
+      data-host-reminder={reminder ? '' : undefined}
     >
-      {showAvatar && <ChatMessageAvatar
-        sender={sender}
-        face={face}
-        omitted={omitAvatar}
-        label={avatarLabel}
-      />}
+      {!reminder && avatar}
       <div className="chat-msg-col">
       {quiet ? null : isHost ? (
         timeLabel ? (
@@ -1493,12 +1513,20 @@ function ChatMessageViewInner({
         </div>
       )}
       <div className="chat-body">
-        {visibleEngineInput !== undefined ? (
+        {reminder ? (
+          <>
+            <ChatDisclosure key={message.id} className="host-reminder" label={`${avatarLabel} ${reminderLabel}`}
+              bodyClassName={message.queued ? 'is-queued' : undefined}
+              summary={<>{avatar}<span className="host-reminder-label">{reminderLabel}</span></>}>
+              {inputLabel}
+              {visibleEngineInput ?? reminder}
+            </ChatDisclosure>
+            {message.retryHint && <div className="retry-hint">{message.retryHint}</div>}
+            {inlineCards.map(({ node }, index) => <React.Fragment key={index}>{node}</React.Fragment>)}
+          </>
+        ) : visibleEngineInput !== undefined ? (
           <div className="harness-input">
-            <div className="harness-input-label">
-              {t('发送给 Harness 的完整文本')}
-              {visibleEngineInput !== engineInput ? ` · ${t('已隐藏宿主自动说明')}` : null}
-            </div>
+            {inputLabel}
             <pre aria-label={t('发送给 Harness 的完整文本')} tabIndex={0}>{visibleEngineInput}</pre>
           </div>
         ) : plainSchedulerReply ? (

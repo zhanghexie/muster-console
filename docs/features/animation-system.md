@@ -47,7 +47,7 @@ CLI 输入区使用 `usePresence` + `mp-panel`/`mp-pop` 从胶囊位置缩放进
 |---|---|
 | `src/renderer/src/styles/base.css` | `:root` 内 `--ease-*`/`--dur-*` token；文件末段 mp/xfade/acc 骨架、轻微档位移、复制反馈原语与用户/系统 reduced 全局兜底 |
 | `src/renderer/src/components/motion.tsx` | `usePresence(open)`（三态 enter/in/out + 延迟卸载 + 反向打断回弹）、`usePresenceValue(value)`（值驱动 + 退场期冻结快照）、`prefersReducedMotion()`、`MOTION` 常量（与 CSS 对齐，`test/motion-token-sync.mjs` 守） |
-| `src/renderer/src/components/AnimatedDetails.tsx` | **可动画折叠 details（2026-10-31）**：保留原生 summary 语义、接管开合；acc 0fr↔1fr + presence 延迟卸载，收起态内容零挂载。工具卡、思考卡、逐封信件和 harness 标注共用 |
+| `src/renderer/src/components/AnimatedDetails.tsx` | **可动画折叠 details（2026-10-31）**：保留原生 summary 语义、接管开合；acc 0fr↔1fr + presence 延迟卸载，收起态内容零挂载。工具卡、思考卡和 harness 标注共用。信件和宿主提醒通过 `ChatDisclosure.tsx` 复用该机制，退场立即禁用正文交互，快速重开沿用原滚动区 |
 | `src/renderer/src/chatSurface/smoothComposerHeight.ts` | **输入条高度弹簧（2026-10-31）**：可见会话的 composer 悬浮层高度变化经弹簧逐帧写显式 height，`--composer-overlay-h` 同步跟随；隐藏时停用并清除显式高度，重新显示时在绘制前直接采用当前自然高度，避免带动消息滚动。弹簧常量在 spring.ts（非 token 时长） |
 | `src/renderer/src/interactionPreferences.ts` | `muster.interaction.v1` 本机偏好及订阅；系统 matchMedia/storage 实时同步，根 `data-ui-motion` 表达有效档位 |
 | `src/renderer/src/chatSurface/transcriptScrollController.ts` | 会话滚轮/跳转/贴底的有界动画；token 时长与曲线、用户输入取消、偏好变化结束当前动作，隐藏时停止 RAF。2026-10-30 起流式贴底改为二阶阻尼弹簧（`spring.ts` 的 k/c 是物理常量，非 token 时长），与流式揭示引擎（`useStreamReveal.ts`）共用全局单 rAF ticker（`revealTicker.ts`），详见 [chat-transcript.md](chat-transcript.md) |

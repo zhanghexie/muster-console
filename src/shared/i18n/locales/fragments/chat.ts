@@ -4,6 +4,8 @@
  * 已收录于 locales/en.ts 的通用词条（刷新/取消/删除/默认/定时任务/删除失败/默认服务商/待确认/已完成/进行中/终端 等）不在此重复。
  */
 export const frag: Record<string, string> = {
+  '收信提醒': 'Mail reminder',
+  '编排事件': 'Orchestration events',
   '请稍后重试': 'Please try again later',
   '附件处理未就绪': 'Attachment processing is not ready',
   '当前工作区不可用': 'The current workspace is unavailable',

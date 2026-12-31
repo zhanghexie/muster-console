@@ -28,6 +28,8 @@ GUI Worker 的**读图记录**在对应工具组下方显示「已查看 N 张�
 
 GUI Worker 主动读到的信件逐封显示寄件人和来信标识。折叠工具活动时仍能展开查看正文，快速切换不会产生重复信件。宿主发给 Worker 的事件信仅在来源、主题和事件正文均匹配时翻译主题，其他信件及原始正文保持不变。调度主动读信的正文随工具结果进入模型上下文，调度聊天省略本次读取的来信卡片。
 
+会话中可见的宿主文字提醒由 `ChatMessageView` 按 `role=user` 和 `host=true` 识别，分段文本与旧版 `content` 共用 `ChatDisclosure`。初始只显示[宿主图标头像](chat-message-avatar.md)、提醒类型和展开箭头。已知的收信提醒、编排事件使用固定短标签，其余显示「提醒」。用户输入相同前缀仍按用户消息展示。点击头像或文字，或用 Enter、空格键可逐条开合，原文以纯文本展示，长内容在行内滚动。Esc 只收起焦点所在的提醒，并将焦点还给抬头。透明模式的发送预览也在展开后显示。排队、撤回、错误和交互卡保持在折叠区外。展示状态不参与回合划分、查找、投递或已读记账。组件回归见 `test/unit/chat-host-message.spec.tsx`。
+
 调度和 Worker 协作复用当前 Pi 会话。主进程按可见消息生成调度历史、搜索结果、实时事件和分页索引。宿主发起的回合保留在原始记录中。面向用户的问题与计划卡继续显示；调度通过 `scheduler_publish` 主动发布的内容成为独立的已完成回复，并按正常规则进入未读预览。宿主后台回合的可见性说明只拼在该回合的引擎前缀里，不进用户转写，也不改 system prompt（否则每开一次后台回合都会打穿 provider 前缀缓存），见 [scheduler-prompt-injection.md](scheduler-prompt-injection.md#后台回合的可见性)。
 
 工作区的 `agent:schedulerBackground` 事件和首次打开时的 `chat:state` 提供后台状态及回合身份。调度转写末尾显示当前 [后台回合](scheduler-panel-entry.md#后台回合) 的折叠入口和排队提示。展开使用普通消息和工具卡，结束后撤下整个条目。空心方块按钮用于停止后台处理。前台转写、建议和未读预览使用前台生成状态。组件回归见 `test/unit/scheduler-background.spec.tsx`、`test/unit/mail-envelope.spec.tsx`。

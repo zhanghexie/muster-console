@@ -59,11 +59,11 @@ export interface ChatAvatarContext {
   workspaceBuiltinAvatarUrl?: string;
 }
 
-export interface ChatAvatarFace {
-  shape: 'circle' | 'squircle' | 'symbol';
-  type: 'image' | 'text';
-  value: string;
-}
+export const HOST_AVATAR_FACE = { shape: 'squircle', type: 'icon', value: 'host' } as const;
+
+export type ChatAvatarFace =
+  | { shape: 'circle' | 'symbol'; type: 'image' | 'text'; value: string }
+  | typeof HOST_AVATAR_FACE;
 
 const DATA_URL_RE = /^data:image\/(png|jpe?g|gif|webp);base64,[a-z0-9+/]+=*$/i;
 
@@ -218,9 +218,7 @@ export function resolveAvatarFace(args: {
   if (sender === 'agent') return context?.agentAvatarUrl
     ? { shape: 'circle', type: 'image', value: context.agentAvatarUrl }
     : { shape: 'circle', type: 'text', value: 'A' };
-  if (sender === 'host') {
-    return { shape: 'squircle', type: 'text', value: '宿主' };
-  }
+  if (sender === 'host') return HOST_AVATAR_FACE;
   if (sender === 'user') {
     const n = normalizeUserAvatar(userAvatar);
     if (n.kind === 'builtin' && context?.userBuiltinAvatarUrl) {

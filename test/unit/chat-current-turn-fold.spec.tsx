@@ -98,6 +98,8 @@ describe('当前轮次正文折叠', () => {
     expect(within(row).getByText('阅读之前')).toBeTruthy();
     expect(within(row).getByText('阅读之后')).toBeTruthy();
     expect(within(row).getByText('最终答复')).toBeTruthy();
+    expect(within(row).queryByText('通知正文')).toBeNull();
+    fireEvent.click(row.querySelector('.read-mail-disclosure > summary')!);
     expect(within(row).getByText('通知正文')).toBeTruthy();
     expect(row.querySelectorAll('.tool-card')).toHaveLength(0);
     const fold = row.querySelector('.turn-fold') as HTMLElement;
