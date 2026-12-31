@@ -17,6 +17,7 @@
 - 悬浮预览不会改变已读状态；点击预览卡或打开调度对话才写入已读水位。新消息使用稳定 message id 重新触发提醒；打开其他工作区不会清除它们的未读标记。
 - 工作区列表折叠时，隐藏工作区的黄色对话按钮随行隐藏；展开后各工作区恢复自己的未读标记。
 - 调度主动上报的持久相位供主进程唤醒、审批和运行逻辑使用，左栏入口消费的是实时 `ui:bubble`。[看板状态](board-status.md)
+- 前台和后台调度发起[提问](human-interactions.md)时，工作区按钮显示「等你回答」。回答、取消、超时或新消息取代提问后，主进程立即更新该工作区的按钮。前台回合仍在执行时显示「处理中…」，后台回合或空闲时恢复「对话」。面板打开期间仍显示「收起」，关闭后显示最新状态。
 
 ## 关键文件与入口
 
@@ -74,7 +75,7 @@ unreadReplyIds → WorkspaceStackItem → 对话按钮的未读底色
 
 - 单窗和并排对话在消息流末尾显示「调度正在后台处理」和排队提示。后台回合结束时移除这条提示，下一轮默认收起。关闭再打开窗口时，`chat:state` 恢复该工作区的当前回合状态。
 - 展开复用 `AnimatedDetails`、`ChatMessageView` 和普通会话的工具卡、来信卡。桌面端展开期间，`orchestratorSurface` 通过 `chat:state(workspaceId, turnId)` 读取还在运行的原始 assistant 消息。按工作区及回合身份匹配，收起后结束读取。这条临时内容属于当前转写视图，聊天历史、查找和未读预览继续使用前台消息。
-- 组件回归见 `test/unit/scheduler-background.spec.tsx`，Electron 的唤醒、展开、排队和回合结束清除见 `test/e2e/scheduler-background.spec.ts`。
+- 组件回归见 `test/unit/scheduler-background.spec.tsx`，Electron 的唤醒、答复后撤下等待标记、展开、排队和回合结束清除见 `test/e2e/scheduler-background.spec.ts`。
 
 ### 并排对话
 

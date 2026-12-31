@@ -129,6 +129,9 @@ function resolvePendingAsk(o: OrchestratorHost, wsId: string, outcome: Orchestra
   }
   if (bucket?.busy && !bucket.streamingAssistant?.schedulerBackground) {
     o.ctx.ui.setBubble(t('处理中…'), 'thinking', wsId);
+  } else {
+    // 后台回合结束时不会再推送气泡，提问结算时就要撤下「等你回答」。
+    o.ctx.ui.setBubble(t('待命'), 'idle', wsId);
   }
   o.persistBucket(wsId);
   return true;

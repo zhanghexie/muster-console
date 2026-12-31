@@ -35,6 +35,13 @@ test('scheduler chat shows waiting in the reply bubble and reveals background ac
   const privateText = '内部收信记录 581';
   const announcement = 'Worker 已交付检验结果。';
   const original = '这是你正在阅读的答案。';
+  const backgroundTools = [
+    { name: 'host_ask', args: { kind: 'choice', questions: [
+      { id: 'scope', question: '检查哪个范围？', options: [{ label: '本次交付' }, { label: '全部' }] }
+    ] } },
+    { name: 'host_mail_read', args: {}, wait: gate },
+    { name: 'scheduler_publish', args: { text: announcement }, wait: mailReadGate }
+  ];
   const server = http.createServer(async (req, res) => {
     if (!req.url?.endsWith('/chat/completions')) { res.writeHead(404).end(); return; }
     const chunks = [];
@@ -48,12 +55,11 @@ test('scheduler chat shows waiting in the reply bubble and reveals background ac
     let reason = 'stop';
     if (background) {
       const step = ++backgroundRequests;
-      if (step === 1) await gate;
-      if (step === 2) await mailReadGate;
-      const tool = step === 1 ? ['host_mail_read', {}] : step === 2 ? ['scheduler_publish', { text: announcement }] : undefined;
+      const tool = backgroundTools[step - 1];
       if (tool) {
+        await tool.wait;
         delta = { tool_calls: [{ index: 0, id: 'bg-' + step, type: 'function',
-          function: { name: tool[0], arguments: JSON.stringify(tool[1]) } }] };
+          function: { name: tool.name, arguments: JSON.stringify(tool.args) } }] };
         reason = 'tool_calls';
       } else delta = { content: privateText };
     } else if (answer === original) {
@@ -87,7 +93,9 @@ test('scheduler chat shows waiting in the reply bubble and reveals background ac
     const sender = await page.evaluate(({ ws, workspace }) => window.api.sessions.create({
       cwd: workspace, workspaceId: ws, runtime: 'pi', name: '验收 Worker', force: true
     }), { ws, workspace });
-    await page.locator('.agent-ws-stack-item.is-active .agent-notify-chat').click();
+    const workspaceRow = page.locator('.agent-ws-stack-item.is-active');
+    const chat = workspaceRow.locator('.agent-notify-chat');
+    await chat.click();
     const panel = page.locator('.agent-float-anchor > .agent-float-panel');
     const editor = panel.getByRole('textbox');
     await editor.fill('给我一个回答。');
@@ -122,6 +130,24 @@ test('scheduler chat shows waiting in the reply bubble and reveals background ac
     await expect.poll(() => backgroundRequests, { timeout: 35_000 }).toBe(1);
     await expect(panel.getByText(original, { exact: true })).toBeVisible();
     expect(await reading!.evaluate(node => node.isConnected)).toBe(true);
+    const question = panel.locator('.agent-chat-composer-wrap .ac-uq');
+    await expect(question.getByText('检查哪个范围？', { exact: true })).toBeVisible();
+    await chat.click();
+    await page.mouse.move(0, 0); // 悬停会把状态文案临时切成「对话」。
+    await expect(chat).toHaveText('等你回答');
+    await workspaceRow.screenshot({ path: info.outputPath('workspace-question.png'), animations: 'disabled' });
+    await chat.click();
+    await question.getByRole('button', { name: '本次交付', exact: true }).click();
+    await question.getByRole('button', { name: '提交回答', exact: true }).click();
+    await expect.poll(() => backgroundRequests).toBe(2);
+    await expect(panel.locator('.ac-uq-settled-a')).toHaveText('本次交付');
+    await chat.click();
+    await page.mouse.move(0, 0);
+    await expect(chat).toHaveAttribute('aria-expanded', 'false');
+    await workspaceRow.screenshot({ path: info.outputPath('workspace-answered.png'), animations: 'disabled' });
+    await expect(chat).toHaveText('对话');
+    await expect(chat.locator('.st-needsyou')).toHaveCount(0);
+    await chat.click();
     const stop = panel.getByRole('button', { name: '停止后台处理', exact: true });
     const activity = panel.locator('.chat-list .scheduler-background-turn');
     await expect(stop).toBeVisible();
@@ -147,7 +173,7 @@ test('scheduler chat shows waiting in the reply bubble and reveals background ac
       .some(m => m.queued && m.content === '换个问题。'), ws)).toBe(true);
     await panel.getByRole('button', { name: '收起排队面板' }).click();
     release();
-    await expect.poll(() => backgroundRequests).toBe(2);
+    await expect.poll(() => backgroundRequests).toBe(3);
     await expect(activity.locator('.tool-call-group')).toBeVisible();
     const letter = activity.locator('[data-mail-read]').filter({ hasText: '验收 Worker' });
     const openLetter = async () => {
