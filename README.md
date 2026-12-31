@@ -139,7 +139,7 @@ The agent reads the schedule, selects both stars and checks the 15-minute warnin
 
 Keep Muster running on the remote computer with web access and SSH discovery enabled. Sign in with the same operating system account that runs Muster. The SSH service needs SFTP and local port forwarding. Only the SSH port needs to be reachable from your computer.
 
-1. In the local desktop app, select **SSH** beside Workspace. Enter the SSH host, port and username. Choose a password, private key file or SSH agent.
+1. In the local desktop app, click **+** next to **Workspace**, then **Connect via SSH** in the **New workspace** dialog. Enter the SSH host, port and username. Choose a password, private key file or SSH agent.
 2. Select **Find workspaces**. On first use, verify the SSH host fingerprint through a trusted channel.
 3. Pick an open workspace by name and path. A separate window opens its existing sessions and tasks. Switching workspaces also changes the active workspace on the remote desktop.
 

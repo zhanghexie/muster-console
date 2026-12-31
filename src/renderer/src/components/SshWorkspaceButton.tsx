@@ -32,8 +32,8 @@ function Step({ children }: { children: React.ReactElement | null }) {
     ref={element => { element?.toggleAttribute('inert', !children); }}>{value}</div>;
 }
 
-export function SshWorkspaceButton({ compact, disabled, onConnected }: {
-  compact?: boolean; disabled?: boolean; onConnected?: () => void;
+export function SshWorkspaceButton({ disabled, onConnected }: {
+  disabled?: boolean; onConnected?: () => void;
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
@@ -56,10 +56,10 @@ export function SshWorkspaceButton({ compact, disabled, onConnected }: {
 
   if (isWebGateway()) return null;
   return <>
-    <button type="button" className={compact ? 'agent-ws-ssh-btn' : 'btn ssh-ws-trigger'} disabled={disabled}
+    <button type="button" className="btn ssh-ws-trigger" disabled={disabled}
       aria-haspopup="dialog" aria-label={t('通过 SSH 连接')} title={t('连接另一台电脑上的集序工作区')}
       onClick={() => setOpen(true)}>
-      {compact ? 'SSH' : <><IconTerminal size={15} />{t('通过 SSH 连接')}</>}
+      <IconTerminal size={15} />{t('通过 SSH 连接')}
     </button>
     {createPortal(
       <dialog ref={bind} className="modal ssh-ws-dialog mp-panel" {...presence.spread} data-overlay-root data-select-portal

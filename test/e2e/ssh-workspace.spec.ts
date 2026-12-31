@@ -45,6 +45,23 @@ async function state(page: Page) {
   });
 }
 
+async function openCreateWorkspace(page: Page) {
+  const header = page.locator('.agent-ws-stack:not(.agent-ws-stack-ghost) .agent-ws-stack-header').first();
+  await expect(header).toBeVisible();
+  await expect(header).not.toContainText('SSH');
+  await header.hover();
+  await expect(header.getByRole('button', { name: /SSH/ })).toHaveCount(0);
+  await header.getByRole('button', { name: '新建工作区', exact: true }).click();
+  const create = page.getByRole('dialog', { name: '新建工作区', exact: true });
+  await expect(create).toBeVisible();
+  return create;
+}
+
+async function openSshWorkspace(page: Page) {
+  const create = await openCreateWorkspace(page);
+  await create.getByRole('button', { name: '通过 SSH 连接', exact: true }).click();
+}
+
 test.use({ trace: 'off' });
 test('SSH opens a running host, preserves a draft across reconnect and leaves host sessions and tasks intact', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'muster-ssh-e2e-'));
@@ -72,8 +89,7 @@ test('SSH opens a running host, preserves a draft across reconnect and leaves ho
     local = client.app;
     const win = await local.firstWindow();
     await expect(win.locator('.app-shell')).toBeVisible({ timeout: 30_000 });
-    const entry = win.locator('.agent-ws-ssh-btn').first();
-    await entry.click();
+    await openSshWorkspace(win);
     const dialog = win.locator('dialog.ssh-ws-dialog[open]');
     const button = (name: string) => dialog.getByRole('button', { name, exact: true });
     const credentials = async (link = gateway.urls[0]) => {
@@ -98,8 +114,12 @@ test('SSH opens a running host, preserves a draft across reconnect and leaves ho
       return error.length ? error : state(win);
     }, { timeout: 46_000 }).toEqual(['connected']);
     await expect(dialog).toHaveCount(0);
+    await expect(win.getByRole('dialog', { name: '新建工作区' })).toHaveCount(0);
     await expect(remote.locator('.app-shell')).toBeVisible({ timeout: 20_000 });
-    await expect(remote.locator('.agent-ws-ssh-btn')).toHaveCount(0);
+    const remoteCreate = await openCreateWorkspace(remote);
+    await expect(remoteCreate.getByRole('button', { name: /SSH/ })).toHaveCount(0);
+    await remoteCreate.getByRole('button', { name: '取消', exact: true }).click();
+    await expect(remoteCreate).toHaveCount(0);
     const activeWorkspace = '.agent-ws-stack:not(.agent-ws-stack-ghost) .agent-ws-stack-item.is-active';
     await expect(remote.locator(activeWorkspace).first()).toContainText('SSH 远端项目');
     await expect(host.locator(activeWorkspace).first()).toContainText('SSH 远端项目');
@@ -134,7 +154,7 @@ test('SSH opens a running host, preserves a draft across reconnect and leaves ho
 
     server.drop();
     await expect.poll(() => state(win)).toEqual(['interrupted']);
-    await entry.click();
+    await openSshWorkspace(win);
     await button('重新连接').click();
     await credentials();
     await button('重新连接').click();
@@ -146,7 +166,7 @@ test('SSH opens a running host, preserves a draft across reconnect and leaves ho
     const rotated = await host.evaluate(() => window.api.webAccess.rotate());
     if (!rotated.ok || !rotated.status) throw new Error('Could not rotate the fixture gateway credential');
     await expect.poll(() => state(win)).toEqual(['interrupted']);
-    await entry.click();
+    await openSshWorkspace(win);
     await button('重新连接').click();
     await credentials();
     await button('重新连接').click();
@@ -158,7 +178,7 @@ test('SSH opens a running host, preserves a draft across reconnect and leaves ho
     expect([...new Set(handshakePorts)]).toEqual([new URL(remote.url()).port]);
     await expect(dialog).toHaveCount(0);
     await expect(editor).toContainText('未发送的本地草稿');
-    await entry.click();
+    await openSshWorkspace(win);
     await button('断开').click();
     await button('断开连接').click();
     await expect.poll(() => state(win)).toEqual(['offline']);
@@ -231,8 +251,7 @@ test('SSH discovers live workspaces without a URL, switches only on choice and r
     await expect(win.locator('.app-shell')).toBeVisible({ timeout: 30_000 });
     const localWorkspace = () => win.evaluate(async () => (await window.api.workspaces.list()).activeWorkspaceId);
     const initial = await localWorkspace();
-    const entry = win.locator('.agent-ws-ssh-btn').first();
-    await entry.click();
+    await openSshWorkspace(win);
     const dialog = win.locator('dialog.ssh-ws-dialog[open]');
     const button = (name: string) => dialog.getByRole('button', { name, exact: true });
     const password = () => dialog.getByLabel('SSH 登录密码').fill(server!.facts.password);
@@ -280,7 +299,7 @@ test('SSH discovers live workspaces without a URL, switches only on choice and r
     expect(await hosting(false)).toBe(false);
     expect(files().size).toBe(0);
     await expect.poll(() => state(win)).toEqual(['interrupted']);
-    await entry.click();
+    await openSshWorkspace(win);
     await button('重新连接').click();
     await password();
     await button('重新连接').click();

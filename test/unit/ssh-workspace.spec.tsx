@@ -35,7 +35,7 @@ function enter(name: string, value: string) { fireEvent.change(field(name), { ta
 async function open(profiles: SshWorkspaceProfile[] = []) {
   currentApiMock().override('sshWorkspace.list', async () => ({ ok: true, profiles }));
   const onConnected = vi.fn();
-  const view = render(<SshWorkspaceButton compact onConnected={onConnected} />);
+  const view = render(<SshWorkspaceButton onConnected={onConnected} />);
   expect(currentApiMock().mockOf('sshWorkspace.list')).not.toHaveBeenCalled();
   await userEvent.setup().click(button('通过 SSH 连接'));
   const dialog = await screen.findByRole('dialog', { name: 'SSH 工作区' });
@@ -308,6 +308,7 @@ it('opens from Create without submitting or dismissing the underlying workspace 
   const close = vi.fn(), save = vi.fn();
   currentApiMock().override('sshWorkspace.list', async () => ({ ok: true, profiles: [] }));
   render(<CreateWorkspaceModal onClose={close} onSave={save} />);
+  fireEvent.change(screen.getByPlaceholderText('名称'), { target: { value: '本地项目草稿' } });
   fireEvent.click(button('通过 SSH 连接'));
   const dialog = within(await screen.findByRole('dialog', { name: 'SSH 工作区' }));
   await dialog.findByLabelText('SSH 主机');
@@ -315,7 +316,8 @@ it('opens from Create without submitting or dismissing the underlying workspace 
   await waitFor(() => expect(screen.queryByRole('dialog', { name: 'SSH 工作区' })).toBeNull());
   expect(close).not.toHaveBeenCalled();
   expect(save).not.toHaveBeenCalled();
-  expect(screen.getByRole('dialog', { name: '新建工作区' })).toBeTruthy();
+  const create = within(screen.getByRole('dialog', { name: '新建工作区' }));
+  expect(create.getByDisplayValue('本地项目草稿')).toBeTruthy();
 });
 
 it('never exposes desktop SSH controls in gateway clients', () => {

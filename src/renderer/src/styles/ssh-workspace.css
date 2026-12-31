@@ -1,28 +1,4 @@
 /* SSH connections belong to the desktop, independently of the active workspace. */
-.agent-ws-ssh-btn {
-  flex: none;
-  margin-inline-start: auto;
-  block-size: 24px;
-  padding: 0 5px;
-  border: 0;
-  border-radius: var(--radius-control);
-  background: transparent;
-  color: var(--fg-muted);
-  font-family: inherit;
-  font-size: var(--font-caption);
-  font-weight: 500;
-  cursor: pointer;
-}
-.agent-ws-ssh-btn:hover:not(:disabled) { background: var(--interaction-hover); color: var(--fg-primary); }
-.agent-ws-ssh-btn:disabled { cursor: default; color: var(--fg-disabled); }
-.agent-ws-stack-header .agent-ws-ssh-btn + :is(.agent-ws-overview-btn, .agent-ws-add-btn) { margin-inline-start: 0; }
-.agent-ws-stack:is(.is-sorting, :has([data-sort-pressing="true"])) .agent-ws-ssh-btn { visibility: hidden; }
-.agent-ws-stack-header:has(.agent-ws-ssh-btn) .agent-ws-stack-label {
-  min-inline-size: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 .create-ws-actions:has(.ssh-ws-trigger) { flex-wrap: wrap; }
 .create-ws-actions:has(.ssh-ws-trigger) .create-ws-actions-right { margin-inline-start: auto; }
 .ssh-ws-trigger.btn { gap: 6px; }

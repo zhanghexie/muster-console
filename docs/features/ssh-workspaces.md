@@ -5,7 +5,7 @@
 远端电脑上的集序负责运行会话、任务、终端和文件操作。本机通过 SSH 打开独立工作台窗口，使用远端已有的数据。两台电脑都能看到对同一会话、任务或文件的修改。
 
 1. 远端保持集序运行，开启[网页访问](web-access.md)和「设置 → 远程访问 → SSH 工作区 → 允许通过 SSH 自动发现本机」。使用运行集序的同一系统账号登录，SSH 服务需允许 SFTP 和到远端 `127.0.0.1` 的本地端口转发。两台电脑之间只需 SSH 端口可达。
-2. 本机点击工作区标题行的 **SSH**，或进入「设置 → 远程访问 → SSH 工作区」。新建工作区窗口和零工作区恢复页也有入口。在设置搜索或命令面板搜索 SSH 可定位。
+2. 在本机桌面端将鼠标移至「工作区」标题行，点击「＋」，再点「新建工作区」窗口左下角的「通过 SSH 连接」。也可从「设置 → 远程访问 → SSH 工作区」或零工作区恢复页进入。在设置或命令面板搜索 SSH 可定位。
 3. 输入 SSH 主机名或 IP、端口（默认 22）、用户名和登录信息，点击「查找工作区」。主机字段单独填写，不能输入完整的 `ssh user@host` 命令。
 4. 首次连接时，通过可信的远端控制台或向管理员核对 SSH 服务端主机公钥的 SHA256 指纹，确认一致后继续。指纹变化会阻止认证。确认是预期的换钥后，断开并忘记该主机与 SSH 端口下的全部记录，再重新建立信任。
 5. 按名称和路径选择已打开的工作区。多实例按网页端口分组，标明各实例的「远端当前」。仅查找不会切换工作区。选择非当前项目会同步切换该实例在远端桌面上的活动区。**连接授权覆盖整个远端工作台**，选择的项目决定初始视图。进入后仍能在该实例中切换其他项目。
@@ -37,7 +37,7 @@
 
 | 文件 | 职责 |
 | --- | --- |
-| `src/renderer/src/components/SshWorkspaceButton.tsx`、`settings/RemoteAccessSettings.tsx` | 共用桌面入口、原生模态窗口、SSH 认证和指纹核验、选择工作区、重连与本机授权开关。 |
+| `src/renderer/src/components/CreateWorkspaceModal.tsx`、`SshWorkspaceButton.tsx`、`settings/RemoteAccessSettings.tsx` | 新建工作区和设置共用桌面连接入口。提供原生模态窗口、SSH 认证和指纹核验、选择工作区、重连与本机授权开关。 |
 | `src/shared/sshWorkspace.ts`、`src/preload/index.ts` | 输入和应答类型、`window.api.sshWorkspace`。 |
 | `src/main/ipc/sshWorkspace.ts`、`src/main/ipc/accessPolicy.ts` | 限定本机主工作台桌面主帧，原生私钥选择器只给渲染层返回文件名和选择句柄。 |
 | `src/main/sshWorkspace/registration.ts`、`src/main/webAccess/server.ts` | 发布、轮换和撤销实例授权，管理 `sshWorkspace:hosting`、WebSocket 与媒体鉴权。 |
@@ -63,6 +63,6 @@
 ## 定向验证
 
 - `node test/run.mjs ssh-workspace.mjs web-access-server-credentials.mjs command-palette.mjs` 覆盖临时 SSH 和 SFTP 服务、认证、转发约束、双实例选择、失效项目、权限与授权轮换。
-- `npm run test:unit -- test/unit/ssh-workspace.spec.tsx test/unit/remote-access-hook.spec.tsx test/unit/first-run.spec.tsx test/unit/workspace-reorder.spec.tsx` 验证桌面入口、选择和取消、手动兼容及开关。
+- `npm run test:unit -- test/unit/agent-float-ws-edit-click.spec.tsx test/unit/ssh-workspace.spec.tsx test/unit/remote-access-hook.spec.tsx test/unit/first-run.spec.tsx test/unit/workspace-reorder.spec.tsx` 验证「＋」和设置入口、选择和取消、手动兼容及开关。
 - `npm run test:e2e -- test/e2e/ssh-workspace.spec.ts` 使用两套隔离的 Electron 实例与仅转发到测试网关的临时 SSH 服务。检查自动发现、点选前后活动区、会话和任务归属、凭据撤销、保留草稿重连及手动兼容。
 - 单机回环测试和平台分支模拟不能替代真实跨电脑验收。Windows、macOS、Linux 上仍需分别验证系统 SSH 服务、用户目录与权限、系统凭据库、打包应用和跨机网络。
