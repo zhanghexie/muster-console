@@ -983,9 +983,7 @@
   display: flex;
   flex-direction: column;
   min-width: 0;
-  /* 活动摘要行统一字阶：分组摘要此前未声明字号，直接继承正文 15px，于是
-   * 「已思考 · 0.3s | 1 个工具」比单独的思考徽章（.thinking-card，14px）大一圈；
-   * 与 .thinking-card / .tool-card.tool-lite 同取 --font-control */
+  /* 工具计数、独立思考与分组思考使用同一字阶。 */
   font-size: var(--font-control);
 }
 
@@ -1022,21 +1020,17 @@
   color: var(--fg-primary);
 }
 
-.tool-call-group-label,
 .tool-call-group-count {
   flex-shrink: 0;
   white-space: nowrap;
-}
-
-.tool-call-group-count {
-  color: var(--fg-muted);
-  /* 计数与同行徽章/标签同字号：单独降到 --font-ui 会让同一行出现两种字阶 */
   font-size: inherit;
 }
 
-.tool-call-summary-prefix {
-  flex-shrink: 0;
-  white-space: nowrap;
+.tool-call-group-details.is-thinking > summary > .tool-call-group-count {
+  color: var(--fg-muted);
+  padding-inline-end: 8px;
+  border-inline-end: 1px solid var(--border-subtle);
+  line-height: 24px;
 }
 
 .tool-call-group-list {
@@ -2172,7 +2166,7 @@ div.scheduler-background-turn {
 .thinking-card.has-thinking-indicator > summary { width: 100%; }
 .thinking-card summary[aria-disabled='true'] { cursor: default; }
 .chat-msg.is-left-aligned .turn-fold-item:has(.thinking-indicator) { align-self: stretch; }
-.turn-fold-item:has(> .thinking-card:not([open]) > .thinking-indicator, > .thinking-card:not([open]) > summary > .thinking-indicator) {
+.turn-fold-item:has(> .thinking-card:only-child:not([open]) > .thinking-indicator, > .thinking-card:only-child:not([open]) > summary > .thinking-indicator) {
   contain-intrinsic-size: auto 24px;
 }
 
@@ -2296,6 +2290,9 @@ div.scheduler-background-turn {
 [data-mode='band'] + .thinking-indicator-band { opacity: 1; }
 
 .thinking-indicator-result {
+  gap: 4px;
+  padding-inline-start: 2px;
+  color: var(--fg-muted);
   opacity: 0;
   pointer-events: none;
   transition: opacity var(--dur-exit) var(--ease-standard) calc(var(--dur-micro) / 2);
@@ -2303,19 +2300,25 @@ div.scheduler-background-turn {
 
 .thinking-indicator[data-complete] .thinking-indicator-result { opacity: 1; }
 
-.thinking-indicator-badge {
-  padding-inline-start: 2px;
-  color: var(--fg-muted);
-  white-space: nowrap;
+.thinking-indicator-result > button.tool-call-group-count {
+  padding: 0;
+  border: none;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  pointer-events: auto;
+  outline-offset: -2px;
 }
 
-.thinking-indicator-after {
-  display: flex;
-  align-items: center;
-  min-width: 0;
-  gap: 6px;
-  padding-inline-start: 8px;
-  border-inline-start: 1px solid var(--border-subtle);
+.thinking-indicator-result > button.tool-call-group-count:is(:hover, :focus-visible) {
+  color: var(--fg-primary);
+}
+
+.thinking-indicator-badge {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 :root[data-ui-motion='reduced'] :is(.thinking-live-content, .thinking-indicator-waiting, .thinking-indicator-band, .thinking-indicator-result) { transition: none; }

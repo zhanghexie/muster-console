@@ -76,12 +76,12 @@ describe('thinking completion badge type scale', () => {
     view.rerender(<ChatMessageView message={{ ...message, parts: [tool('first'), thinking, text] }} streaming />);
     const summary = view.container.querySelector('.tool-call-group-details > summary')!;
     expect(summary).not.toBeNull();
-    await waitFor(() => expect(summary.querySelector('.tool-call-group-count')?.textContent).toBe('1 个工具'));
+    await waitFor(() => expect(summary.querySelector('.thinking-indicator[data-complete]')).toBeTruthy());
     const badge = summary.querySelector('.thinking-indicator-result > .thinking-indicator-badge');
     expect(badge?.textContent).toMatch(/^已思考/);
     expect(badge?.tagName).toBe('SPAN');
-    const count = summary.querySelector('.thinking-indicator-after > .tool-call-group-count');
-    expect(count?.textContent).toBe('1 个工具');
+    const count = summary.querySelector(':scope > .tool-call-group-count');
+    expect(count?.textContent).toBe('1 次工具调用');
     expect(count?.tagName).toBe('SPAN');
     expect(summary.querySelectorAll('.thinking-indicator-result')).toHaveLength(1);
     expect(summary.querySelectorAll('.thinking-indicator-badge')).toHaveLength(1);

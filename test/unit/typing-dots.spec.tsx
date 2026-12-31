@@ -57,11 +57,11 @@ describe('会话状态图标（组件级）', () => {
 
     running.rerender(<ChatMessageView message={tool('ok')} streaming />);
     expect(running.container.querySelector('.tool-call-group')).toBeTruthy();
-    expect(running.container.querySelector('.tool-call-group-label')?.textContent).toBe('调用了工具');
+    expect(running.container.querySelector('.tool-call-group-count')?.textContent).toBe('1 次工具调用');
     expect(running.container.querySelector('.tool-call-block')).toBeNull();
     running.rerender(<ChatMessageView message={tool('ok')} streaming={false} />);
     expect(running.container.querySelector('.tool-call-group')).toBeTruthy();
-    expect(running.container.querySelector('.tool-call-group-label')?.textContent).toBe('调用了工具');
+    expect(running.container.querySelector('.tool-call-group-count')?.textContent).toBe('1 次工具调用');
     expect(running.container.querySelector('.tool-activity-label')).toBeNull();
   });
 
@@ -88,6 +88,7 @@ describe('会话状态图标（组件级）', () => {
     );
     const group = view.container.querySelector<HTMLDetailsElement>('.tool-call-group-details');
     expect(group).toBeTruthy();
+    expect(group!.querySelector('summary .tool-call-group-count')?.textContent).toBe('3 次工具调用');
     expect(view.container.querySelector('.tool-lite-detail')?.textContent).toBe('npm test');
     expect(view.container.textContent).not.toContain('git status');
     expect(view.container.textContent).not.toContain('git diff');
@@ -164,9 +165,9 @@ describe('会话状态图标（组件级）', () => {
       />
     );
     const markers = [...container.querySelectorAll<HTMLElement>('.chat-body > .turn-fold-item')]
-      .map((item) => item.querySelector('.chat-text')?.textContent ?? (item.querySelector('.tool-call-group') ? '调用了工具' : ''))
+      .map((item) => item.querySelector('.chat-text, .tool-call-group-count')?.textContent)
       .filter(Boolean);
-    expect(markers).toEqual(['开始', '调用了工具', '中间说明', '调用了工具', '最终结果']);
+    expect(markers).toEqual(['开始', '2 次工具调用', '中间说明', '1 次工具调用', '最终结果']);
   });
 
   it('会话折叠头同时显示回合时长和工具数量', () => {
@@ -189,7 +190,7 @@ describe('会话状态图标（组件级）', () => {
     );
     const label = container.querySelector('.turn-fold-label')?.textContent ?? '';
     expect(label).toContain('工作了 5 秒');
-    expect(label).toContain('2 个工具调用');
+    expect(label).toContain('2 次工具调用');
   });
 
   it('非命令工具运行中保留其图标并显示运行状态，结束后状态消失', () => {

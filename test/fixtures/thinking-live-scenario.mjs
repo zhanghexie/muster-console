@@ -157,11 +157,16 @@ export default async function ({ page, capture, assert, theme, width }) {
   await call('startThinkingInGroup');
   await call('push', '确认测试状态');
   await page.waitForFunction(() => document.querySelector('.thinking-live-content')?.textContent === '确认测试状态');
+  const count = page.locator('.tool-call-group-details > summary .tool-call-group-count');
+  assert.equal(await count.isVisible(), true, 'the count is visible during live thinking');
+  assert.equal(await count.textContent(), '1 次工具调用');
+  const liveCountBox = await count.boundingBox();
+  assert.ok(liveCountBox.x + liveCountBox.width <= (await indicator.boundingBox()).x, 'the ticker has its own space');
   await call('finish');
-  await page.locator('.thinking-indicator-after > .tool-call-group-count').waitFor();
   await page.locator('.thinking-indicator-live').waitFor({ state: 'detached' });
   const countedScale = await typeScale();
-  assert.equal(await page.locator('.tool-call-group-count').first().textContent(), '1 个工具');
+  assert.equal(await count.textContent(), '1 次工具调用');
+  assert.deepEqual(await count.boundingBox(), liveCountBox, 'the count stays in place when thinking finishes');
   assert.equal(countedScale.badge.fontSize, plainScale.badge.fontSize, 'the counted badge must not enlarge over the plain badge');
   assert.equal(countedScale.badge.lineHeight, plainScale.badge.lineHeight);
   assert.equal(countedScale.badge.height, plainScale.badge.height, 'the counted badge must not grow taller');
@@ -182,6 +187,7 @@ export default async function ({ page, capture, assert, theme, width }) {
   assert.equal((await positions()).after.y, toolIdle.after.y);
   await call('startNextTool');
   await summary.locator('.tool-lite-detail').waitFor();
+  assert.equal(await count.textContent(), '2 次工具调用');
   assert.equal(await summary.locator('.tool-lite-detail').textContent(), 'npm test');
   assert.equal((await positions()).after.y, toolIdle.after.y);
   assert.equal((await positions()).group.height, 24);
@@ -192,6 +198,36 @@ export default async function ({ page, capture, assert, theme, width }) {
   assert.ok(entries[0].includes('git status'));
   assert.equal(entries[1], '进行了一段思考');
   assert.ok(entries[2].includes('npm test'));
+
+  // The count belongs to the completed thought above the live line, even as calls arrive.
+  await call('restart');
+  await summary.waitFor({ state: 'detached' });
+  const initialLine = await viewport.boundingBox();
+  await call('startToolGroup', true);
+  await call('startThinkingInGroup');
+  await call('push', '确认测试状态');
+  const heading = page.locator('.thinking-card .thinking-indicator-result');
+  const calls = heading.getByRole('button', { name: /次工具调用/ });
+  await calls.waitFor();
+  await page.waitForFunction(() => document.querySelector('.tool-call-group-details .thinking-live-content')?.textContent === '确认测试状态');
+  assert.match(await heading.textContent(), /^1 次工具调用 · 已思考 · \d+\.\ds$/);
+  assert.equal(await count.count(), 0);
+  const liveLine = await summary.locator('.thinking-live-text').boundingBox();
+  assert.equal(liveLine.x, initialLine.x);
+  assert.equal(liveLine.width, initialLine.width);
+  const badgeBox = await heading.locator('.thinking-indicator-badge').boundingBox();
+  const callsBox = await calls.boundingBox();
+  assert.equal(callsBox.y, badgeBox.y);
+  assert.ok(callsBox.x + callsBox.width <= badgeBox.x);
+  if (width === 390) await capture('count-before-thinking');
+  await calls.press('Enter');
+  assert.equal(await calls.getAttribute('aria-expanded'), 'true');
+  await call('startNextTool');
+  await summary.locator('.tool-lite-detail').waitFor();
+  assert.equal(await calls.textContent(), '2 次工具调用');
+  assert.equal(await page.locator('.tool-call-block').count(), 2);
+  await summary.press('Space');
+  assert.equal(await calls.getAttribute('aria-expanded'), 'false');
 
   await call('keepHistory', true);
   await call('startToolGroup');
