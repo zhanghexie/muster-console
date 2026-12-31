@@ -39,7 +39,7 @@ try {
   const api=createRequire(import.meta.url)(bundle);
   const roots={one:path.join(temp,'one'),two:path.join(temp,'two')};
   const sessions={a:{id:'a',workspaceId:'one',cwd:roots.one},peer:{id:'peer',workspaceId:'one',cwd:roots.one},b:{id:'b',workspaceId:'two',cwd:roots.two},orphan:{id:'orphan'}};
-  const ctx={sessions:{get:id=>sessions[id]},config:{get:()=>({activeWorkspaceId:'two',workspaces:Object.entries(roots).map(([id,root])=>({id,path:root}))})}};
+  const ctx={sessions:{get:id=>sessions[id],peek:id=>sessions[id],sessionScopeToken:id=>sessions[id]},config:{get:()=>({activeWorkspaceId:'two',workspaces:Object.entries(roots).map(([id,root])=>({id,path:root}))})}};
   api.setMemoryService({queryKnowledge:async()=>[],knowledge:()=>({integrityIssues:()=>[],list:()=>({records:[]})})});
   const tools=api.buildCatalogHostTools(ctx),journal=tools.find(tool=>tool.id==='memory.journal');
   const input={topic:'身份回归',status:'已完成',problem:'GUI未绑定workspace ALS',points:['使用会话所属工作区']};
@@ -120,7 +120,7 @@ try {
   assert.equal((await call('a',{...input,points:{text:'wrong'}})).ok,false,'object points do not save');
   assert.equal((await call('a',{...input,points:[{text:'wrong'}]})).ok,false,'points must be strings');
   assert.equal((await api.executeTool(ctx,'memory.journal',JSON.stringify({...input,workspaceId:'one'}))).ok,false,'model workspace alone is not identity');
-  const scheduled=await api.runAsAgentWorkspace('one',()=>api.runAsSchedulerTool(()=>api.executeTool(ctx,'memory.journal',JSON.stringify({...input,topic:'调度记录'}))));
+  const scheduled=await api.runAsAgentWorkspace('one',()=>api.runAsSchedulerTool(execution=>api.executeTool(ctx,'memory.journal',JSON.stringify({...input,topic:'调度记录'}),{execution})));
   assert.equal(scheduled.ok,true);assert.equal(api.hasJournalForActor(roots.one,'scheduler:one'),true);
   console.log('memory-journal-host-binding: GUI adapter/executor writes and recalls; scope isolation, scheduler, malformed points passed');
 } finally {

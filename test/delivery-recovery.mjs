@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { deliveryFixture } from './helpers/delivery-fixture.mjs';
 
 await using f = deliveryFixture();
+const { runAsHuman } = f.load('main/agent/agentScope.ts');
 const { service, sessions, ws, mailbox, store, create, begin, finish, review, ledger, load } = f;
 const { WorkerDeliveryService } = load('main/tasks/workerDelivery.ts');
 const { receiptKey } = load('main/tasks/deliveryRounds.ts');
@@ -158,9 +159,9 @@ for (const block of ['source', 'scope']) {
     if (next.operation?.stage === 'release') throw new Error('interrupted before activation');
     await commit(s, current, next, opts);
   };
-  await assert.rejects(service.decisions.review(row.id, { decision: 'rejected',
+  await assert.rejects(runAsHuman(() => service.decisions.review(row.id, { decision: 'rejected',
     deliveryRef: row.workerDelivery.deliveryRef, note: 'Complete the missing section.' },
-    { initiatedBy: 'human' }), /interrupted before activation/);
+    { initiatedBy: 'human' })), /interrupted before activation/);
   sessions.commitDelivery = commit;
   const op = row.workerDelivery.operation.id;
   if (block === 'source') f.schedulerSession.sessionId = 'unrelated-branch';

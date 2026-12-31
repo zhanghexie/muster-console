@@ -1,8 +1,8 @@
 import type { AppContext } from '../context';
 import type { ChatMessage, SessionMeta } from '../../shared/types';
 import { versionedDelivery, type VersionedDelivery } from '../../shared/workerDelivery';
-import { currentDeliveryTurn, deliveryDigest } from '../agent/orchestrator/deliveryOrigin';
-import { currentAgentSessionId, currentWorkerAuthority } from '../agent/agentScope';
+import { requireLiveDeliveryTurn, deliveryDigest } from '../agent/orchestrator/deliveryOrigin';
+import { currentAgentSessionId, currentPrincipal, currentWorkerAuthority } from '../agent/agentScope';
 import { currentToolInvocation } from '../runtimeKernel/toolInvocation';
 import { isMessagingUserMessageId } from '../messaging/sessionAuthority';
 import { redactCredentialShapes } from '../memory/redact';
@@ -66,14 +66,29 @@ function remoteProof(ctx: AppContext, scope?: string): string {
   return deliveryDigest(['remote-source-v1', scope]);
 }
 
-type ActiveTurn = NonNullable<ReturnType<typeof currentDeliveryTurn>>;
-function sourceGrant(ctx: AppContext, turn: ActiveTurn): string | undefined {
+type ActiveTurn = NonNullable<ReturnType<typeof requireLiveDeliveryTurn>>;
+
+/** Retired turns cannot fall back to the host recovery path. Keep the source error stable. */
+function sourceTurn(workspaceId: string): ActiveTurn | undefined {
+  try { return requireLiveDeliveryTurn(workspaceId); }
+  catch { unavailable(); }
+}
+function sourceGrant(ctx: AppContext, turn: ActiveTurn, purpose: 'current' | 'stored' = 'current'): string | undefined {
   const call = currentToolInvocation();
   if (call && (call.remote || turn.remote && call.sessionId.startsWith('orchestrator:')) &&
       (!turn.remote || !call.remote || call.remoteScope !== turn.remoteScope || call.turnId !== turn.turnId ||
         call.schedulerSessionId !== turn.schedulerSessionId || call.sessionId !== `orchestrator:${turn.workspaceId}`)) unavailable();
   if (!turn.remote) return;
-  if (!turn.userInputId || !turn.userInputDigest || !turn.remoteSignal || turn.remoteSignal.aborted) unavailable();
+  if (!turn.remoteSignal || turn.remoteSignal.aborted) unavailable();
+  // A paired wake may verify the original assignment, but carries no fresh
+  // user text. Only readRequirements has already matched the stored branch,
+  // scope and request and will verify the immutable definition and excerpts.
+  if (!turn.userInputId || !turn.userInputDigest) {
+    const principal = currentPrincipal();
+    if (purpose !== 'stored' || turn.cause?.kind !== 'wake' || principal.kind !== 'scheduler' ||
+        principal.workspaceId !== turn.workspaceId || principal.schedulerSessionId !== turn.schedulerSessionId ||
+        !principal.remote || principal.remoteScope !== turn.remoteScope) unavailable();
+  }
   return remoteProof(ctx, turn.remoteScope);
 }
 
@@ -107,8 +122,8 @@ function excerpt(text: string, index?: number): string {
 }
 
 export function availableDeliverySources(ctx: AppContext, workspaceId: string, offset = 0) {
-  const turn = currentDeliveryTurn(workspaceId);
-  if (!turn?.userInputId || currentAgentSessionId()) return { sources: [] };
+  const turn = sourceTurn(workspaceId);
+  if (!turn?.userInputId || currentPrincipal().kind !== 'scheduler') return { sources: [] };
   sourceGrant(ctx, turn);
   const session = branch(ctx, workspaceId, turn.schedulerSessionId);
   const lines = currentText(session, turn).split(/\r\n|\r|\n/);
@@ -175,13 +190,13 @@ function hydrate(session: SchedulerSessionAdapter, def: Definition, ref: string)
 
 export function readRequirements(ctx: AppContext, workspaceId: string, d: Pick<VersionedDelivery, 'origin' | 'requirementsRef'>): EffectiveRequirements | undefined {
   if (!d.requirementsRef) return;
-  const turn = currentDeliveryTurn(workspaceId);
+  const turn = sourceTurn(workspaceId);
   // Tool reads carry a live turn. Queue recovery and engine-side rechecks
   // carry only the host's persisted delivery, which must still be authorized.
   if (turn && (turn.schedulerSessionId !== d.origin.schedulerSessionId || turn.remote !== !!d.origin.remote ||
       turn.remote && turn.remoteScope !== d.origin.remoteScope)) unavailable();
   if (!turn && currentToolInvocation()?.remote) unavailable();
-  const proof = turn ? sourceGrant(ctx, turn) : d.origin.remote ? remoteProof(ctx, d.origin.remoteScope) : undefined;
+  const proof = turn ? sourceGrant(ctx, turn, 'stored') : d.origin.remote ? remoteProof(ctx, d.origin.remoteScope) : undefined;
   const session = branch(ctx, workspaceId, d.origin.schedulerSessionId);
   const json = session.requirement(d.requirementsRef);
   if (!json) unavailable();
@@ -195,8 +210,8 @@ export function readRequirements(ctx: AppContext, workspaceId: string, d: Pick<V
 export function saveRequirements(ctx: AppContext, workspaceId: string, requestId: string,
   input: RequirementInput, previous?: VersionedDelivery): EffectiveRequirements {
   validate(input);
-  const turn = currentDeliveryTurn(workspaceId);
-  if (!turn || currentAgentSessionId() || previous && (previous.origin.schedulerSessionId !== turn.schedulerSessionId ||
+  const turn = sourceTurn(workspaceId);
+  if (!turn || currentPrincipal().kind !== 'scheduler' || previous && (previous.origin.schedulerSessionId !== turn.schedulerSessionId ||
       !!previous.origin.remote !== turn.remote || previous.origin.remoteScope !== turn.remoteScope ||
       previous.origin.requestId !== requestId)) unavailable();
   const proof = sourceGrant(ctx, turn);

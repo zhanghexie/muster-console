@@ -44,7 +44,7 @@ try {
   let outcome = 'running', live;
   const ctx = { config: { get: () => cfg }, resolveBubbleWorkspaceId: () => 'w', workspaces: { list: () => cfg.workspaces },
     sessions: { list: () => rows, listByWorkspace: () => rows, get: id => rows.find(s => s.id === id),
-      peek: id => rows.find(s => s.id === id), isChatRuntime: () => false, onLifecycle: () => () => {}, broadcastMessagesChanged() {},
+      peek: id => rows.find(s => s.id === id), sessionScopeToken: id => rows.find(s => s.id === id), isChatRuntime: () => false, onLifecycle: () => () => {}, broadcastMessagesChanged() {},
       ensureStatusToken() {}, clearDonePhase() {}, setOrchestrated() {},
       createTerminal: async input => {
         live = { ...input, id: input.reservedSessionId ?? 'session-' + rows.length, type: 'terminal', runtime: input.runtime,
@@ -165,6 +165,25 @@ try {
   assert.equal(sent.at(-1).opts.source, 'scheduler');
   assert.equal(sent.at(-1).opts.messageId, scheduledGui.inject.messageId);
   assert.equal(scheduledGui.inject.briefChars, sent.at(-1).task.length);
+  // If the scheduler ends after registration, report the created resource for
+  // cleanup, but never commit the assignment under the retired identity.
+  const stop = new AbortController();
+  const create = ctx.sessions.createTerminal;
+  const sendingBeforeClose = sent.length;
+  const duringCreate = mock.method(ctx.sessions, 'createTerminal', async input => {
+    const created = await create(input);
+    stop.abort(new Error('scheduler retired during launch'));
+    return created;
+  });
+  try {
+    await assert.rejects(runAsSchedulerTool(() => delegateTask(ctx, { task: 'retired', runtime: 'pi',
+      workspaceId: 'w', isolate: false, select: false, notifyOrchestrator: false }), { signal: stop.signal }), error => {
+      assert.match(error.message, /scheduler retired/);
+      assert.equal(error.sessionId, live.id);
+      return true;
+    });
+    assert.equal(sent.length, sendingBeforeClose);
+  } finally { duringCreate.mock.restore(); }
   const guiWithFile = await delegateTask(ctx, { ...guiInput, creationKey: 'gui-file', task: '附件任务',
     attachments: [{ id: 'gui-doc', name: 'task.txt', mimeType: 'text/plain', data: Buffer.from('gui attachment body').toString('base64') }] });
   const fileMessage = sent.at(-1);
@@ -307,7 +326,7 @@ try {
     const submit = async (id, runtime) => {
       const session = bucket.schedulerSession;
       session.recordMessage(instruction(id));
-      return runAsSchedulerTool(() => runWithDeliveryOrigin(bucket, 'w', 'turn-' + id, id, false, async () => {
+      return runWithDeliveryOrigin(bucket, 'w', 'turn-' + id, id, false, () => runAsSchedulerTool(async () => {
         const requirements = saveRequirements(ctx, 'w', id, { sources: ['current:1'] });
         const value = await delegateTask(ctx, { task: 'Read the attachment', runtime, workspaceId: 'w', force: true,
           creationKey: id, isolate: false, select: false, notifyOrchestrator: false, attachments: [attachment(id)],
@@ -315,7 +334,7 @@ try {
         assert.equal(value.queued, true);
         assert.ok(!JSON.stringify(recovery.store.restore(recovery.store.get(value.queueId), false)).includes(line));
         return { ...value, ref: requirements.ref };
-      }));
+      }, { workspaceId: 'w' }));
     };
     const recover = async () => {
       await owner.shutdown();

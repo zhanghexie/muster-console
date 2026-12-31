@@ -16,7 +16,7 @@ export function runWithToolInvocation<T>(source: ToolInvocation, execute: () => 
   if (!source.sessionId || !source.toolCallId) throw new Error('Trusted tool invocation identity is required');
   const parent = invocation.getStore();
   // Projected tools expand into several actions without inventing a new model call.
-  const value = parent?.sessionId === source.sessionId
+  const value = parent?.sessionId === source.sessionId && (!source.turnId || source.turnId === parent.turnId)
     ? { ...parent, actionId: source.actionId ?? source.toolCallId }
     : { ...source };
   return invocation.run(Object.freeze(value), execute);

@@ -1,6 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { currentAgentSessionId, isSchedulerInvocation } from '../agent/agentScope';
-import { currentDeliveryTurn } from '../agent/orchestrator/deliveryOrigin';
+import { currentPrincipal, schedulerOrigin } from '../agent/agentScope';
 import { currentToolInvocation } from '../runtimeKernel/toolInvocation';
 import type { DelegateTaskInput } from './delegate';
 
@@ -25,19 +24,19 @@ export function delegateDigest(data: string | Uint8Array): string {
 export function delegateCreationKey(workspaceId: string): string {
   const call = currentToolInvocation();
   if (!call?.turnId || !call.toolCallId) return 'delegate:' + randomUUID();
+  const principal = currentPrincipal();
   return 'delegate:' + delegateDigest(JSON.stringify([workspaceId, call.sessionId, call.schedulerSessionId, call.remoteScope,
-    call.turnId, call.toolCallId, call.actionId, currentAgentSessionId(), isSchedulerInvocation()]));
+    call.turnId, call.toolCallId, call.actionId, principal.kind === 'worker' ? principal.sessionId : undefined, principal.kind === 'scheduler']));
 }
 
 export function delegatePrincipal(input: DelegateTaskInput): DelegatePrincipal {
-  const actor = currentAgentSessionId();
-  const call = (!actor && isSchedulerInvocation() && input.workspaceId
-    ? currentDeliveryTurn(input.workspaceId) : undefined) ?? currentToolInvocation();
+  const principal = currentPrincipal();
+  const call = input.workspaceId ? schedulerOrigin(input.workspaceId) : undefined;
   const remote = call?.remote === true || input.extensionMeta?.deliveryRemote === '1';
   const remoteScope = call?.remoteScope ?? input.extensionMeta?.deliveryRemoteScope;
   const origin = remote ? { remote: true, remoteScope } : {};
-  if (actor) return { owner: 'worker', callerSessionId: actor, ...origin };
-  if (isSchedulerInvocation()) return { owner: 'scheduler', schedulerSessionId: call?.schedulerSessionId ?? input.extensionMeta?.deliveryBranch,
+  if (principal.kind === 'worker') return { owner: 'worker', callerSessionId: principal.sessionId, ...origin };
+  if (principal.kind === 'scheduler') return { owner: 'scheduler', schedulerSessionId: call?.schedulerSessionId ?? input.extensionMeta?.deliveryBranch,
     ...origin };
   return { owner: input.desktopUserInstruction ? 'desktop' : 'host', ...origin };
 }

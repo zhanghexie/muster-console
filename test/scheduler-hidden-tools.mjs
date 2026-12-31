@@ -48,7 +48,9 @@ try {
     const body = exports.split(',').map((name) => `export const ${name.trim()} = {};`).join('\n');
     fs.writeFileSync(path.join(tmp, `main/capabilities/hosts/${filename}.mjs`), body);
   }
-  const { executeTool } = await import(pathToFileURL(entry).href);
+  const { executeTool: executeBoundTool } = await import(pathToFileURL(entry).href);
+  const executeTool = (context, name, json, options = {}) =>
+    runAsSchedulerTool(execution => executeBoundTool(context, name, json, { execution }), options);
   const { runAsHeadlessTurn } = await load('main/agent/turnScope.ts');
   const stubCtx = {}; // 拒绝路径在触碰 ctx 之前返回；放行路径落到 handler 缺失报错
 

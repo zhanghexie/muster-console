@@ -16,7 +16,7 @@ try{
   await build({stdin:{contents:`
     export {buildCatalogHostTools} from './src/main/agentSession/tools/catalogHostTools';
     export {executeTool} from './src/main/capabilities/executor';
-    export {runAsAgentWorkspace,runAsSchedulerTool} from './src/main/agent/agentScope';
+    export {runAsAgentWorkspace,runAsSchedulerTool,runAsWorkerTool} from './src/main/agent/agentScope';
     export {runWithTurnUserText,runAsNonUserTurn,runAsHeadlessTurn,markTurnNetworkTaint,runWithExternalMemoryCandidate} from './src/main/agent/turnScope';
     export {setMemoryService} from './src/main/memory/serviceRef';
     export {setMemoryEnvironmentProvider} from './src/main/memory/environment';
@@ -55,7 +55,7 @@ try{
     {kind:'tool',tool:{id:'wrapped',name:'tools.call',status:'ok',input:{name:'memory.correct'},output:'wrapped self certified PASS'}},
     {kind:'tool',tool:{id:'pending',name:'bash',status:'running',input:{},output:'pending proof'}}
   ]};
-  ctx={sessions:{get:id=>sessions[id]},agentSessions:{entries:new Map(Object.entries(sessions).filter(([id])=>id!=='cli').map(([id,session])=>[id,{workspaceId:session.workspaceId,assistant}]))},
+  ctx={sessions:{get:id=>sessions[id],peek:id=>sessions[id],sessionScopeToken:id=>sessions[id]},agentSessions:{entries:new Map(Object.entries(sessions).filter(([id])=>id!=='cli').map(([id,session])=>[id,{workspaceId:session.workspaceId,assistant}]))},
     config:{get:()=>({activeWorkspaceId:'two',workspaces:Object.entries(roots).map(([id,root])=>({id,path:root})),memoryConsolidation:{enabled:false}})},
     orchestrator:{getHistoryRange:()=>({messages:[],hasMore:false}),schedulerModelFor:()=>undefined},getWindow:()=>null,pty:{getBufferTail:()=> 'CLI original output: FAIL'}};
   api.setMemoryService({knowledge:(root,ns)=>({list:()=>({records:root===roots.one||ns==='profile'?records[ns]:[]}),policyAllows:()=>true,
@@ -89,11 +89,11 @@ try{
   assert.equal(tainted.ok,false,'untrusted turn cannot submit');
   const missing=await api.executeTool(ctx,'memory.correct',JSON.stringify({...input,__actorSessionId:'a',workspaceId:'one'}));
   assert.equal(missing.ok,false,'model arguments alone are not identity');
-  const scheduled=await api.runAsAgentWorkspace('one',()=>api.runAsSchedulerTool(()=>api.runWithTurnUserText('核实调度记忆',()=>api.executeTool(ctx,'memory.correct',JSON.stringify({...input,memoryId:'scheduler'})))));
+  const scheduled=await api.runAsAgentWorkspace('one',()=>api.runAsSchedulerTool(execution=>api.runWithTurnUserText('核实调度记忆',()=>api.executeTool(ctx,'memory.correct',JSON.stringify({...input,memoryId:'scheduler'}),{execution}))));
   assert.equal(scheduled.ok,true,JSON.stringify(scheduled));
   const schedulerPayload=JSON.parse(runtime.queue.db.prepare('SELECT payload FROM candidates WHERE id=?').get(scheduled.result.requestId).payload);
   assert.equal(schedulerPayload.requesterSessionId,'scheduler:one');assert.equal(schedulerPayload.namespace,'scheduler');
-  const schedulerStatus=await api.runAsAgentWorkspace('one',()=>api.runAsSchedulerTool(()=>api.executeTool(ctx,'memory.correctionStatus',JSON.stringify({requestId:scheduled.result.requestId}))));
+  const schedulerStatus=await api.runAsAgentWorkspace('one',()=>api.runAsSchedulerTool(execution=>api.executeTool(ctx,'memory.correctionStatus',JSON.stringify({requestId:scheduled.result.requestId}),{execution})));
   assert.equal(schedulerStatus.ok,true);
   api.setMemoryEnvironmentProvider(()=>({appVersion:'test-version'}));
   const note=tools.find(tool=>tool.id==='memory.note'),candidate=tools.find(tool=>tool.id==='memory.candidate');
@@ -144,7 +144,7 @@ try{
   assert.equal(failedStatus.status,'failed');assert.equal(failedStatus.completed,false);assert.equal(failedStatus.withdrawable,false);
   assert.match((await readCandidate('b',failedClaim.candidate.id,'withdraw')).error,/failed.*记忆中心/);
   assert.match(fs.readFileSync('src/main/protocol/shellApi.ts','utf8'),/\['host\.memory\.note', 'host\.memory\.correct'\]\.includes\(publicName\)\s*\?\s*await runWithExternalMemoryCandidate/,'authenticated CLI correction receives the existing provenance wrapper');
-  const cli=await api.runWithExternalMemoryCandidate('cli',()=>api.executeTool(ctx,'memory.correct',JSON.stringify(input),{callingSessionId:'cli'}));
+  const cli=await api.runWithExternalMemoryCandidate('cli',()=>api.runAsWorkerTool({sessionId:'cli'},execution=>api.executeTool(ctx,'memory.correct',JSON.stringify(input),{execution})));
   assert.equal(cli.ok,true,JSON.stringify(cli));
   const cliPayload=JSON.parse(runtime.queue.db.prepare('SELECT payload FROM candidates WHERE id=?').get(cli.result.requestId).payload);
   assert.equal(cliPayload.requesterSessionId,'cli');assert.equal(cliPayload.userText,'');assert.match(cliPayload.sourceText,/CLI original output/);

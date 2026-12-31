@@ -6,7 +6,7 @@
 import type { AppContext } from '../../context';
 import { t } from '../../../shared/i18n';
 import { isConfirmed } from '../../../shared/confirmDialog';
-import { isSchedulerInvocation, runAsAgentWorkspace, runAsSchedulerTool } from '../../agent/agentScope';
+import { assertCurrentMutation, currentPrincipal, isSchedulerInvocation } from '../../agent/agentScope';
 import { getEventRegistry } from '../../awareness/eventRegistry';
 import { dispatchRuntimeFacts } from '../../awareness/dispatch';
 import { matchesEvent } from '../../awareness/eventRouter';
@@ -65,12 +65,12 @@ function requireAwareness(ctx: AppContext) {
 }
 
 /** Worker 注入会话，或调度调用链解析为 orchestrator:<workspaceId>。 */
-function awarenessActorId(ctx: AppContext, args?: Record<string, unknown>): string {
+function awarenessActorId(ctx: AppContext): string {
+  const principal = currentPrincipal();
   return resolveAwarenessActorId({
-    injectedSessionId:
-      typeof args?.[ACTOR_SESSION_ID_ARG] === 'string' ? args[ACTOR_SESSION_ID_ARG] : '',
-    isScheduler: isSchedulerInvocation(),
-    workspaceId: ctx.resolveBubbleWorkspaceId?.()
+    injectedSessionId: principal.kind === 'worker' ? principal.sessionId : '',
+    isScheduler: principal.kind === 'scheduler',
+    workspaceId: principal.workspaceId ?? ctx.resolveBubbleWorkspaceId?.()
   });
 }
 
@@ -142,7 +142,7 @@ function normalizeSubscribeInWorkspace(ctx: AppContext, args: Record<string, unk
 }
 
 export function assertApprovedSubscribeKinds(ctx: AppContext, args: Record<string, unknown> | undefined): void {
-  const workspaceId = typeof args?.workspaceId === 'string' ? args.workspaceId : requireAwarenessSession(ctx, awarenessActorId(ctx, args)).workspaceId;
+  const workspaceId = typeof args?.workspaceId === 'string' ? args.workspaceId : requireAwarenessSession(ctx, awarenessActorId(ctx)).workspaceId;
   normalizeSubscribeInWorkspace(ctx, args, workspaceId);
 }
 
@@ -229,11 +229,74 @@ function toSessionInput(s: {
   };
 }
 
+/** Complete exactly the approved subscription without granting the Worker a scheduler role. */
+function addSubscription(ctx: AppContext, subject: string, args?: Record<string, unknown>): Record<string, unknown> {
+  const store = requireAwareness(ctx);
+  const session = requireAwarenessSession(ctx, subject);
+  if (args?.source !== undefined) {
+    const log = ctx.eventRouter?.log;
+    if (!log) throw new Error('Event log is unavailable');
+    log.prune();
+    const source = typeof args.source === 'string' ? args.source.trim() : '';
+    if (!['gitlab', 'github', 'file', 'time', 'phase', 'fact', 'intent', 'reminder'].includes(source)) throw new Error('Event source is not registered and approved');
+    if (args.q !== undefined || args.kinds !== undefined || args.sessionId !== undefined || args.workspaceId !== undefined) throw new Error('Fact query filters cannot be used with source subscriptions');
+    if (args.path !== undefined && (source !== 'file' || typeof args.path !== 'string' || !args.path.trim() || args.path.length > 512 || args.path.includes('\\'))) throw new Error('path requires a file source and a nonempty slash-separated pattern of at most 512 characters');
+    const pathPattern = typeof args.path === 'string' ? args.path.trim() : undefined;
+    const types = args.types === undefined ? [] : args.types;
+    if (!Array.isArray(types) || types.length > 20 || types.some(x => typeof x !== 'string' || !x.trim() || x.length > 100)) throw new Error('types must be an array of up to 20 nonempty strings');
+    const normalizedTypes = source === 'fact' && types.length
+      ? normalizeSubscribeInWorkspace(ctx, { kinds: types }, session.workspaceId).kinds ?? []
+      : types as string[];
+    let scope = typeof args.scope === 'string' ? args.scope.trim() : '';
+    if (args.projectId !== undefined) {
+      if (source !== 'gitlab' || typeof args.projectId !== 'number' || !Number.isSafeInteger(args.projectId) || args.projectId < 1) throw new Error('projectId must be a positive GitLab project ID');
+      if (scope && scope !== String(args.projectId)) throw new Error('scope and projectId disagree');
+      scope = String(args.projectId);
+    }
+    if (scope.length > 300) throw new Error('scope is too long');
+    if (source === 'fact' && scope === subject) throw new Error(t('事实订阅排除自己发射的事件，请指定其他会话作为来源'));
+    const mode = args.mode === undefined ? 'instant' : args.mode;
+    if (mode !== 'instant' && mode !== 'digest') throw new Error('mode must be instant or digest');
+    const rateLimit = args.rateLimit === undefined ? 20 : args.rateLimit;
+    if (typeof rateLimit !== 'number' || !Number.isSafeInteger(rateLimit) || rateLimit < 1 || rateLimit > 20) throw new Error('rateLimit must be an integer from 1 to 20 per hour');
+    const expiresAt = args.expiresAt === undefined ? null : args.expiresAt;
+    if (expiresAt !== null && (typeof expiresAt !== 'number' || !Number.isSafeInteger(expiresAt) || expiresAt <= Date.now())) throw new Error('expiresAt must be a future timestamp');
+    if (!session.workspaceId) throw new Error('subscriber workspace is unavailable');
+    if (log.subscriptions(subject).length + store.listSubscriptions(subject).length >= FACT_SUBSCRIBE_MAX_PER_SESSION) throw new Error('Subscription limit reached');
+    const subscription = log.subscribe({ subject, workspaceId: session.workspaceId, source, types: normalizedTypes, scope, mode, ...(pathPattern ? { pathPattern } : {}),
+      createdAt: Date.now(), expiresAt, rateLimit });
+    return { ok: true, subscription, ...(source === 'fact' ? { selfDelivery: 'excluded' } : {}), subscriptions: log.subscriptions(subject) };
+  }
+  const queryWorkspaceId = typeof args?.workspaceId === 'string' ? args.workspaceId.trim() : '';
+  const query = normalizeSubscribeInWorkspace(ctx, args, session.workspaceId);
+  if (query.sessionId === subject) throw new Error(t('事实订阅排除自己发射的事件，请指定其他会话作为来源'));
+  if (queryWorkspaceId && queryWorkspaceId !== session.workspaceId && query.kinds?.some(isCustomEventKind)) {
+    normalizeSubscribeInWorkspace(ctx, { kinds: query.kinds }, queryWorkspaceId);
+  }
+  if (!query.workspaceId) {
+    const workspaceId = session.workspaceId?.trim();
+    if (!workspaceId) throw new Error('subscriber workspace is unavailable');
+    query.workspaceId = workspaceId;
+  }
+  if (store.listSubscriptions(subject).length + (ctx.eventRouter?.log.subscriptions(subject).length ?? 0) >= FACT_SUBSCRIBE_MAX_PER_SESSION) {
+    throw new Error(t('本会话订阅数已达上限（{{max}}）', { max: FACT_SUBSCRIBE_MAX_PER_SESSION }));
+  }
+  const added = store.addSubscription({ subscriberSessionId: subject, query, startCursor: ctx.eventRouter?.log.latestCursor() });
+  if ('ok' in added && added.ok === false) {
+    throw new Error(t('本会话订阅数已达上限（{{max}}）', { max: FACT_SUBSCRIBE_MAX_PER_SESSION }));
+  }
+  return {
+    ok: true,
+    subscription: added,
+    selfDelivery: 'excluded',
+    subscriptions: store.listSubscriptions(subject)
+  };
+}
+
 export const awarenessHost = {
 
   'events.subscribe': (ctx: AppContext, args?: Record<string, unknown>): Record<string, unknown> | Promise<Record<string, unknown>> => {
-    const store = requireAwareness(ctx);
-    const actorId = awarenessActorId(ctx, args);
+    const actorId = awarenessActorId(ctx);
     if (!actorId) throw new Error(t('events.subscribe 需要会话身份（Worker 只订自己）'));
     const subject = typeof args?.subject === 'string' && args.subject.trim() ? args.subject.trim() : actorId;
     if (subject !== actorId && !isSchedulerInvocation()) {
@@ -253,74 +316,16 @@ export const awarenessHost = {
         if (!isConfirmed(result)) throw new Error('Cross-session subscription was not approved');
         if (requireAwarenessSession(ctx, actorId).workspaceId !== actorWorkspaceId ||
             requireAwarenessSession(ctx, subject).workspaceId !== targetWorkspaceId) throw new Error('Session workspace changed during review');
-        return runAsAgentWorkspace(actorWorkspaceId, () => runAsSchedulerTool(async () =>
-          awarenessHost['events.subscribe'](ctx, snapshot)));
+        assertCurrentMutation();
+        return addSubscription(ctx, subject, snapshot);
       });
     }
-    const session = requireAwarenessSession(ctx, subject);
-    if (args?.source !== undefined) {
-      const log = ctx.eventRouter?.log;
-      if (!log) throw new Error('Event log is unavailable');
-      log.prune();
-      const source = typeof args.source === 'string' ? args.source.trim() : '';
-      if (!['gitlab', 'github', 'file', 'time', 'phase', 'fact', 'intent', 'reminder'].includes(source)) throw new Error('Event source is not registered and approved');
-      if (args.q !== undefined || args.kinds !== undefined || args.sessionId !== undefined || args.workspaceId !== undefined) throw new Error('Fact query filters cannot be used with source subscriptions');
-      if (args.path !== undefined && (source !== 'file' || typeof args.path !== 'string' || !args.path.trim() || args.path.length > 512 || args.path.includes('\\'))) throw new Error('path requires a file source and a nonempty slash-separated pattern of at most 512 characters');
-      const pathPattern = typeof args.path === 'string' ? args.path.trim() : undefined;
-      const types = args.types === undefined ? [] : args.types;
-      if (!Array.isArray(types) || types.length > 20 || types.some(x => typeof x !== 'string' || !x.trim() || x.length > 100)) throw new Error('types must be an array of up to 20 nonempty strings');
-      const normalizedTypes = source === 'fact' && types.length
-        ? normalizeSubscribeInWorkspace(ctx, { kinds: types }, session.workspaceId).kinds ?? []
-        : types as string[];
-      let scope = typeof args.scope === 'string' ? args.scope.trim() : '';
-      if (args.projectId !== undefined) {
-        if (source !== 'gitlab' || typeof args.projectId !== 'number' || !Number.isSafeInteger(args.projectId) || args.projectId < 1) throw new Error('projectId must be a positive GitLab project ID');
-        if (scope && scope !== String(args.projectId)) throw new Error('scope and projectId disagree');
-        scope = String(args.projectId);
-      }
-      if (scope.length > 300) throw new Error('scope is too long');
-      if (source === 'fact' && scope === subject) throw new Error(t('事实订阅排除自己发射的事件，请指定其他会话作为来源'));
-      const mode = args.mode === undefined ? 'instant' : args.mode;
-      if (mode !== 'instant' && mode !== 'digest') throw new Error('mode must be instant or digest');
-      const rateLimit = args.rateLimit === undefined ? 20 : args.rateLimit;
-      if (typeof rateLimit !== 'number' || !Number.isSafeInteger(rateLimit) || rateLimit < 1 || rateLimit > 20) throw new Error('rateLimit must be an integer from 1 to 20 per hour');
-      const expiresAt = args.expiresAt === undefined ? null : args.expiresAt;
-      if (expiresAt !== null && (typeof expiresAt !== 'number' || !Number.isSafeInteger(expiresAt) || expiresAt <= Date.now())) throw new Error('expiresAt must be a future timestamp');
-      if (!session.workspaceId) throw new Error('subscriber workspace is unavailable');
-      if (log.subscriptions(subject).length + store.listSubscriptions(subject).length >= FACT_SUBSCRIBE_MAX_PER_SESSION) throw new Error('Subscription limit reached');
-      const subscription = log.subscribe({ subject, workspaceId: session.workspaceId, source, types: normalizedTypes, scope, mode, ...(pathPattern ? { pathPattern } : {}),
-        createdAt: Date.now(), expiresAt, rateLimit });
-      return { ok: true, subscription, ...(source === 'fact' ? { selfDelivery: 'excluded' } : {}), subscriptions: log.subscriptions(subject) };
-    }
-    const queryWorkspaceId = typeof args?.workspaceId === 'string' ? args.workspaceId.trim() : '';
-    const query = normalizeSubscribeInWorkspace(ctx, args, session.workspaceId);
-    if (query.sessionId === subject) throw new Error(t('事实订阅排除自己发射的事件，请指定其他会话作为来源'));
-    if (queryWorkspaceId && queryWorkspaceId !== session.workspaceId && query.kinds?.some(isCustomEventKind)) {
-      normalizeSubscribeInWorkspace(ctx, { kinds: query.kinds }, queryWorkspaceId);
-    }
-    if (!query.workspaceId) {
-      const workspaceId = session.workspaceId?.trim();
-      if (!workspaceId) throw new Error('subscriber workspace is unavailable');
-      query.workspaceId = workspaceId;
-    }
-    if (store.listSubscriptions(subject).length + (ctx.eventRouter?.log.subscriptions(subject).length ?? 0) >= FACT_SUBSCRIBE_MAX_PER_SESSION) {
-      throw new Error(t('本会话订阅数已达上限（{{max}}）', { max: FACT_SUBSCRIBE_MAX_PER_SESSION }));
-    }
-    const added = store.addSubscription({ subscriberSessionId: subject, query, startCursor: ctx.eventRouter?.log.latestCursor() });
-    if ('ok' in added && added.ok === false) {
-      throw new Error(t('本会话订阅数已达上限（{{max}}）', { max: FACT_SUBSCRIBE_MAX_PER_SESSION }));
-    }
-    return {
-      ok: true,
-      subscription: added,
-      selfDelivery: 'excluded',
-      subscriptions: store.listSubscriptions(subject)
-    };
+    return addSubscription(ctx, subject, args);
   },
 
   'events.unsubscribe': (ctx: AppContext, args?: Record<string, unknown>) => {
     const store = requireAwareness(ctx);
-    const actorId = awarenessActorId(ctx, args);
+    const actorId = awarenessActorId(ctx);
     if (!actorId) throw new Error(t('events.unsubscribe 需要会话身份（Worker 只订自己）'));
     const id = typeof args?.id === 'string' ? args.id.trim() : '';
     if (!id) throw new Error(t('需要 id（events.unsubscribe）'));
@@ -339,7 +344,7 @@ export const awarenessHost = {
   },
 
   'events.list': (ctx: AppContext, args?: Record<string, unknown>) => {
-    const actorId = awarenessActorId(ctx, args);
+    const actorId = awarenessActorId(ctx);
     const log = ctx.eventRouter?.log;
     if (!actorId || !log) throw new Error('Event log or actor unavailable');
     const subject = typeof args?.subject === 'string' && args.subject.trim() ? args.subject.trim() : actorId;
@@ -402,7 +407,7 @@ export const awarenessHost = {
   },
 
   'events.read': (ctx: AppContext, args?: Record<string, unknown>) => {
-    const actorId = awarenessActorId(ctx, args);
+    const actorId = awarenessActorId(ctx);
     const log = ctx.eventRouter?.log;
     if (!actorId || !log) throw new Error('Event log or actor unavailable');
     const subject = typeof args?.subject === 'string' && args.subject.trim() ? args.subject.trim() : actorId;
@@ -435,7 +440,7 @@ export const awarenessHost = {
 
   'share.set': (ctx: AppContext, args?: Record<string, unknown>) => {
     const store = requireAwareness(ctx);
-    const actorId = awarenessActorId(ctx, args);
+    const actorId = awarenessActorId(ctx);
     const requested = typeof args?.sessionId === 'string' ? args.sessionId : '';
     const writer = resolveShareWriter(actorId, requested);
     if (!writer.ok) {
@@ -459,7 +464,7 @@ export const awarenessHost = {
   },
 
   'events.register': async (ctx: AppContext, args?: Record<string, unknown>) => {
-    const actorId = awarenessActorId(ctx, args);
+    const actorId = awarenessActorId(ctx);
     if (!actorId) throw new Error(t('events.register 需要会话身份（提出方）'));
     const idRes = normalizeEventId(args?.id);
     if (!idRes.ok) {
@@ -512,7 +517,7 @@ export const awarenessHost = {
   },
 
   'events.review': (ctx: AppContext, args?: Record<string, unknown>) => {
-    const actor = resolveToolActor(args);
+    const actor = resolveToolActor();
     const idRes = normalizeEventId(args?.id);
     if (!idRes.ok) throw new Error(t('需要 id（events.review）'));
     if (!isEventReviewDecision(args?.decision)) {
@@ -546,7 +551,7 @@ export const awarenessHost = {
   },
 
   'events.retire': async (ctx: AppContext, args?: Record<string, unknown>) => {
-    const actorId = awarenessActorId(ctx, args);
+    const actorId = awarenessActorId(ctx);
     const session = requireAwarenessSession(ctx, actorId);
     const workspaceId = session.workspaceId;
     if (!workspaceId) throw new Error('Event workspace is unavailable');
@@ -594,7 +599,7 @@ export const awarenessHost = {
   },
 
   'events.emit': async (ctx: AppContext, args?: Record<string, unknown>) => {
-    const actorId = awarenessActorId(ctx, args);
+    const actorId = awarenessActorId(ctx);
     if (!actorId) throw new Error(t('events.emit 需要会话身份（登记发射方）'));
     const idRes = normalizeEventId(args?.id);
     if (!idRes.ok) throw new Error(t('需要 id（events.emit）'));

@@ -16,9 +16,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sessions-message-'));
 const compile = createSharedCompiler(root, tmp);
 
 const { sessionsHost } = await import(pathToFileURL(compile('main/capabilities/hosts/sessions.ts')).href);
-const { ACTOR_SESSION_ID_ARG } = await import(
-  pathToFileURL(compile('main/capabilities/hosts/actors.ts')).href
-);
+const { runAsAgentSession } = await import(pathToFileURL(compile('main/agent/agentScope.ts')).href);
 // 同一编译产物（编译器按相对路径缓存）：sessions.ts 依赖的 messageStore 与此处同模块实例
 const messageStore = await import(pathToFileURL(compile('main/metaAgent/messageStore.ts')).href);
 // 预发布 clean-break：邮箱直接使用 userData/agent-messages/<safeScopedKey>.sqlite。
@@ -109,32 +107,31 @@ function mockCtx() {
   return ctx;
 }
 
-const actor = { [ACTOR_SESSION_ID_ARG]: 'se-a' };
 
-const live = await sessionsHost['sessions.message'](mockCtx(), { to:'se-b', text:'报告', ...actor });
+const live = await runAsAgentSession('se-a', () => sessionsHost['sessions.message'](mockCtx(), { to:'se-b', text:'报告' }));
 assert.equal(live.receipt,'stored'); assert.equal(live.stored,true);assert.equal(live.delivered,false);
 assert.equal(sent.length,0,'正文不注入、无调度副本');
 assert.equal(messageStore.readAgentMessageLedger(wsRoot,'ws-1').messages[0].read,false);
 workerB.archived=true;
-const archived = await sessionsHost['sessions.message'](mockCtx(), {to:'se-b',text:'归档仍保留信件',...actor});
+const archived = await runAsAgentSession('se-a', () => sessionsHost['sessions.message'](mockCtx(), {to:'se-b',text:'归档仍保留信件'}));
 assert.equal(archived.receipt,'stored');assert.equal(archived.wake,'disabled');workerB.archived=false;
 workerB.lifecycle='exited';
-const exited=await sessionsHost['sessions.message'](mockCtx(),{to:'se-b',text:'停止后可被宿主唤醒',...actor});
+const exited=await runAsAgentSession('se-a', () => sessionsHost['sessions.message'](mockCtx(),{to:'se-b',text:'停止后可被宿主唤醒'}));
 assert.equal(exited.receipt,'stored');assert.equal(exited.wake,'pending');workerB.lifecycle='idle';
 endedStore.set('old',{id:'old',workspaceId:'ws-1',endedAt:1});
-const deleted=await sessionsHost['sessions.message'](mockCtx(),{to:'old',text:'删除留档',...actor});
+const deleted=await runAsAgentSession('se-a', () => sessionsHost['sessions.message'](mockCtx(),{to:'old',text:'删除留档'}));
 assert.equal(deleted.wake,'disabled');
-await assert.rejects(()=>sessionsHost['sessions.message'](mockCtx(),{to:'fake',text:'x',...actor}),/不存在/);
-await assert.rejects(()=>sessionsHost['sessions.message'](mockCtx(),{to:'se-b',text:'x',[ACTOR_SESSION_ID_ARG]:'missing-sender'}),/sender session does not exist/);
-await assert.rejects(()=>sessionsHost['sessions.message'](mockCtx(),{to:'se-b',text:'x',kind:'spam',...actor}),/kind 非法/);
-await assert.rejects(()=>sessionsHost['sessions.message'](mockCtx(),{to:'se-b',text:'x',replyTo:'m-9999',...actor}),/不存在/);
-const reply=await sessionsHost['sessions.message'](mockCtx(),{to:'se-b',text:'答复',kind:'answer',replyTo:live.messageId,...actor});
+await assert.rejects(()=>runAsAgentSession('se-a', () => sessionsHost['sessions.message'](mockCtx(),{to:'fake',text:'x'})),/不存在/);
+await assert.rejects(()=>runAsAgentSession('missing-sender', () => sessionsHost['sessions.message'](mockCtx(),{to:'se-b',text:'x'})),/sender session does not exist/);
+await assert.rejects(()=>runAsAgentSession('se-a', () => sessionsHost['sessions.message'](mockCtx(),{to:'se-b',text:'x',kind:'spam'})),/kind 非法/);
+await assert.rejects(()=>runAsAgentSession('se-a', () => sessionsHost['sessions.message'](mockCtx(),{to:'se-b',text:'x',replyTo:'m-9999'})),/不存在/);
+const reply=await runAsAgentSession('se-a', () => sessionsHost['sessions.message'](mockCtx(),{to:'se-b',text:'答复',kind:'answer',replyTo:live.messageId}));
 assert.equal(messageStore.readAgentMessageLedger(wsRoot,'ws-1').messages.at(-1).replyTo,live.messageId);
 const noScheduler=mockCtx();delete noScheduler.orchestrator;
-assert.equal((await sessionsHost['sessions.message'](noScheduler,{to:'se-b',text:'不依赖调度',...actor})).receipt,'stored');
+assert.equal((await runAsAgentSession('se-a', () => sessionsHost['sessions.message'](noScheduler,{to:'se-b',text:'不依赖调度'}))).receipt,'stored');
 const broken=ledgerFile('ws-broken');fs.mkdirSync(broken,{recursive:true});
 store.set('broken',{id:'broken',workspaceId:'ws-broken'});
-await assert.rejects(()=>sessionsHost['sessions.message'](mockCtx(),{to:'broken',text:'保存失败必须报错',...actor}),/索引读取失败/);
+await assert.rejects(()=>runAsAgentSession('se-a', () => sessionsHost['sessions.message'](mockCtx(),{to:'broken',text:'保存失败必须报错'})),/索引读取失败/);
 assert.equal(sent.length,0);
 // Legacy parsing and rolling helper now preserve every receipt and reply anchor.
 const ledger=messageStore.readAgentMessageLedger(wsRoot,'ws-1');
@@ -244,27 +241,27 @@ console.log('ok: messageStore 串行追加/原子写/查询');
   const ctx = mockCtx();
   const archived = [];
   ctx.sessions.setArchived = (id, value) => archived.push({ id, value });
-  const own = await sessionsHost['sessions.setArchived'](ctx, { sessionIds: [workerB.id], archived: true, [ACTOR_SESSION_ID_ARG]: workerA.id });
+  const own = await runAsAgentSession(workerA.id, () => sessionsHost['sessions.setArchived'](ctx, { sessionIds: [workerB.id], archived: true }));
   assert.equal(own.count, 1);
-  const denied = await sessionsHost['sessions.setArchived'](ctx, { sessionIds: [workerA.id], archived: true, [ACTOR_SESSION_ID_ARG]: workerB.id });
+  const denied = await runAsAgentSession(workerB.id, () => sessionsHost['sessions.setArchived'](ctx, { sessionIds: [workerA.id], archived: true }));
   assert.equal(denied.count, 0); assert.match(denied.failed[0].error, /direct child sessions/);
   assert.deepEqual(archived, [{ id: workerB.id, value: true }]);
   workerB.subagentCharacterId = 'pixel';
-  const question = await sessionsHost['sessions.message'](ctx, {
-    to: 'parent', text: '长问题' + 'x'.repeat(6000), kind: 'ask', [ACTOR_SESSION_ID_ARG]: workerB.id
-  });
+  const question = await runAsAgentSession(workerB.id, () => sessionsHost['sessions.message'](ctx, {
+    to: 'parent', text: '长问题' + 'x'.repeat(6000), kind: 'ask'
+  }));
   assert.ok(messageStore.readAgentMessageLedger(wsRoot, 'ws-1').messages.some(mail => mail.id === question.messageId && mail.from === workerB.id && mail.to === workerA.id));
   delete workerB.subagentCharacterId;
   const storedSender = messageStore.readAgentMessageLedger(wsRoot, 'ws-1').messages.find(mail => mail.id === question.messageId).sourceAgent;
   assert.equal(storedSender.characterId, 'pixel', 'sender avatar survives changes to the live session');
-  const answer = await sessionsHost['sessions.message'](ctx, {
-    to: workerB.id, text: '按新接口执行', kind: 'answer', replyTo: question.messageId, ...actor
-  });
+  const answer = await runAsAgentSession('se-a', () => sessionsHost['sessions.message'](ctx, {
+    to: workerB.id, text: '按新接口执行', kind: 'answer', replyTo: question.messageId
+  }));
   const ledger = messageStore.readAgentMessageLedger(wsRoot, 'ws-1');
   assert.equal(ledger.messages.find(m => m.id === answer.messageId).to, workerB.id, '答案必须寄给提问的子会话');
   assert.equal(ledger.messages.find(mail => mail.id === answer.messageId).replyTo, question.messageId, 'answer keeps its durable reply anchor');
-  await assert.rejects(() => sessionsHost['sessions.message'](ctx, { to: 'parent', text: '顶层不能伪造父', ...actor }), /no parent session/);
-  const schedulerQuestion = await sessionsHost['sessions.message'](ctx, { to: 'scheduler', text: '需要裁定', kind: 'ask', ...actor });
+  await assert.rejects(() => runAsAgentSession('se-a', () => sessionsHost['sessions.message'](ctx, { to: 'parent', text: '顶层不能伪造父' })), /no parent session/);
+  const schedulerQuestion = await runAsAgentSession('se-a', () => sessionsHost['sessions.message'](ctx, { to: 'scheduler', text: '需要裁定', kind: 'ask' }));
   const schedulerAnswer = await runAsSchedulerTool(() => sessionsHost['sessions.message'](ctx, {
     to: workerA.id, text: '继续', kind: 'answer', replyTo: schedulerQuestion.messageId
   }));

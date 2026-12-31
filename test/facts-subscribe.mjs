@@ -38,9 +38,7 @@ const { awarenessHost } = await import(
 const { dispatchRuntimeFacts: dispatchActual } = await import(
   pathToFileURL(compile('main/awareness/dispatch.ts')).href
 );
-const { ACTOR_SESSION_ID_ARG } = await import(
-  pathToFileURL(compile('main/capabilities/hosts/actors.ts')).href
-);
+const { runAsAgentSession } = await import(pathToFileURL(compile('main/agent/agentScope.ts')).href);
 
 const {setAgentMessagesUserDataDir,readAgentMessageLedger,resetMessageStoreChainsForTest}=await import(pathToFileURL(compile('main/metaAgent/messageStore.ts')).href);
 setAgentMessagesUserDataDir(path.join(tmp,'user'));
@@ -235,10 +233,9 @@ function mockCtx(awareness) {
   assert.equal(none.delivered, 0, '默认不订不得注入');
   assert.equal(sent.length, 0);
 
-  const sub = await awarenessHost['events.subscribe'](ctx, {
-    kinds: 'session.phase',
-    [ACTOR_SESSION_ID_ARG]: 'se-b'
-  });
+  const sub = await runAsAgentSession('se-b', () => awarenessHost['events.subscribe'](ctx, {
+    kinds: 'session.phase'
+  }));
   assert.equal(sub.ok, true);
   assert.equal(sub.subscription.query.kinds[0], 'session.phase');
 
@@ -273,10 +270,9 @@ function mockCtx(awareness) {
   assert.equal(limited.delivered, 0, '超每小时上限不得注入');
   assert.equal(sent.length, 0);
 
-  await awarenessHost['events.unsubscribe'](ctx, {
-    id: sub.subscription.id,
-    [ACTOR_SESSION_ID_ARG]: 'se-b'
-  });
+  await runAsAgentSession('se-b', () => awarenessHost['events.unsubscribe'](ctx, {
+    id: sub.subscription.id
+  }));
   sent.length = 0;
   const afterUnsub = await dispatchRuntimeFacts(ctx, [phaseFact], {
     now: now + 400_000,
@@ -284,19 +280,17 @@ function mockCtx(awareness) {
   });
   assert.equal(afterUnsub.delivered, 0, '退订后不再注入');
 
-  const sub2 = await awarenessHost['events.subscribe'](ctx, {
-    kinds: 'session.phase',
-    [ACTOR_SESSION_ID_ARG]: 'se-b'
-  });
+  const sub2 = await runAsAgentSession('se-b', () => awarenessHost['events.subscribe'](ctx, {
+    kinds: 'session.phase'
+  }));
   workerB.archived = true;
   sent.length = 0;
   const ended = await dispatchRuntimeFacts(ctx, [phaseFact], { now: now + 500_000, debounceMs: 0 });
   assert.equal(ended.delivered, 0, '已结束不得注入');
   assert.equal(sent.length, 0);
-  await awarenessHost['events.unsubscribe'](ctx, {
-    id: sub2.subscription.id,
-    [ACTOR_SESSION_ID_ARG]: 'se-b'
-  });
+  await runAsAgentSession('se-b', () => awarenessHost['events.unsubscribe'](ctx, {
+    id: sub2.subscription.id
+  }));
   workerB.archived = false;
 
   assert.throws(
@@ -321,10 +315,9 @@ function mockCtx(awareness) {
     id: 'se-dedup', type: 'terminal', name: '去重观察', runtime: 'pi',
     workspaceId: 'ws-1', lifecycle: 'idle', archived: false
   });
-  await awarenessHost['events.subscribe'](ctx, {
-    kinds: 'session.phase',
-    [ACTOR_SESSION_ID_ARG]: 'se-dedup'
-  });
+  await runAsAgentSession('se-dedup', () => awarenessHost['events.subscribe'](ctx, {
+    kinds: 'session.phase'
+  }));
   const lettersOf = () =>
     readAgentMessageLedger('', 'ws-1').messages.filter((m) => m.to === 'se-dedup' && m.meta?.eventId);
   const emit = (value, ts) =>

@@ -10,7 +10,7 @@
 
 - **演示与录屏**支持搭建独立场景，也可以用已有会话在可操作的工作台里重播回复和工具卡。[本地演示与回放](features/demo-mode.md) · [用真实会话回放聊天](features/session-replay.md) · [双语官网与演示切换](features/product-website.md)
 - **工具入口**：[宿主工具面：常驻直调+域级 run](features/tool-discovery.md)（常驻清单与域级技能文档） · [GitHub Agent 工具](features/pr-loop.md#agent-调用) · [桌面控制基础设施（开发中）](features/desktop-control.md) · [反馈收集与逐条审核](features/feedback.md)
-- **会话通信**：[邮箱与宿主唤醒](features/session-mailbox.md)（持久寄信、批量正文、游标续收、打断读信与已读回执） · [会话续接与抢占投递](features/resume-wait.md)（一次性条件、回合边界、抢占与至少一次重投）
+- **会话通信**：[回合与工具调用身份](features/agent-execution-context.md) · [邮箱与宿主唤醒](features/session-mailbox.md)（持久寄信、批量正文、游标续收、打断读信与已读回执） · [会话续接与抢占投递](features/resume-wait.md)（一次性条件、回合边界、抢占与至少一次重投）
 - **子代理**：[职业角色与头像](features/subagent-characters.md)（24 个内置头像、宿主轮选、汇报身份）
 - **专家朋友**：[专家朋友](features/expert-friends.md)（邮箱协作、派 Worker、管理定时任务、头像切换）
 - **首次使用与工作区**：[首次设置](features/first-run.md)（本机工具、模型、首个工作区和会话、工作台导览） · [工作区管理](features/workspaces.md)（推荐目录、关闭到零工作区、多文件夹） · [SSH 工作区](features/ssh-workspaces.md) · [分类图标](features/workspace-icons.md)（36 个软件/游戏透明预设）
@@ -78,6 +78,7 @@
 | [features/tool-discovery.md](features/tool-discovery.md) | **宿主工具面**：常驻直调、域级 run、技能文档与角色权限。 |
 | [features/desktop-control.md](features/desktop-control.md) | **桌面控制基础设施（开发中）**：跨平台 Cua 窗口截图与点击，Windows 和 macOS 另有显示器输入、聚焦及启动 |
 | [features/feedback.md](features/feedback.md) | **反馈收集与逐条审核**：调度/Worker 读取历史并由 AI 查重，逐条审核后打开 GitHub 提交，凭标记核对回执 |
+| [features/agent-execution-context.md](features/agent-execution-context.md) | 触发方与执行者、跨回合隔离、工具授权和失效时机 |
 | [features/session-mailbox.md](features/session-mailbox.md) | **会话邮箱**：所有 harness 共用寄信/批量收信、稳定游标与长信续页、收件 AI 已读回执、空闲宿主合并唤醒、前台信纸收发动画；等待由 waitFor 负责；无常驻待答卡、不占对话队列、不自动转寄最终回复 |
 | [features/shared-agent-tasks.md](features/shared-agent-tasks.md) | **已删除**：共享任务池及存储/状态机/任务锁/强制互验退出；会话和独立运行系统继续保留，旧用户数据不删除 |
 | [features/capability-auth.md](features/capability-auth.md) | **已删除**：唯一 collab-tasks scope 随任务系统退出；工具权限、可信身份和用户审批保留 |

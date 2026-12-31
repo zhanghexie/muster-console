@@ -5,12 +5,17 @@ import { recoveryBriefIdempotencyKey } from '../../shared/interruptSnapshot';
 import { initialAssignmentStatus, isPendingInitialAssignment, type AgentMessageLedgerEntry } from '../../shared/agentMessage';
 import { clipObservationText } from '../../shared/sessionObservation';
 import type { AppContext } from '../context';
-import { currentAgentSessionId, isSchedulerInvocation } from '../agent/agentScope';
+import { currentPrincipal } from '../agent/agentScope';
 import { agentMailIdForKey, deliverAgentMessage, INITIAL_ASSIGNMENT_KEY } from './deliver';
 import { mailboxEntries, readAgentMessageEntry, readAgentMessageBody, reserveInitialAssignmentInStore,
   settleInitialAssignmentInStore } from '../metaAgent/messageStore';
 import { requestMailboxWake } from './wake';
 import type { SessionMeta } from '../../shared/types';
+
+function assignmentSender(workspaceId: string): string {
+  const principal = currentPrincipal();
+  return principal.kind === 'worker' ? principal.sessionId : principal.kind === 'scheduler' ? `orchestrator:${workspaceId}` : 'host';
+}
 
 function findInitialAssignment(mailbox: AgentMessageLedgerEntry[], target: SessionMeta, from: string, workspaceId: string) {
   return mailbox.find(mail => mail.to === target.id && mail.meta?.initialAssignment) ??
@@ -32,7 +37,7 @@ export function hasStoredInitialAssignment(target: SessionMeta): boolean {
 export function resumeLegacyGuiAssignment(ctx: AppContext, target: SessionMeta, workspaceId: string) {
   const workspace = ctx.workspaces.list().find(candidate => candidate.id === workspaceId);
   if (!workspace) throw new Error('workspace not found: ' + workspaceId);
-  const from = currentAgentSessionId() ?? (isSchedulerInvocation() ? `orchestrator:${workspaceId}` : 'host');
+  const from = assignmentSender(workspaceId);
   const existing = findInitialAssignment(mailboxEntries(workspaceId, { recipient: target.id }), target, from, workspaceId);
   if (!existing) return;
   const initialAssignmentPending = isPendingInitialAssignment(existing);
@@ -50,7 +55,7 @@ export async function sendSessionMail(ctx: AppContext, args: { sessionId: string
   const workspaceId = target.workspaceId || ctx.resolveBubbleWorkspaceId();
   const workspace = ctx.workspaces.list().find(workspace => workspace.id === workspaceId);
   if (!workspace) throw new Error('workspace not found: ' + workspaceId);
-  const from = args.from ?? currentAgentSessionId() ?? (isSchedulerInvocation() ? `orchestrator:${workspaceId}` : 'host');
+  const from = args.from ?? assignmentSender(workspaceId);
   let text = args.text;
   const identity = { stored: true as const, sessionId: target.id, name: target.name, runtime: target.runtime };
   if (args.reuseExisting && args.idempotencyKey === INITIAL_ASSIGNMENT_KEY) {

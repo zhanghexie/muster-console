@@ -23,6 +23,8 @@ export interface AppContext {
   messaging?: import('../shared/messaging').MessagingService;
   messagingChannels?: import('./messaging/logicalChannelService').LogicalChannelService;
   isRemoteDeliveryAuthorized?: (scope: string) => boolean;
+  /** Active pairing lifetime, independent of the request or connection that dispatched a job. */
+  remoteDeliverySignal?: (scope: string) => AbortSignal | undefined;
   runtimeKernel?: import('./runtimeKernel/kernelContracts').RuntimeKernel<import('./ipc/handle').IpcHandler>;
   sessionLogs?: import('./runtimeKernel/sessionManager').SessionLogFactory;
   feedback?: import('./feedback/service').FeedbackService;

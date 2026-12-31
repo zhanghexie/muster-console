@@ -34,6 +34,30 @@ function fixture(){
 function message(index:number):ChatMessage{return{id:`message-${index}`,role:'assistant',content:`body ${index}`,createdAt:index+1};}
 
 describe('scheduler browsing does not materialize an execution bucket',()=>{
+  it('keeps phone queue proofs inside the host for both full and foreground history', () => {
+    const f = fixture();
+    const proof = 'a'.repeat(64);
+    const queued: ChatMessage = { id: 'im-user-' + 'b'.repeat(64), role: 'user', content: 'task',
+      createdAt: 1, queued: true, schedulerMobileProof: proof };
+    const seed = new SchedulerSessionAdapter(env.root, 'first', { display: [queued], api: [] });
+    seed.close();
+    const o = new Orchestrator(f.ctx);
+    const check = () => {
+      for (const scope of ['foreground', 'all'] as const) {
+        const page = o.getHistoryRange('first', undefined, 1, queued.id, scope);
+        expect(page.messages[0]).toMatchObject({ id: queued.id, queued: true });
+        expect(page.messages[0]).not.toHaveProperty('schedulerMobileProof');
+      }
+    };
+    check();
+    expect(o.buckets.size).toBe(0);
+    const bucket = o.ensureBucket('first');
+    try {
+      check();
+      expect(o.getHistory('first')[0]).not.toHaveProperty('schedulerMobileProof');
+      expect(bucket.display[0].schedulerMobileProof).toBe(proof);
+    } finally { bucket.schedulerSession?.close(); }
+  });
   it('keeps startup, workspace browsing and model controls on bounded read paths until the first send',async()=>{
     const f=fixture();
     const piFile=path.join(env.root,'original-pi.jsonl');fs.writeFileSync(piFile,JSON.stringify({type:'session',cwd:env.root})+'\n');

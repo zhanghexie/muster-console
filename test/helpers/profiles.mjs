@@ -3,6 +3,7 @@ import path from 'node:path';
 
 /** Broad source scans and implementation-text guards belong in an explicit audit. */
 const AUDITS = new Set([
+  'agent-execution-boundaries.mjs',
   'catalog-public-surface.mjs', 'composer-material-css.mjs', 'composer-overlay.mjs',
   'css-syntax.mjs', 'design-lint.mjs', 'glass-surfaces-css.mjs', 'i18n-coverage.mjs',
   'jump-bottom-hover-css.mjs', 'main-cjs-externals.mjs', 'memory-overview-css.mjs',
@@ -58,6 +59,8 @@ const offlineChecks = {
   'delivery-rounds.mjs': ['src/main/tasks/deliveryRounds.ts'],
   'delivery-gui-binding.mjs': ['src/main/tasks/deliveryRounds.ts'],
   'panel-snapshot-bridge.mjs': ['src/main/capabilities/hosts/panel.ts', 'src/shared/panelState.ts'],
+  'scheduler-wake-identity.mjs': ['src/main/agent/agentScope.ts', 'src/main/agent/orchestrator/turnExecution.ts',
+    'src/main/agent/providers/schedulerCatalogTool.ts', 'src/main/resumeWait/runtime.ts'],
   'session-launch-recovery.mjs': ['src/main/sessions.ts'],
   'sessions-workspace-isolation.mjs': ['src/main/sessions.ts'],
   'web-access-server-dispatch.mjs': ['src/main/ipc/accessPolicy.ts', 'src/main/webAccess/server.ts'],

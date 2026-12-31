@@ -13,7 +13,7 @@ try {
   const { ResumeWaitStore } = await load('main/resumeWait/store.ts');
   const { ResumeWaitService } = await load('main/resumeWait/service.ts');
   const { resumeWaitHost } = await load('main/capabilities/hosts/resumeWait.ts');
-  const { runAsAgentWorkspace, runAsSchedulerTool, isSchedulerInvocation, currentSchedulerDesktopExecutionTurn,
+  const { runAsAgentWorkspace, runAsSchedulerTool, runAsWorkerTool, isSchedulerInvocation, currentSchedulerDesktopExecutionTurn,
     runWithSchedulerDesktopTurnSource, runAsCapturedSchedulerDesktopTurn } = await load('main/agent/agentScope.ts');
   const { createGuiHostToolGateway } = await load('main/agentSession/tools/gateway.ts');
   store = new ResumeWaitStore(path.join(tmp, 'data'));
@@ -21,7 +21,9 @@ try {
     deliver: async () => ({ status: 'submitted' }), alert() {} });
   const ctx = { resumeWait: service, sessions: { get: id => id === 'worker' ? { id, workspaceId: 'ws' } : undefined },
     resolveBubbleWorkspaceId: () => 'wrong-workspace' };
-  const invoke = args => resumeWaitHost.waitFor(ctx, { __actorSessionId: 'worker', ...args });
+  const invoke = args => runAsWorkerTool({ sessionId: 'worker', workspaceId: 'ws' },
+    () => resumeWaitHost.waitFor(ctx, { __actorSessionId: 'forged', ...args }));
+  assert.throws(() => resumeWaitHost.waitFor(ctx, { __actorSessionId: 'worker', condition: { kind: 'mail' } }), /managed session/);
   const event = invoke({ condition: { kind: 'event', source: 'gitlab' }, note: 'follow up' });
   assert.equal(event.ok, true);
   assert.deepEqual(store.get(event.id).condition, { kind: 'event', source: 'gitlab', types: [], scope: '' },
@@ -32,7 +34,7 @@ try {
   assert.throws(() => invoke({ owner: 'other', condition: { kind: 'mail' }, note: '' }), /only the calling session/);
   assert.throws(() => resumeWaitHost.waitFor(ctx, { condition: { kind: 'mail' }, note: '' }), /managed session/);
   const scheduler = await runAsAgentWorkspace('ws', () => runAsSchedulerTool(async () =>
-    resumeWaitHost.waitFor(ctx, { condition: { kind: 'mail', from: 'scheduler' }, note: 'continue' })));
+    resumeWaitHost.waitFor(ctx, { __actorSessionId: 'worker', condition: { kind: 'mail', from: 'scheduler' }, note: 'continue' })));
   assert.equal(store.get(scheduler.id).owner, 'orchestrator:ws');
   assert.deepEqual(store.get(scheduler.id).condition, { kind: 'mail', from: 'orchestrator:ws' });
   const inherited = await runAsAgentWorkspace('wrong-scheduler-workspace', () => runAsSchedulerTool(async () =>

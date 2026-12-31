@@ -3,7 +3,7 @@ import { EXPERT_NAME_LIMIT, MAX_EXPERT_FRIENDS, expertFriendInstructions, type E
   type ExpertFriendProfile, type ExpertFriendProfileInput, type ExpertFriendState, type ExpertFriendSummary } from '../shared/expertFriends';
 import { getSubagentCharacter, SUBAGENT_CHARACTERS } from '../shared/subagentCharacters';
 import type { SessionMeta } from '../shared/types';
-import { currentAgentSessionId, currentAgentWorkspaceId, isSchedulerInvocation } from './agent/agentScope';
+import { currentAgentSessionId, currentPrincipal } from './agent/agentScope';
 import type { AppContext } from './context';
 import { deliverAgentMessage, readAgentLedgerFor } from './messages/deliver';
 import { requestMailboxWake } from './messages/wake';
@@ -30,8 +30,8 @@ export function requireExpertCaller(ctx: AppContext): ExpertSession {
 }
 
 export function requireExpertScheduler(): string {
-  const workspaceId = currentAgentWorkspaceId();
-  if (!isSchedulerInvocation() || currentAgentSessionId() || !workspaceId) {
+  const { kind, workspaceId } = currentPrincipal();
+  if (kind !== 'scheduler' || !workspaceId) {
     throw new Error('Only the workspace scheduler can manage expert friends.');
   }
   return workspaceId;

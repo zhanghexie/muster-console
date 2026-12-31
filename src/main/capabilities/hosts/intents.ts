@@ -8,14 +8,15 @@
  */
 import type { AppContext } from '../../context';
 import { t } from '../../../shared/i18n';
-import { isSchedulerInvocation, currentAgentSessionId } from '../../agent/agentScope';
+import { currentPrincipal } from '../../agent/agentScope';
 import { controlRootFor, requireWorkspace } from '../../workspacePaths';
 import { getMemoryService } from '../../memory/runtime';
 import { runIntentTool, type IntentToolArgs } from '../../memory/intentTool';
 
 export const intentsHost = {
   intent: (ctx: AppContext, args: { workspaceId?: string } & Record<string, unknown>) => {
-    if (!isSchedulerInvocation() && !currentAgentSessionId()) {
+    const { kind } = currentPrincipal();
+    if (kind !== 'scheduler' && kind !== 'worker') {
       throw new Error(t('该工具需要调度或 Worker 会话身份（前瞻意图随会话触发）'));
     }
     const svc = getMemoryService();

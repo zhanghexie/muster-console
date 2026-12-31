@@ -2,19 +2,20 @@ import type { AppContext } from '../../context';
 import { t } from '../../../shared/i18n';
 import type { TaskSchedule } from '../../../shared/types';
 import type { NativeConfigIntent } from '../../../shared/nativeSessionConfig';
-import { currentAgentSessionId, currentAgentWorkspaceId, isSchedulerInvocation } from '../../agent/agentScope';
+import { currentPrincipal, isSchedulerInvocation } from '../../agent/agentScope';
 import { expertCaller, requireExpertCaller } from '../../expertFriends';
 
 function automationScope(ctx: AppContext, args: { workspaceId?: string; rootId?: string } = {}) {
-  if (currentAgentSessionId()) {
+  const principal = currentPrincipal();
+  if (principal.kind === 'worker') {
     const expert = requireExpertCaller(ctx);
     const rootId = expert.sourceRoot?.rootId;
     if (!rootId || (args.workspaceId !== undefined && args.workspaceId !== expert.workspaceId) ||
       (args.rootId !== undefined && args.rootId !== rootId)) throw new Error('The automation is outside the expert friend’s source scope.');
     return { workspaceId: expert.workspaceId, rootId, expertSessionId: expert.id };
   }
-  const workspaceId = currentAgentWorkspaceId() ?? ctx.resolveBubbleWorkspaceId();
-  if (isSchedulerInvocation() && args.workspaceId !== undefined && args.workspaceId !== workspaceId) {
+  const workspaceId = principal.workspaceId ?? ctx.resolveBubbleWorkspaceId();
+  if (principal.kind === 'scheduler' && args.workspaceId !== undefined && args.workspaceId !== workspaceId) {
     throw new Error('The automation is outside the scheduler workspace.');
   }
   return { workspaceId: args.workspaceId ?? workspaceId, rootId: args.rootId, expertSessionId: undefined };

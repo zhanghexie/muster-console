@@ -229,6 +229,8 @@ GUI 每次开始回合同步捕获 `WorkspaceExecutionContext`：工作区 ID/�
 
 ## 数据流 / IPC
 
+新回合、排队派发和失败重试在 `host/turn.ts` 清除触发方的[调用身份](agent-execution-context.md)。`host/connection.ts` 在异步准备前固定会话对象、工作区和会话代际。归档后即使原 ID 恢复，旧连接也不能继续调用工具、提问或申请审批。`tools/gateway.ts` 在预检和执行时分别核对原连接和回合。GUI 通道同时服务外部调度，具体角色由接收端的工具适配器绑定。
+
 宿主内部的反向调用通过 `HostCore` 交给 `AgentSessionHost` 装配。连接就绪时 `startEventPump` 按连接对象去重并立即交给 `events.consumeEvents`。回合收口时 `turn.ts` 在原来的空闲检查点请求 `maybeAutoCompact`，压缩仍由 `messaging.ts` 执行。Worker 路由失败时由 `finishWorkerTurnHoldingQueue` 同步结束当前回合并保留排队消息，首投重试和切换成功通过 `startWorkerTurn` 发起下一回合。审批和生命周期共用 `internal.isOpen`，只打开、尚未物化的会话仍能读取审批策略。
 
 

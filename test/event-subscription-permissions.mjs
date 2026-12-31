@@ -15,7 +15,7 @@ try {
   const { RuntimeAwarenessStore } = await load('main/awareness/store.ts');
   const { awarenessHost } = await load('main/capabilities/hosts/awareness.ts');
   const { getEventRegistry } = await load('main/awareness/eventRegistry.ts');
-  const { runAsSchedulerTool, runAsAgentWorkspace } = await load('main/agent/agentScope.ts');
+  const { runAsSchedulerTool, runAsAgentWorkspace, runAsAgentSession } = await load('main/agent/agentScope.ts');
   log = new EventLog(path.join(tmp, 'db'));
   const router = new EventRouter(log, async () => {});
   const sessions = [{ id: 'a', workspaceId: 'w' }, { id: 'b', workspaceId: 'other' }];
@@ -23,7 +23,8 @@ try {
   fs.mkdirSync(rootW); fs.mkdirSync(rootOther);
   const ctx = { eventRouter: router, awareness: new RuntimeAwarenessStore(tmp), sessions: { get: id => sessions.find(s => s.id === id) },
     workspaces: { list: () => [{ id: 'w', path: rootW }, { id: 'other', path: rootOther }] }, resolveBubbleWorkspaceId: () => 'w' };
-  const call = (name, args) => awarenessHost[name](ctx, { __actorSessionId: 'a', ...args });
+  const call = (name, args) => runAsAgentSession('a', () => awarenessHost[name](ctx, { __actorSessionId: 'forged', ...args }));
+  assert.throws(() => awarenessHost['events.subscribe'](ctx, { __actorSessionId: 'a' }), /需要会话身份/);
   assert.throws(() => call('events.subscribe', { source: 'unapproved' }), /not registered/);
   assert.throws(() => call('events.subscribe', { source: 'file', subject: 'b' }), /human review/);
   ctx.ui = { confirm: async () => ({ confirmed: false }) };
@@ -67,7 +68,7 @@ try {
   const timeEvent = log.append({ source: 'time', type: 'fired', scope: 'task', workspaceId: 'w', receivedAt: now, summary: 'now', payload: '{}' }).event;
   assert.deepEqual(call('events.list', { subscriptionId: timeSub.id, since: now - 1000, until: now + 1000 }).events.map(e => e.id), [timeEvent.id]);
   assert.throws(() => call('events.list', { subscriptionId: timeSub.id, since: now, until: now - 1 }), /Invalid event page/);
-  assert.throws(() => awarenessHost['events.read'](ctx, { __actorSessionId: 'b', id: mine.id, subject: 'a' }), /another session/);
+  assert.throws(() => runAsAgentSession('b', () => awarenessHost['events.read'](ctx, { id: mine.id, subject: 'a' })), /another session/);
   getEventRegistry().register(rootW, { id: 'ready', description: 'ready', why: 'test', status: 'approved', proposerSessionId: 'a', emitters: ['a'], createdAt: Date.now() });
   assert.deepEqual(call('events.subscribe', { source: 'fact', types: ['ready'] }).subscription.types, ['event.ready']);
   for (const kind of ['ready', 'event.ready', ' event.ready ']) {
@@ -100,7 +101,7 @@ try {
   ctx.ui = undefined;
   const proposed = await call('events.register', { id: 'pending-retire', description: 'pending', why: 'test' });
   assert.equal(proposed.event.status, 'pending');
-  await assert.rejects(() => awarenessHost['events.retire'](ctx, { __actorSessionId: 'b', id: 'pending-retire' }), /不存在/);
+  await assert.rejects(() => runAsAgentSession('b', () => awarenessHost['events.retire'](ctx, { id: 'pending-retire' })), /不存在/);
   const withdrawn = await call('events.retire', { id: 'pending-retire' });
   assert.equal(withdrawn.event.status, 'retired');
   assert.equal((await call('events.retire', { id: 'pending-retire' })).event.status, 'retired');

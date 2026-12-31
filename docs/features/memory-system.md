@@ -28,7 +28,7 @@ CLI 以可信启动环境 `MUSTER_HOST=1` 判定宿主，GUI 和调度以可信�
 
 `memory.journal({topic,topicId?,status,problem,points,entryId?,revision?})`由宿主绑定controlRoot、会话和本地日历日期。状态支持进行中、已完成、阻塞和搁置；可选 `topicId` 显式关联不同会话、日期下的同一主题。更新只能针对本人条目，缺失 ID 与他人条目分别报错；同会话同日相同正文幂等。`runtime/journal.sqlite`事务/outbox写到`journal/YYYY-MM-DD.md`，revision冲突或外部修改拒绝覆盖；真实落盘后才返回saved回执。旧标题/问题/要点格式保留，结构ID和主题ID使用HTML注释；日报隐藏这些元数据。跨日更新保留原条目日期。退出摘要也走同一写服务，已有会话日志时不重复生成。
 
-GUI/PTY执行器通过`callingSessionId`绑定会话ALS，记忆入口优先据此查询会话所属工作区；不要求Worker同时携带调度的workspace ALS，不使用界面当前选中工作区。会话已删除或无工作区时拒绝，不能回退到其它范围。调度无Worker会话时沿用其可信workspace ALS。`points`必须是字符串数组。回归`test/memory-journal-host-binding.mjs`经过真实GUI工具适配器、参数绑定、执行器和日志存储，覆盖无workspace ALS、伪造参数、并发/跨区隔离、调度以及错误points格式。
+GUI 和 PTY 工具在执行前绑定[调用身份](agent-execution-context.md)。记忆入口按 Worker 的实际会话查询所属工作区，调度使用本轮绑定的工作区。会话已删除或无工作区时拒绝调用。跨身份启动新回合时清除发起方的用户原文和网络污点，由接收方建立自己的证据。`points`必须是字符串数组。回归`test/memory-journal-host-binding.mjs`经过真实GUI工具适配器、参数绑定、执行器和日志存储，覆盖无workspace ALS、伪造参数、并发/跨区隔离、调度以及错误points格式。
 
 `memory.search(mode=journal)` 按关键词或精确 `topicId` 及可选 `date/fromDate/toDate` 检索。每页最多扫描 90 个有记录日，达到条数或结果预算后用 `nextCursor` 续读。`mode=history` 的 `journal.hits` 沿用相同筛选和 `limit`，在单独的 3,000 字符预览预算内分页。`journal.nextCursor` 与顶层知识命中的 `nextOffset` 各自推进。
 

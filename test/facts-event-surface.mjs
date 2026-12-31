@@ -22,6 +22,7 @@ const compile = createSharedCompiler(root, tmp);
 const load = (p) => import(pathToFileURL(compile(p)).href);
 {
   const { awarenessHost } = await load('main/capabilities/hosts/awareness.ts');
+  const { runAsAgentSession } = await load('main/agent/agentScope.ts');
   const { dispatchRuntimeFacts } = await load('main/awareness/dispatch.ts');
   const { RuntimeAwarenessStore } = await load('main/awareness/store.ts');
   const { attachMailboxWakes } = await load('main/messages/wake.ts');
@@ -67,9 +68,10 @@ const load = (p) => import(pathToFileURL(compile(p)).href);
 
   // 订阅方挂通配 + 显式 lifecycle/activity 订阅：通配代表「订一切」的旧习惯，
   // 显式代表落盘旧订阅——两类都不应再收到常规翻转事件
-  awarenessHost['events.subscribe'](ctx, { __actorSessionId: 'a' });
-  awarenessHost['events.subscribe'](ctx, { __actorSessionId: 'a', kinds: ['session.lifecycle'] });
-  awarenessHost['events.subscribe'](ctx, { __actorSessionId: 'a', kinds: ['session.activity'] });
+  const subscribe = args => runAsAgentSession('a', () => awarenessHost['events.subscribe'](ctx, args));
+  subscribe({});
+  subscribe({ kinds: ['session.lifecycle'] });
+  subscribe({ kinds: ['session.activity'] });
 
   assert.equal((await dispatch([emit('act-1', 'session.activity')])).delivered, 0, 'activity 翻转不投递');
   assert.equal((await dispatch([emit('act-2', 'session.activity', 'a')])).delivered, 0, '自身 activity 同样不投递');

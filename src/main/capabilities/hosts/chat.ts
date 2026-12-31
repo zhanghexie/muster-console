@@ -1,3 +1,4 @@
+import { currentPrincipal } from '../../agent/agentScope';
 import type { AppContext } from '../../context';
 import { assertWorkspaceExecutionContextCurrent } from '../../workspaceExecutionContext';
 import type { WorkspaceExecutionContext } from '../../../shared/workspaceExecutionContext';
@@ -121,7 +122,7 @@ export const chatHost = {
       const { cancelDelegateRequest } = await import('../../tasks/delegateQueue');
       return cancelDelegateRequest(ctx, args.queueId, args.queueRevision);
     }
-    if (args && '__actorSessionId' in args) throw new Error('Workers may only cancel their own pending delegation.');
+    if (currentPrincipal().kind === 'worker') throw new Error('Workers may only cancel their own pending delegation.');
     if (!args?.sessionId?.trim()) throw new Error('sessionId is required');
     const resolved = ctx.sessions.resolveSessionRef({ sessionId: args.sessionId });
     const s = resolveTerminalSession(ctx, resolved.id);

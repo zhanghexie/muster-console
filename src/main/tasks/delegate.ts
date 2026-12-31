@@ -18,7 +18,7 @@ import { workerTaskMessageId } from '../../shared/workerDelivery';
 import { validateCliModelReasoning } from '../agentSession/cliModelReasoning';
 import { hasConfiguredPermissions, initialGuiWorkerMode } from '../agentSession/host/internal';
 import type { AppContext } from '../context';
-import { currentAgentSessionId, isSchedulerInvocation } from '../agent/agentScope';
+import { assertCurrentMutation, currentPrincipal } from '../agent/agentScope';
 import {
   buildNestedRepoBriefNote,
   formatNestedRepoSkipWarning,
@@ -247,6 +247,7 @@ export async function delegateTask(
   if (parent && (!parent.workspaceId || parent.workspaceId !== workspaceId)) {
     throw new Error('子代理必须与父会话位于同一工作区');
   }
+  assertCurrentMutation();
   return admitDelegate(ctx, { ...input, workspaceId }, prepared => launchAdmittedDelegate(ctx, workspaceId, prepared));
 }
 
@@ -331,6 +332,7 @@ async function delegateTaskWithSource(ctx: AppContext, input: DelegateTaskInput)
   const taskName = input.name?.trim() || deriveDisplayName(task || input.attachments?.[0]?.name || '');
   const name = character ? subagentSessionName(character.id, taskName) : taskName;
 
+  assertCurrentMutation();
   if (!input.skipConcurrencyQueue && !reserveDelegateSlot(ctx, workspaceId, input)) {
     const q = enqueueDelegate(ctx, workspaceId, { ...input, capturedRoute: plan, characterId: character?.id, name, rootId: target.sourceRoot.rootId, cwd, capturedSource: target.sourceRoot, rootsRevision: undefined, skipConcurrencyQueue: true });
     return {
@@ -420,6 +422,7 @@ async function delegateTaskWithSource(ctx: AppContext, input: DelegateTaskInput)
 
   let reusedSession = false;
   const decideIsolateAndCreate = async (): Promise<{ session: SessionMeta; isolate: boolean }> => {
+    assertCurrentMutation();
     input.queueControl?.assertCurrent();
     const existing = input.creationKey ? ctx.sessions.listByWorkspace(workspaceId).find(session => session.meta?.creationKey === input.creationKey) : undefined;
     if (existing) {
@@ -435,6 +438,7 @@ async function delegateTaskWithSource(ctx: AppContext, input: DelegateTaskInput)
         if ('targetRef' in plan.requested) await validateWorkerReference(ctx, target, plan.requested.targetRef);
         await validateWorkerConfig(ctx, target, attempt.config, true);
         const assertCurrent = () => {
+          assertCurrentMutation();
           input.queueControl!.assertCurrent();
           assertWorkerRouteCurrent(ctx, target, plan);
         };
@@ -484,11 +488,13 @@ async function delegateTaskWithSource(ctx: AppContext, input: DelegateTaskInput)
       runtime,
       cwd,
       ...(cliLaunchOptions ? { cliLaunchOptions } : {}),
-      ...(routing ? { workerRouting: routing, assertRoutingCurrent: () => {
+      ...(routing ? { workerRouting: routing } : {}),
+      assertRoutingCurrent() {
+        assertCurrentMutation();
         if (input.isCancelled?.()) throw new WorkerOptionError('Worker task was cancelled before launch.');
-        assertWorkerRouteCurrent(ctx, target, routing.plan);
+        if (routing) assertWorkerRouteCurrent(ctx, target, routing.plan);
         assertCallerPermissions?.();
-      } } : {}),
+      },
       workspaceId,
       rootId: target.sourceRoot.rootId,
       capturedSource: target.sourceRoot,
@@ -621,11 +627,6 @@ async function delegateTaskWithSource(ctx: AppContext, input: DelegateTaskInput)
   );
   const { session, isolate } = await staged;
   const isGuiRuntime = ctx.sessions.isChatRuntime(session.runtime);
-  ctx.sessions.ensureStatusToken(session.id);
-  if (!reusedSession) ctx.sessions.clearDonePhase(session.id);
-  // 派活身份：调度经 sessions.create 拉起的会话置编排标记（UI「＋新建任务」/ext-tool
-  // 同走此管线但无调度上下文，不置）。延迟 drain 的排队项由 delegateQueue 重包上下文。
-  if (isSchedulerInvocation()) ctx.sessions.setOrchestrated(session.id, true);
 
   let inject: DelegateTaskResult['inject'];
   let status: 'started' | 'starting' = plan ? 'starting' : 'started';
@@ -633,30 +634,39 @@ async function delegateTaskWithSource(ctx: AppContext, input: DelegateTaskInput)
   const dormant = reusedSession && !completed && (isGuiRuntime ? !ctx.agentSessions?.isOpen(session.id) : !ctx.pty.isRunning(session.id));
   const releaseWake = reusedSession ? holdMailboxWake(ctx, session.id, workspaceId) : undefined;
   try {
+    assertCurrentMutation();
     if (input.isCancelled?.()) throw new Error('Worker task was cancelled before assignment.');
+    // Keep post-registration failures inside the sessionId-bearing error boundary.
+    const principal = currentPrincipal();
+    ctx.sessions.ensureStatusToken(session.id);
+    if (!reusedSession) ctx.sessions.clearDonePhase(session.id);
+    if (principal.kind === 'scheduler') ctx.sessions.setOrchestrated(session.id, true);
     const legacy = task && isGuiRuntime && reusedSession ? resumeLegacyGuiAssignment(ctx, session, workspaceId) : undefined;
     if (hasTask && isGuiRuntime && !legacy) {
       const messageId = workerTaskMessageId(session.id);
       const submit = async (): Promise<DelegateTaskResult['inject']> => {
+        assertCurrentMutation();
         if (input.isCancelled?.()) throw new Error('Worker task was cancelled before assignment.');
         if (completed) return;
         const host = ctx.agentSessions;
         if (!host) throw new Error('GUI Worker host is unavailable.');
         if (dormant && !host.isOpen(session.id)) await ctx.sessions.respawn(session.id);
-        const callerId = currentAgentSessionId();
+        assertCurrentMutation();
+        const callerId = principal.kind === 'worker' ? principal.sessionId : undefined;
         const caller = callerId ? ctx.sessions.get(callerId) : parent;
         const prepared = input.attachments?.length
           ? await prepareGuiInput(ctx, session, task, input.attachments)
           : { text: task, images: undefined };
         const message = buildWorkerTaskMessage(prepared.text);
         const workflowAssistantMessageId = session.meta?.workflowAssistantMessageId;
+        assertCurrentMutation();
         input.queueControl?.submitting('gui');
         const sent = await host.send(session.id, message, prepared.images, {
           messageId, steerOnBusy: false, workerTask: true,
           ...(workflowAssistantMessageId ? { workflowAssistantMessageId, requireIdle: true } : {}),
           ...(!input.desktopUserInstruction ? {
             fromInject: true,
-            source: isSchedulerInvocation() ? 'scheduler' as const : 'agent' as const,
+            source: principal.kind === 'scheduler' ? 'scheduler' as const : 'agent' as const,
             ...(caller ? { sourceAgent: { sessionId: caller.id, name: caller.name, characterId: caller.subagentCharacterId } } : {})
           } : {})
         }).catch(error => {
@@ -676,6 +686,7 @@ async function delegateTaskWithSource(ctx: AppContext, input: DelegateTaskInput)
     } else if (hasTask && !isGuiRuntime && (!reusedSession || input.queueControl)) {
       if (reusedSession && input.queueControl) {
         cliBrief = await buildCliBrief(session.id);
+        assertCurrentMutation();
         await ctx.sessions.resumePendingDelegate(session.id, cliBrief, input.queueControl);
       }
       inject = { mode: 'cli-prompt', briefChars: cliBrief!.length };
@@ -683,15 +694,21 @@ async function delegateTaskWithSource(ctx: AppContext, input: DelegateTaskInput)
       input.queueControl.delivered();
       inject = { mode: 'mailbox', briefChars: legacy.textChars, messageId: legacy.messageId };
     } else if (hasTask && !(input.desktopUserInstruction && !isGuiRuntime && (completed || ctx.pty.isRunning(session.id)))) {
-      const mail = legacy ?? await sendSessionMail(ctx, { sessionId: session.id, text: await buildCliBrief(session.id), idempotencyKey: INITIAL_ASSIGNMENT_KEY, reuseExisting: true });
+      const brief = legacy ? '' : await buildCliBrief(session.id);
+      assertCurrentMutation();
+      const mail = legacy ?? await sendSessionMail(ctx, { sessionId: session.id, text: brief, idempotencyKey: INITIAL_ASSIGNMENT_KEY, reuseExisting: true });
       inject = { mode: 'mailbox', briefChars: mail.textChars, messageId: mail.messageId };
       if (dormant && !mail.initialAssignmentPending) {
         // A prior wake/read receipt is historical. A fresh host notice resumes unfinished
         // work without altering either receipt or duplicating the original assignment.
+        assertCurrentMutation();
         await sendSessionMail(ctx, { sessionId: session.id,
           text: `宿主已恢复工作流。请核对原任务信 ${mail.messageId} 与现有上下文：未完成时继续，已完成则保留结果，勿重复执行。`,
           idempotencyKey: `assignment-recovery:${recoveryEpoch}:${session.runtimeStartedAt ?? 'cold'}` });
-        if (!isGuiRuntime && !ctx.pty.isRunning(session.id)) await ctx.sessions.respawn(session.id);
+        if (!isGuiRuntime && !ctx.pty.isRunning(session.id)) {
+          assertCurrentMutation();
+          await ctx.sessions.respawn(session.id);
+        }
       }
     }
     if (!completed && !isGuiRuntime) {

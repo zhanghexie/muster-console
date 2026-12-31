@@ -1,4 +1,6 @@
-import { runAsAgentWorkspace, runOutsideAgentScope } from '../agent/agentScope';
+import { runAsAgentWorkspace, runAsHostTool, runAsWorkerTool, runOutsideAgentScope, type ExecutionContext } from '../agent/agentScope';
+import { captureWorkerSession } from '../agent/workerExecution';
+import { workerRequestAuthority } from '../tasks/deliveryAuthority';
 import { runAsNonUserTurn } from '../agent/turnScope';
 import { buildBgTaskTools } from '../agentSession/tools/backgroundTasks';
 import { buildNodeReplTools } from '../agentSession/tools/nodeRepl';
@@ -44,20 +46,24 @@ export async function executeExtensionHostTool(ctx: AppContext, context: Extensi
   const args = prepareExtensionHostToolCall(context, name, raw, resolveSession);
   const assertCurrent = () => { signal.throwIfAborted(); context.assertCurrent(); };
   return runOutsideAgentScope(() => runAsNonUserTurn(() => runAsAgentWorkspace(context.workspaceId, async () => {
+    const options = { workspaceId: context.workspaceId, signal, assertCurrent, cause: { kind: 'extension' as const } };
     const usesWorkerIdentity = (name === 'host.mail.send' && !!context.sessionId) || (name === 'host.sessions.create' && args.asSubagent === true);
     if (isBuiltinExtensionHostTool(name) && !usesWorkerIdentity) {
       const target = resolveExtensionHostToolTarget(name, args);
       assertCurrent();
-      if (target.name === 'tasks.render') return browserHost['tasks.render'](ctx, target.args, { signal });
-      return unpack(await executeTool(ctx, target.name, JSON.stringify(target.args), { signal, assertCurrent }));
+      return runAsHostTool(options, async execution => {
+        if (target.name === 'tasks.render') return browserHost['tasks.render'](ctx, target.args, { signal });
+        return unpack(await executeTool(ctx, target.name, JSON.stringify(target.args), { execution }));
+      });
     }
 
     workerCatalog ??= extensionWorkerProjectedCatalog();
     const sessionId = context.sessionId;
-    const caller = sessionId ? ctx.sessions.peek(sessionId) : undefined;
+    const binding = sessionId && captureWorkerSession(ctx, sessionId);
+    const deliveryAuthority = sessionId ? workerRequestAuthority(ctx, ctx.sessions.peek(sessionId)) : undefined;
     const current = () => {
       assertCurrent();
-      if (sessionId && (!caller || ctx.sessions.peek(sessionId) !== caller || caller.archived || caller.workspaceId !== context.workspaceId)) {
+      if (binding && (!binding.isCurrent() || binding.workspaceId !== context.workspaceId)) {
         throw new Error('Extension Agent session is no longer available');
       }
       return true;
@@ -157,17 +163,20 @@ export async function executeExtensionHostTool(ctx: AppContext, context: Extensi
         if (!response.confirmed) throw new Error('User denied the extension host tool call');
       }
       validate();
-      return async () => {
+      const dispatch = async (execution: ExecutionContext) => {
         validate();
         if (special) return special.execute(bound, { sessionId: requireSession(), cwd: context.sourceRoot, signal });
         const toolArgs = sessionId ? bindWorkerToolArgs(ctx, target, bound, sessionId) : bound;
         if (!sessionId && target.startsWith('browser.')) toolArgs.__browserOwner = { workspaceId: context.workspaceId };
         if (run && target === source) {
           delete toolArgs.__actorSessionId;
-          return unpack(await executeTool(ctx, target, JSON.stringify({ action: run.action, params: toolArgs }), { signal, callingSessionId: sessionId, assertCurrent: validate }));
+          return unpack(await executeTool(ctx, target, JSON.stringify({ action: run.action, params: toolArgs }), { execution, assertCurrent: validate }));
         }
-        return unpack(await executeTool(ctx, target, JSON.stringify(toolArgs), { signal, callingSessionId: sessionId, assertCurrent: validate }));
+        return unpack(await executeTool(ctx, target, JSON.stringify(toolArgs), { execution, assertCurrent: validate }));
       };
+      return () => binding
+        ? runAsWorkerTool({ ...binding, ...options, deliveryAuthority, assertCurrent: validate }, dispatch)
+        : runAsHostTool({ ...options, assertCurrent: validate }, dispatch);
     }
 
     return executeProjectedHostCall(workerCatalog, { kind: 'worker', sessionId: sessionId ?? '' }, name, args, update?.target, {

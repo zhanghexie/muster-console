@@ -3,10 +3,12 @@ import type { AppContext } from '../context';
 import type { DelegateTaskInput, DelegateTaskResult } from './delegate';
 import { countActiveCodingWorkers, isActiveCodingWorker, resolveMaxConcurrentWorkers, shouldQueueByCount } from '../../shared/sessionQuery';
 import { readWorkspaceFile } from '../metaAgent/workspaceFile';
-import { currentAgentSessionId, isSchedulerInvocation, runAsAgentSession, runAsAgentWorkspace, runAsSchedulerTool, runOutsideAgentScope } from '../agent/agentScope';
+import { assertCurrentMutation, runAsHostTool, runAsWorkerTool, runAsSchedulerTool, runOutsideAgentScope } from '../agent/agentScope';
+import { captureWorkerSession } from '../agent/workerExecution';
+import { authorizedDelegateOrigin, DelegateBindingError } from './delegateProtection';
 import type { DelegateRecovery } from './delegateRecovery';
 import type { DelegateRecord } from './delegateStore';
-import { delegateCreationKey, delegateRequest } from './delegateIdentity';
+import { delegateCreationKey, delegatePrincipal, delegateRequest, type DelegatePrincipal } from './delegateIdentity';
 import { bindDelegateProblems } from './delegateProblems';
 import { measureQueue } from './deliveryDiagnostics';
 import { assertNewDelegation } from './deliveryAdmission';
@@ -22,14 +24,12 @@ export type QueuedDelegateItem = {
   workspaceId: string;
   enqueuedAt: number;
   name?: string;
-  /** 入队时捕获的派活身份：drain 在游离 promise 链外执行，ALS 传不过去，
-   *  凭此旗标重包 runAsSchedulerTool，让 delegateTask 内的编排打标照常生效 */
-  orchestrated: boolean;
+  /** Persistent entries load the owner from the validated claim. No live grants survive enqueue. */
+  principal?: DelegatePrincipal;
   /** 已尝试次数：drain 失败重试的封顶依据，防止确定性失败项每次槽位释放都重来 */
   attempts: number;
   /** run 已请求取消（r1-W3）：在途（launching）项标记后，创建失败不再回插重试，直接 dropped 结算 */
   cancelRequested?: boolean;
-  callerSessionId?: string;
   recovery?: DelegateRecovery;
   /** Retry the receipt alone when SQLite could not record an already settled launch. */
   settlement?: { name?: string; sessionId?: string; deliveryUncertain?: boolean; queueSafeToRetry?: boolean };
@@ -234,6 +234,7 @@ export function enqueueDelegate(
   workspaceId: string,
   input: DelegateTaskInput
 ): { queueId: string; queueRevision?: number; requestId?: string; position: number; maxConcurrentWorkers: number; activeWorkers: number } {
+  assertCurrentMutation();
   if (typeof input.isolate !== 'boolean') throw new Error('isolate 必须显式为 true 或 false，才能入队。');
   if (input.isolationGroups) {
     const selection = captureWorktreeSelectionSources(ctx.config.get(), { ...input, workspaceId, isolationGroups: input.isolationGroups });
@@ -275,8 +276,7 @@ export function enqueueDelegate(
     workspaceId,
     enqueuedAt: row?.enqueuedAt ?? Date.now(),
     name: input.name,
-    orchestrated: row ? row.owner === 'scheduler' : isSchedulerInvocation(),
-    callerSessionId: row?.callerSessionId ?? currentAgentSessionId(),
+    principal: recovery ? undefined : delegatePrincipal({ ...input, workspaceId }),
     recovery,
     attempts: 0,
     input: capturedInput,
@@ -307,10 +307,10 @@ export function attachDelegateQueue(recovery: DelegateRecovery) {
       const { row, input } = recovery.restore(item);
       measureQueue(row);
       if (!input) continue;
-      const { queueId, workspaceId, enqueuedAt, attempts, callerSessionId } = row;
+      const { queueId, workspaceId, enqueuedAt, attempts } = row;
       const list = queues.get(workspaceId) ?? [];
-      list.push({ queueId, workspaceId, enqueuedAt, attempts, callerSessionId, name: input.name, ctx, recovery,
-        input: { ...input, task: '', select: false }, orchestrated: row.owner === 'scheduler' });
+      list.push({ queueId, workspaceId, enqueuedAt, attempts, name: input.name, ctx, recovery,
+        input: { ...input, task: '', select: false } });
       queues.set(workspaceId, list);
     } catch (error) {
       measureQueue(item, true);
@@ -490,6 +490,24 @@ function emitDrained(queueId: string, workspaceId: string, outcome: DelegateDrai
   }
 }
 
+function runQueuedDelegate<T>(item: QueuedDelegateItem, principal: DelegatePrincipal, run: () => Promise<T>): Promise<T> {
+  const { workspaceId, ctx } = item;
+  const cause = { kind: 'queue' as const, id: item.queueId };
+  if (principal.owner === 'worker') {
+    if (!principal.callerSessionId) throw new DelegateBindingError();
+    const binding = captureWorkerSession(ctx, principal.callerSessionId);
+    if (binding.workspaceId !== workspaceId || !binding.isCurrent()) throw new DelegateBindingError();
+    return runAsWorkerTool({ ...binding, cause }, run);
+  }
+  if (principal.callerSessionId) throw new DelegateBindingError();
+  if (principal.owner === 'scheduler') {
+    return runAsSchedulerTool(run, { workspaceId, cause, origin: principal, assertCurrent() {
+      if (!authorizedDelegateOrigin(ctx, principal)) throw new DelegateBindingError();
+    } });
+  }
+  return runAsHostTool({ workspaceId, cause }, run);
+}
+
 async function drainWorkspace(workspaceId: string): Promise<void> {
   const runner = runDelegate;
   if (!runner) return;
@@ -509,13 +527,12 @@ async function drainWorkspace(workspaceId: string): Promise<void> {
       if (head.settlement) throw head.settlement;
       const claim = recovery?.claim(head.queueId);
       if (recovery && !claim) continue;
-      const run = async () => {
-        if (claim) await recovery!.validate(claim.input, claim.control);
-        return runner(head.ctx, { ...claim?.input ?? head.input, select: head.input.select, skipConcurrencyQueue: true,
-          queueControl: claim?.control, isCancelled: () => head.cancelRequested === true });
-      };
-      const result = await runAsAgentWorkspace(workspaceId, () => head.callerSessionId ? runAsAgentSession(head.callerSessionId, run)
-        : head.orchestrated ? runAsSchedulerTool(run) : run());
+      if (claim) await recovery!.validate(claim.input, claim.control);
+      const principal = claim?.input.queueRequest?.principal ?? head.principal;
+      if (!principal) throw new DelegateBindingError();
+      const run = () => runner(head.ctx, { ...claim?.input ?? head.input, select: head.input.select, skipConcurrencyQueue: true,
+        queueControl: claim?.control, isCancelled: () => head.cancelRequested === true });
+      const result = await runQueuedDelegate(head, principal, run);
       if (recovery?.pending.has(head.queueId)) throw new Error('Worker returned without a committed delivery receipt.');
       emitDrained(head.queueId, workspaceId, { ok: true, result });
     } catch (err) {

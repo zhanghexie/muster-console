@@ -1,13 +1,12 @@
 /** Native Catalog execution: canonical routing, argument validation and business dispatch. */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { createSharedCompiler } from './helpers/shared-compile.mjs';
+import { createFixtureDirectory, createSharedCompiler } from './helpers/shared-compile.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'catalog-executor-'));
+const tmp = createFixtureDirectory(root, 'catalog-executor-');
 const compile = createSharedCompiler(root, tmp);
 try {
   const entry = compile('main/capabilities/executor.ts');
@@ -18,7 +17,10 @@ try {
     const body = exports.split(',').map((name) => `export const ${name.trim()} = {};`).join('\n');
     fs.writeFileSync(path.join(tmp, `main/capabilities/hosts/${filename}.mjs`), body);
   }
-  const { executeTool, serializeModelToolResult, serializeResult } = await import(pathToFileURL(entry).href);
+  const { runAsAgentWorkspace, runAsHostTool, runAsSchedulerTool, runOutsideAgentScope } = await import(pathToFileURL(compile('main/agent/agentScope.ts')));
+  const { runWithDeliveryOrigin } = await import(pathToFileURL(compile('main/agent/orchestrator/deliveryOrigin.ts')));
+  const executeTool = (ctx, name, json) => runAsHostTool({}, execution => executeBoundTool(ctx, name, json, { execution }));
+  const { executeTool: executeBoundTool, serializeModelToolResult, serializeResult } = await import(pathToFileURL(entry).href);
   const confirmations = [], effects = [];
   const ctx = {
     effects, resolveBubbleWorkspaceId: () => 'ws', isOrchestratorBusy: () => true,
@@ -27,6 +29,31 @@ try {
     ui: {confirm: async (...args) => {confirmations.push(args);return false;}}
   };
   const args = JSON.stringify({automationId:'a',enabled:false});
+  const dispatch = options => executeBoundTool(ctx, 'automations.setEnabled', args, options);
+  assert.equal((await dispatch({ callingSessionId: 'forged' })).ok, false);
+  let replay;
+  await runAsHostTool({}, async execution => {
+    assert.equal((await dispatch({ execution: { ...execution } })).ok, false, 'a copy cannot replace the live grant');
+    await runOutsideAgentScope(() => runAsHostTool({}, async () => {
+      assert.equal((await dispatch({ execution })).ok, false, 'a still-live grant cannot be moved into another call');
+    }));
+    // Inherit the original ALS frame, then release the callback only after this invocation ends.
+    const gate = Promise.withResolvers();
+    const late = gate.promise.then(() => dispatch({ execution }));
+    replay = () => { gate.resolve(); return late; };
+  });
+  assert.equal((await replay()).ok, false, 'an inherited grant expires even if its async callback outlives the call');
+  assert.deepEqual(effects, [], 'no invalid caller reaches a business side effect');
+  const owner = { schedulerSession: { sessionId: 'branch-a' } };
+  const readTasks = replace => runWithDeliveryOrigin(owner, 'ws', 'read', undefined, false, () =>
+    runAsSchedulerTool(execution => executeBoundTool({ ...ctx, tasks: { list() {
+      if (replace) queueMicrotask(() => { owner.schedulerSession = { sessionId: 'branch-b' }; });
+      return [{ name: 'private read' }];
+    } } }, 'automations.list', '{}', { execution }), { workspaceId: 'ws' }));
+  assert.deepEqual((await readTasks(false)).result.automations, [{ name: 'private read' }]);
+  const lateRead = await readTasks(true);
+  assert.equal(lateRead.ok, false, 'a read may finish after its originating branch has been replaced');
+  assert.equal(lateRead.result, undefined, 'do not forward the retired branch’s payload');
   const result = await executeTool(ctx,'automations.setEnabled',args);
   assert.equal(result.ok,true);
   assert.deepEqual(effects,[['a',false]]);
@@ -42,19 +69,21 @@ try {
   assert.equal((await executeTool(ctx,'automations.update',update)).ok,true);
   assert.deepEqual(effects.at(-1),['a',{prompt:'new instructions'}]);
   const beforeCancellation = effects.length;
-  const aborted = new AbortController(); aborted.abort();
-  const cancelled = await executeTool(ctx, 'automations.update', update, { signal: aborted.signal });
+  const aborted = new AbortController();
+  const cancelled = await runAsHostTool({ signal: aborted.signal }, execution => {
+    aborted.abort();
+    return executeBoundTool(ctx, 'automations.update', update, { execution });
+  });
   assert.equal(cancelled.cancelled, true);
   assert.equal(effects.length, beforeCancellation, 'cancelled calls never reach the business handler');
   assert.equal(confirmations.length,0,'ordinary task changes do not introduce a generic confirmation dialog');
-  const { runAsAgentWorkspace, runAsSchedulerTool } = await import(pathToFileURL(compile('main/agent/agentScope.ts')));
   const workspace = { id: 'ws', name: 'Workspace', path: tmp, controlRoot: tmp, defaultRootId: 'root', rootsRevision: 1,
     roots: [{ id: 'root', path: tmp }] };
   const setupNotices = [];
   const desktopCtx = { ...ctx, config: { get: () => ({ activeWorkspaceId: 'ws', workspaces: [workspace] }) },
     ui: { ...ctx.ui, showDesktopSetup: issue => setupNotices.push(issue) } };
   const runDesktop = (context, params) => runAsAgentWorkspace('ws', () => runAsSchedulerTool(
-    () => executeTool(context, 'desktop.run', JSON.stringify(params))));
+    execution => executeBoundTool(context, 'desktop.run', JSON.stringify(params), { execution })));
   const unavailable = { action: 'look', params: { surfaceId: 'display', ...(process.platform === 'win32' ? { mode: 'semantic', windowId: 'window' } : {}) } };
   const failedLook = await runDesktop(desktopCtx, unavailable);
   assert.equal(failedLook.ok, false, 'unsupported screenshot must fail at the public envelope');
@@ -103,7 +132,7 @@ try {
   }
   console.log('catalog-executor: ok');
 } finally {
-  assert.equal(path.dirname(path.resolve(tmp)),path.resolve(os.tmpdir()));
+  assert.equal(path.dirname(tmp), path.resolve(root, '.tmp'));
   assert.ok(path.basename(tmp).startsWith('catalog-executor-'));
   fs.rmSync(tmp,{recursive:true,force:true});
 }

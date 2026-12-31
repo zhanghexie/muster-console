@@ -143,7 +143,10 @@ try{
   const target={...records.worker[0],id:'host-cutover-target',status:'pending'};
   records.worker.push(...Array.from({length:20},(_,index)=>({...records.worker[0],id:`worker-other-${index}`})),target);
   const taskQueries=[];svc.queryKnowledge=async(root,query)=>{taskQueries.push({root,query});return [];};
-  await api.runAsAgentWorkspace('w',()=>api.memoryHost['memory.search'](context,{query:'订阅',workspaceId:'other-workspace',namespace:'profile'}));
+  const search=()=>api.memoryHost['memory.search'](context,{query:'订阅',workspaceId:'other-workspace',namespace:'profile'});
+  await assert.rejects(api.runAsAgentWorkspace('w',search),/宿主绑定/);
+  assert.equal(taskQueries.length,0,'workspace alone never authorizes memory retrieval');
+  await asWorker(search);
   assert.equal(taskQueries.at(-1).root,directory);assert.equal(taskQueries.at(-3).query.namespace,'worker','ordinary work agents cannot choose the curator comparison scope or another workspace');
   await api.runAsAgentWorkspace('w',()=>api.runAsSchedulerTool(()=>api.memoryHost['memory.search'](context,{query:'订阅',workspaceId:'other-workspace',namespace:'worker'})));
   assert.equal(taskQueries.at(-3).query.namespace,'scheduler','scheduler reads keep their host-selected namespace');
@@ -152,7 +155,7 @@ try{
   await assert.rejects(api.memoryHost['memory.journal'](context,{topic:'x',status:'已完成',problem:'x',points:['y'],workspaceId:'w'}),/宿主绑定/);
   const journalReceipt=await api.runAsAgentWorkspace('w',()=>api.runAsAgentSession('s',()=>api.memoryHost['memory.journal'](context,{topic:'工具日志',status:'已完成',problem:'记日志',points:['已保存'],workspaceId:'other'})));
   assert.equal(journalReceipt.saved,true);
-  const journalHits=await api.runAsAgentWorkspace('w',()=>api.memoryHost['memory.search'](context,{query:'工具日志',mode:'journal'}));
+  const journalHits=await api.runAsAgentSession('s',()=>api.memoryHost['memory.search'](context,{query:'工具日志',mode:'journal'}));
   assert.equal(journalHits.hits[0].topic,'工具日志');
   current.options.commit(cli,{candidateId:cli.id,decision:'save',sourceQuote:'',reason:'保留可复核的推断',
     draft:{kind:'user_profile',summary:'可能负责管理数据导入',applicability:['导入任务']}},()=>{});

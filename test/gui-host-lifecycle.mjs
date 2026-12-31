@@ -293,6 +293,7 @@ function makeCtx(tmp, extraConfig = {}) {
     sessions: {
       get: (id) => sessionsDb.get(id),
       peek: (id) => sessionsDb.get(id),
+      sessionScopeToken: (id) => sessionsDb.get(id),
       isChatRuntime: () => true,
       async updateConfigurePermissions(id, enabled, validate, commit, restore) {
         validate();
@@ -1641,18 +1642,74 @@ async function testApprovalAnchorAndErrorSettle() {
   );
 }
 
+async function testWorkerSessionGeneration() {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gui-host-generation-'));
+  const { driver, state } = makeFakeDriver();
+  const { host, ctx } = makeHost(tmp);
+  let token = {};
+  ctx.sessions.sessionScopeToken = () => token;
+  host.registerDriver(driver);
+  const row = session('restored');
+  openExecution(host, row);
+  await host.send(row.id, 'held during connect');
+  await waitUntil('first connect', () => state.connects === 1);
+  token = {};
+  state.resolveConnect();
+  await waitUntil('first connection settles', () => state.closes || state.sends.length);
+  assert.equal(state.sends.length, 0, 'a connection started before archive cannot submit a prompt after restore');
+  assert.equal(state.inputs[0].getTurnId(), undefined);
+  await waitUntil('stale turn finishes', () => !host.isBusy(row.id));
+
+  await host.send(row.id, 'after restore');
+  await waitUntil('second connect', () => state.connects === 2);
+  state.resolveConnect();
+  await waitUntil('second turn', () => state.sends.length === 1);
+  const old = state.inputs[1];
+  assert.ok(old.getTurnId());
+  state.queue.push({ type: 'turn-complete' });
+  await waitUntil('second turn settles', () => !host.isBusy(row.id));
+  assert.equal(old.getTurnId(), undefined);
+  token = {};
+  await host.send(row.id, 'after another restore');
+  await waitUntil('fresh connection', () => state.connects === 3);
+  state.resolveConnect();
+  await waitUntil('new active turn', () => state.sends.length === 2);
+  assert.ok(state.inputs[2].getTurnId());
+  assert.equal(old.getTurnId(), undefined, 'the retired connection cannot see its successor');
+  const lateQuestion = old.requestUserQuestion({ questions: [{ id: 'late', question: 'Retired?', options: [] }] });
+  assert.ok(!host.entries.get(row.id).activeUserQuestion, 'a retired driver must not open a card in the current turn');
+  assert.deepEqual(await lateQuestion, { kind: 'aborted' });
+  assert.equal((await old.requestApproval({ toolCallId: 'late', toolName: 'read', input: {} })).approved, false);
+  await host.abort(row.id);
+  assert.equal(state.inputs[2].getTurnId(), undefined);
+}
+
 async function testQueueDispatch() {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gui-host-'));
   const { driver, state } = makeFakeDriver();
+  const scope = require(path.join(root, 'src/main/agent/agentScope.ts'));
+  const memory = require(path.join(root, 'src/main/agent/turnScope.ts'));
+  const seen = [];
+  const connect = driver.connect;
+  driver.connect = async input => {
+    const conn = await connect(input);
+    const send = conn.send;
+    conn.send = (...args) => {
+      seen.push([scope.isSchedulerInvocation(), scope.currentAgentSessionId(), memory.currentTurnUserText()]);
+      return send(...args);
+    };
+    return conn;
+  };
   const { host, ctx } = makeHost(tmp);
   host.registerDriver(driver);
   openExecution(host, session('s1'));
   ctx.__sessionsDb.set('s1', session('s1'));
   // 第一轮：连接挂起中再排一条（busy 入队）
-  const p1 = host.send('s1', '第一条');
+  const p1 = scope.runAsSchedulerTool(() => memory.runWithTurnUserText('scheduler evidence', () => host.send('s1', '第一条')));
   await sleep(20);
   const sourceAgent = { sessionId: 'child-pixel', name: '像素 · 按钮布局', characterId: 'pixel' };
-  const queued = await host.send('s1', '第二条', undefined, { fromInject: true, source: 'agent', sourceAgent });
+  const queued = await scope.runAsAgentSession('child-pixel', () =>
+    host.send('s1', '第二条', undefined, { fromInject: true, source: 'agent', sourceAgent }));
   assert.equal(queued.ok, true);
   assert.equal(queued.queued, true, 'busy 中入队');
   assert.deepEqual(host.getHistory('s1').messages.find(m => m.source === 'agent')?.sourceAgent, sourceAgent, '忙时汇报立即保留职业身份');
@@ -1663,6 +1720,8 @@ async function testQueueDispatch() {
   state.queue.push({ type: 'turn-complete' });
   await sleep(60);
   assert.equal(state.sends.length, 2, '队列消息在回合结束后派发');
+  assert.deepEqual(seen, [[false, undefined, undefined], [false, undefined, undefined]],
+    'ordinary and queued dispatch must not run as the scheduler or the sending child');
   const hist = host.getHistory('s1');
   assert.deepEqual(hist.messages.find(m => m.source === 'agent')?.sourceAgent, sourceAgent, '出队后职业身份不能丢失');
   assert.equal(
@@ -5032,6 +5091,7 @@ const tests = [
   ['connecting 期 close 回收', testCloseDuringConnecting],
   ['审批锚点 + error 收口终态化', testApprovalAnchorAndErrorSettle],
   ['队列派发与 queued 清除', testQueueDispatch],
+  ['归档恢复使连接身份失效', testWorkerSessionGeneration],
   ['中断后发送保留队列并摘掉原条目', testAbortHoldQueueForSteerFallback],
   ['GuiSessionStore：损坏 JSON 降级为空', testStoreCorruptJson],
   ['busy 续发 steer vs queue', testSteerVsQueue],

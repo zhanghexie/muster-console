@@ -2,6 +2,7 @@
 import path from 'node:path';
 import { semanticOperationsFor, type SemanticOperations } from '../runtimeKernel/semanticOperations';
 import { createHash, randomUUID } from 'node:crypto';
+import type { RemoteSchedulerBinding } from '../../shared/turnGate';
 import type { AppContext } from '../context';
 import { runOutsideAgentScope } from '../agent/agentScope';
 import { agentMessagesFilePath, listAgentMessageWorkspaceIds, mailboxEntries, recordAgentMessageWakeFailureInStore, updateAgentMessageWakeInStore } from '../metaAgent/messageStore';
@@ -97,10 +98,28 @@ export class MailboxWakes {
     this.rerun.add(key);
   }
 
+  /** Only a live assignment owned by the receiving scheduler can bind a wake.
+   * An arbitrary sender, a workspace hint or a scope on its own cannot. */
+  private schedulerBinding(recipient: string, message: AgentMessageLedgerEntry): RemoteSchedulerBinding | false | undefined {
+    const scope = message.meta?.deliveryScope;
+    if (!recipient.startsWith('orchestrator:') || !scope || scope === 'local') return;
+    // Only a versioned completion notice can speak on behalf of a Worker.
+    if (message.from === 'host' && !message.meta?.deliveryRound) return false;
+    const workerId = message.from === 'host' ? message.meta?.deliveryWorkerId ?? legacyNoticeWorker(message.text) : message.from;
+    const row = workerId && (this.ctx.sessions.peek?.(workerId) ?? this.ctx.sessions.get(workerId));
+    const delivery = row && versionedDelivery(row);
+    if (!row || row.archived || !row.workspaceId || recipient !== 'orchestrator:' + row.workspaceId ||
+        !delivery || !delivery.origin.remote || scope !== delivery.origin.remoteScope || !delivery.origin.schedulerSessionId) return false;
+    const branch = this.ctx.orchestrator?.buckets?.get(row.workspaceId)?.schedulerSession?.sessionId;
+    if (branch && branch !== delivery.origin.schedulerSessionId) return false;
+    return { remoteScope: scope, schedulerSessionId: delivery.origin.schedulerSessionId };
+  }
+
   /** Re-evaluate at native admission too. A stored but superseded letter remains readable. */
   private currentDeliveryMail(recipient: string, message: AgentMessageLedgerEntry): boolean {
     const scope = message.meta?.deliveryScope;
-    if (scope && scope !== 'local' && !this.ctx.isRemoteDeliveryAuthorized?.(scope)) return false;
+    if (scope && scope !== 'local' && (!this.ctx.isRemoteDeliveryAuthorized?.(scope) ||
+        this.schedulerBinding(recipient, message) === false)) return false;
     if (!message.meta?.deliveryRound) return true;
     if (recipient.startsWith('orchestrator:')) {
       const automated = message.from === 'host';
@@ -276,7 +295,19 @@ export class MailboxWakes {
   }, batch: AgentMessageLedgerEntry[], interrupt: boolean): Promise<void> {
     const { recipient, workspaceId, root, journal, eligible, pending } = scope;
     const target = this.ctx.sessions.get(recipient);
-    if (!batch.length || !batch.some(message => !message.meta?.digest)) return;
+    const first = batch.find(message => !message.meta?.digest);
+    if (!first) return;
+    // One wake has exactly one origin. The normal post-admission rescan handles
+    // other devices and local mail separately without duplicating receipts.
+    const binding = this.schedulerBinding(recipient, first);
+    if (binding === false) return;
+    if (recipient.startsWith('orchestrator:')) {
+      batch = batch.filter(message => {
+        const other = this.schedulerBinding(recipient, message);
+        return other !== false && other?.remoteScope === binding?.remoteScope &&
+          other?.schedulerSessionId === binding?.schedulerSessionId;
+      });
+    }
     if (recipient.startsWith('orchestrator:') && batch.every(message => message.meta?.subscriptionEvent)) {
       const workspace = this.ctx.workspaces.list().find(w => w.id === workspaceId)!;
       const timing = effectivePolicyTiming(getSubscriptionPolicyStore().load(controlRootFor(workspace)).policy);
@@ -390,7 +421,8 @@ export class MailboxWakes {
             () => eligible() && batch.every(m => this.currentDeliveryMail(recipient, m)) &&
               mailboxEntries(workspaceId, { recipient, pending: true }).some(m =>
                 reserved.has(m.id) && !m.read && !m.notifiedAt && !m.wakeUncertain),
-            { signal: this.admission.signal, ...(interrupt ? { intent: 'interrupt' as const, nativeOnly: true } : {}), ...(notification ? { notification } : {}) });
+            { signal: this.admission.signal, ...(binding ? { schedulerBinding: binding } : {}),
+              ...(interrupt ? { intent: 'interrupt' as const, nativeOnly: true } : {}), ...(notification ? { notification } : {}) });
         } catch (error) {
           transportRejected = true;
           throw error;

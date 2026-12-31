@@ -4,7 +4,7 @@ import { applyLocaleSetting } from '../../../src/shared/i18n';
 import { bindWorkerToolArgs } from '../../../src/main/capabilities/workerBinding';
 import { feedbackHost } from '../../../src/main/capabilities/hosts/feedback';
 import { FEEDBACK_TOOL_DEFS } from '../../../src/main/capabilities/catalog/feedback';
-import { runAsSchedulerTool } from '../../../src/main/agent/agentScope';
+import { runAsAgentSession, runAsSchedulerTool } from '../../../src/main/agent/agentScope';
 
 const handlers = vi.hoisted(() => new Map<string, (...args: any[]) => any>());
 vi.mock('../../../src/main/ipc/handle', () => ({ handle: (channel: string, fn: (...args: any[]) => any) => handlers.set(channel, fn) }));
@@ -28,10 +28,10 @@ it('binds the Worker source and history owner to its real session rather than a 
   const ctx = { feedback: { proposeChecked: propose, history }, sessions: { get: (id: string) => id === 'real' ? { workspaceId: 'ws', name: '真实工作会话' } : undefined },
     workspaces: { list: () => [{ id: 'ws', name: '工作区' }] }, resolveBubbleWorkspaceId: () => 'ws' } as unknown as AppContext;
   const args = bindWorkerToolArgs(ctx, 'feedback.propose', { items: [], checkId: 'check', __actorSessionId: 'forged' }, 'real');
-  await feedbackHost['feedback.propose'](ctx, args as { items: unknown; checkId: string; __actorSessionId?: string });
+  await runAsAgentSession('real', () => feedbackHost['feedback.propose'](ctx, args as { items: unknown; checkId: string }));
   expect(propose).toHaveBeenCalledWith([], '工作区 · 真实工作会话', 'worker:real', 'check');
   const historyArgs = bindWorkerToolArgs(ctx, 'feedback.history', { __actorSessionId: 'forged' }, 'real');
-  await feedbackHost['feedback.history'](ctx, historyArgs);
+  await runAsAgentSession('real', async () => feedbackHost['feedback.history'](ctx, { ...historyArgs, __actorSessionId: 'forged' }));
   expect(history).toHaveBeenCalledWith('worker:real', undefined);
 });
 

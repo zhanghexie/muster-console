@@ -14,7 +14,6 @@ import { servicesHost } from '../../../src/main/capabilities/hosts/services';
 import { sessionsHost } from '../../../src/main/capabilities/hosts/sessions';
 import { expertsHost } from '../../../src/main/capabilities/hosts/experts';
 import { EXPERT_FRIENDS_RUN_DOMAIN, EXPERT_TOOL_DEFS } from '../../../src/main/capabilities/catalog/experts';
-import { ACTOR_SESSION_ID_ARG } from '../../../src/main/capabilities/hosts/actors';
 import { runAsAgentSession, runAsAgentWorkspace, runAsSchedulerTool } from '../../../src/main/agent/agentScope';
 import { deliverAgentMessage, readAgentLedgerFor } from '../../../src/main/messages/deliver';
 import { requestMailboxWake } from '../../../src/main/messages/wake';
@@ -157,8 +156,8 @@ describe('Expert Friends host boundaries', () => {
     expect(vi.mocked(deliverAgentMessage).mock.calls.map(([, mail]) => [mail.from, mail.to, mail.text])).toEqual([
       ['orchestrator:alpha', expert.id, '检查工具栏'], ['orchestrator:alpha', expert.id, '也核对快捷键']
     ]);
-    await sessionsHost['sessions.message'](ctx, { to: 'scheduler', text: '验证通过', kind: 'answer',
-      replyTo: 'mail-one', [ACTOR_SESSION_ID_ARG]: expert.id });
+    await runAsAgentSession(expert.id, () => sessionsHost['sessions.message'](ctx, { to: 'scheduler', text: '验证通过', kind: 'answer',
+      replyTo: 'mail-one' }));
     expect(vi.mocked(deliverAgentMessage).mock.lastCall?.[1]).toMatchObject({
       from: expert.id, to: 'scheduler', replyToHandle: 'mail-one', text: '验证通过'
     });
@@ -234,9 +233,9 @@ describe('Expert Friends host boundaries', () => {
     });
     const transition = takeOverExpertWorker(ctx, getExpertFriend(ctx, 'alpha', expert.id), worker.id);
     await forwardStarted;
-    const lateReply = sessionsHost['sessions.message'](ctx, {
-      to: expert.id, text: '接管期间的更新', [ACTOR_SESSION_ID_ARG]: worker.id
-    });
+    const lateReply = runAsAgentSession(worker.id, () => sessionsHost['sessions.message'](ctx, {
+      to: expert.id, text: '接管期间的更新'
+    }));
     expect(deliverAgentMessage).toHaveBeenCalledTimes(1);
     finishForward();
     const [result, routedReply] = await Promise.all([transition, lateReply]);

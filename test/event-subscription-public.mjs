@@ -42,7 +42,8 @@ const log = new EventLog(userData);
 fixture.defer(() => log.close());
 const ctx = {
   awareness: new RuntimeAwarenessStore(userData),
-  sessions: { get: id => id === session.id ? session : undefined, list: () => [session], broadcastMessagesChanged() {} },
+  sessions: { get: id => id === session.id ? session : undefined, peek: id => id === session.id ? session : undefined,
+    sessionScopeToken: () => session, list: () => [session], broadcastMessagesChanged() {} },
   workspaces: { list: () => [workspace] },
   resolveBubbleWorkspaceId: () => workspace.id
 };
@@ -53,6 +54,7 @@ fixture.defer(() => router.shutdown());
 const stopMailboxWakes = ownMailboxWakes(fixture, ctx, attachMailboxWakes);
 await stopMailboxWakes();
 
+const { runWithDeliveryOrigin } = await load('main/agent/orchestrator/deliveryOrigin.ts');
 const projected = schedulerProjectedCatalog();
 const scheduler = async (action, args) => {
   const name = `host.events.${action}`;
@@ -60,9 +62,10 @@ const scheduler = async (action, args) => {
   const validated = validateToolArguments({ name, parameters: def.parameters }, { name, arguments: args });
   const input = resolveToolCallArgs(validated);
   assert.equal(input.ok, true);
-  const result = await executeSchedulerCatalogTool(ctx, projected, name, input.args, {
-    workspace: { workspaceId: workspace.id }, callerId: 'workspace:w', callId: action
-  });
+  const result = await runWithDeliveryOrigin({}, workspace.id, 'turn', undefined, false, () =>
+    executeSchedulerCatalogTool(ctx, projected, name, input.args, {
+      workspace: { workspaceId: workspace.id }, callerId: 'workspace:w', callId: action
+    }));
   return JSON.parse(serializeModelToolResult(result, name, args));
 };
 const workerTools = buildProjectedGuiTools(ctx, {

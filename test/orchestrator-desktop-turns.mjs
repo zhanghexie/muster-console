@@ -21,6 +21,10 @@ const turnsEntry = compile('main/desktop/desktopTurns.ts');
 const breakerEntry = compile('shared/compactBreaker.ts');
 const managerEntry = compile('main/runtimeKernel/sessionManager.ts');
 const messagingEntry = compile('main/messaging/sessionAuthority.ts');
+const grantEntry = compile('main/mobileRemote/schedulerGrants.ts');
+const sessionEntry = compile('main/runtimeKernel/schedulerSession.ts');
+const originEntry = compile('main/agent/orchestrator/deliveryOrigin.ts');
+const projectionEntry = compile('shared/schedulerForeground.ts');
 const typesEntry = compile('main/agent/orchestrator/types.ts');
 const boundary = (rel, code) => fs.writeFileSync(path.join(compiled, rel), code);
 boundary('main/agent/providers/piProvider.mjs', 'export const abortPiTurn = () => {}; export const disposePiSessionResources = async () => {}; export const runPiProvider = args => globalThis.__desktopSchedulerProvider(args);');
@@ -41,6 +45,10 @@ const { DesktopActivity } = await import(pathToFileURL(activityEntry).href);
 const { DesktopTurns } = await import(pathToFileURL(turnsEntry).href);
 const { initialCompactBreakerState } = await import(pathToFileURL(breakerEntry).href);
 const { messagingTurnIdentity } = await import(pathToFileURL(messagingEntry).href);
+const { MobileSchedulerGrants } = await import(pathToFileURL(grantEntry).href);
+const { SchedulerSessionAdapter, loadSchedulerHistoryRange } = await import(pathToFileURL(sessionEntry).href);
+const { currentDeliveryTurn } = await import(pathToFileURL(originEntry).href);
+const { schedulerForegroundHistoryPage } = await import(pathToFileURL(projectionEntry).href);
 const { MAX_AGENT_QUEUE } = await import(pathToFileURL(typesEntry).href);
 
 function deferred() {
@@ -188,7 +196,19 @@ try {
     const question = { deadlineAt: Date.now() + 10_000, dispose() {}, resolve() {} };
     f.o.pendingAsks.set('ws', question);
     const identity = messagingTurnIdentity('mobile-queue-fixture');
-    const workbenchRemote = { assistantId: identity.assistantMessageId, signal: new AbortController().signal, settle() {} };
+    const devices = () => {
+      const registry = new MobileSchedulerGrants('desktop-one');
+      registry.register({ id: 'phone-A', secret: 'a'.repeat(64) });
+      registry.register({ id: 'phone-B', secret: 'b'.repeat(64) });
+      return registry;
+    };
+    const registry = devices();
+    const original = registry.forDevice('phone-A');
+    const workbenchRemote = { source: 'mobile', assistantId: identity.assistantMessageId, ...original, settle() {} };
+    const directory = path.join(temp, 'mobile-store');
+    const openSession = () => new SchedulerSessionAdapter(directory, 'ws', { display: [], api: [] });
+    f.bucket.schedulerSession = openSession();
+    f.o.emit = (type, event) => f.bucket.schedulerSession.recordDisplayEvent(type, event);
     const accepted = [], rejected = [];
     const options = { messageId: identity.userMessageId, workbenchRemote, beforeStart: () => false,
       onAccepted: queued => accepted.push(queued), onSkipped: error => rejected.push(error) };
@@ -204,18 +224,42 @@ try {
     assert.deepEqual(f.bucket.queue, queuedTurns);
     assert.deepEqual(accepted, []);
     f.bucket.queue = [];
-    await sendPipeline.send(f.o, '/clear', 'ws', undefined, { ...options, beforeStart: () => true });
+    const images = [{ id: 'image', mimeType: 'image/png', data: 'AQID' }];
+    await sendPipeline.send(f.o, '/clear', 'ws', images, { ...options, beforeStart: () => true });
     assert.deepEqual(accepted, [true]);
     assert.equal(f.o.pendingAsks.get('ws'), question);
     assert.equal(f.notes.length, 0);
     assert.equal(f.bucket.display[0].queued, true);
     f.o.pendingAsks.delete('ws');
 
-    // Restore using the same durable row that the scheduler reads after restart.
+    const proof = f.bucket.display[0].schedulerMobileProof;
+    assert.match(proof, /^[a-f0-9]{64}$/);
+    assert.notEqual(proof, original.remoteScope);
+    assert.equal(schedulerForegroundHistoryPage(f.bucket.display).messages[0].schedulerMobileProof, undefined);
+    f.bucket.schedulerSession.close();
+    registry.close();
+    assert.equal(original.signal.aborted, true);
+    assert.equal(loadSchedulerHistoryRange(directory, 'ws').messages[0].schedulerMobileProof, undefined);
+
+    // Recreate the pairing service and the real SQLite session, with no connected peer.
+    const restarted = devices();
+    f.o.ctx.webAccess = { restoreMobileSchedulerGrant: (digest, proof) => restarted.restore(digest, proof) };
+    f.o.ctx.isRemoteDeliveryAuthorized = scope => !!restarted.signalFor(scope);
+    f.bucket.schedulerSession = openSession();
+    f.bucket.display = f.bucket.schedulerSession.snapshot().display;
+    assert.equal(f.bucket.display[0].schedulerMobileProof, proof);
     f.bucket.queue = queueOps.collectRestoredQueue(f.bucket.display);
     f.bucket.busy = false;
+    const stored = structuredClone(f.bucket.display);
+    const branch = f.bucket.schedulerSession.sessionId;
     const providerCalls = [];
     globalThis.__desktopSchedulerProvider = async args => {
+      const turn = currentDeliveryTurn('ws');
+      assert.equal(turn.remote, true);
+      assert.equal(turn.remoteScope, original.remoteScope);
+      assert.equal(turn.remoteSignal, restarted.forDevice('phone-A').signal);
+      assert.equal(turn.userInputId, identity.userMessageId);
+      assert.deepEqual(args.images, images);
       providerCalls.push({ text: args.text, literalText: args.literalText, assistantId: args.assistant.id,
         desktopTurn: scope.currentSchedulerDesktopExecutionTurn() });
     };
@@ -225,7 +269,68 @@ try {
     assert.equal(f.bucket.display[0].queued, undefined);
     assert.equal(f.begins.length, 0);
     assert.deepEqual(f.bucket.queue, []);
-    console.log('scheduler mobile queue: authorization, retained question and literal remote dispatch after restore passed');
+    assert.equal(f.bucket.schedulerSession.snapshot().display[0].schedulerMobileProof, undefined);
+    f.bucket.schedulerSession.close();
+    const rejectedCopy = async (change, sessionId = branch, workspaceId = 'ws') => {
+      const other = fixture();
+      other.bucket.display = structuredClone(stored);
+      change(other.bucket.display[0]);
+      other.bucket.queue = queueOps.collectRestoredQueue(other.bucket.display);
+      other.bucket.schedulerSession = { sessionId, recordEdit() {} };
+      other.o.ctx.webAccess = f.o.ctx.webAccess;
+      other.o.ctx.isRemoteDeliveryAuthorized = f.o.ctx.isRemoteDeliveryAuthorized;
+      await execution.drainQueue(other.o, other.bucket, workspaceId);
+      assert.equal(other.bucket.display[0].queued, undefined);
+      assert.equal(other.bucket.display[0].schedulerMobileProof, undefined);
+      assert.equal(other.bucket.display[1].aborted, true);
+      assert.match(other.bucket.display[1].error, /手机配对|pairing/i);
+      assert.equal(other.begins.length, 0);
+      assert.equal(other.notes.length, 0);
+      assert.equal(other.bucket.busy, false);
+      assert.deepEqual(other.bucket.queue, []);
+      assert.equal(execution.retry(other.o, workspaceId).accepted, false);
+    };
+    await rejectedCopy(m => { delete m.schedulerMobileProof; });
+    await rejectedCopy(m => { m.schedulerMobileProof = original.remoteScope; });
+    await rejectedCopy(m => { m.content = 'edited'; });
+    await rejectedCopy(m => { m.images[0].data = 'BAUG'; });
+    await rejectedCopy(m => { delete m.images; });
+    await rejectedCopy(m => { m.id = messagingTurnIdentity('another-request').userMessageId; });
+    await rejectedCopy(() => {}, 'fork');
+    await rejectedCopy(() => {}, branch, 'another-workspace');
+    restarted.revoke('phone-A');
+    assert.equal(!!restarted.signalFor(original.remoteScope), false);
+    assert.equal(!!restarted.signalFor(restarted.forDevice('phone-B').remoteScope), true);
+    await rejectedCopy(() => {});
+    restarted.register({ id: 'phone-A', secret: 'c'.repeat(64) });
+    assert.notEqual(restarted.forDevice('phone-A').remoteScope, original.remoteScope);
+    await rejectedCopy(() => {});
+    assert.equal(providerCalls.length, 1, 'unverifiable inputs must never reach the model');
+    restarted.close();
+    console.log('scheduler mobile queue: pairing, retained question, SQLite restore and revoked/mismatched inputs passed');
+  }
+  // A delayed scheduler wake must not use a grant that expired while waiting
+  // for a global autonomy slot, nor follow the user into another branch.
+  for (const change of ['revoke', 'branch', 'unavailable']) {
+    const f = fixture();
+    const remote = { remoteScope: 'a'.repeat(64), schedulerSessionId: 'main' };
+    const pairing = new AbortController();
+    f.bucket.schedulerSession = { sessionId: remote.schedulerSessionId };
+    f.o.ctx.remoteDeliverySignal = scope => scope === remote.remoteScope ? pairing.signal : undefined;
+    let queued, skipped = 0, accepted = 0, modelCalls = 0;
+    globalThis.__desktopSchedulerProvider = async () => { modelCalls++; };
+    f.o.gateQueue = { submit(item) { queued = item; return 'pending'; } };
+    await sendPipeline.send(f.o, 'notification', 'ws', undefined, {
+      host: true, schedulerWake: remote, requireIdle: true, messageId: 'remote-gate-' + change,
+      beforeStart: () => true, onSkipped: () => skipped++, onAccepted: () => accepted++
+    });
+    assert.deepEqual(queued.schedulerWake, remote);
+    if (change === 'revoke') pairing.abort();
+    if (change === 'branch') f.bucket.schedulerSession = { sessionId: 'fork' };
+    if (change === 'unavailable') delete f.o.ctx.remoteDeliverySignal;
+    await sendPipeline.send(f.o, queued.text, 'ws', undefined, { ...queued, host: true, gateToken: 'slot-' + change });
+    assert.deepEqual([accepted, skipped, modelCalls, f.notes.length, f.begins.length], [0, 1, 0, 0, 0], change);
+    assert.deepEqual(f.bucket.display, []);
   }
   // A genuinely new user instruction can resume; host and automatic retries
   // cannot manufacture an instruction after the stop.
@@ -329,7 +434,7 @@ try {
       assert.equal(await work, undefined, 'an invocation that began without a turn cannot acquire one later');
       const fresh = await scope.runAsCapturedSchedulerDesktopTurn(async () => scope.currentSchedulerDesktopExecutionTurn());
       assert.equal(fresh.desktopTurnId, 'new');
-      const headless = await scope.runOutsideSchedulerDesktopTurn(() =>
+      const headless = await scope.runOutsideAgentScope(() =>
         scope.runAsCapturedSchedulerDesktopTurn(async () => scope.currentSchedulerDesktopExecutionTurn()));
       assert.equal(headless, undefined, 'headless execution cannot inherit an interactive desktop turn');
     });

@@ -72,7 +72,7 @@ export function deliveryFixture() {
     store.flushSync(); mailbox.resetMessageStoreChainsForTest();
   });
   const scheduler = (fn, input, selected = bucket, remote = false) => runAsAgentWorkspace(ws,
-    () => runAsSchedulerTool(() => runWithDeliveryOrigin(selected, ws, randomUUID(), input, remote, fn)));
+    () => runWithDeliveryOrigin(selected, ws, randomUUID(), input, remote, () => runAsSchedulerTool(fn)));
   const create = (id, runtime = 'pi', notice = 'enabled') => {
     const row = { id, name: id, type: 'terminal', workspaceId: ws, runtime, createdAt: Date.now(), lifecycle: 'idle',
       cwd: source, sourceRoot: { rootId: 'src', path: source, cwd: source, physicalPath: sourcePathKey(source) },

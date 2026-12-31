@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { deliveryFixture } from './helpers/delivery-fixture.mjs';
 
 await using f = deliveryFixture();
+const { runAsHuman } = f.load('main/agent/agentScope.ts');
 const { sessions, service, ctx, begin, finish, create, review, flush, handoff, ledger, load } = f;
 const { deliverAgentMessage } = load('main/messages/deliver.ts');
 const { readMailbox } = load('main/messages/read.ts');
@@ -124,8 +125,8 @@ for (const change of ['revoke', 'replace']) {
   ctx.isRemoteDeliveryAuthorized = value => value === scope && authorized;
   await begin(target);
   await finish(target, 'needs_you');
-  const returned = await service.decisions.review(target.id, { deliveryRef: target.workerDelivery.deliveryRef,
-    decision: 'rejected', note: 'Revise the report' }, { initiatedBy: 'human' });
+  const returned = await runAsHuman(() => service.decisions.review(target.id, { deliveryRef: target.workerDelivery.deliveryRef,
+    decision: 'rejected', note: 'Revise the report' }, { initiatedBy: 'human' }));
   const checks = [];
   const owner = new MailboxWakes(ctx, async (_ctx, _to, _ws, _text, _id, needed) => {
     checks.push(needed());

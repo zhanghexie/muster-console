@@ -14,11 +14,14 @@ import {
   type MobileAction, type MobileConnectAnswer, type MobileConnectOffer, type MobilePayload, type MobileResponse
 } from '../../packages/mobile-protocol';
 import { formatMobileInvite, MOBILE_SNAPSHOT_REVISION, MOBILE_THREAD_REVISION, MobileFrameReader, ownObject, packMobileFrames, parseMobileInvite, parseMobilePairingCode, parseMobileSignalRoutes, type MobileSignalRoutes } from '../../packages/mobile-protocol/wire';
+import { installCodexAppServer } from './fixtures/codex-app-server';
+import { defaultRootFor } from '../../src/shared/workspaceRoots';
 import { guiMessageText } from '../../src/shared/guiWorker';
 import { OFFICIAL_MOBILE_RENDEZVOUS_ORIGIN } from '../../src/main/mobileRemote/rendezvousSettings';
 
-async function launchGateway({ corruptPairing = false, modelBaseUrl, rendezvous, officialOrigin, packagedExecutable, testCipher = false }: {
+async function launchGateway({ corruptPairing = false, modelBaseUrl, rendezvous, officialOrigin, packagedExecutable, testCipher = false, withCodex = false }: {
   corruptPairing?: boolean;
+  withCodex?: boolean;
   modelBaseUrl?: string;
   rendezvous?: { origin: string; key: string };
   officialOrigin?: string;
@@ -31,8 +34,13 @@ async function launchGateway({ corruptPairing = false, modelBaseUrl, rendezvous,
   const profile = path.join(cwd, 'profile');
   fs.mkdirSync(userData, { recursive: true });
   fs.mkdirSync(profile, { recursive: true });
+  const workspace = path.join(cwd, 'workspace');
+  const codex = withCodex ? installCodexAppServer(cwd, workspace, userData, ['pi', 'codex-gui']) : undefined;
   fs.writeFileSync(path.join(userData, 'config.json'), JSON.stringify({
-    locale: 'zh-CN', themeId: 'dark', activeWorkspaceId: 'demo-playground', workspaces: [],
+    locale: 'zh-CN', themeId: 'dark',
+    ...(codex ? { defaultCwd: workspace, activeWorkspaceId: 'mobile-workspace',
+      workspaces: [{ id: 'mobile-workspace', name: 'Mobile fixture', path: workspace }] }
+      : { activeWorkspaceId: 'demo-playground', workspaces: [] }),
     webAccess: { enabled: true }, mcp: { enabled: false, servers: [] },
     ...(modelBaseUrl ? { llm: { activeProviderId: 'mobile-fixture', activeModelId: 'mock', providers: [{
       id: 'mobile-fixture', name: 'Mobile fixture', enabled: true, api: 'openai-completions',
@@ -43,9 +51,9 @@ async function launchGateway({ corruptPairing = false, modelBaseUrl, rendezvous,
   }));
   if (corruptPairing) fs.writeFileSync(path.join(userData, 'mobile-remote.json'), '{"version":1,"broken":');
   const env: Record<string, string> = {
-    ...Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => typeof entry[1] === 'string')),
-    HOME: profile, USERPROFILE: profile, APPDATA: path.join(profile, 'Roaming'),
-    LOCALAPPDATA: path.join(profile, 'Local'), XDG_CONFIG_HOME: path.join(profile, 'config'),
+    ...(codex?.env ?? Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => typeof entry[1] === 'string'))),
+    HOME: profile, USERPROFILE: profile, APPDATA: codex?.env.APPDATA ?? path.join(profile, 'Roaming'),
+    LOCALAPPDATA: codex?.env.LOCALAPPDATA ?? path.join(profile, 'Local'), XDG_CONFIG_HOME: path.join(profile, 'config'),
     MUSTER_SANDBOX: '1', MUSTER_INSTANCE_ID: path.basename(cwd),
     MUSTER_WEB: '1', MUSTER_WEB_HOST: '127.0.0.1', MUSTER_WEB_PORT: '0'
   };
@@ -109,6 +117,7 @@ require(${JSON.stringify(path.join(root, 'out/main/index.js'))});
         return app;
       },
       userData,
+      codexLedger: codex?.ledger,
       async restart() {
         await close();
         app = await launch();
@@ -317,11 +326,21 @@ function getPayload<T extends MobilePayload['type']>(answer: MobileResponse, typ
 }
 
 function completeTurn(response: ServerResponse, text: string): void {
+  completeResponse(response, { content: text }, 'stop');
+}
+
+function completeToolTurn(response: ServerResponse, id: string, name: string, args: object): void {
+  completeResponse(response, { tool_calls: [{ index: 0, id, type: 'function', function: {
+    name, arguments: JSON.stringify(args)
+  } }] }, 'tool_calls');
+}
+
+function completeResponse(response: ServerResponse, delta: object, finish: string): void {
   const chunk = (delta: object, finish_reason: string | null) => `data: ${JSON.stringify({
     id: 'native-mobile-e2e', object: 'chat.completion.chunk', choices: [{ index: 0, delta, finish_reason }]
   })}\n\n`;
   response.writeHead(200, { 'Content-Type': 'text/event-stream' });
-  response.end(chunk({ content: text }, null) + chunk({}, 'stop') + 'data: [DONE]\n\n');
+  response.end(chunk(delta, null) + chunk({}, finish) + 'data: [DONE]\n\n');
 }
 
 test('a phone queues a busy scheduler turn and receives its literal reply after dequeue', async () => {
@@ -396,6 +415,212 @@ test('a phone queues a busy scheduler turn and receives its literal reply after 
     await new Promise<void>(resolve => model.close(() => resolve()));
   }
 });
+
+async function schedulerInvite(gateway: Awaited<ReturnType<typeof launchGateway>>) {
+  const page = await gateway.app.firstWindow();
+  await expect(page.locator('.app-shell')).toBeVisible();
+  const status = () => page.evaluate(() => window.api.mobileRemote.status());
+  await expect.poll(async () => (await status()).canPair).toBe(true);
+  const { ws, link } = await page.evaluate(async () => {
+    const { activeWorkspaceId, workspaces } = await window.api.workspaces.list();
+    const ws = workspaces.find(w => w.id === activeWorkspaceId);
+    const invitation = await window.api.mobileRemote.createInvite();
+    if (!ws || !invitation.ok) throw new Error('Missing test workspace or invite');
+    return { ws, link: invitation.invite.link };
+  });
+  const scope = { workspaceId: ws.id, rootId: defaultRootFor(ws).id, rootsRevision: ws.rootsRevision ?? 0 };
+  const { targetRef } = await page.evaluate(scope => window.api.workerRouting.reference({
+    scope, config: { harnessId: 'muster-core', runtimeId: 'pi', surface: 'gui', model: { providerId: 'mobile-fixture', modelId: 'mock' } }
+  }), scope);
+  return { page, ws, scope, targetRef, link, status };
+}
+
+test('closing the native phone after acceptance preserves scheduler delegation but revoking the pairing does not', async () => {
+  const inputs = ['mobile-first-assignment', 'mobile-queued-assignment', 'mobile-revoked-assignment', 'mobile-revoked-queue'];
+  const held = new Map<string, ServerResponse>();
+  const results = new Map<string, string>();
+  let desktopRuns = 0;
+  const model = createServer((request, response) => {
+    if (request.method !== 'POST') { response.end('{}'); return; }
+    let body = '';
+    request.setEncoding('utf8');
+    request.on('data', chunk => { body += chunk; });
+    request.on('end', () => {
+      const last = JSON.parse(body).messages.at(-1);
+      const text = typeof last.content === 'string' ? last.content : last.content.map((p: { text?: string }) => p.text ?? '').join('');
+      if (last.role === 'tool') results.set(last.tool_call_id, text);
+      if (last.role === 'user' && text.includes('desktop-after-revocation')) desktopRuns++;
+      const key = last.role === 'user' && inputs.find(input => text.includes(input));
+      if (key && !held.has(key)) held.set(key, response);
+      else completeTurn(response, '已处理。');
+    });
+  });
+  await new Promise<void>(resolve => model.listen(0, '127.0.0.1', resolve));
+  const modelBaseUrl = `http://127.0.0.1:${(model.address() as AddressInfo).port}/v1`;
+  let gateway: Awaited<ReturnType<typeof launchGateway>> | undefined;
+  let phone: Awaited<ReturnType<typeof connectPhone>> | undefined;
+  try {
+    gateway = await launchGateway({ modelBaseUrl });
+    const { page, ws, targetRef, link, status } = await schedulerInvite(gateway);
+    const send = async (text: string) => getPayload(await phone!.request({
+      type: 'send', target: { kind: 'agent', id: ws.id }, text
+    }, text), 'receipt');
+    const invoke = (id: string) => completeToolTurn(held.get(id)!, id, 'host_sessions_create', {
+      target: { targetRef }, name: id, task: 'check-' + id.slice(7), isolation: 'shared', select: false, notifyOnCompletion: false,
+      requirements: { sources: ['current'], criteria: [{ id: 'review', kind: 'review', description: '检查结果', required: true, source: 'current' }] }
+    });
+    const idle = () => expect.poll(() => page.evaluate(id => window.api.chat.state(id).then(s => !s.busy), ws.id)).toBe(true);
+    const workers = () => page.evaluate(() => window.api.sessions.list().then(s => s.sessions));
+    phone = await connectPhone(link);
+    const reconnect = phone.reconnectLink();
+    expect(await send(inputs[0])).toEqual({ type: 'receipt' });
+    await expect.poll(() => held.has(inputs[0])).toBe(true);
+    expect(await send(inputs[1])).toEqual({ type: 'receipt', queued: true });
+    await phone.close();
+    await expect.poll(async () => (await status()).devices[0]?.connected).toBe(false);
+    for (const id of inputs.slice(0, 2)) {
+      await expect.poll(() => held.has(id)).toBe(true);
+      invoke(id);
+      await expect.poll(() => results.has(id), { timeout: 20_000 }).toBe(true);
+      const receipt = JSON.parse(results.get(id)!);
+      expect(receipt, receipt.error ?? id).toMatchObject({ ok: true });
+      const worker = (await workers()).find(row => row.id === receipt.result.sessionId);
+      expect(worker?.workerDelivery?.origin).toMatchObject({ remote: true, remoteScope: expect.stringMatching(/^[a-f0-9]{64}$/) });
+    }
+    await idle();
+    phone = await connectPhone(reconnect);
+    expect(await send(inputs[0])).toEqual({ type: 'receipt' });
+    expect(await send(inputs[2])).toEqual({ type: 'receipt' });
+    await expect.poll(() => held.has(inputs[2])).toBe(true);
+    expect(await send(inputs[3])).toEqual({ type: 'receipt', queued: true });
+    const local = await page.evaluate(id => window.api.chat.send('desktop-after-revocation', id), ws.id);
+    expect(local.accepted).toBe(true);
+    expect(await page.evaluate(id => window.api.mobileRemote.revoke(id).then(r => r.ok), phone.credentialId)).toBe(true);
+    invoke(inputs[2]);
+    await expect.poll(() => desktopRuns).toBe(1);
+    await idle();
+    expect(desktopRuns).toBe(1);
+    expect(held.has(inputs[3])).toBe(false);
+    expect((await workers()).filter(row => inputs.includes(row.name)).map(row => row.name).sort()).toEqual(inputs.slice(0, 2));
+  } finally {
+    model.closeAllConnections();
+    await phone?.close();
+    await gateway?.cleanup();
+    await new Promise<void>(resolve => model.close(() => resolve()));
+  }
+});
+
+for (const route of ['mail', 'waitFor'] as const) {
+  test(`the original paired scheduler reviews a mobile assignment on ${route} after disconnect`, async () => {
+    const held = new Map<string, ServerResponse>();
+    const results = new Map<string, string>();
+    const note = 'mobile-review-after-wait';
+    let successorTarget: string | undefined;
+    const model = createServer(async (request, response) => {
+      if (request.method !== 'POST') { response.end('{}'); return; }
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(Buffer.from(chunk));
+      const { messages } = JSON.parse(Buffer.concat(chunks).toString());
+      const last = messages.at(-1);
+      const input = JSON.stringify(messages.slice(messages.findLastIndex((m: { role: string }) => m.role === 'assistant') + 1));
+      if (last.role === 'tool') {
+        results.set(last.tool_call_id, typeof last.content === 'string' ? last.content : last.content.map((p: { text?: string }) => p.text ?? '').join(''));
+        if (last.tool_call_id === 'delegate' && route === 'waitFor') {
+          const from = JSON.parse(results.get('delegate')!).result?.sessionId;
+          completeToolTurn(response, 'arm', 'host_waitFor', { condition: { kind: 'mail', from }, note });
+          return;
+        }
+        if (last.tool_call_id === 'review' && successorTarget) {
+          completeToolTurn(response, 'successor', 'host_sessions_create', {
+            target: { targetRef: successorTarget }, name: 'mobile-successor', task: 'offline-phone-codex-task',
+            isolation: 'shared', select: false, notifyOnCompletion: false
+          });
+          return;
+        }
+        if (last.tool_call_id === 'finish' && route === 'waitFor') {
+          completeToolTurn(response, 'reply', 'host_mail_send', { to: 'scheduler', text: 'Report is ready to review.' });
+          return;
+        }
+      } else if (last.role === 'user') {
+        if (route === 'waitFor' ? input.includes('[续接]') && input.includes(note) : input.includes('【宿主收信提醒】')) {
+          held.set('review', response);
+          return;
+        }
+        if (input.includes('finish-mobile-worker')) {
+          completeToolTurn(response, 'finish', 'host_sessions_setStatus', { phase: 'done', note: 'checked' });
+          return;
+        }
+        if (input.includes('delegate-mobile-task')) {
+          held.set('delegate', response);
+          return;
+        }
+      }
+      completeTurn(response, '已处理。');
+    });
+    await new Promise<void>(resolve => model.listen(0, '127.0.0.1', resolve));
+    let gateway: Awaited<ReturnType<typeof launchGateway>> | undefined;
+    let phone: Awaited<ReturnType<typeof connectPhone>> | undefined;
+    try {
+      gateway = await launchGateway({ modelBaseUrl: `http://127.0.0.1:${(model.address() as AddressInfo).port}/v1`,
+        withCodex: route === 'waitFor' });
+      const { page, ws, scope, targetRef, link, status } = await schedulerInvite(gateway);
+      if (route === 'waitFor') {
+        const catalog = await page.evaluate(scope => window.api.agentSession.listCodexModels(scope, true), scope);
+        expect(catalog).toMatchObject({ ok: true, items: expect.arrayContaining([expect.objectContaining({ id: 'chosen' })]) });
+        successorTarget = (await page.evaluate(scope => window.api.workerRouting.reference({
+          scope, config: { harnessId: 'codex', runtimeId: 'codex-gui', surface: 'gui',
+            model: { providerId: 'codex-gui', modelId: 'chosen' } }
+        }), scope)).targetRef;
+      }
+      const result = async (id: string) => {
+        await expect.poll(() => results.has(id), { message: 'Missing tool receipt ' + id, timeout: 15_000 }).toBe(true);
+        const receipt = JSON.parse(results.get(id)!);
+        expect(receipt, receipt.error ?? id).toMatchObject({ ok: true });
+        return receipt.result;
+      };
+      phone = await connectPhone(link);
+      getPayload(await phone.request({ type: 'send', target: { kind: 'agent', id: ws.id }, text: 'delegate-mobile-task' }), 'receipt');
+      await expect.poll(() => held.has('delegate')).toBe(true);
+      await phone.close();
+      await expect.poll(async () => (await status()).devices[0]?.connected).toBe(false);
+      completeToolTurn(held.get('delegate')!, 'delegate', 'host_sessions_create', {
+        target: { targetRef }, name: 'mobile-review-worker', task: 'finish-mobile-worker',
+        isolation: 'shared', select: false, notifyOnCompletion: route === 'mail',
+        requirements: { sources: ['current'], criteria: [{ id: 'review', kind: 'review', description: '检查结果', required: true, source: 'current' }] }
+      });
+      const { sessionId } = await result('delegate');
+      if (route === 'waitFor') await result('arm');
+      await result('finish');
+      if (route === 'waitFor') await result('reply');
+      const worker = () => page.evaluate(async id => (await window.api.sessions.list()).sessions.find(s => s.id === id), sessionId);
+      await expect.poll(async () => (await worker())?.workerDelivery?.review, { timeout: 15_000 }).toBe('pending');
+      await expect.poll(() => held.has('review'), { timeout: 15_000 }).toBe(true);
+      const delivery = (await worker())?.workerDelivery;
+      expect(delivery?.turn?.messageId).toBeTruthy();
+      completeToolTurn(held.get('review')!, 'review', 'host_sessions_review', {
+        decision: 'verified', sessionId, deliveryRef: delivery?.deliveryRef,
+        judgments: [{ id: 'review', evidence: delivery?.turn?.messageId, reason: 'Checked the Worker reply against the mobile request.' }]
+      });
+      await result('review');
+      expect((await worker())?.workerDelivery?.review).toBe('verified');
+      if (route === 'waitFor') {
+        const successor = await result('successor');
+        const launched = await page.evaluate(async id => (await window.api.sessions.list()).sessions.find(s => s.id === id), successor.sessionId);
+        expect(launched).toMatchObject({ runtime: 'codex-gui', orchestrated: true, workspaceId: ws.id,
+          workerDelivery: { origin: { remote: true, remoteScope: delivery?.origin?.remoteScope } } });
+        expect(launched?.parentSessionId).toBeUndefined();
+        const ledger = gateway.codexLedger!;
+        await expect.poll(() => fs.existsSync(ledger) ? fs.readFileSync(ledger, 'utf8') : '', { timeout: 20_000 })
+          .toContain('offline-phone-codex-task');
+      }
+    } finally {
+      model.closeAllConnections();
+      await phone?.close();
+      await gateway?.cleanup();
+      await new Promise<void>(resolve => model.close(() => resolve()));
+    }
+  });
+}
 
 test('a Worker question without prose reaches the mobile recent summary and can be answered', async () => {
   const prompt = '开始验收。';

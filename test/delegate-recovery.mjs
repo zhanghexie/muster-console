@@ -36,6 +36,7 @@ const configListeners = new Set();
 const ctx = {
   config: { get: () => config, onChanged(callback) { configListeners.add(callback); return () => configListeners.delete(callback); } },
   sessions: { listByWorkspace: ws => rows.filter(row => row.workspaceId === ws), get: id => rows.find(row => row.id === id),
+    peek: id => rows.find(row => row.id === id), sessionScopeToken: id => rows.find(row => row.id === id),
     isChatRuntime: runtime => runtime === 'pi' }
 };
 let owner, handle;
@@ -49,7 +50,7 @@ const drain = () => queue.drainDelegateQueue('w');
 const asCaller = (actor, fn) => runAsAgentWorkspace('w', () => runAsAgentSession(actor, fn));
 const asScheduler = (fn, patch = {}) => runAsAgentWorkspace('w', () => runAsSchedulerTool(() =>
   runWithToolInvocation({ sessionId: 'workspace-w', schedulerSessionId: 'workspace-w', toolCallId: 'call',
-    turnId: 't', actionId: '1', ...patch }, fn)));
+    turnId: 't', actionId: '1', ...patch }, fn), { origin: { schedulerSessionId: 'workspace-w', ...patch } }));
 const task = (creationKey, extra = {}) => ({ isolate: false, task: 'private ' + creationKey,
   creationKey, workspaceId: 'w', skipConcurrencyQueue: true, ...extra });
 const enqueue = (id, fields) => queue.enqueueDelegate(ctx, 'w', task(id, fields));
@@ -394,6 +395,24 @@ try {
   assert.equal(read(revoked).issue, 'binding_changed');
   assert.throws(() => remote(() => queue.observeQueuedDelegate(ctx, revoked.queueId)), /authority/);
   assert.equal(cancel(read(revoked)).dismissed, true);
+  // A queued subagent is bound to the approved instruction, even after a restart.
+  ctx.sessions.peek = ctx.sessions.get; // retire the earlier single-PTY probe
+  parent.meta = { workerCompletionNotice: 'enabled' };
+  parent.workerDelivery = { assignmentId: 'worker:p', round: 1, revision: 1, deliveryRef: 'v1',
+    requirementsRef: 'q1', review: 'working', origin: { inputId: 'm1', requestId: 'work' } };
+  const revised = asCaller('p', () => enqueue('changed-instruction', { parentSessionId: 'p' }));
+  parent.workerDelivery = { ...parent.workerDelivery, revision: 2, deliveryRef: 'v2', requirementsRef: 'q2' };
+  let launched = 0;
+  queue.bindDelegateRunner(async (_, input) => { launched++; return complete(input); });
+  await reboot();
+  handle.start();
+  await drain();
+  assert.equal(launched, 0, 'the new requirements cannot authorize an old queued creation');
+  assert.equal(read(revised).issue, 'binding_changed');
+  const unchanged = asCaller('p', () => enqueue('new-evidence', { parentSessionId: 'p' }));
+  parent.workerDelivery = { ...parent.workerDelivery, revision: 3, deliveryRef: 'v3' };
+  await drain();
+  assert.equal(read(unchanged).status, 'handedOff', 'evidence alone does not change the task grant');
   const closed = enqueue('closed');
   config = { ...config, workspaces: [], closedWorkspaces: [workspace] };
   refresh();

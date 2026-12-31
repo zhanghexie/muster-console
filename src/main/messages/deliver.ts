@@ -3,11 +3,9 @@ import { semanticOperationsFor } from '../runtimeKernel/semanticOperations';
 /** Shared mailbox transport. Saving mail is independent of its later wake or delivery. */
 import { createHash, randomUUID } from 'node:crypto';
 import type { AppContext } from '../context';
-import { currentAgentSessionId, currentAgentWorkspaceId, isSchedulerInvocation } from '../agent/agentScope';
+import { assertCurrentMutation, currentPrincipal, schedulerOrigin } from '../agent/agentScope';
 import { isBoundDeliveryReader } from '../tasks/deliveryRequirements';
 import { measureDelivery, measuringDelivery } from '../tasks/deliveryDiagnostics';
-import { currentDeliveryTurn } from '../agent/orchestrator/deliveryOrigin';
-import { currentToolInvocation } from '../runtimeKernel/toolInvocation';
 import { AGENT_MESSAGE_TEXT_MAX, initialAssignmentStatus, isAgentMessageId, isPendingInitialAssignment, publicMailWakeReceipt,
   type AgentMessageKind, type AgentMessageMeta, type AgentMessageLedger, type MailSendWakeReceipt } from '../../shared/agentMessage';
 import { canonicalMailboxId, projectMailActivity } from '../../shared/mailActivity';
@@ -89,7 +87,9 @@ async function deliverOwned(ctx: AppContext, input: DeliverAgentMessageInput): P
   if (text.length > AGENT_MESSAGE_TEXT_MAX) throw new Error(`信件正文过长（最多 ${AGENT_MESSAGE_TEXT_MAX} 字符），未保存`);
   if (input.idempotencyKey && input.idempotencyKey.length > 200) throw new Error('寄信标识最多 200 字符');
   let wsId = input.workspaceId?.trim() || ctx.resolveBubbleWorkspaceId();
-  const from = input.from === 'host' && isSchedulerInvocation() ? `orchestrator:${wsId}` : canonicalMailboxId(input.from, wsId);
+  const principal = currentPrincipal();
+  const from = input.from === 'host' && principal.kind === 'scheduler'
+    ? `orchestrator:${principal.workspaceId ?? wsId}` : canonicalMailboxId(input.from, wsId);
   let to = canonicalMailboxId(input.to.trim(), wsId);
   let name = '调度', ended = false;
   if (to.startsWith('orchestrator:')) {
@@ -104,12 +104,12 @@ async function deliverOwned(ctx: AppContext, input: DeliverAgentMessageInput): P
     ended = !live || live.archived === true || live.expertFriend?.state === 'archived' || !ctx.workspaces.list().some(w => w.id === wsId);
   }
   const root = ctx.workspaces.list().find(w => w.id === wsId)?.path ?? '';
-  const source = isSchedulerInvocation() && from.startsWith('orchestrator:')
-    ? currentDeliveryTurn(currentAgentWorkspaceId() ?? wsId) ?? currentToolInvocation() : undefined;
+  const callerWorkspace = principal.workspaceId;
+  const source = from.startsWith('orchestrator:') ? schedulerOrigin(callerWorkspace ?? wsId) : undefined;
   const remote = source?.remote;
-  const callerWorkspace = currentAgentWorkspaceId();
-  const worker = currentAgentSessionId() === from ? ctx.sessions.peek?.(from) : undefined;
+  const worker = principal.kind === 'worker' && principal.sessionId === from ? ctx.sessions.peek?.(from) : undefined;
   const authorize = () => {
+    assertCurrentMutation();
     input.validate?.();
     if (worker && versionedDelivery(worker)?.origin.remote && to === `orchestrator:${wsId}` &&
         !isBoundDeliveryReader(ctx, worker)) throw new Error('The message requires its original Worker assignment.');

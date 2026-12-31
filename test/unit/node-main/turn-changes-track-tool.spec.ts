@@ -53,7 +53,12 @@ it('delivers and executes the tool through the actual GUI catalog and gateway', 
   fs.writeFileSync(path.join(tmp, 'a.txt'), 'before');
   const service = state.service = new Service(path.join(tmp, 'store'));
   const tracker = service.begin('gui:session', 'message', tmp, [tmp]);
-  const ctx = { bgTasks: null, sessions: { peek: () => undefined } } as unknown as AppContext;
+  const session = { id: 'session', workspaceId: 'ws' };
+  const token = {};
+  const ctx = { bgTasks: null, sessions: {
+    peek: (id: string) => id === session.id ? session : undefined,
+    sessionScopeToken: (id: string) => id === session.id ? token : undefined
+  } } as unknown as AppContext;
   const toolset = buildSessionToolset(ctx, { runtimeId: 'pi', sessionIdentity: { sessionId: 'session', cwd: tmp } });
   const input = { sessionId: 'session', cwd: tmp, hostTools: toolset.hostTools,
     getTurnId: () => 'turn', getPolicyState: () => ({ mode: 'default' as const, planExecuting: false }),

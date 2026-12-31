@@ -1,4 +1,5 @@
-import type { ChatMessage } from '../../../shared/types';
+import { createHash } from 'node:crypto';
+import type { ChatImageAttachment, ChatMessage } from '../../../shared/types';
 import { messagingTurnIdentity } from '../../messaging/sessionAuthority';
 import type { OrchestratorHost } from './internal';
 import { schedulerIsClosing } from './lifecycle';
@@ -11,6 +12,11 @@ type Scheduler = Pick<OrchestratorHost, 'buckets' | 'send' | 'isBusy'> & {
 export type WorkbenchSchedulerResult =
   | { status: 'completed'; message: ChatMessage }
   | { status: 'busy' | 'unavailable' | 'unknown' };
+
+/** A stable request ID alone is insufficient to restore remote permissions. */
+export function queuedInputDigest(workspaceId: string, branch: string, id: string, text: string, images?: ChatImageAttachment[]): string {
+  return createHash('sha256').update(JSON.stringify([workspaceId, branch, id, text, images ?? []])).digest('hex');
+}
 
 /** Host-only paired IM admission. The initiating caller owns the exact assistant result. */
 export async function sendWorkbenchRemote(scheduler: Scheduler, text: string, workspaceId: string, requestId: string,
@@ -37,7 +43,7 @@ export async function sendWorkbenchRemote(scheduler: Scheduler, text: string, wo
       onAccepted: () => { accepted = true; },
       onSkipped: () => { skipped = true; },
       beforeStart: () => !signal.aborted && isCurrent(),
-      workbenchRemote: { assistantId: assistantMessageId, signal, remoteScope, settle: message => { settled = message; } }
+      workbenchRemote: { source: 'channel', assistantId: assistantMessageId, signal, remoteScope, settle: message => { settled = message; } }
     });
   } catch {
     return { status: 'unknown' };

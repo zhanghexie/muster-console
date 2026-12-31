@@ -20,7 +20,7 @@ try {
   const { delegateTask } = await load('main/tasks/delegate.ts');
   const { TOOL_DEFS } = await load('main/capabilities/catalog.ts');
   const { sourceRootsFor } = await load('main/workspacePaths.ts');
-  const { runAsAgentSession } = await load('main/agent/agentScope.ts');
+  const { currentExecution, runAsAgentSession, runAsSchedulerTool } = await load('main/agent/agentScope.ts');
   queue = await load('main/tasks/delegateQueue.ts');
   for (const name of ['sessions.create', 'runs.delegate']) {
     const schema = TOOL_DEFS.find(tool => tool.name === name).parameters;
@@ -99,15 +99,24 @@ try {
   const parent = { id: 'parent', workspaceId: 'ws', type: 'terminal', lifecycle: 'working' };
   let active = Array.from({length: 50}, () => ({ type: 'terminal', lifecycle: 'working' }));
   ctx.sessions.get = id => id === 'parent' ? parent : undefined;
+  ctx.sessions.peek = ctx.sessions.get;
+  ctx.sessions.sessionScopeToken = ctx.sessions.get;
   ctx.sessions.listByWorkspace = () => active;
   const admission = await runAsAgentSession('parent', () => sessionsHost['sessions.create'](ctx, {
     isolation: 'isolated', cwd: repo, task: 'child task', asSubagent: true
   }));
   assert.equal(admission.queued,true);
   active = [];
-  let defaultQueued;
-  queue.bindDelegateRunner(async (_ctx, value) => { defaultQueued = value;return { notified: false }; });
-  await queue.drainDelegateQueue('ws');
+  let defaultQueued, caller;
+  queue.bindDelegateRunner(async (_ctx, value) => {
+    defaultQueued = value;
+    caller = currentExecution();
+    return { notified: false };
+  });
+  await runAsSchedulerTool(() => queue.drainDelegateQueue('ws'), { workspaceId: 'ws' });
+  assert.deepEqual(caller.principal, { kind: 'worker', sessionId: 'parent', workspaceId: 'ws' });
+  assert.deepEqual(caller.cause, { kind: 'queue', id: admission.queueId });
+  assert.throws(() => caller.assertCurrent(), /ended/);
   assert.deepEqual(defaultQueued.isolationGroups, [{ rootId, relativePath: 'repo', repoSet: [] }]);
   assert.equal(defaultQueued.parentSessionId,'parent');
 

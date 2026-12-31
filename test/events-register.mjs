@@ -41,10 +41,7 @@ const { attachMailboxWakes } = await import(pathToFileURL(compile('main/messages
 const { awarenessHost } = await import(
   pathToFileURL(compile('main/capabilities/hosts/awareness.ts')).href
 );
-const { ACTOR_SESSION_ID_ARG } = await import(
-  pathToFileURL(compile('main/capabilities/hosts/actors.ts')).href
-);
-const { runAsSchedulerTool } = await import(
+const { runAsAgentSession, runAsSchedulerTool } = await import(
   pathToFileURL(compile('main/agent/agentScope.ts')).href
 );
 const { getToolDef, WORKER_TOOL_ALLOWLIST, isWorkerAllowedTool } = await import(
@@ -234,12 +231,11 @@ function mockCtx(awareness, opts = {}) {
   const ctx = mockCtx(awareness);
   notified.length = 0;
 
-  const reg = await awarenessHost['events.register'](ctx, {
+  const reg = await runAsAgentSession('se-a', () => awarenessHost['events.register'](ctx, {
     id: 'build-ready',
     description: '隔离树构建完成',
-    why: '验收会话要立刻知道',
-    [ACTOR_SESSION_ID_ARG]: 'se-a'
-  });
+    why: '验收会话要立刻知道'
+  }));
   assert.equal(reg.ok, true);
   assert.equal(reg.event.status, 'pending');
   assert.equal(reg.kind, 'event.build-ready');
@@ -256,10 +252,9 @@ function mockCtx(awareness, opts = {}) {
 
   assert.throws(
     () =>
-      awarenessHost['events.subscribe'](ctx, {
-        kinds: 'event.build-ready',
-        [ACTOR_SESSION_ID_ARG]: 'se-b'
-      }),
+      runAsAgentSession('se-b', () => awarenessHost['events.subscribe'](ctx, {
+        kinds: 'event.build-ready'
+      })),
     (e) => {
       assert.match(e.message, /未批准/);
       return true;
@@ -267,10 +262,9 @@ function mockCtx(awareness, opts = {}) {
   );
   await assert.rejects(
     () =>
-      awarenessHost['events.emit'](ctx, {
-        id: 'build-ready',
-        [ACTOR_SESSION_ID_ARG]: 'se-a'
-      }),
+      runAsAgentSession('se-a', () => awarenessHost['events.emit'](ctx, {
+        id: 'build-ready'
+      })),
     (e) => {
       assert.match(e.message, /尚未批准|未批准/);
       return true;
@@ -287,20 +281,18 @@ function mockCtx(awareness, opts = {}) {
   const awareness = new RuntimeAwarenessStore(dir);
   const ctx = mockCtx(awareness);
 
-  await awarenessHost['events.register'](ctx, {
+  await runAsAgentSession('se-a', () => awarenessHost['events.register'](ctx, {
     id: 'review-ready',
     description: '待验收',
-    why: '互验',
-    [ACTOR_SESSION_ID_ARG]: 'se-a'
-  });
+    why: '互验'
+  }));
 
   assert.throws(
     () =>
-      awarenessHost['events.review'](ctx, {
+      runAsAgentSession('se-a', () => awarenessHost['events.review'](ctx, {
         id: 'review-ready',
-        decision: 'approve',
-        [ACTOR_SESSION_ID_ARG]: 'se-a'
-      }),
+        decision: 'approve'
+      })),
     (e) => {
       assert.match(e.message, /不能审核自己/);
       return true;
@@ -308,11 +300,10 @@ function mockCtx(awareness, opts = {}) {
   );
   assert.throws(
     () =>
-      awarenessHost['events.review'](ctx, {
+      runAsAgentSession('se-b', () => awarenessHost['events.review'](ctx, {
         id: 'review-ready',
-        decision: 'approve',
-        [ACTOR_SESSION_ID_ARG]: 'se-b'
-      }),
+        decision: 'approve'
+      })),
     (e) => {
       assert.match(e.message, /不能审核自定义事件/);
       return true;
@@ -331,17 +322,15 @@ function mockCtx(awareness, opts = {}) {
     true
   );
 
-  const sub = await awarenessHost['events.subscribe'](ctx, {
-    kinds: 'event.review-ready',
-    [ACTOR_SESSION_ID_ARG]: 'se-b'
-  });
+  const sub = await runAsAgentSession('se-b', () => awarenessHost['events.subscribe'](ctx, {
+    kinds: 'event.review-ready'
+  }));
   assert.equal(sub.ok, true);
   sent.length = 0;
-  const emitted = await awarenessHost['events.emit'](ctx, {
+  const emitted = await runAsAgentSession('se-a', () => awarenessHost['events.emit'](ctx, {
     id: 'review-ready',
-    summary: '可以验收了',
-    [ACTOR_SESSION_ID_ARG]: 'se-a'
-  });
+    summary: '可以验收了'
+  }));
   assert.equal(emitted.ok, true);
   assert.equal(emitted.fact.kind, 'event.review-ready');
   assert.equal(emitted.delivered, 1);
@@ -352,10 +341,9 @@ function mockCtx(awareness, opts = {}) {
 
   await assert.rejects(
     () =>
-      awarenessHost['events.emit'](ctx, {
-        id: 'review-ready',
-        [ACTOR_SESSION_ID_ARG]: 'se-b'
-      }),
+      runAsAgentSession('se-b', () => awarenessHost['events.emit'](ctx, {
+        id: 'review-ready'
+      })),
     (e) => {
       assert.match(e.message, /登记发射方/);
       return true;
@@ -368,22 +356,20 @@ function mockCtx(awareness, opts = {}) {
   const dir = fs.mkdtempSync(path.join(tmp, 'reject-'));
   const awareness = new RuntimeAwarenessStore(dir);
   const ctx = mockCtx(awareness);
-  await awarenessHost['events.register'](ctx, {
+  await runAsAgentSession('se-a', () => awarenessHost['events.register'](ctx, {
     id: 'nope',
     description: '不该过',
-    why: '测试拒绝',
-    [ACTOR_SESSION_ID_ARG]: 'se-a'
-  });
+    why: '测试拒绝'
+  }));
   const rejected = await runAsSchedulerTool(() =>
     awarenessHost['events.review'](ctx, { id: 'nope', decision: 'reject' })
   );
   assert.equal(rejected.event.status, 'rejected');
   await assert.rejects(
     () =>
-      awarenessHost['events.emit'](ctx, {
-        id: 'nope',
-        [ACTOR_SESSION_ID_ARG]: 'se-a'
-      }),
+      runAsAgentSession('se-a', () => awarenessHost['events.emit'](ctx, {
+        id: 'nope'
+      })),
     (e) => {
       assert.match(e.message, /已拒绝/);
       return true;
@@ -391,10 +377,9 @@ function mockCtx(awareness, opts = {}) {
   );
   assert.throws(
     () =>
-      awarenessHost['events.subscribe'](ctx, {
-        kinds: 'event.nope',
-        [ACTOR_SESSION_ID_ARG]: 'se-b'
-      }),
+      runAsAgentSession('se-b', () => awarenessHost['events.subscribe'](ctx, {
+        kinds: 'event.nope'
+      })),
     (e) => {
       assert.match(e.message, /未批准/);
       return true;
@@ -412,35 +397,32 @@ function mockCtx(awareness, opts = {}) {
   const ctx = mockCtx(awareness, {
     ui: { confirm: async () => ({ confirmed: true }) }
   });
-  const reg = await awarenessHost['events.register'](ctx, {
+  const reg = await runAsAgentSession('se-a', () => awarenessHost['events.register'](ctx, {
     id: 'human-ok',
     description: '人批',
-    why: '确认框',
-    [ACTOR_SESSION_ID_ARG]: 'se-a'
-  });
+    why: '确认框'
+  }));
   assert.equal(reg.event.status, 'approved');
   assert.equal(reg.event.reviewedBy, 'human');
 
   const ctxReject = mockCtx(awareness, {
     ui: { confirm: async () => ({ confirmed: false, cancelledBy: 'button' }) }
   });
-  const denied = await awarenessHost['events.register'](ctxReject, {
+  const denied = await runAsAgentSession('se-a', () => awarenessHost['events.register'](ctxReject, {
     id: 'human-no',
     description: '人拒',
-    why: '确认框',
-    [ACTOR_SESSION_ID_ARG]: 'se-a'
-  });
+    why: '确认框'
+  }));
   assert.equal(denied.event.status, 'rejected');
 
   const ctxTimeout = mockCtx(awareness, {
     ui: { confirm: async () => ({ confirmed: false, cancelledBy: 'timeout' }) }
   });
-  const timed = await awarenessHost['events.register'](ctxTimeout, {
+  const timed = await runAsAgentSession('se-a', () => awarenessHost['events.register'](ctxTimeout, {
     id: 'human-wait',
     description: '超时',
-    why: '仍 pending',
-    [ACTOR_SESSION_ID_ARG]: 'se-a'
-  });
+    why: '仍 pending'
+  }));
   assert.equal(timed.event.status, 'pending', '确认超时不得关单，留给调度审');
   console.log('ok: 人走确认框');
 }
@@ -452,25 +434,22 @@ function mockCtx(awareness, opts = {}) {
   const dir = fs.mkdtempSync(path.join(tmp, 'rate-'));
   const awareness = new RuntimeAwarenessStore(dir);
   const ctx = mockCtx(awareness);
-  await awarenessHost['events.register'](ctx, {
+  await runAsAgentSession('se-a', () => awarenessHost['events.register'](ctx, {
     id: 'rate-me',
     description: '限频',
-    why: '测',
-    [ACTOR_SESSION_ID_ARG]: 'se-a'
-  });
+    why: '测'
+  }));
   await runAsSchedulerTool(() =>
     awarenessHost['events.review'](ctx, { id: 'rate-me', decision: 'approve' })
   );
-  await awarenessHost['events.emit'](ctx, {
-    id: 'rate-me',
-    [ACTOR_SESSION_ID_ARG]: 'se-a'
-  });
+  await runAsAgentSession('se-a', () => awarenessHost['events.emit'](ctx, {
+    id: 'rate-me'
+  }));
   await assert.rejects(
     () =>
-      awarenessHost['events.emit'](ctx, {
-        id: 'rate-me',
-        [ACTOR_SESSION_ID_ARG]: 'se-a'
-      }),
+      runAsAgentSession('se-a', () => awarenessHost['events.emit'](ctx, {
+        id: 'rate-me'
+      })),
     (e) => {
       assert.match(e.message, /过快/);
       return true;
@@ -583,18 +562,16 @@ function mockCtx(awareness, opts = {}) {
   const ctx = mockCtx(awareness);
   notified.length = 0;
   const [ra, rb] = await Promise.all([
-    awarenessHost['events.register'](ctx, {
+    runAsAgentSession('se-a', () => awarenessHost['events.register'](ctx, {
       id: 'race-same',
       description: 'A 提出',
-      why: 'w',
-      [ACTOR_SESSION_ID_ARG]: 'se-a'
-    }),
-    awarenessHost['events.register'](ctx, {
+      why: 'w'
+    })),
+    runAsAgentSession('se-b', () => awarenessHost['events.register'](ctx, {
       id: 'race-same',
       description: 'B 提出',
-      why: 'w',
-      [ACTOR_SESSION_ID_ARG]: 'se-b'
-    })
+      why: 'w'
+    }))
   ]);
   assert.equal(ra.ok, true);
   assert.equal(rb.ok, true);

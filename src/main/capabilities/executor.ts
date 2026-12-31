@@ -15,7 +15,9 @@ import { resolveRunToolCall } from './catalog/runFactory';
 import { isNetworkSourceTool } from '../memory/provenance';
 import { markTurnNetworkTaint, isHeadlessTurn } from '../agent/turnScope';
 import { isToolDefHidden, resolveTurnHiddenTools, schedulerTurnKindFromTurnScope, type TurnHiddenTools } from '../../shared/turnVisibility';
-import { runAsAgentSession, runOutsideSchedulerTool } from '../agent/agentScope';
+import { assertExecutionContext, type ExecutionContext } from '../agent/agentScope';
+import { stripInternalEnvelope } from './internalEnvelope';
+import { bindWorkerToolArgs } from './workerBinding';
 import type { DeliveryAuthority } from '../tasks/deliveryAuthority';
 import { hostToolPermissionClass } from '../../shared/hostTools';
 import { sessionsHost } from './hosts/sessions';
@@ -114,17 +116,19 @@ export async function executeTool(
   ctx: AppContext,
   dotName: string,
   argsJson: string,
-  opts: { onConfirming?: () => void; signal?: AbortSignal; callingSessionId?: string; assertCurrent?: () => void;
-    deliveryAuthority?: DeliveryAuthority } = {}
+  opts: { execution: ExecutionContext; onConfirming?: () => void; assertCurrent?: () => void }
 ): Promise<ExecuteResult> {
-  const run = () => executeToolInner(ctx, dotName, argsJson, opts);
-  // 会话作用域：随调用链传播，供「父是谁」这类宿主自判的场景（如 sessions.create
-  // 的 asSubagent——父必须是调用者本人，模型自报的值一律不算）。
-  // 与 __actorSessionId 的分工：那是个按 meta.bind 逐工具注入的参数，这个是整链上下文。
   let result: ExecuteResult;
-  try { result = opts.callingSessionId
-    ? await runOutsideSchedulerTool(() => runAsAgentSession(opts.callingSessionId!, run, opts.deliveryAuthority)) : await run(); }
-  catch (error) { result = { ok: false, ...(opts.signal?.aborted ? { cancelled: true } : {}), error: errorMessage(error) }; }
+  try {
+    assertExecutionContext(opts?.execution);
+    const { execution, onConfirming } = opts;
+    result = await executeToolInner(ctx, dotName, argsJson, {
+      principal: execution.principal, signal: execution.signal, deliveryAuthority: execution.deliveryAuthority, onConfirming,
+      assertCurrent() { assertExecutionContext(execution); opts.assertCurrent?.(); }
+    });
+  } catch (error) {
+    result = { ok: false, ...(opts?.execution?.signal?.aborted ? { cancelled: true } : {}), error: errorMessage(error) };
+  }
   // 记忆溯源（B3 §5 回合内污点）：网络来源工具执行过即给当前回合打污点——
   // 其后该回合 assistant 产生的记忆候选按 untrusted 分类（无回合作用域时 no-op）
   try {
@@ -182,7 +186,8 @@ async function executeToolInner(
   ctx: AppContext,
   dotName: string,
   argsJson: string,
-  opts: { onConfirming?: () => void; signal?: AbortSignal; assertCurrent?: () => void; deliveryAuthority?: DeliveryAuthority } = {}
+  opts: { principal: ExecutionContext['principal']; onConfirming?: () => void; signal?: AbortSignal;
+    assertCurrent(): void; deliveryAuthority?: DeliveryAuthority }
 ): Promise<ExecuteResult> {
   if (opts.signal?.aborted) {
     return { ok: false, cancelled: true, error: t('已取消') };
@@ -201,8 +206,8 @@ async function executeToolInner(
   }
   // R5：run 入口（browser.run…）在执行器内展开为真实目标再执行（R5 退役 tools.call 后
   // 调度面常驻注册的 run 入口直调 executeTool，路由落在此处；GUI/Shell API 面在各自
-  // 入口已用同一 runRouter 机制先展开，传入真实目标名时此处 no-op）。身份绑定由各
-  // 入口完成，这里只做展开与 per-action 参数预检；dangerous 确认门随真实目标的原 def
+  // 入口已用同一 runRouter 机制先展开，传入真实目标名时此处 no-op）。展开后统一按
+  // execution 的身份重绑目标参数，dangerous 确认门随真实目标的原 def
   // 生效。extensions.run 的 action "run" 目标与入口同名：不递归重入，落回原 def
   // （internalizedRunToolDefOf）保留命令参数和权限分类；包审核在发布时完成。
   const runDomain = runToolDomainOf(dotName);
@@ -238,11 +243,19 @@ async function executeToolInner(
     if (opts.signal?.aborted) {
       return { ok: false, cancelled: true, error: t('已取消') };
     }
-    if (opts.deliveryAuthority && !['read', 'status'].includes(hostToolPermissionClass(dotName) ?? 'dynamic')) {
+    const permission = hostToolPermissionClass(dotName);
+    if (opts.deliveryAuthority && permission !== 'read' && permission !== 'status') {
       const { assertCurrent, deliveryAuthority } = opts;
       opts = { ...opts, assertCurrent() { assertCurrent?.(); deliveryAuthority.assertCurrent(); } };
     }
-    opts.assertCurrent?.();
+    opts.assertCurrent();
+    // Rebind after expansion, including actions whose public and internal names match.
+    // Model JSON never chooses the actor, even for an unprojected direct call.
+    const { principal } = opts;
+    args = principal.kind === 'worker' ? bindWorkerToolArgs(ctx, dotName, args, principal.sessionId) : stripInternalEnvelope(args);
+    if (principal.kind === 'host' && principal.workspaceId && dotName.startsWith('browser.')) {
+      args.__browserOwner = { workspaceId: principal.workspaceId };
+    }
     if (dotName.startsWith('experts.')) assertToolArguments(def.parameters, args, dotName);
     authorizeExpertTool(ctx, dotName, args);
     const raw = await (handler as ToolHandler)(ctx, args, opts);
@@ -255,6 +268,9 @@ async function executeToolInner(
       if (dotName === 'panel.split') return { ok: false, error: 'Panel split outcome may be unknown after cancellation; inspect the panel before retrying.' };
       return { ok: false, cancelled: true, error: t('已取消') };
     }
+    // A read can finish on a retired branch without the transport having
+    // aborted. Revalidate before releasing its data. Keep committed write receipts.
+    if (permission === 'read') opts.assertCurrent();
     const { result, imagePath } = splitCaptureDisplay(raw);
     if (dotName.startsWith('desktop.')) {
       const issue = desktopSetupIssue(result, process.platform);

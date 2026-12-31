@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { AppContext } from '../context';
 import type { SessionMeta } from '../../shared/types';
+import { versionedDelivery } from '../../shared/workerDelivery';
 import type { DelegateTaskInput } from './delegate';
 import type { DelegatePrincipal } from './delegateIdentity';
 import { delegateFingerprint } from './delegateIdentity';
@@ -26,7 +27,7 @@ export class DelegateBindingError extends Error {
   constructor() { super('Queued delegation source, role, authority or launch profile changed. Inspect the original request and submit it again.'); }
 }
 
-/** Only the binding service can reconfirm the original IM grant. Scope identifiers are digest-only. */
+/** Only the host can reconfirm the original IM or phone pairing. Scope identifiers are digest-only. */
 export function authorizedDelegateOrigin(ctx: AppContext, principal: DelegatePrincipal): boolean {
   if (!principal.remote) return true;
   try {
@@ -77,9 +78,16 @@ export function delegateBinding(ctx: AppContext, userData: string, input: Delega
     }
     if ((input.parentSessionId && input.parentSessionId !== principal.callerSessionId) ||
         (input.routingCallerSessionId && input.routingCallerSessionId !== principal.callerSessionId)) throw new DelegateBindingError();
-    const caller = principal.callerSessionId ? ctx.sessions.get(principal.callerSessionId) : undefined;
+    const caller = principal.callerSessionId ? ctx.sessions.peek?.(principal.callerSessionId) ?? ctx.sessions.get(principal.callerSessionId) : undefined;
     if (principal.callerSessionId && (!caller || caller.archived || caller.workspaceId !== workspace.id ||
        (caller.expertFriend && caller.expertFriend.state !== 'active'))) throw new DelegateBindingError();
+    // Re-check the instruction even across restarts. Evidence revisions and
+    // deliveryRef change during normal work and do not replace the instruction.
+    const delivery = versionedDelivery(caller);
+    const grant = delivery && (delivery.requirementsRef || delivery.origin.remote) ? delivery : undefined;
+    if (grant && (grant.operation?.kind === 'amend' || !authorizedDelegateOrigin(ctx, {
+      owner: 'worker', remote: grant.origin.remote, remoteScope: grant.origin.remoteScope
+    }))) throw new DelegateBindingError();
     const directories = new Set([controlRootFor(workspace), root.path, captured.cwd]);
     if (input.isolationGroups) {
       assertWorktreeSelectionSources(config, workspace.id, input.isolationGroups, input.capturedIsolationSources!);
@@ -103,7 +111,9 @@ export function delegateBinding(ctx: AppContext, userData: string, input: Delega
     return delegateFingerprint({
       directories: [...directories].map(directoryIdentity), principal, isolation: input.isolate ? config.worktreeStorageRoot : undefined,
       handover: input.reservedSessionId ? handoverIdentity(userData, input.reservedSessionId) : undefined,
-      caller: caller && { id: caller.id, createdAt: caller.createdAt, parent: caller.parentSessionId, source: caller.sourceRoot, runtime: caller.runtime,
+      caller: caller && { grant: grant && [grant.assignmentId, grant.round, grant.requirementsRef, grant.origin.inputId,
+        grant.origin.schedulerSessionId, grant.origin.remoteScope, grant.review === 'passed' || grant.review === 'stopped'],
+        id: caller.id, createdAt: caller.createdAt, parent: caller.parentSessionId, source: caller.sourceRoot, runtime: caller.runtime,
         mode: caller.guiMode, native: caller.nativeConfig, piMode: caller.piModeId, model: caller.modelOverride, params: caller.modelParameters,
         thinking: caller.thinkingLevel, cli: caller.cliLaunchOptions, configured: caller.configurePermissions,
         liveMode: livePolicy?.mode ?? caller.guiMode, planExecuting: livePolicy?.planExecuting === true },

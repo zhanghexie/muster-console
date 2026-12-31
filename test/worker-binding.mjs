@@ -146,7 +146,7 @@ for (const tool of ACTOR_BOUND_TOOL_IDS) {
 {
   const shellApi = fs.readFileSync(path.join(root, 'src/main/protocol/shellApi.ts'), 'utf8');
   assert.match(shellApi, /bindWorkerToolArgs\(/, 'shellApi /v1/tool 走共用绑定');
-  assert.match(shellApi, /callingSessionId:\s*caller\.id/, 'CLI 令牌身份须传入 executor 的会话上下文，asSubagent 才能取到父');
+  assert.match(shellApi, /runAsWorkerTool\(\{ \.\.\.binding/, 'CLI 令牌身份须传入 executor 的会话上下文，asSubagent 才能取到父');
   assert.doesNotMatch(shellApi, /toolName === 'sessions\.setStatus'/, 'shellApi 不再手写 self 绑定');
   const gui = fs.readFileSync(path.join(root, 'src/main/agentSession/tools/catalogHostTools.ts'), 'utf8');
   assert.match(gui, /bindWorkerToolArgs\(/, 'GUI 进程内工具走共用绑定');
@@ -154,7 +154,7 @@ for (const tool of ACTOR_BOUND_TOOL_IDS) {
 }
 
 // 实际 /v1/tool handler：仅外部依赖打桩，不开 HTTP 端口或真实 Electron。
-// 还原 callingSessionId 透传时，此用例丢失父身份而转红。
+// 删除认证会话绑定时，此用例丢失父身份而转红。
 {
   const ts = createRequire(import.meta.url)('typescript');
   const source = fs.readFileSync(path.join(root, 'src/main/protocol/shellApi.ts'), 'utf8')
@@ -172,6 +172,8 @@ for (const tool of ACTOR_BOUND_TOOL_IDS) {
   const { modelToolResult } = await import(pathToFileURL(compile('shared/modelToolResult.ts')));
   const shot = { ok: true, path: '/fixture/shot', previewPath: '/fixture/shot' };
   const deps = {
+    ...(await import(pathToFileURL(compile('main/agent/agentScope.ts')))),
+    ...(await import(pathToFileURL(compile('main/agent/workerExecution.ts')))),
     ...(await import(pathToFileURL(compile('main/tasks/deliveryAuthority.ts')))),
     ...(await import(pathToFileURL(compile('main/agentSession/tools/workerHostAsk.ts')))),
     ...(await import(pathToFileURL(compile('main/protocol/statusBody.ts')))),
@@ -193,7 +195,8 @@ for (const tool of ACTOR_BOUND_TOOL_IDS) {
     errorMessage: error => error.message, t: text => text
   };
   const ShellApiServer = Function(...Object.keys(deps), `${code}\nreturn exports.ShellApiServer;`)(...Object.values(deps));
-  const worker = ctx.sessions.get('se-me'), scope = {};
+  const worker = ctx.sessions.get('se-me');
+  let scope = {};
   const server = new ShellApiServer({ getWindow: () => null, sessions: { get: id => id === worker.id ? worker : undefined,
     peek: id => id === worker.id ? worker : undefined, sessionScopeToken: () => scope,
     resolveSessionRef: () => ({ id: 'se-me', matchedBy: 'statusToken' }),
@@ -207,7 +210,18 @@ for (const tool of ACTOR_BOUND_TOOL_IDS) {
   await handled;
   assert.equal(res.code, 200, JSON.stringify(res.body));
   assert.equal(calls[0].args.__actorSessionId, 'se-me');
-  assert.equal(calls[0].opts.callingSessionId, 'se-me', '父身份取 Bearer 令牌，不能取模型参数');
+  assert.equal(calls[0].opts.execution.principal.sessionId, 'se-me', '父身份取 Bearer 令牌，不能取模型参数');
+  {
+    const delayed = new PassThrough();
+    delayed.method = 'POST'; delayed.url = '/v1/tool'; delayed.headers = req.headers;
+    const response = { writeHead(code) { this.code = code; }, end(body) { this.body = JSON.parse(body); } };
+    const pending = server.handle(delayed, response);
+    scope = {}; // Archive and restore the same row before the request body finishes.
+    delayed.end(JSON.stringify({ name: 'host.sessions.create', arguments: { isolation: 'shared' } }));
+    await pending;
+    assert.equal(response.code, 401, JSON.stringify(response.body));
+    assert.equal(calls.length, 1, 'a delayed request cannot adopt the restored Worker session');
+  }
   const post = async (url, body, headers) => {
     const req = new PassThrough();
     req.method = 'POST'; req.url = url; req.headers = { authorization: headers.Authorization };
@@ -239,7 +253,7 @@ for (const tool of ACTOR_BOUND_TOOL_IDS) {
   assert.deepEqual(calls.at(-1).args, { output: { result: 'ready' }, __actorSessionId: worker.id }, '伪造的 __actorSessionId 必须被丢弃，只认令牌身份');
   assert.equal((await post('/v1/tool', submitOutput, bound)).status, 200);
   assert.equal(calls.at(-1).name, 'workflow.submitOutput');
-  assert.equal(calls.at(-1).opts.callingSessionId, worker.id);
+  assert.equal(calls.at(-1).opts.execution.principal.sessionId, worker.id);
   assert.deepEqual(calls.at(-1).args, { output: { result: 'ready' }, __actorSessionId: worker.id });
   assert.equal((await post('/v1/tool', { name: readName, arguments: { nodeId: 'review' } }, bound)).status, 200);
   assert.deepEqual(calls.at(-1).args, { nodeId: 'review', __actorSessionId: worker.id });
@@ -311,7 +325,7 @@ for (const tool of ACTOR_BOUND_TOOL_IDS) {
     } else {
       const call = calls.at(-1);
       assert.equal(call.name, 'extensions.inspect');
-      assert.equal(call.opts.callingSessionId, 'se-me');
+      assert.equal(call.opts.execution.principal.sessionId, 'se-me');
       assert.equal(call.args.__actorSessionId, 'se-me');
     }
   }
@@ -322,7 +336,7 @@ for (const tool of ACTOR_BOUND_TOOL_IDS) {
     const response = { writeHead(code) { this.code = code; }, end(body) { this.body = JSON.parse(body); } };
     const done = server.handle(q, response); q.end(JSON.stringify({ name: 'host.extensions.run', arguments: { action: 'inspect', params: { __actorSessionId: 'forged' } } })); await done;
     assert.equal(response.code, 200, 'CLI 执行前已剥离顶层信封，嵌套同名字段不会触发参数错误');
-    assert.equal(calls.at(-1).opts.callingSessionId, 'se-me');
+    assert.equal(calls.at(-1).opts.execution.principal.sessionId, 'se-me');
     assert.equal(calls.at(-1).args.__actorSessionId, 'se-me', '嵌套伪造字段不得成为调用身份');
   }
   {
@@ -350,9 +364,9 @@ for (const tool of ACTOR_BOUND_TOOL_IDS) {
     q.end(JSON.stringify({ name: 'host.browser.run', arguments: shotArgs }));
     await pending;
     assert.equal(response.code, 200, JSON.stringify(response.body));
-    assert.throws(() => calls.at(-1).opts.deliveryAuthority.assertCurrent(), /stale_delivery/, 'slow body cannot borrow a new Q');
+    assert.throws(() => calls.at(-1).opts.execution.deliveryAuthority.assertCurrent(), /stale_delivery/, 'slow body cannot borrow a new Q');
     await post('/v1/tool', { name: 'host.browser.run', arguments: shotArgs }, bound);
-    const grant = calls.at(-1).opts.deliveryAuthority;
+    const grant = calls.at(-1).opts.execution.deliveryAuthority;
     grant.assertCurrent();
     deps.invalidateDeliveryAuthority(server.ctx, worker);
     assert.throws(() => grant.assertCurrent(), /stale_delivery/, 'a CLI tool waiting for review lost its Q authority');

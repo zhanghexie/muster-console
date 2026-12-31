@@ -10,7 +10,7 @@ const root = fixture.path;
 const compile = createSharedCompiler(process.cwd(), path.join(root, 'compiled'));
 const load = entry => import(pathToFileURL(compile('main/' + entry + '.ts')));
 const { SchedulerSessionAdapter } = await load('runtimeKernel/schedulerSession');
-const { runAsAgentSession, runAsAgentWorkspace, runAsSchedulerTool, runOutsideAgentScope, runOutsideSchedulerTool } =
+const { runAsAgentSession, runAsAgentWorkspace, runAsSchedulerTool, runOutsideAgentScope } =
   await load('agent/agentScope');
 const { currentDeliveryTurn, runWithDeliveryOrigin, captureDeliveryTurn } = await load('agent/orchestrator/deliveryOrigin');
 const { observeSchedulerDesktopSteer, activateSchedulerDesktopSteer } = await load('agent/orchestrator/internal');
@@ -28,8 +28,8 @@ const adapters = new Set([bucket.schedulerSession]);
 fixture.defer(() => { for (const session of adapters) session.close(); });
 const parentId = bucket.schedulerSession.sessionId;
 let seq = 0;
-const turn = (id, fn, remote = false, options) => runAsAgentWorkspace(ws, () => runAsSchedulerTool(
-  () => runWithDeliveryOrigin(bucket, ws, 'assistant-' + ++seq, id, remote, fn, options)));
+const turn = (id, fn, remote = false, options) => runOutsideAgentScope(() =>
+  runWithDeliveryOrigin(bucket, ws, 'assistant-' + ++seq, id, remote, () => runAsSchedulerTool(fn, { workspaceId: ws }), options));
 const write = (id, content, extra = {}) => {
   const message = { role: 'user', content, id, createdAt: Date.now(), ...extra };
   bucket.schedulerSession.recordMessage(message);
@@ -61,7 +61,6 @@ await turn(u1.id, async () => {
   assert.equal(currentDeliveryTurn(ws).userInputId, u1.id);
   assert.equal(currentDeliveryTurn('foreign'), undefined);
   assert.equal(runOutsideAgentScope(() => currentDeliveryTurn(ws)), undefined);
-  assert.equal(runOutsideSchedulerTool(() => currentDeliveryTurn(ws)), undefined);
   await runAsAgentSession('other-worker', async () => {
     assert.deepEqual(available(), { sources: [] });
     assert.throws(() => save(['current']), unavailable);
@@ -122,7 +121,7 @@ await turn(u1.id, async () => {
   assert.throws(() => save(['current:1']), unavailable);
   assert.throws(() => read(prior), unavailable);
   enterNative = captureDeliveryTurn(ws);
-  runOutsideSchedulerTool(() => enterNative(() => assert.equal(currentDeliveryTurn(ws).remoteScope, remoteScope)));
+  runOutsideAgentScope(() => enterNative(() => assert.equal(currentDeliveryTurn(ws).remoteScope, remoteScope)));
 }, true, { remoteScope });
 assert.throws(() => enterNative(() => assert.fail('expired native context')), /turn has ended/);
 assert.throws(() => read({ ...prior, origin: { ...prior.origin, remote: true } }), unavailable);
@@ -148,13 +147,13 @@ const pairedTurn = async (room, content, fn, mismatch = false) => {
   write(userMessageId, content);
   bucket.workbenchRemoteAssistantId = assistantMessageId;
   try {
-    await runAsAgentWorkspace(ws, () => runAsSchedulerTool(() =>
-      runWithDeliveryOrigin(bucket, ws, assistantMessageId, userMessageId, true, () => runWithToolInvocation({
+    await runAsAgentWorkspace(ws, () =>
+      runWithDeliveryOrigin(bucket, ws, assistantMessageId, userMessageId, true, () => runAsSchedulerTool(() => runWithToolInvocation({
         sessionId: 'orchestrator:' + ws, schedulerSessionId: parentId, turnId: assistantMessageId, toolCallId: 'create',
         remote: true, remoteScope: room.scope
-      }, () => fn(controller, userMessageId)), {
+      }, () => fn(controller, userMessageId))), {
         text: mismatch ? content.trim() : content, remoteScope: room.scope, remoteSignal: controller.signal
-      })));
+      }));
   } finally {
     delete bucket.workbenchRemoteAssistantId;
   }
@@ -213,6 +212,27 @@ await pairedTurn(roomA, '  leading whitespace  ', async () => {
     { id: 'check', description: 'Cannot bypass provenance', kind: 'review' }
   ] }), unavailable);
 }, true);
+// A verified background wake can check the saved assignment without creating
+// a new user instruction. Replayed IM text, a different pairing or a stale turn cannot.
+const wake = async (room, kind, check) => {
+  const controller = new AbortController();
+  const turnId = 'wake-' + ++seq;
+  await runAsAgentWorkspace(ws, () => runWithDeliveryOrigin(bucket, ws, turnId, undefined, true, () =>
+    runAsSchedulerTool(() => runWithToolInvocation({ sessionId: 'orchestrator:' + ws, schedulerSessionId: parentId,
+      turnId, toolCallId: 'review', remote: true, remoteScope: room.scope }, () => check(controller))),
+    { cause: { kind, id: 'notice' }, remoteScope: room.scope, remoteSignal: controller.signal }));
+};
+await wake(roomA, 'wake', async controller => {
+  assert.deepEqual(read(imSecond).excerpts, [remoteLine, ' 第二条要求 ']);
+  assert.deepEqual(available(), { sources: [] });
+  assert.throws(() => save(['current']), unavailable);
+  assert.throws(() => save(['prior:1', 'current'], imSecond), unavailable);
+  assert.throws(() => read(pairedPointer(imSecond.requirementsRef, roomB)), unavailable);
+  controller.abort();
+  assert.throws(() => read(imSecond), unavailable);
+});
+await wake(roomA, 'remote', async () => assert.throws(() => read(imSecond), unavailable));
+await wake(roomB, 'wake', async () => assert.throws(() => read(imSecond), unavailable));
 const remoteWorker = { id: 'worker', workspaceId: ws, meta: { workerCompletionNotice: 'enabled' },
   workerDelivery: { ...imSecond, assignmentId: 'worker:worker', round: 1, revision: 1, review: 'working', deliveryRef: 'd' } };
 const authority = { inputId: imSecond.origin.inputId, isCurrent: () => true };

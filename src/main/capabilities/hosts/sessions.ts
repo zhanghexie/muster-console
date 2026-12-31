@@ -17,7 +17,7 @@ import { buildIntegrateRequestMessage } from '../../../shared/integrateRequest';
 import { captureWorktreeSelectionSources } from '../../git/worktreeSelectionSources';
 import { holdPendingSource } from '../../workspaceRootUses';
 import type { GuiWorkerMode, SessionMeta } from '../../../shared/types';
-import { currentAgentSessionId, currentAgentWorkspaceId, isSchedulerInvocation } from '../../agent/agentScope';
+import { currentPrincipal, isSchedulerInvocation } from '../../agent/agentScope';
 import { currentToolInvocation } from '../../runtimeKernel/toolInvocation';
 import type { integrateSessionWorktree } from '../../git/worktreeIntegrate';
 import { executeSessionUpdate, planSessionUpdate, type SessionUpdateInput } from '../sessionUpdate';
@@ -122,8 +122,8 @@ function notifyUserIntegrateFail(
 }
 
 function requireSchedulerIntegrationWorkspace(): string {
-  const workspaceId = currentAgentWorkspaceId();
-  if (!isSchedulerInvocation() || !workspaceId) {
+  const { kind, workspaceId } = currentPrincipal();
+  if (kind !== 'scheduler' || !workspaceId) {
     throw new Error('Integration requires an authenticated scheduler bound to a workspace');
   }
   return workspaceId;
@@ -194,10 +194,8 @@ function notifySchedulerIntegration(
 }
 
 async function updateSession(ctx: AppContext, input: SessionUpdateInput): Promise<unknown> {
-  const workerId = currentAgentSessionId();
-  const caller = isSchedulerInvocation() ? { kind: 'scheduler' as const }
-    : workerId ? { kind: 'worker' as const, sessionId: workerId } : null;
-  if (!caller) throw new Error('Session update requires an authenticated agent identity');
+  const caller = currentPrincipal();
+  if (caller.kind !== 'scheduler' && caller.kind !== 'worker') throw new Error('Session update requires an authenticated agent identity');
   if (!input || typeof input !== 'object') throw new Error('Session update parameters are required');
   if (input.sessionId !== undefined && typeof input.sessionId !== 'string') throw new Error('sessionId must be a string');
   const requested = input.sessionId?.trim();
@@ -502,7 +500,8 @@ export const sessionsHost = {
     for (const id of new Set(args.sessionIds.map((id) => id.trim()))) {
       try {
         const resolved = resolveHostSessionId(ctx, id);
-        if (args.__actorSessionId && ctx.sessions.get(resolved)?.parentSessionId !== args.__actorSessionId)
+        const caller = currentPrincipal();
+        if (caller.kind === 'worker' && ctx.sessions.get(resolved)?.parentSessionId !== caller.sessionId)
           throw new Error('a parent session can only archive or restore its own direct child sessions');
         if (args.archived) ctx.sessions.setArchived(resolved, true);
         else await ctx.sessions.restoreArchived(resolved);
@@ -523,6 +522,7 @@ export const sessionsHost = {
     },
     options?: DeliveryReviewOptions
   ) => {
+    if (options?.initiatedBy === 'human' && currentPrincipal().kind !== 'human') throw new Error('Human review requires a human caller.');
     if (
       !Array.isArray(args?.sessionIds) || !args.sessionIds.length ||
       args.sessionIds.some((id) => typeof id !== 'string' || !id.trim())
@@ -560,6 +560,7 @@ export const sessionsHost = {
     args: DeliveryReviewInput & { sessionId?: string; sessionIds?: string[]; workspaceId?: string; deliveryRefs?: Record<string, string> },
     options?: { signal?: AbortSignal; initiatedBy?: 'human' }
   ) => {
+    if (options?.initiatedBy === 'human' && currentPrincipal().kind !== 'human') throw new Error('Human review requires a human caller.');
     if (args?.sessionIds !== undefined) {
       if (args.decision !== 'processed' || args.sessionId !== undefined || args.skipDimensionGate !== undefined ||
           args.deliveryRef !== undefined || args.previewRef !== undefined || args.evidenceId !== undefined || args.judgments !== undefined ||
@@ -896,7 +897,8 @@ export const sessionsHost = {
       }
       const ownership = taskWorktreeOwnership(s);
       const delivery = versionedDelivery(s);
-      if (delivery && currentAgentSessionId() !== s.id) throw new Error('Only the assigned Worker may request integration.');
+      const caller = currentPrincipal();
+      if (delivery && (caller.kind !== 'worker' || caller.sessionId !== s.id)) throw new Error('Only the assigned Worker may request integration.');
       if (args.deliveryRef !== undefined) expectDelivery(s, args.deliveryRef);
       const treeGuard = await beforeRequestIntegrate(ctx, s.id);
       if (treeGuard.fallbackError || treeGuard.fallbackCommit === false) {
@@ -977,10 +979,8 @@ export const sessionsHost = {
       throw new Error(t('kind 非法：{{kind}}（ask | answer | notice | handoff）', { kind: String(args?.kind) }));
     }
     const replyTo = typeof args?.replyTo === 'string' ? args.replyTo.trim() : '';
-    const fromId =
-      typeof (args as Record<string, unknown>)?.[ACTOR_SESSION_ID_ARG] === 'string'
-        ? String((args as Record<string, unknown>)[ACTOR_SESSION_ID_ARG]).trim()
-        : '';
+    const principal = currentPrincipal();
+    const fromId = principal.kind === 'worker' ? principal.sessionId : undefined;
     if (args.interrupt !== undefined && typeof args.interrupt !== 'boolean') throw new Error('interrupt must be a boolean');
     const send = async (from: SessionMeta | undefined) => {
       if (fromId && !from) throw new Error(`sender session does not exist: ${fromId}`);
@@ -991,15 +991,15 @@ export const sessionsHost = {
       } else if (to === from?.expertTakenOverFrom) {
         to = 'scheduler';
       }
-      const workspaceId = from?.workspaceId?.trim() || ctx.resolveBubbleWorkspaceId();
+      const workspaceId = from?.workspaceId?.trim() || principal.workspaceId || ctx.resolveBubbleWorkspaceId();
       const parent = from?.parentSessionId ? ctx.sessions.peek?.(from.parentSessionId) : undefined;
       if (parent?.expertFriend && parent.workspaceId === workspaceId && (to === 'scheduler' || to === `orchestrator:${workspaceId}`)) {
         to = parent.id;
       }
-      const fromSessionId = from?.id ?? (isSchedulerInvocation() ? `orchestrator:${workspaceId}` : 'host');
+      const fromSessionId = from?.id ?? (principal.kind === 'scheduler' ? `orchestrator:${workspaceId}` : 'host');
       if (args.newDelivery !== undefined && typeof args.newDelivery !== 'boolean') throw new Error('newDelivery must be a boolean.');
       if (args.newDelivery || args.amendment !== undefined || args.requirements !== undefined || args.deliveryGoal !== undefined) {
-        if (from || !isSchedulerInvocation() || kind !== 'notice' || args.replyTo !== undefined || args.interrupt ||
+        if (principal.kind !== 'scheduler' || kind !== 'notice' || args.replyTo !== undefined || args.interrupt ||
             args.subject !== undefined || args.idempotencyKey !== undefined ||
             !args.newDelivery && !args.amendment || args.newDelivery && args.amendment !== undefined) throw new Error('Invalid delivery mail parameters.');
         const target = ctx.sessions.resolveSessionRef({ sessionId: to });
@@ -1008,9 +1008,9 @@ export const sessionsHost = {
       }
       if (args.deliveryRef !== undefined && (kind !== 'handoff' || !from || !versionedDelivery(from) ||
           args.interrupt || (to !== 'scheduler' && to !== `orchestrator:${workspaceId}`))) throw new Error('Invalid delivery binding.');
-      const displaySink = from && currentAgentSessionId() === from.id
+      const displaySink = from
         ? ctx.agentSessions?.captureDisplayItemSink?.(from.id)
-        : !from && isSchedulerInvocation() && currentToolInvocation()?.sessionId === fromSessionId
+        : principal.kind === 'scheduler' && currentToolInvocation()?.sessionId === fromSessionId
           ? ctx.orchestrator?.captureDisplayItemSink(workspaceId) : undefined;
       const input = { from: fromSessionId, to, kind, text, workspaceId,
         ...(args.deliveryRef !== undefined ? { deliveryRef: args.deliveryRef } : {}),
@@ -1030,7 +1030,7 @@ export const sessionsHost = {
     };
     const from = fromId ? ctx.sessions.get(fromId) : undefined;
     const expertParent = from?.parentSessionId && ctx.sessions.peek?.(from.parentSessionId)?.expertFriend;
-    return expertParent || from?.expertTakenOverFrom
+    return fromId && (expertParent || from?.expertTakenOverFrom)
       ? withExpertWorkerMailbox(ctx, fromId, () => send(ctx.sessions.get(fromId)))
       : send(from);
   },
@@ -1041,8 +1041,9 @@ export const sessionsHost = {
   ) => {
     const sessionId = resolveHostSessionId(ctx, String(args?.sessionId ?? '').trim());
     if (args?.retryInitialDelivery === true) {
-      if (!isSchedulerInvocation() || currentAgentSessionId()) throw new Error('Only the scheduler can retry initial Worker delivery.');
-      const workspaceId = currentAgentWorkspaceId() ?? ctx.resolveBubbleWorkspaceId();
+      const principal = currentPrincipal();
+      if (principal.kind !== 'scheduler') throw new Error('Only the scheduler can retry initial Worker delivery.');
+      const workspaceId = principal.workspaceId ?? ctx.resolveBubbleWorkspaceId();
       if (ctx.sessions.get(sessionId)?.workspaceId !== workspaceId) throw new Error('The Worker is outside the scheduler workspace.');
       if (args.select === true) throw new Error('Initial Worker delivery retry runs in the background. Omit select.');
       if (!ctx.agentSessions) throw new Error('GUI Worker host is unavailable.');

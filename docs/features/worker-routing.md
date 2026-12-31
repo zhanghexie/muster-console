@@ -38,7 +38,7 @@ Worker 用 `asSubagent:true,inherit:true` 继承可信父会话的兼容启动�
 
 等待并发位的普通请求由 `delegateStore.ts` 在应用 `event-log` 库的私有表中提交。`delegate_queue` 保存版本化输入与回执，`delegate_queue_files` 保存附件字节，普通事件查询和订阅均看不到这些表。摄取范围包括任务文本、可恢复选项、来源与隔离组、指派角色、候选档及授权指纹。验收要求只存引用。凭据、环境变量、回调及短期令牌不进入快照。每次写入比较当前修订，提交后才能发布内存队列或返回 `queued`。未决及待核对项合计最多 1024 条，正文和附件合计最多 1 GiB。存储不可用、超限或附件无法冻结均拒绝新入队。已交接、取消及已知失败的最小回执保留七天，过期后查旧 ID 返回未知。已有会话仍可用创建键定位。
 
-`delegateRecovery.ts` 负责启动对账，`delegateQueue.ts` 继续负责原工作区 FIFO、目录占用、在途预留和 `notifyDelegateSlotFreed`。重启不抢焦点。恢复重绑原 Worker 身份与工作区，父会话、真实目录、权限、启动配置或候选版本变化时停止。关闭工作区暂停出队，重开复查，删除则撤销。远端旧授权未能重建时保留待核对状态。普通无路由请求只有在尚未提交资源或已证实完整回滚时才能回到队尾，最多重试三次，重启保留计数。
+`delegateRecovery.ts` 负责启动对账，`delegateQueue.ts` 继续负责原工作区 FIFO、目录占用、在途预留和 `notifyDelegateSlotFreed`。重启不抢焦点。出队时先认领和校验记录，再为该项重建[调用身份](agent-execution-context.md)。原调度分支、父会话、工作区、真实目录、权限、启动配置或候选版本变化时停止。涉及版本化要求或远程授权的父 Worker 还需匹配原任务、轮次、要求及来源。仅证据更新不会让排队项失效。升级前的这类记录若缺少可核验的绑定，队列会停止自动派发，核对原任务后再重新提交。关闭工作区暂停出队，重开复查，删除则撤销。远端旧授权未能重建时保留待核对状态。普通无路由请求只有在尚未提交资源或已证实完整回滚时才能回到队尾，最多重试三次，重启保留计数。
 
 | 最后阶段 | 恢复行为 |
 | --- | --- |
@@ -48,7 +48,7 @@ Worker 用 `asSubagent:true,inherit:true` 继承可信父会话的兼容启动�
 | `launching.gui` / `launching.pty` | GUI 核对稳定消息 ID 对应的 `gui.task` 语义提交或旧邮箱回执。PTY 在解析启动命令前记录可能已送达。未取得证据则 `blocked`，禁止重发。 |
 | `handedOff` / `cancelled` / `failed` | 只保留查询与去重回执。交接成功不代表任务完成。 |
 
-精确查询、列举、撤销和 `previousQueueId` 显式重新派发见 [会话观察](scheduler-observe.md)。故障诊断只记录队列标识与失败分类，调度差量从 `delegateProblems.ts` 的内存投影读取。IM 任务经 `ctx.isRemoteDeliveryAuthorized` 复核原绑定，摘要缺失、撤销或读取失败时拒绝启动。领取请求和首次提交前均复查原调度分支与当前授权。带验收要求的任务还会用 `readRequirements` 核对原消息，覆盖处理附件或准备 CLI 参数期间发生的修改。只打开 GUI 且未发送消息的注册记录仍可恢复，已出现其他回合信号的记录暂停核查。回归见 `test/delegate-recovery.mjs`、`test/delegate-launch.mjs` 和 `test/delivery-gui-binding.mjs`。
+精确查询、列举、撤销和 `previousQueueId` 显式重新派发见 [会话观察](scheduler-observe.md)。故障诊断只记录队列标识与失败分类，调度差量从 `delegateProblems.ts` 的内存投影读取。IM 和 [Muster 手机 App](muster-mobile-app.md) 任务经 `ctx.isRemoteDeliveryAuthorized` 复核原绑定或配对，摘要缺失、撤销或读取失败时拒绝启动。领取请求和首次提交前均复查原调度分支与当前授权。带验收要求的任务还会用 `readRequirements` 核对原消息，覆盖处理附件或准备 CLI 参数期间发生的修改。只打开 GUI 且未发送消息的注册记录仍可恢复，已出现其他回合信号的记录暂停核查。回归见 `test/delegate-recovery.mjs`、`test/delegate-launch.mjs` 和 `test/delivery-gui-binding.mjs`。
 
 ## 运行与交接
 

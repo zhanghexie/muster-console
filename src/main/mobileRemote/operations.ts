@@ -22,6 +22,7 @@ import type { AppContext } from '../context';
 import { plainTextFromPtyBuffer } from '../detect/stripAnsi';
 import { sendSessionMail } from '../messages/assignment';
 import { messagingTurnIdentity } from '../messaging/sessionAuthority';
+import type { MobileSchedulerGrant } from './schedulerGrants';
 import { collectEnvSecrets, redactSecrets } from '../redactSecrets';
 import { matchesMobileInput, mobileAttachmentData, mobileAttachmentLimits, prepareMobileSchedulerInput, validMobileAttachmentInput } from './composerFiles';
 import { applyMobileModel, readMobileModels } from './models';
@@ -482,12 +483,14 @@ async function readMobileImage(ctx: AppContext, request: Extract<MobileRequest, 
 }
 
 async function sendScheduler(ctx: AppContext, scheduler: Orchestrator, workspaceId: string, key: string, text: string,
-  files: readonly MobileReceivedAttachment[], signal?: AbortSignal): Promise<MobileResponseResult> {
+  files: readonly MobileReceivedAttachment[], grant: MobileSchedulerGrant, signal?: AbortSignal): Promise<MobileResponseResult> {
   const { userMessageId, assistantMessageId } = messagingTurnIdentity(key);
+  const originalBranch = scheduler.ensureBucket(workspaceId).schedulerSession;
   const originalSession = scheduler.getCurrentSessionFile(workspaceId);
   // A reconnect can retract an unadmitted request. Once admitted, the host owns
   // the turn, so a screen lock does not cancel it or change its permissions.
-  const isCurrent = () => !signal?.aborted && ctx.orchestrator === scheduler &&
+  const isCurrent = () => !signal?.aborted && !grant.signal.aborted && ctx.orchestrator === scheduler &&
+    scheduler.buckets.get(workspaceId)?.schedulerSession === originalBranch &&
     ctx.workspaces.list().some(workspace => workspace.id === workspaceId) && scheduler.getCurrentSessionFile(workspaceId) === originalSession;
   const prior = scheduler.getHistoryRange(workspaceId, undefined, 1, userMessageId).messages.find(row => row.id === userMessageId);
   if (prior) {
@@ -509,14 +512,13 @@ async function sendScheduler(ctx: AppContext, scheduler: Orchestrator, workspace
       if (!guard.ok) return discardUnsent(discard, failure('bad_request', guard.error));
     } catch (error) { return discardUnsent(discard, attachmentFailure(error)); }
   }
-  const turnSignal = new AbortController().signal;
   const result = await new Promise<MobileResponseResult>(resolve => {
     const rejected = (error?: unknown) => resolve(!isCurrent() ? unavailable() : !modelCurrent() ? retryModel()
       : failure('busy', error instanceof Error ? error.message : t('发送未受理，请稍后重试')));
     void scheduler.send(text, workspaceId, images, {
       messageId: userMessageId, beforeStart: () => isCurrent() && modelCurrent(),
       onAccepted: queued => resolve(receipt(queued)), onSkipped: rejected,
-      workbenchRemote: { assistantId: assistantMessageId, signal: turnSignal, settle() {} }
+      workbenchRemote: { source: 'mobile', assistantId: assistantMessageId, ...grant, settle() {} }
     }).then(rejected, () => resolve(failure('failed', 'The host could not confirm submission. Check the conversation before resending.')));
   });
   return discardUnsent(discard, result);
@@ -572,7 +574,7 @@ function readPendingApproval(gui: AgentSessionHost, id: string, approvalId: stri
 }
 
 async function mutate(ctx: AppContext, request: Mutation, signal: AbortSignal | undefined,
-  files: readonly MobileReceivedAttachment[]): Promise<MobileResponseResult> {
+  files: readonly MobileReceivedAttachment[], grant?: MobileSchedulerGrant): Promise<MobileResponseResult> {
   if (signal?.aborted) return failure('denied', 'The connection was closed.');
   const target = request.target;
   const scheduler = ctx.orchestrator;
@@ -596,8 +598,11 @@ async function mutate(ctx: AppContext, request: Mutation, signal: AbortSignal | 
       return failure('bad_request', t('附件缺失或超过本机接收上限，请重新添加后发送。'));
     }
     const key = messageKey(request);
-    if (target.kind === 'agent') return scheduler ? sendScheduler(ctx, scheduler, workspaceId, key, text, files, signal)
-      : failure('busy', 'Scheduler is starting. Try again shortly.');
+    if (target.kind === 'agent') {
+      if (!grant || grant.signal.aborted) return failure('denied', t('手机配对授权已失效，请重新配对。'));
+      return scheduler ? sendScheduler(ctx, scheduler, workspaceId, key, text, files, grant, signal)
+        : failure('busy', 'Scheduler is starting. Try again shortly.');
+    }
     if (!worker) return unavailable();
     if (isGui) {
       if (!gui) return failure('busy', t('GUI 会话宿主未就绪'));
@@ -640,7 +645,8 @@ async function mutate(ctx: AppContext, request: Mutation, signal: AbortSignal | 
 export function createMobileOperations(ctx: AppContext) {
   const receipts = new Map<string, ReceiptEntry>();
 
-  async function dispatch(request: MobileRequest, signal?: AbortSignal, files: readonly MobileReceivedAttachment[] = []): Promise<MobileResponseResult> {
+  async function dispatch(request: MobileRequest, signal?: AbortSignal, files: readonly MobileReceivedAttachment[] = [],
+    grant?: MobileSchedulerGrant): Promise<MobileResponseResult> {
     if (signal?.aborted) return failure('denied', 'The connection was closed.');
     try {
       if (request.type === 'snapshot') return readSnapshot(ctx);
@@ -673,7 +679,7 @@ export function createMobileOperations(ctx: AppContext) {
         if (!removable) return failure('busy', 'Too many pending requests. Try again shortly.');
         receipts.delete(removable[0]);
       }
-      const result = Promise.resolve().then(() => mutate(ctx, request, signal, files)).catch(error =>
+      const result = Promise.resolve().then(() => mutate(ctx, request, signal, files, grant)).catch(error =>
         failure('failed', clip(redactSecrets((error as Error)?.message || 'The host could not confirm this operation.', collectEnvSecrets(process.env)), 500)));
       const entry: ReceiptEntry = { fingerprint, result, settled: false };
       receipts.set(request.id, entry);

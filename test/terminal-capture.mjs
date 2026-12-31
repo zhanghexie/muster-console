@@ -233,7 +233,10 @@ fs.writeFileSync(path.join(electronDir, 'index.js'), 'export const app = {getPat
 fs.writeFileSync(path.join(tmp, 'main/ipc/rendererRequest.mjs'), 'export const requestRendererOnce = async () => {globalThis.captureStarted?.();return globalThis.captureReply;};');
 const validatorFile = path.join(tmp, 'main/capabilities/validateArguments.mjs');
 fs.writeFileSync(validatorFile, fs.readFileSync(validatorFile, 'utf8').replace('@earendil-works/pi-ai/utils/validation', pathToFileURL(path.join(root, 'node_modules/@earendil-works/pi-ai/dist/utils/validation.js')).href));
-const { executeTool, serializeResult } = await import(pathToFileURL(executorOut).href);
+const { executeTool: executeBoundTool, serializeResult } = await import(pathToFileURL(executorOut).href);
+const { runAsSchedulerTool } = await import(pathToFileURL(compile('main/agent/agentScope.ts')));
+const executeTool = (context, name, json, options = {}) =>
+  runAsSchedulerTool(execution => executeBoundTool(context, name, json, { execution }), options);
 const { terminalHost } = await import(pathToFileURL(path.join(tmp, 'main/capabilities/hosts/terminal.mjs')).href);
 globalThis.captureUserData = path.join(tmp, 'user-data');
 const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==';

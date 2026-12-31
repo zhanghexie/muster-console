@@ -1,4 +1,5 @@
 /** Mailbox transport carries wake text. GUI first-assignment bodies are assembled at native dispatch. */
+import type { RemoteSchedulerBinding } from '../../shared/turnGate';
 import type { AppContext } from '../context';
 import { typeAndSubmit } from '../pty/submit';
 import { assertWorkspaceExecutionContextCurrent } from '../workspaceExecutionContext';
@@ -7,7 +8,8 @@ import type { HostNotificationDelivery } from '../../shared/hostNotification';
 import type { RuntimeDeliveryResult } from '../../shared/runtimeCommunication';
 
 export async function sendSchedulerMailboxWake(ctx: AppContext, workspaceId: string,
-  text: string, messageId: string, stillNeeded: () => boolean, notification?: HostNotificationDelivery): Promise<RuntimeDeliveryResult> {
+  text: string, messageId: string, stillNeeded: () => boolean, notification?: HostNotificationDelivery,
+  binding?: RemoteSchedulerBinding): Promise<RuntimeDeliveryResult> {
   const scheduler = ctx.orchestrator;
   if (!scheduler) throw new Error('调度宿主尚未就绪');
   const blockedReason = () => {
@@ -30,7 +32,7 @@ export async function sendSchedulerMailboxWake(ctx: AppContext, workspaceId: str
       settled: () => { notification.settled?.(); if (!consumed) defer(); }
     } : undefined;
     void scheduler.send(text, workspaceId, undefined, {
-      host: true, messageId, requireIdle: true, schedulerWake: true, notification: delivery,
+      host: true, messageId, requireIdle: true, schedulerWake: binding ?? true, notification: delivery,
       beforeStart: () => {
         const reason = stillNeeded() ? blockedReason() : '邮件已读取或目标不可用';
         if (reason) defer(reason);
@@ -43,9 +45,10 @@ export async function sendSchedulerMailboxWake(ctx: AppContext, workspaceId: str
 }
 
 export async function sendMailboxWake(ctx: AppContext, recipient: string, workspaceId: string,
-  text: string, messageId: string, stillNeeded: () => boolean, notification?: HostNotificationDelivery, signal?: AbortSignal): Promise<boolean> {
+  text: string, messageId: string, stillNeeded: () => boolean, notification?: HostNotificationDelivery, signal?: AbortSignal,
+  binding?: RemoteSchedulerBinding): Promise<boolean> {
   if (recipient.startsWith('orchestrator:')) {
-    return (await sendSchedulerMailboxWake(ctx, workspaceId, text, messageId, stillNeeded, notification)).status === 'accepted';
+    return (await sendSchedulerMailboxWake(ctx, workspaceId, text, messageId, stillNeeded, notification, binding)).status === 'accepted';
   }
   let session = ctx.sessions.get(recipient);
   if (!session || session.archived || session.launchKind === 'shell') return false;

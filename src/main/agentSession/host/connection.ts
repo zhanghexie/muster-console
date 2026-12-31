@@ -22,6 +22,7 @@ import type { ChatRuntimeId } from '../../../shared/agentRuntimeCapabilities';
 import { renderWorkerDirectoryScope } from '../../../shared/workspaceExecutionContext';
 import { captureWorkspaceExecutionContext } from '../../workspaceExecutionContext';
 import { controlRootFor } from '../../workspacePaths';
+import { captureWorkerSession } from '../../agent/workerExecution';
 import { hasConfiguredPermissions, type HostCore, type SessionEntry } from './internal';
 import { getDriver, log } from './base';
 import { currentTurnUserTs, prepareHostIntro, recordInjectionSnapshot } from './injection';
@@ -41,11 +42,14 @@ import { raceBoundedConnect, resolveWorkerConnectTimeoutMs, workerLaunchGate } f
 /** resolveMode 的解析产物（引擎侧模式合同） */
 type ResolvedEngineMode = Exclude<ReturnType<NonNullable<GuiRuntimeDriver['resolveMode']>>, null>;
 
-const connectionConfigurationChecks = new WeakMap<GuiRuntimeConnection, () => void>();
+const connectionConfigurationChecks = new WeakMap<GuiRuntimeConnection, {
+  ownsSession(): boolean;
+  assertCurrent(): void;
+}>();
 
 /** Recheck after asynchronous turn preparation, immediately before submission. */
 export function assertConnectionConfigurationCurrent(connection: GuiRuntimeConnection): void {
-  connectionConfigurationChecks.get(connection)?.();
+  connectionConfigurationChecks.get(connection)?.assertCurrent();
 }
 
 /** 连接期生效模型（会话覆盖 > 模式钉住（缺一侧回落全局）> 全局激活配置） */
@@ -119,6 +123,7 @@ async function prepareConnection(host: HostCore, entry: SessionEntry, requiredRe
     throw new Error(t('恢复期间会话已变化，请重新发起压缩。'));
   }
   const registrySession = host.ctx.sessions.peek?.(entry.sessionId);
+  const binding = captureWorkerSession(host.ctx, entry.sessionId);
   // 会话选定的引擎侧模式（Pi 自定义模式）：经 driver 合同解析，宿主不感知引擎细节
   const resolvedMode = session?.piModeId
     ? (getDriver(host, entry.runtimeId)?.resolveMode?.(session.piModeId) ?? null)
@@ -156,13 +161,14 @@ async function prepareConnection(host: HostCore, entry: SessionEntry, requiredRe
   const llmSelection = session?.modelOverride ?? modeModel ?? admitted;
   const llmIdentity = entry.runtimeId === 'pi'
     ? llmConnectionIdentity(resolveLlmConfig(llmSnapshot, llmSelection)) : undefined;
-  const assertLlmCurrent = () => {
+  const assertConfigurationCurrent = () => {
+    binding.assertCurrent();
     if (llmIdentity !== undefined &&
         llmConnectionIdentity(resolveLlmConfig(host.ctx.config.get(), llmSelection)) !== llmIdentity) {
       throw new Error(t('模型连接配置在准备期间变化，请重试'));
     }
   };
-  assertLlmCurrent();
+  assertConfigurationCurrent();
   const current = host.ctx.sessions.get(entry.sessionId);
   if (originalIdentity !== JSON.stringify([current?.configurePermissions, current?.runtime, current?.cwd, current?.piModeId, current?.modelOverride, getDriver(host, entry.runtimeId)?.connectionVersion])) {
     throw new Error(t('会话配置在模型校验期间变化，请重试'));
@@ -173,7 +179,7 @@ async function prepareConnection(host: HostCore, entry: SessionEntry, requiredRe
   if (admitted && entry.turnModelParameters &&
       (entry.turnModelParameters.modelId !== admitted.modelId || entry.turnModelParameters.providerId !== admitted.providerId)) {
     const parameters = await parameterSnapshot(host, entry.sessionId, admitted);
-    assertLlmCurrent();
+    assertConfigurationCurrent();
     const hasOverrides = !!session?.thinkingLevel || Object.keys(session?.modelParameters ?? {}).length > 0;
     const hasProfiles = hasConfiguredModelParameterDefault(parameters, host.ctx.config.get().modelParameterProfiles ?? []);
     if (parameters.unavailable && (hasOverrides || hasProfiles)) throw new Error(t('模型参数尚未读取，请手动刷新模型目录后重试'));
@@ -201,8 +207,9 @@ async function prepareConnection(host: HostCore, entry: SessionEntry, requiredRe
   // 模型、目录或专家角色段有变化时，在下一回合重建连接并沿用原会话历史。
   if (entry.closed || entry.clearing || entry.abortRequested) throw new Error(t('会话已关闭或正在清空'));
   if (entry.connection) {
-    if (entry.connectionModelKey === modelKey && entry.connectionContextKey === contextKey) {
-      connectionConfigurationChecks.set(entry.connection, assertLlmCurrent);
+    if (entry.connectionModelKey === modelKey && entry.connectionContextKey === contextKey &&
+        connectionConfigurationChecks.get(entry.connection)?.ownsSession()) {
+      connectionConfigurationChecks.set(entry.connection, { ownsSession: binding.isCurrent, assertCurrent: assertConfigurationCurrent });
       if (entry.pendingUsageModelKey === usageModelKey) entry.pendingUsageModelKey = undefined;
       return Promise.resolve(entry.connection);
     }
@@ -234,7 +241,7 @@ async function prepareConnection(host: HostCore, entry: SessionEntry, requiredRe
   const retired = retirementBarrier(host, entry.sessionId);
   return (async () => {
     await retired;
-    assertLlmCurrent();
+    assertConfigurationCurrent();
     if (entry.closed || entry.clearing) throw new Error(t('会话已关闭或正在清空'));
     entry.connectionModelKey = modelKey;
     entry.connectionContextKey = contextKey;
@@ -251,19 +258,21 @@ async function prepareConnection(host: HostCore, entry: SessionEntry, requiredRe
       sessionIdentity: { sessionId: entry.sessionId, cwd: executionCwd }
     });
     let activeConnection: GuiRuntimeConnection | undefined;
+    const ownsConnection = () => !!activeConnection && entry.connection === activeConnection &&
+      host.entries.get(entry.sessionId) === entry && binding.isCurrent();
+    const getTurnId = () => entry.busy && !entry.closed && !entry.clearing && !entry.abortRequested && ownsConnection()
+      ? entry.activeExecutionTurnId : undefined;
+    const getDesktopTurnId = () => getTurnId() ? entry.activeDesktopTurnId : undefined;
     const requestApproval: GuiDriverConnectInput['requestApproval'] = (req, signal) => {
-      const turn = entry.activeExecutionTurnId;
-      const isCurrent = () => {
-        const row = host.ctx.sessions.get(entry.sessionId);
-        return !!row && !row.archived && !!turn && entry.activeExecutionTurnId === turn && entry.busy &&
-          !entry.closed && !entry.abortRequested && !!activeConnection && entry.connection === activeConnection &&
-          host.entries.get(entry.sessionId) === entry;
-      };
-      return handleApprovalRequest(host, entry, req, signal, isCurrent);
+      const turn = getTurnId();
+      return handleApprovalRequest(host, entry, req, signal, () => !!turn && getTurnId() === turn);
     };
-    const requestUserQuestion: NonNullable<GuiDriverConnectInput['requestUserQuestion']> = (req, signal) => handleUserQuestionRequest(host, entry, req, signal);
-    const getTurnId = () => entry.busy && !entry.closed && !entry.abortRequested ? entry.activeExecutionTurnId : undefined;
-    const getDesktopTurnId = () => entry.busy && !entry.closed && !entry.abortRequested ? entry.activeDesktopTurnId : undefined;
+    const requestUserQuestion: NonNullable<GuiDriverConnectInput['requestUserQuestion']> = async (req, signal) => {
+      const turn = getTurnId();
+      if (!turn) return { kind: 'aborted' };
+      const answer = await handleUserQuestionRequest(host, entry, req, signal);
+      return turn === getTurnId() ? answer : { kind: 'aborted' };
+    };
     const getPolicyState: GuiDriverConnectInput['getPolicyState'] = () => approvalPolicy(entry);
     const publicTools = getChatCapabilities(entry.runtimeId).hostToolsAvailable === false ? []
       : buildProjectedGuiTools(host.ctx, { sessionId: entry.sessionId, cwd: executionCwd, workspaceContext,
@@ -389,7 +398,7 @@ async function prepareConnection(host: HostCore, entry: SessionEntry, requiredRe
     const launchWorkerSwitch = entry.workerSwitch;
     const launchTurnId = entry.activeExecutionTurnId;
     const isLaunchCancelled = (): boolean =>
-      entry.closed ||
+      !binding.isCurrent() || entry.closed ||
       entry.clearing ||
       entry.abortRequested ||
       !!entry.eventWriteCleanup ||
@@ -400,7 +409,7 @@ async function prepareConnection(host: HostCore, entry: SessionEntry, requiredRe
       host.entries.get(entry.sessionId) !== entry;
     try {
       if (isLaunchCancelled()) throw new Error(t('会话已关闭或正在清空'));
-      assertLlmCurrent();
+      assertConfigurationCurrent();
       const storageFault = host.ctx.sessions.get(entry.sessionId)?.eventWriteFault;
       if (storageFault) throw new Error(t('请先处理会话的存储错误。'));
       const launchAbort = new AbortController();
@@ -426,7 +435,7 @@ async function prepareConnection(host: HostCore, entry: SessionEntry, requiredRe
         const releaseLaunchSlot = await workerLaunchGate.acquire(launchAbort.signal);
         try {
           if (isLaunchCancelled()) throw new Error(t('会话已关闭或正在清空'));
-          assertLlmCurrent();
+          assertConfigurationCurrent();
           const latestStorageFault = host.ctx.sessions.get(entry.sessionId)?.eventWriteFault;
           if (latestStorageFault) throw new Error(t('请先处理会话的存储错误。'));
           workerPermission?.assertCurrent(entry.activeExecutionTurnId ?? '');
@@ -537,14 +546,14 @@ async function prepareConnection(host: HostCore, entry: SessionEntry, requiredRe
       throw new Error(t('会话已关闭'));
     }
     try {
-      assertLlmCurrent();
+      assertConfigurationCurrent();
       host.modelAdmission.assert(entry.runtimeId, session?.piModeId, admitted ?? (effModel.modelId ? effModel : undefined));
     } catch (error) {
       try { await conn.close(); } catch (closeError) { throw new ConnectionCleanupError(t('模型校验失败后连接回收失败：{{detail}}', { detail: String(closeError) })); }
       throw error;
     }
     entry.connectionAdmissionModel = admitted ?? (effModel.modelId ? effModel : undefined);
-    connectionConfigurationChecks.set(conn, assertLlmCurrent);
+    connectionConfigurationChecks.set(conn, { ownsSession: binding.isCurrent, assertCurrent: assertConfigurationCurrent });
     entry.connection = conn;
     entry.pendingHostIntro = workerIntro ? {
       context: entry.runtimeId === 'pi' ? formatGuiHostContext(workerIntro)

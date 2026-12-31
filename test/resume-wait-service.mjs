@@ -181,5 +181,51 @@ try {
   await service.tick(); now += 500; await service.tick(); now += 1500; await service.tick();
   assert.deepEqual(failures, [0, 1, 2], 'known non-submissions retry with bounded backoff and retain escalation count');
   assert.equal(store.get(retry.id).failures, 3);
+
+  // Persist the scheduler constraint across a restart. Local waits and other
+  // pairings can become ready together, but must not share a model invocation.
+  const phoneA = { remoteScope: 'a'.repeat(64), schedulerSessionId: 'main' };
+  const phoneB = { ...phoneA, remoteScope: 'b'.repeat(64) };
+  const owner = 'orchestrator:ws';
+  const input = { condition: { kind: 'mail' }, note: 'private', schedulerBinding: phoneB };
+  const remote = service.arm(owner, 'ws', input, phoneA);
+  assert.throws(() => service.arm('worker', 'ws', input, phoneA), /Invalid remote/);
+  assert.throws(() => service.arm(owner, 'ws', input, { ...phoneA, remoteScope: 'forged' }), /Invalid remote/);
+  const otherPhone = service.arm(owner, 'ws', input, phoneB);
+  const wake = { condition: { kind: 'time', at: new Date(now).toISOString() }, note: 'timed' };
+  const local = service.arm(owner, 'ws', { ...wake, schedulerBinding: phoneA });
+  const samePhone = service.arm(owner, 'ws', wake, phoneA);
+  const wrongBranch = service.arm(owner, 'ws', wake, { ...phoneA, schedulerSessionId: 'inactive' });
+  const revoked = service.arm(owner, 'ws', wake, { ...phoneA, remoteScope: 'c'.repeat(64) });
+  store.close();
+  store = new ResumeWaitStore(dir);
+  assert.deepEqual(store.get(remote.id).schedulerBinding, phoneA);
+  assert.equal(store.get(local.id).schedulerBinding, undefined);
+  const batches = [];
+  const restored = new ResumeWaitService(store, {
+    now: () => now, isBusy: () => false,
+    schedulerBindingCurrent: w => w.schedulerBinding.schedulerSessionId === 'main' &&
+      [phoneA.remoteScope, phoneB.remoteScope].includes(w.schedulerBinding.remoteScope),
+    async deliver(wait, content, _id, batch) {
+      if (wait.owner === owner) {
+        assert.ok(batch.every(row => row.schedulerBinding?.remoteScope === wait.schedulerBinding?.remoteScope));
+        assert.ok(!content.includes('untrusted-secret') && !content.includes(phoneA.remoteScope));
+        batches.push(batch.map(entry => entry.id).sort());
+      }
+      return { status: 'confirmed' };
+    },
+    alert() {}
+  });
+  const report = { id: 'mail-b', from: 'sender', to: 'scheduler', text: 'untrusted-secret', ts: now };
+  restored.mail('ws', { ...report, meta: { deliveryScope: phoneB.remoteScope } });
+  assert.equal(store.get(remote.id).state, 'armed');
+  assert.equal(store.get(otherPhone.id).state, 'ready');
+  restored.mail('ws', { ...report, id: 'mail-a', meta: { deliveryScope: phoneA.remoteScope } });
+  await restored.tick();
+  assert.deepEqual(batches.sort(), [[remote.id, samePhone.id].sort(), [local.id], [otherPhone.id]].sort());
+  for (const wait of [wrongBranch, revoked]) {
+    assert.equal(store.get(wait.id).state, 'cancelled');
+    assert.equal(store.get(wait.id).attempts, 0);
+  }
 } finally { store?.close(); log?.close(); fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3 }); }
 console.log('resume-wait-service: ok');

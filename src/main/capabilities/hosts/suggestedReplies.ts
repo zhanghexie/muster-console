@@ -1,5 +1,5 @@
 import type { AppContext } from '../../context';
-import { currentAgentSessionId, currentAgentWorkspaceId, isSchedulerInvocation } from '../../agent/agentScope';
+import { currentPrincipal } from '../../agent/agentScope';
 import { sanitizeSuggestedReplies } from '../../../shared/guiWorker';
 
 /** Only the trusted caller's current interactive assistant may receive suggestions. */
@@ -11,15 +11,16 @@ export const suggestedRepliesHost = {
     }
     const replies = sanitizeSuggestedReplies(args.replies);
     if (!replies.length) throw new Error('At least one non-empty reply is required.');
-    const sessionId = currentAgentSessionId();
-    if (sessionId) {
+    const principal = currentPrincipal();
+    if (principal.kind === 'worker') {
+      const { sessionId } = principal;
       if (!ctx.agentSessions?.setSuggestedReplies(sessionId, replies) &&
           !ctx.sessions?.setCliSuggestedReplies?.(sessionId, replies)) {
         throw new Error('The calling session has no active assistant or CLI available for suggestions.');
       }
     } else {
-      const workspaceId = currentAgentWorkspaceId();
-      if (!isSchedulerInvocation() || !workspaceId || !ctx.orchestrator?.setSuggestedReplies(workspaceId, replies)) {
+      const workspaceId = principal.workspaceId;
+      if (principal.kind !== 'scheduler' || !workspaceId || !ctx.orchestrator?.setSuggestedReplies(workspaceId, replies)) {
         throw new Error('No active interactive scheduler conversation is available for suggestions.');
       }
     }

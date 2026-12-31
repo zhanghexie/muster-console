@@ -11,8 +11,7 @@ const load = name => import(pathToFileURL(compile(name)).href);
 const store = await load('main/metaAgent/messageStore.ts');
 const { sendInterruptMail } = await load('main/messages/interrupt.ts');
 const { sessionsHost } = await load('main/capabilities/hosts/sessions.ts');
-const { runAsSchedulerTool } = await load('main/agent/agentScope.ts');
-const { ACTOR_SESSION_ID_ARG } = await load('main/capabilities/hosts/actors.ts');
+const { runAsAgentSession, runAsSchedulerTool } = await load('main/agent/agentScope.ts');
 const { attachMailboxWakes, flushMailboxWake } = await load('main/messages/wake.ts');
 const { buildInterruptSnapshot } = await load('shared/interruptSnapshot.ts');
 let next = 0;
@@ -92,8 +91,8 @@ try {
     assert.equal(receipt.interruption, 'stopped'); assert.equal(receipt.read, false);
     assert.equal(scheduler.received[0].id, 'sibling');
     assert.equal(scheduler.ledger().messages[0].from, 'orchestrator:ws');
-    await assert.rejects(sessionsHost['sessions.message'](scheduler.ctx,
-      { to: 'sibling', text: 'denied', interrupt: true, [ACTOR_SESSION_ID_ARG]: 'parent' }), /直接子/);
+    await assert.rejects(runAsAgentSession('parent', () => sessionsHost['sessions.message'](scheduler.ctx,
+      { to: 'sibling', text: 'denied', interrupt: true })), /直接子/);
     assert.equal(scheduler.ledger().messages.length, 1);
   } finally { scheduler.off(); }
   const schedulerFailure = world();

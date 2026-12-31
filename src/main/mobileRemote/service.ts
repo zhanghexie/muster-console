@@ -18,6 +18,7 @@ import { writeTextAtomicSync } from '../atomicJson';
 import { t } from '../../shared/i18n';
 import { AcceptedWork } from '../net/acceptedWork';
 import { MobileUploads, type MobileReceivedAttachment } from './uploads';
+import { MobileSchedulerGrants, type MobileSchedulerGrant, type MobileSchedulerBinding } from './schedulerGrants';
 
 const NONCE_LIFETIME_MS = 10 * 60_000;
 const OPEN_TIMEOUT_MS = 22_000;
@@ -60,7 +61,8 @@ interface StoredMobileCredentials {
 
 export type PairedMobileDevice = Omit<Credential, 'secret'> & { connected: boolean };
 export type MobileOperations = {
-  dispatch(request: MobileRequest, signal?: AbortSignal, attachments?: readonly MobileReceivedAttachment[]): Promise<MobileResponseResult>;
+  dispatch(request: MobileRequest, signal?: AbortSignal, attachments?: readonly MobileReceivedAttachment[],
+    grant?: MobileSchedulerGrant): Promise<MobileResponseResult>;
 };
 
 interface Peer {
@@ -179,6 +181,7 @@ async function readSignal(req: IncomingMessage): Promise<unknown> {
 export class MobileRemoteService {
   readonly host: MobileHost;
   private stored: StoredMobileCredentials;
+  private readonly schedulerGrants: MobileSchedulerGrants;
   private invite: PendingInvite | undefined;
   private readonly seenNonces = new Map<string, number>();
   private readonly peers = new Set<Peer>();
@@ -207,6 +210,16 @@ export class MobileRemoteService {
   ) {
     this.stored = readCredentials(file);
     this.host = { ...profile, id: this.stored.hostId };
+    this.schedulerGrants = new MobileSchedulerGrants(this.host.id);
+    for (const credential of this.stored.credentials) this.schedulerGrants.register(credential);
+  }
+
+  deliverySignal(scope: string): AbortSignal | undefined {
+    return this.work.accepting ? this.schedulerGrants.signalFor(scope) : undefined;
+  }
+
+  restoreSchedulerGrant(digest: string, proof: string): MobileSchedulerBinding | undefined {
+    return this.work.accepting ? this.schedulerGrants.restore(digest, proof) : undefined;
   }
 
   list(): PairedMobileDevice[] {
@@ -306,11 +319,13 @@ export class MobileRemoteService {
     const key = computeProof(grant.secret, revocationKeyInput(this.host.id, id));
     const revocations = [...this.stored.revocations.slice(1 - MAX_REVOKED_DEVICES), { id, key }];
     this.persist(this.stored.credentials.filter(entry => entry.id !== id), revocations);
+    this.schedulerGrants.revoke(id);
     for (const peer of this.peers) if (peer.id === id) this.drop(peer);
   }
 
   stopAdmission(): void {
     this.work.stopAdmission();
+    this.schedulerGrants.close();
     this.cancelInvite();
     for (const peer of this.peers) this.drop(peer);
   }
@@ -487,9 +502,9 @@ export class MobileRemoteService {
             return;
           }
           pairedSecret = randomBytes(32).toString('hex');
-          this.persist([...this.stored.credentials, {
-            id: peer.id, secret: pairedSecret, name: deviceName, pairedAt: Date.now()
-          }]);
+          const credential = { id: peer.id, secret: pairedSecret, name: deviceName, pairedAt: Date.now() };
+          this.persist([...this.stored.credentials, credential]);
+          this.schedulerGrants.register(credential);
           this.finishInvite(invite, peer);
           peer.pendingInvite = undefined;
         }
@@ -563,7 +578,8 @@ export class MobileRemoteService {
       return { ok: false, error: { code: 'bad_request', message: '附件尚未上传完整或会话已变更，请重新发送。' } };
     }
     try {
-      return await this.operations.dispatch({ ...request, id: peer.id + ':' + request.id }, peer.controller.signal, staged?.files);
+      const grant = request.type === 'send' && request.target.kind === 'agent' ? this.schedulerGrants.forDevice(peer.id) : undefined;
+      return await this.operations.dispatch({ ...request, id: peer.id + ':' + request.id }, peer.controller.signal, staged?.files, grant);
     } finally { staged?.release(); }
   }
 

@@ -87,7 +87,8 @@ try {
   const ptyCall = caller => runAsPtyDesktopTurn(ptyScope, () => runAsAgentSession(caller, () =>
     withDesktopActivity(ptyCtx, false, undefined, async () => 12)));
   assert.equal(await ptyCall('cli'), 12);
-  await assert.rejects(ptyCall('other-cli'), /execution context/, 'a CLI invocation cannot borrow a different session');
+  await assert.rejects(async () => ptyCall('other-cli'), /Worker transport identity changed/,
+    'reject a mismatched CLI identity before entering desktop execution');
   let stillCurrent = true, entered, complete;
   const started = new Promise(resolve => { entered = resolve; });
   const pending = new Promise(resolve => { complete = resolve; });

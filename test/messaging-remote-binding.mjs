@@ -53,12 +53,19 @@ test('remote delivery ownership follows one authenticated address, sender and pa
   }
   const restored = new RemoteBindingService({ file, dispatch: async () => assert.fail('checking scope must not dispatch') });
   assert.equal(restored.isRemoteDeliveryAuthorized(scope), true);
+  const restoredSignal = restored.deliverySignal(scope);
+  const signal = service.deliverySignal(scope);
+  assert.equal(signal.aborted, false);
   restored.stopAdmission();
   assert.equal(restored.isRemoteDeliveryAuthorized(scope), false);
+  assert.equal(restoredSignal.aborted, true);
+  assert.equal(signal.aborted, false);
   assert.equal(service.manage('weixin', 'remote.revoke', { botId: 'test-bot', bindingId: generation }).ok, true);
   assert.equal(service.isRemoteDeliveryAuthorized(scope), false);
   await pair(service, { conversationId: 'group-a', conversationType: 'group', threadId: 'topic' });
   assert.notEqual(authorization(), generation);
+  assert.equal(signal.aborted, true);
+  assert.equal(service.deliverySignal(scope), undefined);
   assert.equal(service.isRemoteDeliveryAuthorized(scope), false);
   assert.equal(service.isRemoteDeliveryAuthorized(messagingDeliveryScope(sender, authorization())), true);
 });

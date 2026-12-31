@@ -14,6 +14,7 @@ try {
   const { EventLog } = await load('main/awareness/eventLog.ts');
   const { EventRouter, matchesFilePattern } = await load('main/awareness/eventRouter.ts');
   const { awarenessHost } = await load('main/capabilities/hosts/awareness.ts');
+  const { runAsAgentSession } = await load('main/agent/agentScope.ts');
   const { FACTS_SHARE_EVENTS_TOOL_DEFS } = await load('main/capabilities/catalog/factsShareEvents.ts');
   const { assertToolArguments } = await load('main/capabilities/schemaValidation.ts');
   const dir = path.join(tmp, 'data'); fs.mkdirSync(dir);
@@ -30,7 +31,7 @@ try {
   const router = new EventRouter(log, async (_sub, event) => { delivered.push(event.id); });
   const ctx = { eventRouter: router, awareness: { listSubscriptions: () => [] }, sessions: { get: id => id === 'a' ? { id, workspaceId: 'w' } : undefined },
     workspaces: { list: () => [{ id: 'w', path: tmp }] }, resolveBubbleWorkspaceId: () => 'w' };
-  const call = (name, args) => awarenessHost[name](ctx, { __actorSessionId: 'a', ...args });
+  const call = (name, args) => runAsAgentSession('a', () => awarenessHost[name](ctx, args));
   const args = { source: 'file', scope: 'root', path: 'src/**/*.ts' };
   assertToolArguments(FACTS_SHARE_EVENTS_TOOL_DEFS.find(x => x.name === 'events.subscribe').parameters, args, 'events.subscribe');
   const sub = call('events.subscribe', args).subscription;

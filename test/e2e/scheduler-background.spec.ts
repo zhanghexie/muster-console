@@ -149,7 +149,14 @@ test('scheduler chat shows waiting in the reply bubble and reveals background ac
     release();
     await expect.poll(() => backgroundRequests).toBe(2);
     await expect(activity.locator('.tool-call-group')).toBeVisible();
-    await expect(activity.getByText(/验收 Worker.*交付检查/)).toBeVisible();
+    const letter = activity.locator('[data-mail-read]').filter({ hasText: '验收 Worker' });
+    const openLetter = async () => {
+      await expect(letter.locator('summary')).toHaveText(/验收 Worker\s*来信/);
+      await expect(letter.getByText(privateText, { exact: true })).toBeHidden();
+      await letter.locator('summary').click();
+      await expect(letter.getByRole('heading', { name: '交付检查' })).toBeVisible();
+    };
+    await openLetter();
     await expect(activity.getByText(privateText, { exact: true })).toBeVisible();
     await expect(panel.locator('.chat-list [data-mid]').getByText(privateText, { exact: true })).toHaveCount(0);
     await panel.screenshot({ path: info.outputPath('scheduler-activity-dark.png') });
@@ -163,6 +170,7 @@ test('scheduler chat shows waiting in the reply bubble and reveals background ac
     await expect(activity).not.toHaveAttribute('open');
     await expect(panel.getByText(privateText, { exact: true })).toHaveCount(0);
     await activity.locator(':scope > summary').click();
+    await openLetter();
     await expect(activity.getByText(privateText, { exact: true })).toBeVisible();
     releaseMailRead();
     await expect(panel.getByText(announcement, { exact: true })).toHaveCount(1, { timeout: 30_000 });

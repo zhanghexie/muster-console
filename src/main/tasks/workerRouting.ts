@@ -9,7 +9,7 @@ import type { WorkerCrossHarnessConsent, WorkerRouteCandidate, WorkerRoutePlan, 
 import { parseNativeConfigIntent } from '../../shared/nativeSessionConfig';
 import { isWorkerRoutingTierKind, normalizeWorkerRoutingTierKinds, workerRoutingTierKindRank, WORKER_ROUTING_LIMITS, WORKER_ROUTING_SETTINGS_LOCATION } from '../../shared/workerRouting';
 import { assertSessionTargetCurrent, legacySessionSourceRoot, resolveSessionTarget, type SessionTarget, type SessionTargetInput } from '../sessions/targets';
-import { currentAgentSessionId, currentAgentWorkspaceId, isSchedulerInvocation } from '../agent/agentScope';
+import { currentPrincipal } from '../agent/agentScope';
 import { optionObject, optionText, readTargetConfig, readWorkerNativeCatalog, validateWorkerConfig, WorkerOptionError } from './workerRoutingCatalog';
 import { cooldownFor, publishWorkerRoutingChanged, resetWorkerCooldown } from './workerRoutingPolicy';
 import { workerSettingsCandidateError } from './workerCandidateDiagnostics';
@@ -350,9 +350,10 @@ export function clearRoutingCooldown(ctx: AppContext, target: SessionTarget, lay
 
 /** Model source is captured from the authenticated bridge. Scheduler tools may select a registered root of their own workspace. */
 export function workerToolSource(ctx: AppContext, input: SessionTargetInput): SessionTargetInput & { workspaceId: string } {
-  const callerId = currentAgentSessionId();
+  const principal = currentPrincipal();
+  const callerId = principal.kind === 'worker' ? principal.sessionId : undefined;
   const caller = callerId ? ctx.sessions.get(callerId) : undefined;
-  const workspaceId = caller?.workspaceId ?? currentAgentWorkspaceId() ?? ctx.resolveBubbleWorkspaceId();
+  const workspaceId = caller?.workspaceId ?? principal.workspaceId ?? ctx.resolveBubbleWorkspaceId();
   if (callerId && (!caller || caller.archived || !caller.workspaceId)) throw new WorkerOptionError('Worker tool caller no longer exists.');
   if (input.workspaceId !== undefined && input.workspaceId !== workspaceId) throw new WorkerOptionError('Worker model choices are scoped to the current workspace.');
   const callerSource = caller && legacySessionSourceRoot(ctx.config.get(), caller);
@@ -361,7 +362,7 @@ export function workerToolSource(ctx: AppContext, input: SessionTargetInput): Se
         (input.cwd !== undefined && input.cwd !== callerSource.cwd)) throw new WorkerOptionError('Worker model choices are scoped to the caller’s source folder.');
     return { workspaceId, rootId: callerSource.rootId, cwd: callerSource.cwd, rootsRevision: input.rootsRevision, capturedSource: callerSource };
   }
-  if (isSchedulerInvocation() && input.rootId === undefined && input.cwd === undefined) {
+  if (principal.kind === 'scheduler' && input.rootId === undefined && input.cwd === undefined) {
     const scope = ctx.orchestrator?.getWorkspacePromptScope?.(workspaceId).workspaceContext;
     if (scope) return { workspaceId, rootId: scope.sourceRootId, cwd: scope.cwd, rootsRevision: input.rootsRevision ?? scope.rootsRevision };
   }

@@ -18,6 +18,7 @@ import { GuiDeliveryError } from '../types';
 import { formatGuiHostContext } from '../prompt';
 import { normalizeGuiTurnRetryConfig, planGuiTurnRetry, guiTurnHasProgress } from '../../agent/turnRetry';
 import { createPromptAuthorityScope } from '../../agent/turnScope';
+import { runOutsideAgentScope } from '../../agent/agentScope';
 import { isMessagingUserMessageId } from '../../messaging/sessionAuthority';
 import { prepareEngineSkillText, skillTurnBook } from '../../agent/skillInject';
 import type { HostCore, SessionEntry } from './internal';
@@ -110,7 +111,13 @@ export async function stopBeforeDispatch(host: HostCore, entry: SessionEntry, co
   finally { if (entry.setupStop === attempt) entry.setupStop = undefined; }
 }
 
-export async function startTurn(
+// The sender may be a scheduler, another Worker or a queue callback. Only
+// explicit input (including the message ID) crosses into the recipient turn.
+export function startTurn(...args: Parameters<typeof startTurnOwned>): Promise<void> {
+  return runOutsideAgentScope(() => startTurnOwned(...args));
+}
+
+async function startTurnOwned(
   host: HostCore,
   entry: SessionEntry,
   input: { text: string; images?: GuiSendImage[]; insertAt?: number; userText?: string; userMessageId?: string; desktopUserInstruction?: boolean;
@@ -567,7 +574,11 @@ export function handleTurnFailure(host: HostCore, entry: SessionEntry, message: 
   finishTurn(host, entry);
 }
 
-export async function resumeFailedTurn(
+export function resumeFailedTurn(...args: Parameters<typeof resumeFailedTurnOwned>): Promise<void> {
+  return runOutsideAgentScope(() => resumeFailedTurnOwned(...args));
+}
+
+async function resumeFailedTurnOwned(
   host: HostCore,
   entry: SessionEntry,
   plan: Extract<ReturnType<typeof planGuiTurnRetry>, { action: 'retry' }>,

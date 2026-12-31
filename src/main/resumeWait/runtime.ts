@@ -96,6 +96,11 @@ export function attachResumeWait(ctx: AppContext, userDataDir: string): () => vo
   const env = {
     now: () => Date.now(),
     currentSessionState: (sessionId: string) => watchedSession(ctx, sessionId),
+    schedulerBindingCurrent: (wait: ResumeWait) => {
+      const binding = wait.schedulerBinding;
+      return !!binding && ctx.isRemoteDeliveryAuthorized?.(binding.remoteScope) === true &&
+        ctx.orchestrator?.ensureBucket(wait.workspaceId).schedulerSession?.sessionId === binding.schedulerSessionId;
+    },
     activeTurnId: (owner: string) => {
       if (!isBusy(ctx, owner)) return undefined;
       if (owner.startsWith('orchestrator:')) return ctx.orchestrator?.buckets?.get(owner.slice('orchestrator:'.length))?.desktopTurnId;
@@ -148,6 +153,7 @@ export function attachResumeWait(ctx: AppContext, userDataDir: string): () => vo
         label: category === 'queued' ? '续接已排队' : '续接未确认',
         text: category === 'queued' ? `抢占不可用，已排队到回合边界投递（${wait.id}）` : `${reason}（${wait.id}）`,
         update: true, updateKey: `resume-wait:${wait.id}`, toast: true });
+      if (wait.schedulerBinding) { alerted.add(key); return; }
       await runOutsideAgentScope(() => deliverAgentMessage(ctx, { from: 'host', to: `orchestrator:${wait.workspaceId}`,
         workspaceId: wait.workspaceId, idempotencyKey: `resume-wait-dead:${key}`,
         text: category === 'expired' ? `续接 ${wait.id} 已过期超过七天，记录将被清理。`
@@ -193,7 +199,7 @@ export function attachResumeWait(ctx: AppContext, userDataDir: string): () => vo
       };
       const wake = async (text: string): Promise<DeliveryAttempt> => {
         if (scheduler) {
-          const accepted = await sendMailboxWake(ctx, wait.owner, wait.workspaceId, '', deliveryId, stillNeeded, delivery);
+          const accepted = await sendMailboxWake(ctx, wait.owner, wait.workspaceId, '', deliveryId, stillNeeded, delivery, undefined, wait.schedulerBinding);
           return accepted ? { status: 'submitted' } : { status: 'deferred', reason: '调度暂未空闲或未获准入' };
         }
         if (!gui) {
@@ -220,7 +226,7 @@ export function attachResumeWait(ctx: AppContext, userDataDir: string): () => vo
         return result.ok ? { status: 'submitted' } : { status: 'deferred', reason: result.error || '会话暂未接受输入' };
       };
       return deliverSession({
-        capabilities: service.canPreempt(wait) ? preemptionCapabilities(ctx, wait.owner) : boundaryOnly,
+        capabilities: !wait.schedulerBinding && service.canPreempt(wait) ? preemptionCapabilities(ctx, wait.owner) : boundaryOnly,
         isBusy: () => isBusy(ctx, wait.owner),
         wake: async text => wake(text),
         interject: async () => {
@@ -311,13 +317,15 @@ export function attachResumeWait(ctx: AppContext, userDataDir: string): () => vo
   const request = () => {
     if (disposed || scheduled) return;
     scheduled = true;
-    setImmediate(() => {
+    // A Worker tool can schedule this shared scan. Its caller must not follow
+    // the immediate into the scheduler or another session's continuation.
+    runOutsideAgentScope(() => setImmediate(() => {
       scheduled = false;
       if (disposed) return;
       try { service.events(log); scanSessions(); }
       catch (error) { console.error('[resume-wait] scan failed', error); }
       void service.tick().catch(error => console.error('[resume-wait] delivery failed', error));
-    });
+    }));
   };
   const scanSessions = () => {
     const observed = new Set<string>();

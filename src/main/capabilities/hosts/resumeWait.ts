@@ -1,11 +1,10 @@
 import type { AppContext } from '../../context';
-import { currentAgentWorkspaceId, isSchedulerInvocation } from '../../agent/agentScope';
+import { currentPrincipal } from '../../agent/agentScope';
 import { canonicalMailboxId } from '../../messages/deliver';
 import { watchedSession, type WatchedSession } from '../../messages/watch';
 import { normalizeWaitCondition } from '../../resumeWait/service';
 import { refreshResumeWait } from '../../resumeWait/runtime';
 import { assertApprovedSubscribeKinds } from './awareness';
-import { resolveActorWorkspaceId, resolveToolActor } from './actors';
 import { workflowOutputOwner } from './workflow';
 import { getWorkflowRuntime } from '../../workflow/runtimeRef';
 import { hasWorkflowOutputProtocol } from '../../../shared/workflowOutputTools';
@@ -14,13 +13,13 @@ export const resumeWaitHost = {
   waitFor: (ctx: AppContext, args: Record<string, unknown>) => {
     if (args.subject !== undefined || args.owner !== undefined || args.target !== undefined || args.sessionId !== undefined)
       throw new Error('waitFor can arm only the calling session');
-    const actor = resolveToolActor(args);
-    // The authenticated actor wins even if a caller was created in scheduler ALS.
-    const scheduler = actor.role !== 'worker' && isSchedulerInvocation();
-    const workspaceId = scheduler ? currentAgentWorkspaceId() : resolveActorWorkspaceId(ctx, args);
+    const principal = currentPrincipal();
+    if (!ctx.resumeWait || (principal.kind !== 'worker' && principal.kind !== 'scheduler'))
+      throw new Error('waitFor requires a managed session and a running continuation service');
+    const workspaceId = principal.workspaceId ?? (principal.kind === 'worker'
+      ? ctx.sessions.get(principal.sessionId)?.workspaceId : undefined);
     if (!workspaceId) throw new Error('waitFor requires a bound workspace');
-    const owner = actor.role === 'worker' ? actor.id : scheduler ? `orchestrator:${workspaceId}` : '';
-    if (!owner || !ctx.resumeWait) throw new Error('waitFor requires a managed session and a running continuation service');
+    const owner = principal.kind === 'worker' ? principal.sessionId : `orchestrator:${workspaceId}`;
     let condition = normalizeWaitCondition(args.condition);
     if (condition.kind === 'event' && condition.source === 'fact')
       assertApprovedSubscribeKinds(ctx, { ...args, workspaceId, kinds: condition.types });
@@ -33,9 +32,18 @@ export const resumeWaitHost = {
       if (state.missing) throw new Error('waitFor session target does not exist');
       condition = { ...condition, sessionId };
     }
-    const workflowOwner = actor.role === 'worker' && hasWorkflowOutputProtocol(ctx.sessions.get(owner)?.meta)
-      ? workflowOutputOwner(ctx, args) : undefined;
-    const wait = ctx.resumeWait.arm(owner, workspaceId, { condition, note: args.note, priority: args.priority, deadlineMs: args.deadlineMs });
+    const workflowOwner = principal.kind === 'worker' && hasWorkflowOutputProtocol(ctx.sessions.get(owner)?.meta)
+      ? workflowOutputOwner(ctx) : undefined;
+    let schedulerBinding;
+    if (principal.kind === 'scheduler' && principal.remote) {
+      const { remoteScope, schedulerSessionId } = principal;
+      if (!remoteScope || !schedulerSessionId || !ctx.isRemoteDeliveryAuthorized?.(remoteScope)) {
+        throw new Error('The remote scheduler conversation is no longer authorized.');
+      }
+      schedulerBinding = { remoteScope, schedulerSessionId };
+    }
+    const wait = ctx.resumeWait.arm(owner, workspaceId,
+      { condition, note: args.note, priority: args.priority, deadlineMs: args.deadlineMs }, schedulerBinding);
     if (workflowOwner) {
       try {
         const runtime = getWorkflowRuntime();

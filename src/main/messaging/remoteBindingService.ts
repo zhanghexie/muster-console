@@ -63,7 +63,8 @@ function error(code: string, message: string) { return { ok: false as const, err
 /** Desktop-issued pairing. Transport login never grants authority to arbitrary message senders. */
 export class RemoteBindingService {
   private document?: Document;
-  private deliveryScopes?: { bindings: Binding[]; allowed: Set<string> };
+  private deliveryScopes?: { bindings: Binding[]; allowed: Map<string, string> };
+  private readonly deliveryLifetimes = new Map<string, AbortController>();
   private readonly challenges = new Map<string, Challenge>();
   private readonly guidance = new Map<string, number>();
   private readonly seen = new Map<string, number>();
@@ -72,16 +73,32 @@ export class RemoteBindingService {
   private readonly now: () => number;
   constructor(private readonly options: Options) { this.now = options.now ?? Date.now; }
 
-  stopAdmission(): void { this.admission.abort(); this.challenges.clear(); }
+  stopAdmission(): void {
+    this.admission.abort();
+    this.challenges.clear();
+    for (const lifetime of this.deliveryLifetimes.values()) lifetime.abort();
+    this.deliveryLifetimes.clear();
+  }
 
   /** Recheck a queued delegation against the current pairing generation, including after restart. */
   isRemoteDeliveryAuthorized(scope: string): boolean {
-    if (this.admission.signal.aborted || !/^[a-f0-9]{64}$/.test(scope)) return false;
+    return this.deliverySignal(scope)?.aborted === false;
+  }
+
+  deliverySignal(scope: string): AbortSignal | undefined {
+    if (this.admission.signal.aborted || !/^[a-f0-9]{64}$/.test(scope)) return;
     const { bindings } = this.read();
     if (this.deliveryScopes?.bindings !== bindings) {
-      this.deliveryScopes = { bindings, allowed: new Set(bindings.map(b => messagingDeliveryScope(b, b.id))) };
+      this.deliveryScopes = { bindings, allowed: new Map(bindings.map(b => [messagingDeliveryScope(b, b.id), b.id])) };
     }
-    return this.deliveryScopes.allowed.has(scope);
+    const id = this.deliveryScopes.allowed.get(scope);
+    if (!id) return;
+    let lifetime = this.deliveryLifetimes.get(id);
+    if (!lifetime) {
+      lifetime = new AbortController();
+      this.deliveryLifetimes.set(id, lifetime);
+    }
+    return lifetime.signal;
   }
 
   async manageAccount(channel: string, method: WorkbenchRemoteMethod, payload: unknown, signal: AbortSignal,
@@ -283,6 +300,8 @@ export class RemoteBindingService {
     for (const [key, value] of this.challenges) if (value.expiresAt <= this.now()) this.challenges.delete(key);
   }
   private abortBinding(id: string): void {
+    this.deliveryLifetimes.get(id)?.abort();
+    this.deliveryLifetimes.delete(id);
     for (const controller of this.active.get(id) ?? []) controller.abort();
   }
   private retireBinding(id: string): void {

@@ -722,6 +722,10 @@ export interface ChatMessage {
   schedulerBackground?: true;
   /** Original host input, when the background turn was admitted with a display row. */
   schedulerInputId?: string;
+  /** Host-only, one queued native phone instruction. Removed before any history projection or dequeue. */
+  schedulerMobileProof?: string;
+  /** A background remote run cannot be retried as a local desktop event. */
+  schedulerRemoteWake?: true;
   /**
    * 转写身份：scheduler = 调度注入，agent = 跨会话代理消息（引擎仍是 user 回合）。
    * 省略 = 用户真输入。host:true 优先于本字段（通栏不改）。
