@@ -75,8 +75,7 @@ const ok = (name) => {
     sender: 'host',
     userAvatar: { kind: 'emoji', value: '🙂' }
   });
-  assert.equal(host.shape, 'squircle');
-  assert.equal(host.value, '宿主');
+  assert.deepEqual(host, { shape: 'squircle', type: 'icon', value: 'host' });
 
   const user = m.resolveAvatarFace({
     sender: 'user',
@@ -105,7 +104,7 @@ const ok = (name) => {
     context: { surfaceKind: 'gui-session', sessionName: '改布局' }
   });
   assert.equal(named.value, '改');
-  ok('face：宿主方印 / 用户 emoji / 调度工作区 / Worker runtime 或首字');
+  ok('face：宿主图标 / 用户 emoji / 调度工作区 / Worker runtime 或首字');
 }
 
 {

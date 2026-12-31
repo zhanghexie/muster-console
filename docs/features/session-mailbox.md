@@ -87,9 +87,11 @@ host.waitFor({ condition: { kind: 'mail', from: childId }, note: '收到回信�
 
 ### 前台收发信展示
 
+GUI 会话里的宿主收信提醒独立于来信。提醒抬头显示[宿主图标头像](chat-message-avatar.md)和「收信提醒」，展开时只展示已有的提醒原文，不读取信件正文，不触发信封动画，也不改变已读状态。提醒与信件均通过 `ChatDisclosure.tsx` 逐条展开，互不影响。见[聊天转写](chat-transcript.md)。
+
 调度调用 `host.mail.read` 时，正文随工具结果进入模型上下文，不另写一条用户消息。后台回合的读信记录随工具活动折叠，展开活动后再点来信抬头可查看主题和正文。已读回执按工具实际返回的正文页记账，前台展开或收起卡片不改变已读状态。
 
-收发信共用 `ReadMailCards.tsx`，按原会话顺序逐封显示。来信行显示寄件人头像、名称和「来信」，发信行显示信封、「已发给」和收件人。初次显示或重载历史时只挂载抬头，隐藏主题、正文和节选。长名字单行省略，保留方向和开合箭头。身份和收发标识随界面语言切换。寄件人带有角色 ID 且名称以对应的「角色名 · 」开头时，只翻译该前缀。单独的姓名、任务名、用户主题和正文保留原文。
+收发信共用 `ReadMailCards.tsx`，按原会话顺序逐封显示。来信行显示寄件人头像、名称和「来信」，发信行显示信封、「已发给」和收件人。寄件人 `sessionId` 为 `host` 时，来信行复用 16px 宿主图标，默认寄件人名随语言显示「宿主」或「Host」。同名代理仍使用自己的头像和名字。初次显示或重载历史时只挂载抬头，隐藏主题、正文和节选。长名字单行省略，保留方向和开合箭头。身份和收发标识随界面语言切换。寄件人带有角色 ID 且名称以对应的「角色名 · 」开头时，只翻译该前缀。单独的姓名、任务名、用户主题和正文保留原文。
 
 点击抬头或按 Enter、空格，通过 `AnimatedDetails` 原位开合当前信件。可以同时展开多封，选取正文不触发收起。焦点在信件内按 Esc 回到抬头，专家对话会先收起这封信。主题和只读 Markdown 在同一张信纸里，正文较长时信纸内部滚动，上下渐隐提示还有内容。quiet 样式排除 `[data-mail-letter]` 内的信纸，保留背景、内边距和 `--radius-chat-card` 圆角。交互对照见[逐封展开原型](../prototypes/mail-disclosure/README.md)。
 
@@ -218,7 +220,7 @@ Claude Channels 为厂商研究预览：仅在启动参数明确提供 `--danger
 - `main/messages/{departure,presentation}.ts`、`shared/mailActivity.ts`：寄件视图资格、等待上飞的待写入请求、超时和前后台回退、存信后的展示投影。`MailEnvelopeViewport.tsx`、`components/envelope/*`、`styles/mail-envelope.css`：前台注册、有界合并、阅读停留、原型共用纸封网格与双向轨道。
 - `main/capabilities/executor.ts`：静态工具与动态工具均接收可信执行 AbortSignal。GUI/调度进程内桥直接传递；Shell API 和 ACP/Codex 共用 HTTP 网关将未完成响应断线转成取消；stdio MCP 按 requestId 处理普通 notifications/cancelled 并取消 HTTP。正常请求正文结束不视为取消，不依赖 API 原生 async 或 MCP Tasks 扩展。
 - `main/agentSession/host/messaging.ts`：内部 host/messageId/requireIdle 选项，稳定通知 ID 防止重复回合；这些可信字段不从 renderer send 入参透传。
-- `shared/guiWorker.ts`、`renderer/src/chatSurface/guiMessageView.tsx`：host 身份持久化和恢复，使用既有宿主方印及普通提醒字号；不使用用户头像。
+- `shared/guiWorker.ts`、`renderer/src/chatSurface/guiMessageView.tsx`：host 身份持久化和恢复，展示宿主图标头像与普通字号的提醒。
 - `main/agent/injection-registry.ts`：`worker.turn-prefix.initial-assignment`、`both.event-wake.mailbox`、`both.tool-result.mailbox`；工具目录与 GUI 提示说明保存、投递、已读和处理的区别。
 
 新提醒在 GUI/调度历史带固定 ID，同时邮件头保存 notifiedAt，重绑监听或重启不会因同批未读再次提醒。旧 inline 正文、delivered/session_ended 回执保留原义，不自动重放旧通知。旧数据迁移先保存新位置再清理旧副本；坏索引或迁移失败明确报错，保留原文件，不能伪造空邮箱覆盖。
@@ -242,7 +244,7 @@ Claude Channels 为厂商研究预览：仅在启动参数明确提供 `--danger
 - `test/host-tool-cancellation.mjs`：真实 stdio 入口 + 官方 MCP 客户端 + HTTP 网关取消；请求 ID 隔离与清理、网关关闭中止、正常请求结束不误取消。`test/e2e/subagent-role-avatar.spec.ts`：隔离 Electron 经工具创建、寄信、读信与父对子打断；等待/取消边界另由离线真实网关测试覆盖。
 - `test/sessions-message.mjs`：统一寄信、父子/调度问答路由、长问题、答复后待答收口、真实持久存储及旧格式迁移；`host-tools-simplification.mjs` 验证旧工具和处理器实际删除。
 - `test/gui-host-lifecycle.mjs`：忙时不排队或插话、通知 ID 重复投递和历史恢复、不把 host 提醒当用户原话。
-- `test/unit/chat-message-avatar.spec.tsx`、`chat-host-message.spec.tsx`：GUI 映射宿主方印，无用户头像或 Setext 大标题。
+- `test/unit/chat-message-avatar.spec.tsx`、`chat-host-message.spec.tsx`：验证 GUI 历史中的宿主图标、点击展开原文和普通字号。
 - `test/e2e/subagent-role-avatar.spec.ts`：隔离 Electron + 本地受控模型，经真实工具创建子代理、寄完整长报告、主动分页读信、保存读回执、去重、兼容汇报和 host 历史。受控模型证明宿主链路，不证明外部模型能正确组织复杂任务。
 - `test/fixtures/mailbox-notice*.{tsx,mjs}`：生产组件/CSS，深浅主题与 780/390px 字号、换行、身份验收。
 - `test/mailbox-presentation.mjs`、`test/unit/mail-envelope.spec.tsx`：待寄阶段无账本条目、上飞起点提交、提交失败时取消飞行、后台绕过同一账本的待寄邮件、幂等重试、合并上限、反向时钟、减少动态效果与清理。`test/fixtures/mail-envelope*.{tsx,mjs}` 在真实浏览器校验待提交时垂直轨道停在原位、双向飞行和收发全程只显示封面与通信双方。`test/e2e/mail-envelope-departure.spec.ts` 覆盖实际工具在分屏的收发顺序、隐藏窗口立即存信和切回前台不重放。
